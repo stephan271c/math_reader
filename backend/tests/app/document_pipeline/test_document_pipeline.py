@@ -774,6 +774,19 @@ async def test_document_pipeline_service_stores_rag_chunks(
             "chunker_config": expected_chunker_config,
             "chunk_count": 2,
             "oversized_chunk_count": 0,
+            "statement_span_validation": {
+                "accepted_count": 1,
+                "skipped_count": 0,
+                "match_kind_counts": {
+                    "exact": 1,
+                    "compact_whitespace": 0,
+                    "fuzzy": 0,
+                    "partial": 0,
+                    "mismatch": 0,
+                    "invalid_offsets": 0,
+                },
+                "skipped_examples": [],
+            },
             "source_hashes": {
                 "ocr_markdown_sha256": None,
                 "ocr_blocks_sha256": None,

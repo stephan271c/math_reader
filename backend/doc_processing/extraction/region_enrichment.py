@@ -35,9 +35,9 @@ def _empty_span_counts() -> StatementSpanCounts:
         "exact": 0,
         "compact_whitespace": 0,
         "fuzzy": 0,
-        "prefix_only": 0,
-        "invalid": 0,
-        "unlocated": 0,
+        "partial": 0,
+        "mismatch": 0,
+        "invalid_offsets": 0,
     }
 
 
@@ -209,7 +209,7 @@ def _attach_statement_regions(
             statement_text=statement_text,
             statement_span=statement_span,
         )
-        span_counts[span_validation] += 1
+        span_counts[span_validation.kind] += 1
         canonical_statement_span = (
             statement_span
             if statement_span_has_canonical_offsets(span_validation)

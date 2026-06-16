@@ -23,10 +23,16 @@ from doc_processing.retrieval.region_normalization import (
     page_indices_from_regions,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
+from doc_processing.statement_span_validation import (
+    STATEMENT_SPAN_MATCH_KINDS,
+    StatementSpanValidation as StatementSpanMatch,
+    classify_statement_span_offsets,
+)
 from doc_processing.text_spans import TextSpan, spans_overlap
 
 CHUNKER_VERSION = "1"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
+_SKIPPED_EXAMPLE_LIMIT = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +49,25 @@ class StatementPayloadItem:
     position: int
     index: int
     statement: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class StatementSpanValidation:
+    statement_index: int
+    name: str
+    match: StatementSpanMatch
+
+
+@dataclass(frozen=True, slots=True)
+class StatementIntervalResult:
+    intervals: list[StatementInterval]
+    validations: list[StatementSpanValidation]
+
+
+@dataclass(frozen=True, slots=True)
+class RAGChunkBuildResult:
+    chunks: list[dict[str, Any]]
+    statement_span_validation: dict[str, Any]
 
 
 def _required_statement_index(
@@ -231,10 +256,53 @@ def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
     }
 
 
+def _statement_span_validation_manifest(
+    validations: list[StatementSpanValidation],
+) -> dict[str, Any]:
+    match_kind_counts = {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
+    accepted_count = 0
+    skipped_examples: list[dict[str, Any]] = []
+
+    for validation in validations:
+        match = validation.match
+        match_kind_counts[match.kind] += 1
+        if match.accepted:
+            accepted_count += 1
+            continue
+        if len(skipped_examples) >= _SKIPPED_EXAMPLE_LIMIT:
+            continue
+
+        example: dict[str, Any] = {
+            "statement_index": validation.statement_index,
+            "name": validation.name,
+            "kind": match.kind,
+            "span_length": match.span_length,
+            "statement_length": match.statement_length,
+            "reason": match.reason,
+        }
+        if match.len_ratio is not None:
+            example["len_ratio"] = round(match.len_ratio, 4)
+        if match.char_similarity is not None:
+            example["char_similarity"] = round(match.char_similarity, 4)
+        if match.token_precision is not None:
+            example["token_precision"] = round(match.token_precision, 4)
+        if match.token_recall is not None:
+            example["token_recall"] = round(match.token_recall, 4)
+        skipped_examples.append(example)
+
+    return {
+        "accepted_count": accepted_count,
+        "skipped_count": len(validations) - accepted_count,
+        "match_kind_counts": match_kind_counts,
+        "skipped_examples": skipped_examples,
+    }
+
+
 def _statement_intervals(
     text: str, statement_items: list[StatementPayloadItem]
-) -> list[StatementInterval]:
+) -> StatementIntervalResult:
     intervals: list[StatementInterval] = []
+    validations: list[StatementSpanValidation] = []
 
     for item in statement_items:
         statement = item.statement
@@ -244,23 +312,29 @@ def _statement_intervals(
                 f"RAG statement index {item.index} is missing non-empty statement text"
             )
 
+        name = _statement_display_name(statement, item.index)
+        statement_match = classify_statement_span_offsets(
+            document_markdown=text,
+            statement_text=statement_text,
+            start=statement.get("markdown_start_offset"),
+            end=statement.get("markdown_end_offset"),
+        )
+        validations.append(
+            StatementSpanValidation(
+                statement_index=item.index,
+                name=name,
+                match=statement_match,
+            )
+        )
+        if not statement_match.accepted:
+            continue
+
         statement_span = _valid_span_from_offsets(
             text,
             statement.get("markdown_start_offset"),
             statement.get("markdown_end_offset"),
         )
-        if statement_span is None:
-            raise ValueError(
-                "RAG statement index "
-                f"{item.index} has invalid markdown offsets: "
-                f"start={statement.get('markdown_start_offset')!r}, "
-                f"end={statement.get('markdown_end_offset')!r}, "
-                f"text_length={len(text)}"
-            )
-        if text[statement_span.start : statement_span.end] != statement_text:
-            raise ValueError(
-                f"RAG statement index {item.index} offsets do not match statement text"
-            )
+        assert statement_span is not None
 
         proof_span = _valid_span_from_offsets(
             text,
@@ -286,10 +360,10 @@ def _statement_intervals(
             )
         )
 
-    return intervals
+    return StatementIntervalResult(intervals=intervals, validations=validations)
 
 
-def build_rag_chunks(
+def _build_rag_chunks_with_diagnostics(
     text: str,
     resolved_payload: dict[str, Any],
     *,
@@ -304,15 +378,22 @@ def build_rag_chunks(
     chunker_config: dict[str, Any] | None = None,
     max_chars: int,
     min_chunk_chars: int = 0,
-) -> list[dict[str, Any]]:
+) -> RAGChunkBuildResult:
     if max_chars <= 0:
         raise ValueError("max_chars must be positive")
     if min_chunk_chars < 0:
         raise ValueError("min_chunk_chars must be non-negative")
     statement_items = _validated_statement_items(resolved_payload)
-    statement_intervals = _statement_intervals(text, statement_items)
+    interval_result = _statement_intervals(text, statement_items)
+    statement_intervals = interval_result.intervals
+    statement_span_validation = _statement_span_validation_manifest(
+        interval_result.validations
+    )
     if not text.strip():
-        return []
+        return RAGChunkBuildResult(
+            chunks=[],
+            statement_span_validation=statement_span_validation,
+        )
 
     statement_protected_spans = [
         ProtectedSpan(
@@ -457,7 +538,43 @@ def build_rag_chunks(
                 "chunker_config": chunker_config,
             }
         )
-    return chunks
+    return RAGChunkBuildResult(
+        chunks=chunks,
+        statement_span_validation=statement_span_validation,
+    )
+
+
+def build_rag_chunks(
+    text: str,
+    resolved_payload: dict[str, Any],
+    *,
+    document_id: str | None = None,
+    ocr_blocks: OcrBlocksPayload | None = None,
+    source_pdf: bytes | None = None,
+    layout_context: DocumentLayoutContext | None = None,
+    source_ocr_markdown_sha256: str | None = None,
+    source_ocr_blocks_sha256: str | None = None,
+    source_pdf_sha256: str | None = None,
+    chunker_version: str = CHUNKER_VERSION,
+    chunker_config: dict[str, Any] | None = None,
+    max_chars: int,
+    min_chunk_chars: int = 0,
+) -> list[dict[str, Any]]:
+    return _build_rag_chunks_with_diagnostics(
+        text,
+        resolved_payload,
+        document_id=document_id,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+        layout_context=layout_context,
+        source_ocr_markdown_sha256=source_ocr_markdown_sha256,
+        source_ocr_blocks_sha256=source_ocr_blocks_sha256,
+        source_pdf_sha256=source_pdf_sha256,
+        chunker_version=chunker_version,
+        chunker_config=chunker_config,
+        max_chars=max_chars,
+        min_chunk_chars=min_chunk_chars,
+    ).chunks
 
 
 def run_rag_chunking(
@@ -478,7 +595,7 @@ def run_rag_chunking(
         ocr_blocks=ocr_blocks,
         source_pdf=source_pdf,
     )
-    chunks = build_rag_chunks(
+    chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,
         resolved_payload,
         document_id=document_id,
@@ -493,6 +610,7 @@ def run_rag_chunking(
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )
+    chunks = chunking_result.chunks
 
     manifest = {
         "document_id": document_id,
@@ -500,6 +618,7 @@ def run_rag_chunking(
         "chunker_config": _chunker_config(config),
         "chunk_count": len(chunks),
         "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
+        "statement_span_validation": chunking_result.statement_span_validation,
         "source_hashes": {
             "ocr_markdown_sha256": source_ocr_markdown_sha256,
             "ocr_blocks_sha256": source_ocr_blocks_sha256,

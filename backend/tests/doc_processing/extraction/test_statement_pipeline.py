@@ -945,7 +945,7 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["prefix_only"] == 1
+    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
     assert {
         region["global_line_index"] for region in statement["line_regions"]
     }.isdisjoint({3})
@@ -1139,8 +1139,9 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
 
     statement = result["resolved_statements"]["statements"][0]
 
-    assert statement["markdown_start_offset"] == 0
-    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
+    assert statement["markdown_start_offset"] is None
+    assert statement["markdown_end_offset"] is None
+    assert result["enrichment"]["statement_span_counts"]["mismatch"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [
         0,
         1,
@@ -1334,7 +1335,7 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
 
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["prefix_only"] == 1
+    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 
@@ -1383,7 +1384,7 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
     assert len(prefix_line) < 80
     assert statement["markdown_start_offset"] is None
     assert statement["markdown_end_offset"] is None
-    assert result["enrichment"]["statement_span_counts"]["prefix_only"] == 1
+    assert result["enrichment"]["statement_span_counts"]["partial"] == 1
     assert [region["global_line_index"] for region in statement["line_regions"]] == [0]
 
 

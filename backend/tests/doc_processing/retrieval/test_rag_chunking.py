@@ -5,7 +5,8 @@ import pymupdf
 
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
-from doc_processing.retrieval.rag_chunking import build_rag_chunks
+from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.rag_chunking import build_rag_chunks, run_rag_chunking
 
 
 class RagChunkingTests(unittest.TestCase):
@@ -341,6 +342,100 @@ class RagChunkingTests(unittest.TestCase):
         )
         self.assertIsNone(statement_chunk["statements"][0]["proof_markdown_end_offset"])
 
+    def test_build_rag_chunks_accepts_compact_whitespace_statement_span(self) -> None:
+        ocr_statement = "Lemma 1. Let x be fixed.\n\n$$\nx=1\n$$"
+        extracted_statement = "Lemma 1. Let x be fixed.\n$$\nx=1\n$$"
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": extracted_statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(ocr_statement),
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            ocr_statement,
+            resolved,
+            max_chars=20,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["statement_indices"], [1])
+        self.assertEqual(chunks[0]["text"], ocr_statement)
+
+    def test_build_rag_chunks_accepts_guarded_near_identity_statement_span(
+        self,
+    ) -> None:
+        cases = [
+            (
+                "Proposition 1. We have $r < \\frac{1}{3} n$ .",
+                "Proposition 1. We have $r < \\frac{1}{3} n$.",
+            ),
+            (
+                "Lemma 2. Let \\underline {{a}}^{\\prime} be fixed.",
+                "Lemma 2. Let \\underline {{a}}^\\prime be fixed.",
+            ),
+            (
+                "Lemma 3. The $G(\\underline {{a}},\\underline {{b}})-$ orbits "
+                "are finite.",
+                "Lemma 3. The $G(\\underline {{a}},\\underline {{b}})-$orbits "
+                "are finite.",
+            ),
+        ]
+
+        for index, (ocr_statement, extracted_statement) in enumerate(cases, start=1):
+            with self.subTest(index=index):
+                resolved = {
+                    "statements": [
+                        {
+                            "index": index,
+                            "statement": extracted_statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(ocr_statement),
+                        }
+                    ]
+                }
+
+                chunks = build_rag_chunks(
+                    ocr_statement,
+                    resolved,
+                    max_chars=30,
+                    min_chunk_chars=0,
+                )
+
+                self.assertEqual(len(chunks), 1)
+                self.assertEqual(chunks[0]["statement_indices"], [index])
+
+    def test_build_rag_chunks_rejects_ocr_spaced_latex_token_drift(self) -> None:
+        ocr_statement = "Lemma 1. The invariant is \\mathrm{p d i m}_{R}."
+        extracted_statement = "Lemma 1. The invariant is \\mathrm{p dim}_{R}."
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "statement": extracted_statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(ocr_statement),
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            ocr_statement,
+            resolved,
+            max_chars=100,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["statement_indices"], [])
+
     def test_build_rag_chunks_rejects_missing_statement_index(self) -> None:
         statement = "Lemma 1. Statement identity is required."
         resolved = {
@@ -357,6 +452,28 @@ class RagChunkingTests(unittest.TestCase):
             ValueError, "RAG statement at position 0 is missing integer index"
         ):
             build_rag_chunks(statement, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_non_list_statement_payload(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError, "RAG statements payload must be a list"
+        ):
+            build_rag_chunks(
+                "Lemma 1. Payload shape is strict.",
+                {"statements": {"index": 1}},
+                max_chars=100,
+                min_chunk_chars=0,
+            )
+
+    def test_build_rag_chunks_rejects_non_object_statement_item(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement at position 0 is not an object"
+        ):
+            build_rag_chunks(
+                "Lemma 1. Payload item shape is strict.",
+                {"statements": ["not an object"]},
+                max_chars=100,
+                min_chunk_chars=0,
+            )
 
     def test_build_rag_chunks_rejects_bool_statement_index(self) -> None:
         statement = "Lemma 1. Bool is not a statement identity."
@@ -403,17 +520,51 @@ class RagChunkingTests(unittest.TestCase):
         ):
             build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
 
-    def test_build_rag_chunks_rejects_missing_statement_offsets(self) -> None:
+    def test_build_rag_chunks_rejects_missing_statement_text(self) -> None:
+        statement = "Lemma 1. Statement text is required."
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement index 1 is missing non-empty statement text"
+        ):
+            build_rag_chunks(statement, resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_rejects_blank_statement_text(self) -> None:
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "statement": "   ",
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": 3,
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(
+            ValueError, "RAG statement index 1 is missing non-empty statement text"
+        ):
+            build_rag_chunks("   ", resolved, max_chars=100, min_chunk_chars=0)
+
+    def test_build_rag_chunks_skips_missing_statement_offsets(self) -> None:
         repeated = "Lemma 1. Repeated statement text."
         markdown = f"{repeated}\n\n{repeated}"
         resolved = {"statements": [{"index": 1, "statement": repeated}]}
 
-        with self.assertRaisesRegex(
-            ValueError, "RAG statement index 1 has invalid markdown offsets"
-        ):
-            build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
+        chunks = build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
 
-    def test_build_rag_chunks_rejects_statement_offset_text_mismatch(self) -> None:
+        self.assertTrue(chunks)
+        self.assertTrue(all(1 not in chunk["statement_indices"] for chunk in chunks))
+
+    def test_build_rag_chunks_skips_statement_offset_text_mismatch(self) -> None:
         statement = "Lemma 1. Expected statement text."
         other = "Remark. Different text occupies this span."
         markdown = f"{other}\n\n{statement}"
@@ -428,12 +579,34 @@ class RagChunkingTests(unittest.TestCase):
             ]
         }
 
-        with self.assertRaisesRegex(
-            ValueError, "RAG statement index 1 offsets do not match statement text"
-        ):
-            build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
+        chunks = build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
 
-    def test_build_rag_chunks_rejects_statement_payload_when_markdown_blank(
+        self.assertTrue(chunks)
+        self.assertTrue(all(1 not in chunk["statement_indices"] for chunk in chunks))
+
+    def test_build_rag_chunks_skips_partial_prefix_span(self) -> None:
+        prefix = "Definition 1.2."
+        statement = f"{prefix} " + " ".join(f"term{i}" for i in range(80))
+        markdown = f"{prefix}\n\nClosing text after the partial span."
+        resolved = {
+            "statements": [
+                {
+                    "index": 12,
+                    "type": "Definition",
+                    "author_label": "1.2",
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(prefix),
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(markdown, resolved, max_chars=100, min_chunk_chars=0)
+
+        self.assertTrue(chunks)
+        self.assertTrue(all(12 not in chunk["statement_indices"] for chunk in chunks))
+
+    def test_build_rag_chunks_skips_statement_offsets_when_markdown_blank(
         self,
     ) -> None:
         statement = "Lemma 1. Blank markdown must not bypass validation."
@@ -448,10 +621,107 @@ class RagChunkingTests(unittest.TestCase):
             ]
         }
 
-        with self.assertRaisesRegex(
-            ValueError, "RAG statement index 1 has invalid markdown offsets"
-        ):
-            build_rag_chunks("", resolved, max_chars=100, min_chunk_chars=0)
+        self.assertEqual(
+            build_rag_chunks("", resolved, max_chars=100, min_chunk_chars=0),
+            [],
+        )
+
+    def test_run_rag_chunking_reports_statement_span_validation_manifest(self) -> None:
+        exact = "Lemma 1. Exact statement."
+        compact_ocr = "Lemma 2. Compact\n\nwhitespace statement."
+        compact_statement = "Lemma 2. Compact\nwhitespace statement."
+        fuzzy_ocr = r"Lemma 3. Let \underline {{a}}^{\prime} be fixed."
+        fuzzy_statement = r"Lemma 3. Let \underline {{a}}^\prime be fixed."
+        partial_prefix = "Definition 4."
+        partial_statement = f"{partial_prefix} " + " ".join(
+            f"condition{idx}" for idx in range(30)
+        )
+        other = "Remark. Different text occupies this span."
+        markdown = "\n\n".join([exact, compact_ocr, fuzzy_ocr, partial_prefix, other])
+        compact_start = markdown.index(compact_ocr)
+        fuzzy_start = markdown.index(fuzzy_ocr)
+        partial_start = markdown.index(partial_prefix)
+        other_start = markdown.index(other)
+        resolved = {
+            "statements": [
+                {
+                    "index": 1,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": exact,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(exact),
+                },
+                {
+                    "index": 2,
+                    "type": "Lemma",
+                    "author_label": "2",
+                    "statement": compact_statement,
+                    "markdown_start_offset": compact_start,
+                    "markdown_end_offset": compact_start + len(compact_ocr),
+                },
+                {
+                    "index": 3,
+                    "type": "Lemma",
+                    "author_label": "3",
+                    "statement": fuzzy_statement,
+                    "markdown_start_offset": fuzzy_start,
+                    "markdown_end_offset": fuzzy_start + len(fuzzy_ocr),
+                },
+                {
+                    "index": 4,
+                    "type": "Definition",
+                    "author_label": "4",
+                    "statement": partial_statement,
+                    "markdown_start_offset": partial_start,
+                    "markdown_end_offset": partial_start + len(partial_prefix),
+                },
+                {
+                    "index": 5,
+                    "type": "Lemma",
+                    "author_label": "5",
+                    "statement": "Lemma. Unrelated text rejects this span.",
+                    "markdown_start_offset": other_start,
+                    "markdown_end_offset": other_start + len(other),
+                },
+                {
+                    "index": 6,
+                    "type": "Lemma",
+                    "author_label": "6",
+                    "statement": "Lemma 6. Missing offsets are untrusted.",
+                },
+            ]
+        }
+
+        result = run_rag_chunking(
+            document_id="doc-1",
+            markdown_text=markdown,
+            resolved_payload=resolved,
+            config=RAGChunkingConfig(max_chars=500, min_chunk_chars=0),
+        )
+
+        manifest = result["rag_manifest"]["statement_span_validation"]
+        self.assertEqual(manifest["accepted_count"], 3)
+        self.assertEqual(manifest["skipped_count"], 3)
+        self.assertEqual(
+            manifest["match_kind_counts"],
+            {
+                "exact": 1,
+                "compact_whitespace": 1,
+                "fuzzy": 1,
+                "partial": 1,
+                "mismatch": 1,
+                "invalid_offsets": 1,
+            },
+        )
+        self.assertEqual(
+            [
+                (item["statement_index"], item["kind"])
+                for item in manifest["skipped_examples"]
+            ],
+            [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
+        )
+        self.assertEqual(result["chunks"][0]["statement_indices"], [1, 2, 3])
 
     def test_build_rag_chunks_allows_blank_text_without_statements(self) -> None:
         self.assertEqual(
