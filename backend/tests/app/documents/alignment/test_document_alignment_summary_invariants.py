@@ -122,6 +122,60 @@ async def test_get_current_page_summary_returns_none_for_valid_unmapped_current_
     assert result is None
 
 
+async def test_get_current_page_summary_uses_materialized_columns_without_shard_json(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Summary Ignores Line JSON",
+            original_filename="summary-ignores-line-json.pdf",
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256="c" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        source = _summary_source(document_id)
+        session.add(
+            current_alignment_page(
+                document_id=document_id,
+                source_hashes=source.source_hashes,
+                markdown_start_offset=0,
+                markdown_end_offset=16,
+                markdown_start_line=1,
+                markdown_end_line=1,
+                confidence="high",
+                alignment_json={
+                    "lines": [
+                        {
+                            "page_index": 0,
+                            "bbox_2d": [0.0, 0.0, 100.0],
+                        }
+                    ],
+                },
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().get_current_page_summary(
+            source=source,
+            page_index=0,
+            session=session,
+        )
+
+    assert result == {
+        "page_index": 0,
+        "markdown_start_offset": 0,
+        "markdown_end_offset": 16,
+        "markdown_start_line": 1,
+        "markdown_end_line": 1,
+        "confidence": "high",
+    }
+
+
 @pytest.mark.parametrize(
     "summary_fields",
     [

@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.documents.alignment.service as document_alignment_module
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.alignment.sources import (
-    AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     SelectionAlignmentReadSource,
 )
@@ -96,6 +95,8 @@ def _test_alignment_shard(
         alignment_json={
             "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
             "source_hashes": source_hashes.as_alignment_json(),
+            "page_index": 0,
+            "lines": [],
         },
         source_hashes=source_hashes,
         pdf_line_count=0,
@@ -646,22 +647,13 @@ async def test_build_or_replace_all_alignment_pages_for_document_rolls_back_arti
     assert events == ["update", "rollback"]
 
 
-async def test_build_or_replace_all_alignment_pages_from_source_raises_for_invalid_source(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(AlignmentSourceOcrNotReadyError):
-            await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
-                source=AlignmentPageBuildSource(
-                    document_id=uuid4(),
-                    source=AlignmentSourceSnapshot(
-                        markdown_text="",
-                        ocr_blocks=[],
-                        source_pdf=None,
-                    ),
-                ),
-                session=session,
-            )
+def test_alignment_source_snapshot_rejects_blank_markdown() -> None:
+    with pytest.raises(ValueError, match="non-empty OCR markdown"):
+        AlignmentSourceSnapshot(
+            markdown_text="",
+            ocr_blocks=[],
+            source_pdf=None,
+        )
 
 
 async def test_build_or_replace_all_alignment_pages_from_source_propagates_builder_failure(

@@ -38,6 +38,7 @@ from doc_processing.matching.tokens import normalize_tokens_with_spans, token_va
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
+    _page_window_from_lines,
     _serialize_page_shard_from_alignment_parts,
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
@@ -119,6 +120,21 @@ def _build_multi_page_pdf_bytes(pages: list[list[str]]) -> bytes:
     pdf_bytes = document.tobytes()
     document.close()
     return pdf_bytes
+
+
+def test_page_window_ignores_zero_length_markdown_offsets() -> None:
+    result = _page_window_from_lines(
+        markdown_text="abcdef",
+        lines=[
+            {
+                "markdown_fragments": [
+                    {"markdown_offsets": {"start": 2, "end": 2}},
+                ],
+            },
+        ],
+    )
+
+    assert result == (None, None, None, None, None, 0)
 
 
 def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload:

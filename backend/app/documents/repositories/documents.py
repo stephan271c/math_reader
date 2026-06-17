@@ -298,11 +298,16 @@ def _alignment_page_build_source_from_loaded_document(
 
     assert isinstance(artifact.ocr_markdown, str)
     assert artifact.ocr_blocks_json is not None
-    return AlignmentPageBuildSource(
-        document_id=document_id,
-        source=AlignmentSourceSnapshot(
-            markdown_text=artifact.ocr_markdown,
-            ocr_blocks=artifact.ocr_blocks_json,
-            source_pdf=artifact.source_pdf,
-        ),
-    )
+    try:
+        return AlignmentPageBuildSource(
+            document_id=document_id,
+            source=AlignmentSourceSnapshot(
+                markdown_text=artifact.ocr_markdown,
+                ocr_blocks=artifact.ocr_blocks_json,
+                source_pdf=artifact.source_pdf,
+            ),
+        )
+    except TypeError as exc:
+        raise AlignmentSourceInvariantError(str(exc)) from exc
+    except ValueError as exc:
+        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc

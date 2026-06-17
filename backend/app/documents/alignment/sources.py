@@ -13,6 +13,7 @@ from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
+    compute_ocr_markdown_sha256,
 )
 
 _SOURCE_HASH_FIELDS = (
@@ -37,10 +38,23 @@ class SelectionAlignmentReadSource:
     source_hashes: AlignmentSourceHashes
 
     def __post_init__(self) -> None:
+        if not isinstance(self.document_id, UUID):
+            raise TypeError("SelectionAlignmentReadSource.document_id must be UUID.")
+        if not isinstance(self.ocr_markdown, str) or not self.ocr_markdown.strip():
+            raise AlignmentSourceOcrNotReadyError(
+                "Selection alignment read source requires non-empty OCR markdown."
+            )
         if not isinstance(self.source_hashes, AlignmentSourceHashes):
             raise TypeError(
                 "SelectionAlignmentReadSource.source_hashes must be "
                 "AlignmentSourceHashes."
+            )
+        if compute_ocr_markdown_sha256(self.ocr_markdown) != (
+            self.source_hashes.ocr_markdown_sha256
+        ):
+            raise AlignmentSourceOcrNotReadyError(
+                "Selection alignment read source OCR markdown does not match "
+                "source hashes."
             )
 
 
@@ -50,6 +64,8 @@ class PageAlignmentSummaryReadSource:
     source_hashes: AlignmentSourceHashes
 
     def __post_init__(self) -> None:
+        if not isinstance(self.document_id, UUID):
+            raise TypeError("PageAlignmentSummaryReadSource.document_id must be UUID.")
         if not isinstance(self.source_hashes, AlignmentSourceHashes):
             raise TypeError(
                 "PageAlignmentSummaryReadSource.source_hashes must be "
@@ -63,6 +79,8 @@ class AlignmentPageBuildSource:
     source: AlignmentSourceSnapshot
 
     def __post_init__(self) -> None:
+        if not isinstance(self.document_id, UUID):
+            raise TypeError("AlignmentPageBuildSource.document_id must be UUID.")
         if not isinstance(self.source, AlignmentSourceSnapshot):
             raise TypeError(
                 "AlignmentPageBuildSource.source must be AlignmentSourceSnapshot."
@@ -176,16 +194,14 @@ def _source_hashes_from_loaded_artifact(
     *,
     context: str,
 ) -> AlignmentSourceHashes:
-    source_hashes = AlignmentSourceHashes(
-        ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-        ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-        source_pdf_sha256=artifact.source_pdf_sha256,
-    )
     try:
-        source_hashes.require_ocr_currentness(context=context)
+        return AlignmentSourceHashes(
+            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
+            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
+            source_pdf_sha256=artifact.source_pdf_sha256,
+        )
     except ValueError as exc:
         raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
-    return source_hashes
 
 
 def _document_id(document: Document, *, context: str) -> UUID:

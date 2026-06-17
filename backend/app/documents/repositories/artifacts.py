@@ -12,19 +12,19 @@ from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     AlignmentSourceHashes,
-    build_alignment_source_hashes,
+    build_artifact_source_digest_update,
 )
 
 
 def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
-    apply_artifact_source_hashes(
-        artifact,
-        build_alignment_source_hashes(
-            markdown_text=artifact.ocr_markdown,
-            ocr_blocks=artifact.ocr_blocks_json,
-            source_pdf=artifact.source_pdf,
-        ),
+    digests = build_artifact_source_digest_update(
+        markdown_text=artifact.ocr_markdown,
+        ocr_blocks=artifact.ocr_blocks_json,
+        source_pdf=artifact.source_pdf,
     )
+    artifact.ocr_markdown_sha256 = digests.ocr_markdown_sha256
+    artifact.ocr_blocks_sha256 = digests.ocr_blocks_sha256
+    artifact.source_pdf_sha256 = digests.source_pdf_sha256
 
 
 def apply_artifact_source_hashes(

@@ -13,13 +13,13 @@ from app.documents.alignment.service import (
     SelectionAlignmentInvariantError,
     SelectionAlignmentUnavailableError,
 )
-from app.documents.alignment.sources import (
-    AlignmentSourceOcrNotReadyError,
-    SelectionAlignmentReadSource,
-)
+from app.documents.alignment.sources import SelectionAlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
+    compute_ocr_markdown_sha256,
+)
 from tests.app.documents.alignment.factories import (
     current_alignment_page,
     valid_alignment_line_json,
@@ -29,15 +29,7 @@ from tests.app.documents.alignment.factories import (
 async def test_require_current_page_shards_allows_empty_page_indices(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    source = SelectionAlignmentReadSource(
-        document_id=uuid4(),
-        ocr_markdown="",
-        source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256=None,
-            ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
-        ),
-    )
+    source = _selection_read_source(uuid4())
 
     async with session_factory() as session:
         result = await AlignmentIndexService().require_current_page_shards(
@@ -49,32 +41,13 @@ async def test_require_current_page_shards_allows_empty_page_indices(
     assert result == []
 
 
-async def test_require_current_page_shards_requires_ocr_hashes_for_non_empty_read(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    source = SelectionAlignmentReadSource(
-        document_id=uuid4(),
-        ocr_markdown="",
-        source_hashes=AlignmentSourceHashes(
+def test_require_current_page_shards_source_rejects_not_ready_hashes() -> None:
+    with pytest.raises(ValueError, match="ocr_markdown_sha256"):
+        AlignmentSourceHashes(
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
             source_pdf_sha256=None,
-        ),
-    )
-
-    async with session_factory() as session:
-        with pytest.raises(
-            AlignmentSourceOcrNotReadyError,
-            match=(
-                "required selection alignment page shard read source "
-                "requires OCR source hashes"
-            ),
-        ):
-            await AlignmentIndexService().require_current_page_shards(
-                source=source,
-                page_indices={0},
-                session=session,
-            )
+        )
 
 
 async def test_require_current_page_shards_raises_for_missing_pages(
@@ -299,7 +272,7 @@ def _selection_read_source(
         document_id=document_id,
         ocr_markdown=markdown_text,
         source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256="a" * 64,
+            ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
             ocr_blocks_sha256="b" * 64,
             source_pdf_sha256=None,
         ),

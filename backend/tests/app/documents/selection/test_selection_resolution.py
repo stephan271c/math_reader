@@ -41,7 +41,10 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.types import statement_markdown_location
-from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
+    compute_ocr_markdown_sha256,
+)
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -64,7 +67,7 @@ def _selection_source(document_id: UUID, markdown: str) -> SelectionAlignmentRea
         document_id=document_id,
         ocr_markdown=markdown,
         source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256="b" * 64,
+            ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown),
             ocr_blocks_sha256="c" * 64,
             source_pdf_sha256=None,
         ),

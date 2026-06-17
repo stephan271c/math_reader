@@ -300,7 +300,30 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
                     document_id=document_id,
                     page_index=2,
                     source_hashes=source_hashes,
-                    lines=[],
+                    lines=[
+                        {
+                            "page_index": 2,
+                            "global_line_index": 20,
+                            "block_index": 0,
+                            "line_index": 0,
+                            "bbox_2d": [0, 0, 100, 20],
+                            "text": "line 2",
+                            "markdown_fragments": [
+                                {"markdown_offsets": {"start": 7, "end": 13}}
+                            ],
+                        },
+                        {
+                            "page_index": 2,
+                            "global_line_index": 21,
+                            "block_index": 0,
+                            "line_index": 1,
+                            "bbox_2d": [0, 20, 100, 40],
+                            "text": "line 3",
+                            "markdown_fragments": [
+                                {"markdown_offsets": {"start": 14, "end": 20}}
+                            ],
+                        },
+                    ],
                 ),
             )
         )

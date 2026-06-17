@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from dataclasses import dataclass
 from typing import Any
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
@@ -45,37 +44,14 @@ from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
 )
+from doc_processing.selection.shards import (
+    SELECTION_ALIGNMENT_SHARD_VERSION,
+    SELECTION_ALIGNMENT_VERSION,
+    SelectionAlignmentPageShard,
+)
 from doc_processing.text_spans import trim_text_span
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Hashing helpers
-# ---------------------------------------------------------------------------
-
-SELECTION_ALIGNMENT_VERSION = 7
-SELECTION_ALIGNMENT_SHARD_VERSION = 2
-
-
-@dataclass(frozen=True, slots=True)
-class SelectionAlignmentPageShard:
-    page_index: int
-    alignment_json: dict[str, Any]
-    source_hashes: AlignmentSourceHashes
-    pdf_line_count: int
-    mapped_line_count: int
-    markdown_start_offset: int | None
-    markdown_end_offset: int | None
-    markdown_start_line: int | None
-    markdown_end_line: int | None
-    confidence: str | None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.source_hashes, AlignmentSourceHashes):
-            raise TypeError(
-                "SelectionAlignmentPageShard.source_hashes must be "
-                "AlignmentSourceHashes."
-            )
 
 
 class SelectionAlignmentBuildInvariantError(ValueError):
@@ -629,7 +605,7 @@ def _page_window_from_lines(
                 continue
             start = offsets.get("start")
             end = offsets.get("end")
-            if isinstance(start, int) and isinstance(end, int) and end >= start:
+            if _is_non_bool_int(start) and _is_non_bool_int(end) and start < end:
                 starts.append(start)
                 ends.append(end)
                 line_had_mapping = True

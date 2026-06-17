@@ -6,14 +6,19 @@ from typing import Any, Final
 
 from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
-from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
+    compute_ocr_markdown_sha256,
+)
 
 _OMITTED: Final = object()
 
 
-def current_alignment_source_hashes() -> AlignmentSourceHashes:
+def current_alignment_source_hashes(
+    markdown_text: str = "Mapped markdown.",
+) -> AlignmentSourceHashes:
     return AlignmentSourceHashes(
-        ocr_markdown_sha256="a" * 64,
+        ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
         ocr_blocks_sha256="b" * 64,
         source_pdf_sha256=None,
     )
@@ -40,11 +45,17 @@ def valid_alignment_shard_json(
     page_index: int = 0,
     *,
     alignment_version: int = SELECTION_ALIGNMENT_VERSION,
+    source_hashes: AlignmentSourceHashes,
+    mapped: bool = True,
 ) -> dict[str, Any]:
+    line = valid_alignment_line_json(page_index)
+    if not mapped:
+        line["markdown_fragments"] = []
     return {
         "source_alignment_version": alignment_version,
+        "source_hashes": source_hashes.as_alignment_json(),
         "page_index": page_index,
-        "lines": [valid_alignment_line_json(page_index)],
+        "lines": [line],
     }
 
 
@@ -81,8 +92,32 @@ def current_alignment_page(
             valid_alignment_shard_json(
                 page_index,
                 alignment_version=alignment_version,
+                source_hashes=source_hashes,
+                mapped=mapped_line_count > 0,
             )
             if alignment_json is _OMITTED
-            else alignment_json
+            else _alignment_json_with_current_metadata(
+                alignment_json=alignment_json,
+                page_index=page_index,
+                alignment_version=alignment_version,
+                source_hashes=source_hashes,
+            )
         ),
     )
+
+
+def _alignment_json_with_current_metadata(
+    *,
+    alignment_json: Any,
+    page_index: int,
+    alignment_version: int,
+    source_hashes: AlignmentSourceHashes,
+) -> Any:
+    if not isinstance(alignment_json, dict):
+        return alignment_json
+    return {
+        "source_alignment_version": alignment_version,
+        "source_hashes": source_hashes.as_alignment_json(),
+        "page_index": page_index,
+        **alignment_json,
+    }

@@ -7,6 +7,7 @@ Scenario map:
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 from uuid import uuid4
 
@@ -30,8 +31,12 @@ from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
 from doc_processing.selection.source_hashes import (
+    ArtifactSourceDigests,
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
+    build_alignment_source_hashes,
+    build_artifact_source_digest_update,
+    compute_ocr_markdown_sha256,
 )
 from tests.app.documents.alignment.factories import (
     current_alignment_source_hashes,
@@ -42,11 +47,12 @@ def _selection_source(
     document_id: Any,
     *,
     source_hashes: AlignmentSourceHashes | None = None,
+    markdown_text: str = "Mapped markdown.",
 ) -> SelectionAlignmentReadSource:
     return SelectionAlignmentReadSource(
         document_id=document_id,
-        ocr_markdown="Mapped markdown.",
-        source_hashes=source_hashes or current_alignment_source_hashes(),
+        ocr_markdown=markdown_text,
+        source_hashes=source_hashes or current_alignment_source_hashes(markdown_text),
     )
 
 
@@ -64,15 +70,7 @@ def _summary_source(
 async def test_get_current_page_shards_allows_empty_page_indices_without_artifact(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    source = SelectionAlignmentReadSource(
-        document_id=uuid4(),
-        ocr_markdown="",
-        source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256=None,
-            ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
-        ),
-    )
+    source = _selection_source(uuid4())
 
     async with session_factory() as session:
         result = await AlignmentIndexService().get_current_page_shards(
@@ -84,49 +82,81 @@ async def test_get_current_page_shards_allows_empty_page_indices_without_artifac
     assert result == []
 
 
-async def test_get_current_page_shards_requires_ocr_hashes_for_non_empty_read(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    source = _selection_source(
-        uuid4(),
-        source_hashes=AlignmentSourceHashes(
+def test_alignment_source_hashes_require_current_ocr_hashes() -> None:
+    with pytest.raises(ValueError, match="ocr_markdown_sha256"):
+        AlignmentSourceHashes(
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
             source_pdf_sha256=None,
-        ),
-    )
-
-    async with session_factory() as session:
-        with pytest.raises(
-            AlignmentSourceOcrNotReadyError,
-            match="selection alignment page shard read source requires OCR source hashes",
-        ):
-            await AlignmentIndexService().get_current_page_shards(
-                source=source,
-                page_indices={0},
-                session=session,
-            )
+        )
 
 
-async def test_get_current_page_summary_requires_ocr_hashes(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    source = _summary_source(
-        uuid4(),
-        source_hashes=AlignmentSourceHashes(
-            ocr_markdown_sha256=None,
+def test_alignment_source_hashes_require_current_ocr_blocks_hash() -> None:
+    with pytest.raises(ValueError, match="ocr_blocks_sha256"):
+        AlignmentSourceHashes(
+            ocr_markdown_sha256="a" * 64,
             ocr_blocks_sha256=None,
             source_pdf_sha256=None,
-        ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("ocr_markdown_sha256", "match"),
+    [
+        ("a" * 63, "ocr_markdown_sha256"),
+        ("z" * 64, "ocr_markdown_sha256"),
+    ],
+)
+def test_alignment_source_hashes_reject_invalid_ocr_markdown_digest(
+    ocr_markdown_sha256: str,
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        AlignmentSourceHashes(
+            ocr_markdown_sha256=ocr_markdown_sha256,
+            ocr_blocks_sha256="b" * 64,
+            source_pdf_sha256=None,
+        )
+
+
+def test_build_alignment_source_hashes_requires_ready_ocr_inputs() -> None:
+    with pytest.raises(ValueError, match="non-empty OCR markdown"):
+        build_alignment_source_hashes(
+            markdown_text="",
+            ocr_blocks=[],
+            source_pdf=None,
+        )
+
+    with pytest.raises(ValueError, match="OCR blocks"):
+        build_alignment_source_hashes(
+            markdown_text="Mapped markdown.",
+            ocr_blocks=None,
+            source_pdf=None,
+        )
+
+
+def test_build_artifact_source_digest_update_allows_partial_artifact_inputs() -> None:
+    digests = build_artifact_source_digest_update(
+        markdown_text=None,
+        ocr_blocks=None,
+        source_pdf=b"%PDF-1.4",
     )
 
-    async with session_factory() as session:
-        with pytest.raises(AlignmentSourceOcrNotReadyError):
-            await AlignmentIndexService().get_current_page_summary(
-                source=source,
-                page_index=0,
-                session=session,
-            )
+    assert isinstance(digests, ArtifactSourceDigests)
+    assert digests.as_artifact_update() == {
+        "ocr_markdown_sha256": None,
+        "ocr_blocks_sha256": None,
+        "source_pdf_sha256": hashlib.sha256(b"%PDF-1.4").hexdigest(),
+    }
+
+
+def test_build_artifact_source_digest_update_rejects_malformed_markdown() -> None:
+    with pytest.raises(TypeError, match="markdown_text"):
+        build_artifact_source_digest_update(
+            markdown_text=123,  # type: ignore[arg-type]
+            ocr_blocks=None,
+            source_pdf=None,
+        )
 
 
 def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
@@ -139,6 +169,19 @@ def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
                 "ocr_blocks_sha256": "b" * 64,
                 "source_pdf_sha256": None,
             },
+        )
+
+
+def test_selection_read_source_rejects_mismatched_markdown_hash() -> None:
+    with pytest.raises(AlignmentSourceOcrNotReadyError, match="does not match"):
+        SelectionAlignmentReadSource(
+            document_id=uuid4(),
+            ocr_markdown="Mapped markdown.",
+            source_hashes=AlignmentSourceHashes(
+                ocr_markdown_sha256=compute_ocr_markdown_sha256("Different markdown."),
+                ocr_blocks_sha256="b" * 64,
+                source_pdf_sha256=None,
+            ),
         )
 
 
@@ -320,7 +363,7 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
     )
     document.artifact = DocumentArtifact(
         ocr_markdown="Mapped markdown.",
-        ocr_markdown_sha256="7" * 64,
+        ocr_markdown_sha256=compute_ocr_markdown_sha256("Mapped markdown."),
         ocr_blocks_sha256="8" * 64,
         source_pdf_sha256=None,
     )
@@ -330,7 +373,7 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
     assert source.document_id == document.id
     assert source.ocr_markdown == "Mapped markdown."
     assert source.source_hashes.as_alignment_json() == {
-        "ocr_markdown_sha256": "7" * 64,
+        "ocr_markdown_sha256": compute_ocr_markdown_sha256("Mapped markdown."),
         "ocr_blocks_sha256": "8" * 64,
         "source_pdf_sha256": None,
     }
