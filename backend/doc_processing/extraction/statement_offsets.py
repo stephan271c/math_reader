@@ -143,29 +143,13 @@ def find_statement_span_in_window(
     return clamped_start + start, clamped_start + end
 
 
-def find_statement_span(
-    markdown_text: str,
-    statement: str,
-    *,
-    start_at: int = 0,
-) -> tuple[int, int] | None:
-    return find_text_span(markdown_text, statement, start_at=start_at)
-
-
 def find_statement_span_near(
     markdown_text: str,
     statement: str,
     *,
     start_at: int = 0,
 ) -> tuple[int, int] | None:
-    span = find_statement_span(markdown_text, statement, start_at=start_at)
+    span = find_text_span(markdown_text, statement, start_at=start_at)
     if span is not None or start_at <= 0:
         return span
-    return find_statement_span(markdown_text, statement)
-
-
-def find_statement_start_offset(
-    markdown_text: str, statement: str, *, start_at: int = 0
-) -> int | None:
-    span = find_statement_span(markdown_text, statement, start_at=start_at)
-    return span[0] if span is not None else None
+    return find_text_span(markdown_text, statement)

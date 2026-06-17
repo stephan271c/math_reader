@@ -1,44 +1,46 @@
 import unittest
 
 from doc_processing.extraction.statement_offsets import (
+    find_text_span,
     find_text_span_match,
-    find_statement_span,
     find_statement_span_in_window,
-    find_statement_start_offset,
 )
 
 
 class StatementOffsetsTests(unittest.TestCase):
-    def test_find_statement_start_offset_matches_whitespace_variation(self) -> None:
+    def test_find_text_span_matches_whitespace_variation(self) -> None:
         markdown = "Header\n\nIf f is smooth,\nthen f vanishes at 0.\n\nFooter"
         statement = "If f is smooth, then"
-        start = find_statement_start_offset(markdown, statement)
-        self.assertIsNotNone(start)
-        self.assertEqual(markdown[start : start + 2], "If")
+        span = find_text_span(markdown, statement)
 
-        span = find_statement_span(markdown, statement)
         self.assertEqual(span, (8, 28))
+        assert span is not None
+        self.assertEqual(markdown[span[0] : span[0] + 2], "If")
         self.assertEqual(markdown[span[0] : span[1]], "If f is smooth,\nthen")
 
-    def test_find_statement_start_offset_matches_case_insensitively(self) -> None:
+    def test_find_text_span_matches_case_insensitively(self) -> None:
         markdown = "Header\n\nIF F IS SMOOTH, THEN f vanishes at 0.\n\nFooter"
         statement = "If f is smooth, then"
-        start = find_statement_start_offset(markdown, statement)
-        self.assertIsNotNone(start)
-        self.assertEqual(markdown[start : start + 2], "IF")
+        span = find_text_span(markdown, statement)
 
-    def test_find_statement_start_offset_returns_none_for_blank_statement(self) -> None:
-        self.assertIsNone(find_statement_start_offset("content", "   "))
+        self.assertIsNotNone(span)
+        assert span is not None
+        self.assertEqual(markdown[span[0] : span[0] + 2], "IF")
 
-    def test_find_statement_start_offset_honors_start_at(self) -> None:
+    def test_find_text_span_returns_none_for_blank_text(self) -> None:
+        self.assertIsNone(find_text_span("content", "   "))
+
+    def test_find_text_span_honors_start_at(self) -> None:
         markdown = "Header\n\nRepeat statement.\n\nMiddle\n\nRepeat statement.\n"
         statement = "Repeat statement."
-        first = find_statement_start_offset(markdown, statement)
+        first = find_text_span(markdown, statement)
         self.assertIsNotNone(first)
+        assert first is not None
 
-        second = find_statement_start_offset(markdown, statement, start_at=first + 1)
+        second = find_text_span(markdown, statement, start_at=first[0] + 1)
         self.assertIsNotNone(second)
-        self.assertGreater(second, first)
+        assert second is not None
+        self.assertGreater(second[0], first[0])
 
     def test_find_text_span_match_marks_direct_match_as_not_prefix(self) -> None:
         match = find_text_span_match(

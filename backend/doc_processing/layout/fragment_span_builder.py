@@ -22,7 +22,7 @@ from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
 from .pdf_line_index import normalize_geometry_match_text
 from doc_processing.extraction.statement_offsets import (
-    find_statement_span,
+    find_text_span,
     find_statement_span_in_window,
     find_statement_span_near,
 )
@@ -332,7 +332,7 @@ def _find_statement_span_near_cursor(
     cursor: int,
     fallback_start: int | None,
 ) -> tuple[int, int] | None:
-    span = find_statement_span(markdown_text, content, start_at=cursor)
+    span = find_text_span(markdown_text, content, start_at=cursor)
     if span is not None:
         return span
     if fallback_start is None:
