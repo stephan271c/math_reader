@@ -7,7 +7,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
-from app.documents.artifact_repository import DocumentArtifactRepository
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
     RagChunkDraft,

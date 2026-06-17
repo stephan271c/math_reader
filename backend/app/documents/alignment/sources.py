@@ -5,7 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import inspect
 
-from app.documents.artifact_repository import (
+from app.documents.repositories.artifacts import (
     require_ocr_markdown_artifact,
 )
 from app.documents.models import Document, DocumentArtifact

@@ -8,7 +8,7 @@ from sqlalchemy import delete, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
-from app.documents.alignment_sources import (
+from app.documents.alignment.sources import (
     AlignmentSourceInvariantError,
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
@@ -17,7 +17,7 @@ from app.documents.alignment_sources import (
     page_alignment_summary_read_source_from_document,
     selection_alignment_source_from_document,
 )
-from app.documents.artifact_repository import require_ocr_source_artifact
+from app.documents.repositories.artifacts import require_ocr_source_artifact
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,

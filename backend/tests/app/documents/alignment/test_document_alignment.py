@@ -14,8 +14,8 @@ import pytest
 from sqlalchemy import inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_sources import (
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
     AlignmentSourceInvariantError,
     AlignmentSourceOcrNotReadyError,
@@ -24,16 +24,16 @@ from app.documents.alignment_sources import (
     page_alignment_summary_read_source_from_document,
     selection_alignment_source_from_document,
 )
-from app.documents.artifact_repository import set_artifact_source_hashes
+from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 from doc_processing.selection.alignment import SelectionAlignmentPageShard
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceSnapshot,
 )
-from tests.app.documents.alignment_test_factories import (
+from tests.app.documents.alignment.factories import (
     current_alignment_source_hashes,
 )
 

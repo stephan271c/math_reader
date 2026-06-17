@@ -6,12 +6,12 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
-from app.documents.chat_anchor_service import DocumentChatAnchorService
-from app.documents.repository import DocumentsRepository
-from app.documents.route_helpers import require_basic_document
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.chat_anchors.service import DocumentChatAnchorService
+from app.documents.repositories.documents import DocumentsRepository
+from app.documents.routes.helpers import require_basic_document
 from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorRead
-from app.documents.serialization import serialize_chat_anchor
+from app.documents.serialization.documents import serialize_chat_anchor
 
 router = APIRouter()
 

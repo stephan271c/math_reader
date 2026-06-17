@@ -18,13 +18,13 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
-from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_sources import (
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.sources import (
     AlignmentSourceInvariantError,
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
 )
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
 from app.observability.contracts import CorrelationSnapshot

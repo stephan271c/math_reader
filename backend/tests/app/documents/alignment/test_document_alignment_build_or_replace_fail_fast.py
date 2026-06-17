@@ -10,14 +10,14 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.documents.alignment as document_alignment_module
-from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_sources import (
+import app.documents.alignment.service as document_alignment_module
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     SelectionAlignmentReadSource,
 )
-from app.documents.artifact_repository import set_artifact_source_hashes
+from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload

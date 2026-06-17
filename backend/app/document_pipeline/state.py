@@ -5,8 +5,8 @@ from uuid import UUID
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.alignment_repository import DocumentAlignmentRepository
-from app.documents.artifact_repository import DocumentArtifactRepository
+from app.documents.repositories.alignment import DocumentAlignmentRepository
+from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.documents.progress import DocumentProcessingProgress

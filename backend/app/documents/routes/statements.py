@@ -13,18 +13,18 @@ from app.api.extraction_config import (
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentStatementNotFoundError
-from app.documents.repository import DocumentsRepository
-from app.documents.route_helpers import require_basic_document
+from app.documents.repositories.documents import DocumentsRepository
+from app.documents.routes.helpers import require_basic_document
 from app.documents.schemas import (
     DocumentRead,
     DocumentStatementCatalogItem,
     DocumentStatementDetailRead,
 )
-from app.documents.serialization import serialize_document
+from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import ExtractionPipelineConfig
-from app.documents.statement_serialization import (
+from app.documents.serialization.statements import (
     serialize_statement_catalog_item,
     serialize_statement_detail,
 )

@@ -12,11 +12,11 @@ from app.chat.context.page_context import resolve_current_page_context
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest, CurrentPdfPageInput
-from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import DocumentAlignmentPage
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 from doc_processing.selection.alignment import (

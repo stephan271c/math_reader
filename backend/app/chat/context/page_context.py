@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.types import CurrentPdfPageContext
 from app.chat.schemas import CurrentPdfPageInput
-from app.documents.alignment import AlignmentIndexService
-from app.documents.repository import DocumentsRepository
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 

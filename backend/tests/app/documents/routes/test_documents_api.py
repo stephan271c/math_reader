@@ -18,8 +18,8 @@ from sqlalchemy import inspect, select
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.core.request_id import REQUEST_ID_HEADER
-from app.documents.alignment import AlignmentIndexService
-from app.documents.artifact_repository import set_artifact_source_hashes
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -27,7 +27,7 @@ from app.documents.models import (
     DocumentArtifact,
     DocumentChatAnchor,
 )
-from app.documents.serialization import _anchor_pages_from_persisted_json
+from app.documents.serialization.documents import _anchor_pages_from_persisted_json
 from app.documents.schemas import SelectionResolveRequest
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository

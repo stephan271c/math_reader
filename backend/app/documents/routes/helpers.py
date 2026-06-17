@@ -2,16 +2,16 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
+from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.exceptions import (
     ChatAnchorNotFoundError,
     DocumentNotFoundError,
     DocumentOcrNotReadyError,
     DocumentPdfNotFoundError,
 )
-from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
-from app.documents.pdf_helpers import current_pdf_content, original_pdf_content
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.routes.pdf_helpers import current_pdf_content, original_pdf_content
+from app.documents.repositories.documents import DocumentsRepository
 
 
 async def require_basic_document(

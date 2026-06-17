@@ -9,8 +9,8 @@ from sqlalchemy import event, select
 
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
-from app.documents.alignment import AlignmentBuildOrReplaceResult
-from app.documents.alignment_sources import AlignmentSourceOcrNotReadyError
+from app.documents.alignment.service import AlignmentBuildOrReplaceResult
+from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService, OcrSourcePdfMissingError
 from app.observability.models import ObservabilityEvent
@@ -594,7 +594,7 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
-        "app.documents.alignment._PageShardProducer",
+        "app.documents.alignment.service._PageShardProducer",
         FailingProducer,
     )
     service = DocumentOcrService(

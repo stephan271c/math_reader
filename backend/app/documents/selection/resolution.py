@@ -7,8 +7,8 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.alignment import AlignmentIndexService
-from app.documents.alignment_sources import SelectionAlignmentReadSource
+from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.sources import SelectionAlignmentReadSource
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
 from app.region_geometry import AppLineRegion, line_regions_to_payload
 from app.statement_index.context import statement_display_name

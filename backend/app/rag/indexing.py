@@ -15,8 +15,8 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
-from app.documents.artifact_repository import require_ocr_source_artifact
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.artifacts import require_ocr_source_artifact
+from app.documents.repositories.documents import DocumentsRepository
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
 from app.rag.drafts import (

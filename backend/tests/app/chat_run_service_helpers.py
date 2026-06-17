@@ -8,11 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.documents.alignment import (
+from app.documents.alignment.service import (
     AlignmentBuildOrReplaceResult,
     AlignmentIndexService,
 )
-from app.documents.alignment_sources import AlignmentPageBuildSource
+from app.documents.alignment.sources import AlignmentPageBuildSource
 from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,

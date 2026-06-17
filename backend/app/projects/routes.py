@@ -13,9 +13,9 @@ from app.chat.runs.turn_locks import ThreadTurnLock, get_thread_turn_lock_manage
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentNotFoundError
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentRead
-from app.documents.serialization import serialize_document
+from app.documents.serialization.documents import serialize_document
 from app.ingestion.ingest import DocumentIngestService
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import ProjectsRepository

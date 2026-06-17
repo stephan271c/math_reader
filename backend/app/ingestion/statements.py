@@ -13,8 +13,8 @@ from app.document_pipeline.state import (
     DocumentPipelineStateService,
     statement_extraction_progress,
 )
-from app.documents.artifact_repository import require_ocr_source_artifact
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.artifacts import require_ocr_source_artifact
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,

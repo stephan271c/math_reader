@@ -6,12 +6,12 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.documents.alignment import SelectionAlignmentUnavailableError
+from app.documents.alignment.service import SelectionAlignmentUnavailableError
 from app.documents.exceptions import DocumentSelectionAlignmentUnavailableError
-from app.documents.repository import DocumentsRepository
-from app.documents.route_helpers import require_selection_alignment_source
+from app.documents.repositories.documents import DocumentsRepository
+from app.documents.routes.helpers import require_selection_alignment_source
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolveRequest
-from app.documents.selection_resolution import SelectionResolutionService
+from app.documents.selection.resolution import SelectionResolutionService
 
 router = APIRouter()
 

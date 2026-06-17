@@ -6,14 +6,14 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.documents.artifact_repository import DocumentArtifactRepository
-from app.documents.pdf_helpers import (
+from app.documents.repositories.artifacts import DocumentArtifactRepository
+from app.documents.routes.pdf_helpers import (
     annotation_metadata,
     pdf_response,
     validate_pdf_upload,
 )
-from app.documents.repository import DocumentsRepository
-from app.documents.route_helpers import (
+from app.documents.repositories.documents import DocumentsRepository
+from app.documents.routes.helpers import (
     require_current_pdf_document,
     require_source_pdf_document,
 )

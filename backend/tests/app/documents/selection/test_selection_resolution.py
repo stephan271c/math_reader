@@ -21,17 +21,17 @@ from uuid import uuid4
 
 import pytest
 
-from app.documents.alignment import (
+from app.documents.alignment.service import (
     AlignmentIndexService,
     SelectionAlignmentInvariantError,
     SelectionAlignmentUnavailableError,
 )
-from app.documents.alignment_sources import SelectionAlignmentReadSource
+from app.documents.alignment.sources import SelectionAlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import SelectionResolvePageRequest, SelectionStatementContext
 from app.selection.geometry import StrictSelectionRect
-from app.documents.selection_resolution import (
+from app.documents.selection.resolution import (
     ResolvedSelectionDraft,
     SelectionResolutionService,
     SelectionStatementDraft,

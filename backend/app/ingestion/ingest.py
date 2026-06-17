@@ -20,11 +20,11 @@ from app.documents.exceptions import (
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document
-from app.documents.artifact_repository import (
+from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
     require_ocr_source_artifact,
 )
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.document_pipeline.dispatch import (
     enqueue_document_ocr,
     enqueue_document_statements,

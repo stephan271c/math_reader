@@ -6,12 +6,9 @@ from app.chat.exceptions import (
     ChatMessageThreadMismatchError,
     ChatThreadNotFoundForAnchorError,
 )
-from app.documents.chat_anchor_repository import DocumentChatAnchorRepository
-from app.documents.repository import DocumentsRepository
-from app.documents.route_helpers import (
-    require_basic_document,
-    require_chat_anchor_for_document,
-)
+from app.documents.exceptions import ChatAnchorNotFoundError, DocumentNotFoundError
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentChatAnchorCreate
 
 
@@ -31,7 +28,9 @@ class DocumentChatAnchorService:
         thread_id: UUID,
         message_id: UUID | None = None,
     ) -> None:
-        await require_basic_document(self.documents, document_id)
+        document = await self.documents.get_basic(document_id)
+        if document is None:
+            raise DocumentNotFoundError()
         if await self.chat_anchors.get_thread(thread_id) is None:
             raise ChatThreadNotFoundForAnchorError()
         if message_id is not None and (
@@ -70,12 +69,14 @@ class DocumentChatAnchorService:
         document_id: UUID,
         anchor_id: UUID,
     ):
-        return await require_chat_anchor_for_document(
-            self.documents,
-            self.chat_anchors,
-            document_id=document_id,
-            anchor_id=anchor_id,
-        )
+        document = await self.documents.get_basic(document_id)
+        if document is None:
+            raise DocumentNotFoundError()
+
+        anchor = await self.chat_anchors.get_chat_anchor(anchor_id)
+        if anchor is None or anchor.document_id != document_id:
+            raise ChatAnchorNotFoundError()
+        return anchor
 
     async def delete_anchor(
         self,

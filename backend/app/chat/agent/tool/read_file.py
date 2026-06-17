@@ -11,7 +11,7 @@ from app.chat.context.read_file_limits import (
     DEFAULT_READ_FILE_LIMIT,
     MAX_READ_FILE_LIMIT,
 )
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 
 MAX_READ_FILE_LINE_CHARS = 5000
 MAX_READ_FILE_TOTAL_CHARS = 50_000

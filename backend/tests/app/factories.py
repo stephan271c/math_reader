@@ -10,12 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.documents.artifact_repository import (
+from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
     set_artifact_source_hashes,
 )
 from app.documents.enums import DocumentStatus
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.repository import ProjectsRepository

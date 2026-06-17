@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.documents.artifact_repository import (
+from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
     require_ocr_markdown_artifact,
     require_ocr_source_artifact,

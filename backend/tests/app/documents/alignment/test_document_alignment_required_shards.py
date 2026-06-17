@@ -8,19 +8,19 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.documents.alignment import (
+from app.documents.alignment.service import (
     AlignmentIndexService,
     SelectionAlignmentInvariantError,
     SelectionAlignmentUnavailableError,
 )
-from app.documents.alignment_sources import (
+from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
     SelectionAlignmentReadSource,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
-from tests.app.documents.alignment_test_factories import (
+from tests.app.documents.alignment.factories import (
     current_alignment_page,
     valid_alignment_line_json,
 )

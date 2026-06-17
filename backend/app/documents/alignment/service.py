@@ -10,16 +10,16 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.documents.alignment_repository import DocumentAlignmentRepository
-from app.documents.alignment_sources import (
+from app.documents.repositories.alignment import DocumentAlignmentRepository
+from app.documents.alignment.sources import (
     AlignmentSourceInvariantError,
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
     SelectionAlignmentReadSource,
 )
-from app.documents.artifact_repository import DocumentArtifactRepository
-from app.documents.repository import DocumentsRepository
+from app.documents.repositories.artifacts import DocumentArtifactRepository
+from app.documents.repositories.documents import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
