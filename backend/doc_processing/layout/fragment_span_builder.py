@@ -23,6 +23,7 @@ from .line_span_candidates import line_span_candidates_for_window
 from .pdf_line_index import normalize_geometry_match_text
 from doc_processing.extraction.statement_offsets import (
     find_statement_span,
+    find_statement_span_in_window,
     find_statement_span_near,
 )
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
@@ -341,10 +342,11 @@ def _find_statement_span_near_cursor(
     clamped_cursor = max(0, min(cursor, len(markdown_text)))
     if clamped_fallback_start >= clamped_cursor:
         return None
-    return find_statement_span(
+    return find_statement_span_in_window(
         markdown_text,
         content,
         start_at=clamped_fallback_start,
+        end_at=clamped_cursor,
     )
 
 

@@ -118,6 +118,31 @@ def find_text_span(
     return match.span if match is not None else None
 
 
+def find_statement_span_in_window(
+    markdown_text: str,
+    statement: str,
+    *,
+    start_at: int,
+    end_at: int,
+) -> tuple[int, int] | None:
+    clamped_start = max(0, min(start_at, len(markdown_text)))
+    clamped_end = max(0, min(end_at, len(markdown_text)))
+    if clamped_start >= clamped_end:
+        return None
+
+    window = markdown_text[clamped_start:clamped_end]
+    match = find_text_span_match(window, statement)
+    if match is None:
+        return None
+
+    right_trimmed_end = len(window.rstrip())
+    if match.is_prefix_fallback and match.span[1] >= right_trimmed_end:
+        return None
+
+    start, end = match.span
+    return clamped_start + start, clamped_start + end
+
+
 def find_statement_span(
     markdown_text: str,
     statement: str,

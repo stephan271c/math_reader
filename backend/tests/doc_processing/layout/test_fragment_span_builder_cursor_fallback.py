@@ -123,6 +123,70 @@ def test_page_fragment_builder_does_not_fall_back_before_floor() -> None:
     assert next_cursor == start_cursor
 
 
+def test_page_fragment_builder_fallback_does_not_cross_cursor() -> None:
+    previous_page = "Previous page anchor."
+    before_cursor = "one two three four five six seven eight"
+    crossing = f"{before_cursor} nine ten eleven twelve after cursor tail."
+    markdown = f"{previous_page}\n{crossing}\nCurrent page tail."
+    start_cursor = markdown.index(crossing) + len(before_cursor)
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [_ocr_block(index=0, content=previous_page)],
+            [_ocr_block(index=1, content=crossing)],
+        ],
+    )
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=None,
+        page_index=1,
+        start_cursor=start_cursor,
+        fallback_start=0,
+    )
+
+    assert fragments == []
+    assert next_cursor == start_cursor
+
+
+def test_page_fragment_builder_bounded_fallback_recovers_prefix_before_cursor() -> None:
+    previous_page = "Previous page anchor."
+    ocr_words = [f"word{idx}" for idx in range(1, 31)]
+    markdown_words = [
+        *ocr_words[:24],
+        "different25",
+        *ocr_words[25:],
+    ]
+    recoverable_markdown = " ".join(markdown_words)
+    later = "Later page two block."
+    markdown = f"{previous_page}\n{recoverable_markdown}\n{later}"
+    start_cursor = markdown.index(later)
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [_ocr_block(index=0, content=previous_page)],
+            [_ocr_block(index=1, content=" ".join(ocr_words))],
+        ],
+    )
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=None,
+        page_index=1,
+        start_cursor=start_cursor,
+        fallback_start=0,
+    )
+
+    recoverable_start = markdown.index(recoverable_markdown)
+    recoverable_end = recoverable_start + len(" ".join(ocr_words[:24]))
+    assert [(fragment.start, fragment.end) for fragment in fragments] == [
+        (recoverable_start, recoverable_end)
+    ]
+    assert next_cursor == start_cursor
+
+
 def test_page_fragment_builder_skips_missing_block_without_moving_cursor() -> None:
     markdown = "Only markdown content."
     start_cursor = len(markdown)
