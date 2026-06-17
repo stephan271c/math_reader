@@ -1720,7 +1720,6 @@ def test_exact_suffix_anchor_candidates_skip_non_extending_overlap_match() -> No
         document_markdown.index(suffix, first_suffix_end),
         len(document_markdown),
     )
-    assert candidate.mode == "exact"
     assert candidate.token_precision == 1.0
     assert candidate.token_recall == 1.0
 

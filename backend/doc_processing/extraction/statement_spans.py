@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Literal, Sequence
 
 from doc_processing.layout.document_layout import DocumentLayoutContext
 from doc_processing.layout.geometry import line_regions_within_page_ratio
@@ -63,7 +62,6 @@ class _SuffixRecoveryWindow:
 @dataclass(slots=True, frozen=True)
 class _SuffixAnchorCandidate:
     span: tuple[int, int]
-    mode: Literal["exact", "tolerant"]
     suffix_token_count: int
     token_precision: float
     token_recall: float
@@ -307,7 +305,6 @@ def _exact_suffix_anchor_candidates(
                         search_start + haystack_tokens[token_start].raw_start,
                         anchor_end,
                     ),
-                    mode="exact",
                     suffix_token_count=count,
                     token_precision=1.0,
                     token_recall=1.0,
@@ -444,7 +441,6 @@ def _tolerant_suffix_anchor_candidates(
                             search_start + haystack_tokens[token_start].raw_start,
                             anchor_end,
                         ),
-                        mode="tolerant",
                         suffix_token_count=suffix_token_count,
                         token_precision=token_precision,
                         token_recall=token_recall,
@@ -583,36 +579,6 @@ def _partial_statement_recovery_window(
     )
 
 
-def _accepted_suffix_anchor_candidate(
-    *,
-    candidates: Sequence[_SuffixAnchorCandidate],
-    extraction_part: ExtractionPart | None,
-    document_markdown: str,
-    statement_text: str,
-    start: int,
-    end: int,
-    proof_start: int | None,
-    next_statement_boundary: _NextStatementBoundary,
-    layout_context: DocumentLayoutContext,
-) -> LocatedSpan | None:
-    for candidate in candidates:
-        recovered_span = _accepted_recovered_statement_span(
-            extraction_part=extraction_part,
-            document_markdown=document_markdown,
-            statement_text=statement_text,
-            start=start,
-            end=end,
-            anchor_end=candidate.span[1],
-            proof_start=proof_start,
-            next_statement_boundary=next_statement_boundary,
-            layout_context=layout_context,
-        )
-        if recovered_span is not None:
-            return recovered_span
-
-    return None
-
-
 def recover_partial_statement_span(
     *,
     extraction_part: ExtractionPart | None,
@@ -654,6 +620,24 @@ def recover_partial_statement_span(
     if recovery_window is None:
         return statement_span
 
+    def accept_first(candidates: list[_SuffixAnchorCandidate]) -> LocatedSpan | None:
+        for candidate in candidates:
+            recovered_span = _accepted_recovered_statement_span(
+                extraction_part=extraction_part,
+                document_markdown=document_markdown,
+                statement_text=statement_text,
+                start=start,
+                end=end,
+                anchor_end=candidate.span[1],
+                proof_start=proof_start,
+                next_statement_boundary=next_statement_boundary,
+                layout_context=layout_context,
+            )
+            if recovered_span is not None:
+                return recovered_span
+
+        return None
+
     exact_candidates = _exact_suffix_anchor_candidates(
         document_markdown=document_markdown,
         statement_text=statement_text,
@@ -662,17 +646,7 @@ def recover_partial_statement_span(
         min_anchor_end=end,
         expected_end=recovery_window.expected_end,
     )
-    recovered_span = _accepted_suffix_anchor_candidate(
-        candidates=exact_candidates,
-        extraction_part=extraction_part,
-        document_markdown=document_markdown,
-        statement_text=statement_text,
-        start=start,
-        end=end,
-        proof_start=proof_start,
-        next_statement_boundary=next_statement_boundary,
-        layout_context=layout_context,
-    )
+    recovered_span = accept_first(exact_candidates)
     if recovered_span is not None:
         return recovered_span
 
@@ -684,17 +658,7 @@ def recover_partial_statement_span(
         min_anchor_end=end,
         expected_end=recovery_window.expected_end,
     )
-    recovered_span = _accepted_suffix_anchor_candidate(
-        candidates=tolerant_candidates,
-        extraction_part=extraction_part,
-        document_markdown=document_markdown,
-        statement_text=statement_text,
-        start=start,
-        end=end,
-        proof_start=proof_start,
-        next_statement_boundary=next_statement_boundary,
-        layout_context=layout_context,
-    )
+    recovered_span = accept_first(tolerant_candidates)
     if recovered_span is not None:
         return recovered_span
 
