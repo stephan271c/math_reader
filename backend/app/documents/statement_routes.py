@@ -3,11 +3,13 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Request
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.api.extraction_config import (
+    require_request_extraction_config,
+    resolve_request_extraction_config,
+)
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.exceptions import DocumentStatementNotFoundError
@@ -21,10 +23,7 @@ from app.documents.schemas import (
 from app.documents.serialization import serialize_document
 from app.ingestion.exceptions import DocumentStatementExtractionEnqueueError
 from app.ingestion.ingest import DocumentIngestService
-from app.ingestion.schemas import (
-    ExtractionPipelineConfig,
-    resolve_extraction_pipeline_config,
-)
+from app.ingestion.schemas import ExtractionPipelineConfig
 from app.documents.statement_serialization import (
     serialize_statement_catalog_item,
     serialize_statement_detail,
@@ -46,24 +45,13 @@ async def resume_document_statements(
     force_refresh: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
-    try:
-        resolved_extraction_config = resolve_extraction_pipeline_config(
+    resolved_extraction_config = require_request_extraction_config(
+        resolve_request_extraction_config(
             extraction_config,
             settings=get_settings(),
-        )
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
-
-    if resolved_extraction_config is None:
-        raise RequestValidationError(
-            [
-                {
-                    "loc": ("body",),
-                    "msg": "Statement extraction requires LLM extraction settings.",
-                    "type": "value_error",
-                }
-            ]
-        )
+        ),
+        message="Statement extraction requires LLM extraction settings.",
+    )
 
     ingest = DocumentIngestService(session)
     preparation = await ingest.mark_statement_extraction_pending_for_resume(

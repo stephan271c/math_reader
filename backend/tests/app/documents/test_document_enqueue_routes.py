@@ -110,6 +110,27 @@ async def test_retry_document_ocr_returns_503_when_enqueue_fails(
     assert captured_document_tasks.ocr_calls == []
 
 
+async def test_retry_document_ocr_returns_422_for_partial_extraction_config(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+) -> None:
+    _, document_id = await _failed_ocr_document_for_retry(app_factory, pdf_bytes)
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/ocr/retry",
+        json={"api_key": "request-key"},
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "request_validation_failed"
+    assert [issue["path"] for issue in error["details"]["issues"]] == [
+        ["body", "model"],
+        ["body", "base_url"],
+    ]
+
+
 async def test_resume_document_statements_enqueues_without_ocr(
     client,
     app_factory: AppTestFactory,
@@ -172,3 +193,30 @@ async def test_resume_document_statements_returns_503_when_enqueue_fails(
     }
     assert captured_document_tasks.ocr_calls == []
     assert captured_document_tasks.statement_calls == []
+
+
+async def test_resume_document_statements_returns_422_without_extraction_settings(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+) -> None:
+    _, document_id = await _statement_failed_document_for_resume(
+        app_factory,
+        pdf_bytes,
+    )
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/statements/resume",
+        json=None,
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "request_validation_failed"
+    assert error["details"]["issues"] == [
+        {
+            "path": ["body"],
+            "message": "Statement extraction requires LLM extraction settings.",
+            "type": "value_error",
+        }
+    ]

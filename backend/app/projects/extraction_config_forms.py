@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
-
 from app.ingestion.schemas import ExtractionPipelineConfig
 
 
@@ -50,7 +47,4 @@ def extraction_config_from_upload_form(
         config_kwargs["provider"] = normalized_provider
     if normalized_reasoning_effort is not None:
         config_kwargs["reasoning_effort"] = normalized_reasoning_effort
-    try:
-        return ExtractionPipelineConfig(**config_kwargs)
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
+    return ExtractionPipelineConfig(**config_kwargs)

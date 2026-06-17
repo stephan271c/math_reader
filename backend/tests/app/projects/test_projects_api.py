@@ -77,6 +77,31 @@ async def test_create_project_returns_409_for_duplicate_name(client) -> None:
     assert duplicate_response.json()["error"]["code"] == "project_name_conflict"
 
 
+async def test_upload_project_document_returns_422_for_partial_extraction_config(
+    client,
+) -> None:
+    create_response = await client.post(
+        "/api/v1/projects",
+        json={"name": "Upload Validation"},
+    )
+    assert create_response.status_code == 201
+    project_id = create_response.json()["id"]
+
+    response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/upload",
+        files={"file": ("sample.pdf", b"%PDF-1.4\n", "application/pdf")},
+        data={"extraction_api_key": "request-key"},
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "request_validation_failed"
+    assert [issue["path"] for issue in error["details"]["issues"]] == [
+        ["body", "extraction_model"],
+        ["body", "extraction_base_url"],
+    ]
+
+
 async def test_update_project_returns_409_for_duplicate_name(client) -> None:
     first_response = await client.post(
         "/api/v1/projects",

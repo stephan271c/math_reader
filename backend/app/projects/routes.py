@@ -4,12 +4,11 @@ import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.api.extraction_config import resolve_upload_extraction_config
 from app.chat.runs.turn_locks import ThreadTurnLock, get_thread_turn_lock_manager
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
@@ -18,11 +17,7 @@ from app.documents.repository import DocumentsRepository
 from app.documents.schemas import DocumentRead
 from app.documents.serialization import serialize_document
 from app.ingestion.ingest import DocumentIngestService
-from app.ingestion.schemas import (
-    resolve_extraction_pipeline_config,
-)
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
-from app.projects.extraction_config_forms import extraction_config_from_upload_form
 from app.projects.repository import ProjectsRepository
 from app.projects.schemas import (
     LinkExistingDocumentsRequest,
@@ -194,20 +189,15 @@ async def upload_project_document(
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
-    try:
-        extraction_config = resolve_extraction_pipeline_config(
-            extraction_config_from_upload_form(
-                api_key=extraction_api_key,
-                model=extraction_model,
-                provider=extraction_provider,
-                base_url=extraction_base_url,
-                chunk_limit=extraction_chunk_limit,
-                reasoning_effort=extraction_reasoning_effort,
-            ),
-            settings=get_settings(),
-        )
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
+    extraction_config = resolve_upload_extraction_config(
+        api_key=extraction_api_key,
+        model=extraction_model,
+        provider=extraction_provider,
+        base_url=extraction_base_url,
+        chunk_limit=extraction_chunk_limit,
+        reasoning_effort=extraction_reasoning_effort,
+        settings=get_settings(),
+    )
     ingest = DocumentIngestService(session)
     document = await ingest.create_upload_record(
         project_id=project_id,

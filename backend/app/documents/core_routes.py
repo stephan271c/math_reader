@@ -3,11 +3,10 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Request
-from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.api.extraction_config import resolve_request_extraction_config
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.documents.repository import DocumentsRepository
@@ -16,10 +15,7 @@ from app.documents.schemas import DocumentRead
 from app.documents.serialization import serialize_document, serialize_documents
 from app.ingestion.exceptions import DocumentOcrEnqueueError
 from app.ingestion.ingest import DocumentIngestService
-from app.ingestion.schemas import (
-    ExtractionPipelineConfig,
-    resolve_extraction_pipeline_config,
-)
+from app.ingestion.schemas import ExtractionPipelineConfig
 
 router = APIRouter()
 
@@ -61,13 +57,10 @@ async def retry_document_ocr(
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
-    try:
-        resolved_extraction_config = resolve_extraction_pipeline_config(
-            extraction_config,
-            settings=get_settings(),
-        )
-    except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from exc
+    resolved_extraction_config = resolve_request_extraction_config(
+        extraction_config,
+        settings=get_settings(),
+    )
 
     ingest = DocumentIngestService(session)
     document = await ingest.mark_ocr_pending_for_retry(document_id)
