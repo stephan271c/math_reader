@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from doc_processing.layout.bbox_index import (
-    build_bbox_index,
+    build_document_statement_bbox_index,
+    build_selection_page_geometry_bbox_index,
     iter_ocr_page_blocks,
     iter_ocr_page_blocks_for_page,
     parse_glm_ocr_blocks_payload,
@@ -39,7 +40,7 @@ def _block(
     }
 
 
-def test_canonical_bbox_index_document_mode_uses_document_positions() -> None:
+def test_document_statement_bbox_index_uses_document_positions() -> None:
     payload = [
         [
             _block(index=0, content=""),
@@ -52,7 +53,7 @@ def test_canonical_bbox_index_document_mode_uses_document_positions() -> None:
         [],
     ]
 
-    index = build_bbox_index("doc-1", payload, mode="document")
+    index = build_document_statement_bbox_index("doc-1", payload)
 
     assert index["mode"] == "document"
     assert [block["global_block_index"] for block in index["blocks"]] == [0, 1]
@@ -63,7 +64,7 @@ def test_canonical_bbox_index_document_mode_uses_document_positions() -> None:
     assert index["tag_to_blocks"] == {"2.1": [1]}
 
 
-def test_canonical_bbox_index_page_local_mode_keeps_local_positions() -> None:
+def test_selection_page_geometry_bbox_index_keeps_local_positions() -> None:
     payload = [
         [
             _block(index=0, content="first"),
@@ -77,12 +78,10 @@ def test_canonical_bbox_index_page_local_mode_keeps_local_positions() -> None:
         ],
     ]
 
-    index = build_bbox_index(
+    index = build_selection_page_geometry_bbox_index(
         "doc-1",
         payload,
-        mode="page_local",
         page_index=1,
-        norm_mode="geometry",
     )
 
     assert index["mode"] == "page_local"
@@ -94,15 +93,13 @@ def test_canonical_bbox_index_page_local_mode_keeps_local_positions() -> None:
     assert index["blocks"][0]["norm"] == normalize_geometry_match_text("alpha + beta")
 
 
-def test_canonical_bbox_index_page_local_empty_for_out_of_range_page() -> None:
+def test_selection_page_geometry_bbox_index_empty_for_out_of_range_page() -> None:
     payload = [[_block(index=0, content="retained")]]
 
-    empty_index = build_bbox_index(
+    empty_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         payload,
-        mode="page_local",
         page_index=3,
-        norm_mode="geometry",
     )
 
     assert empty_index["blocks"] == []
@@ -110,15 +107,13 @@ def test_canonical_bbox_index_page_local_empty_for_out_of_range_page() -> None:
     assert empty_index["mode"] == "page_local"
 
 
-def test_canonical_bbox_index_page_local_empty_for_negative_page() -> None:
+def test_selection_page_geometry_bbox_index_empty_for_negative_page() -> None:
     payload = [[_block(index=0, content="retained")]]
 
-    empty_index = build_bbox_index(
+    empty_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         payload,
-        mode="page_local",
         page_index=-1,
-        norm_mode="geometry",
     )
 
     assert empty_index["blocks"] == []
@@ -196,12 +191,10 @@ def test_reference_and_selection_builders_delegate_to_canonical_builder() -> Non
         ocr_blocks=payload,
         page_index=1,
     )
-    canonical_selection_index = build_bbox_index(
+    canonical_selection_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         payload,
-        mode="page_local",
         page_index=1,
-        norm_mode="geometry",
     )
 
     assert reference_index["mode"] == "document"

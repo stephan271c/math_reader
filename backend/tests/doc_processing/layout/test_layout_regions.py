@@ -19,7 +19,10 @@ from doc_processing.layout.fragment_span_builder import (
     build_document_fragment_spans,
     build_page_fragment_spans,
 )
-from doc_processing.layout.bbox_index import GlmOcrTextBlock
+from doc_processing.layout.bbox_index import (
+    GlmOcrTextBlock,
+    build_document_statement_bbox_index,
+)
 from doc_processing.layout.line_span_candidates import (
     gapped_edge_line_span_candidates,
     line_span_candidates_for_window,
@@ -42,9 +45,6 @@ from doc_processing.layout.pdf_line_index import (
     normalize_geometry_match_text,
 )
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
-from doc_processing.references.equations import (
-    build_bbox_index,
-)
 
 
 def _union_bbox(*bboxes: list[float] | None) -> list[float]:
@@ -316,7 +316,7 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
         ]
     )
     target_line = line_index["lines"][2]
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [[_ocr_block(index=5, content=repeated, bbox_2d=target_line["bbox_2d"])]],
     )
@@ -456,7 +456,7 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
     first_line = line_index["lines"][0]
     last_line = line_index["lines"][2]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -502,7 +502,7 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
     first_line = line_index["lines"][0]
     last_line = line_index["lines"][2]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -544,7 +544,7 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
     first_line = line_index["lines"][0]
     second_line = line_index["lines"][1]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -589,7 +589,7 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
     first_line = line_index["lines"][0]
     last_line = line_index["lines"][2]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -626,7 +626,7 @@ def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -
     line_index = _build_pdf([pdf_line])
     line = line_index["lines"][0]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [[_ocr_block(index=13, content=markdown, bbox_2d=line["bbox_2d"])]],
     )
@@ -736,7 +736,7 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
     left_bbox = [line["bbox_2d"][0], line["bbox_2d"][1], midpoint, line["bbox_2d"][3]]
     right_bbox = [midpoint, line["bbox_2d"][1], line["bbox_2d"][2], line["bbox_2d"][3]]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -771,7 +771,7 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     left_bbox = [line["bbox_2d"][0], line["bbox_2d"][1], midpoint, line["bbox_2d"][3]]
     right_bbox = [midpoint, line["bbox_2d"][1], line["bbox_2d"][2], line["bbox_2d"][3]]
 
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -806,7 +806,7 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
     None
 ):
     markdown = "Fallback theorem statement."
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [[_ocr_block(index=30, content=markdown, bbox_2d=[10.0, 20.0, 100.0, 40.0])]],
     )
@@ -834,7 +834,7 @@ def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
     line_index = _build_pdf(["First line.", "Second line."])
     markdown = "First line."
     canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -865,7 +865,7 @@ def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
     line_index = _build_pdf(["First line.", "Second line."])
     markdown = "First line."
     canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [
@@ -903,7 +903,7 @@ def test_layout_resolver_keeps_canonical_index_while_scaling_ocr_1000_regions() 
     line_index = _build_pdf(["First line.", "Second line."])
     markdown = "First line."
     canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_bbox_index(
+    bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
             [

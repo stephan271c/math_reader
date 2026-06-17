@@ -21,7 +21,10 @@ from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
 from .pdf_line_index import normalize_geometry_match_text
-from doc_processing.extraction.statement_offsets import find_statement_span_near
+from doc_processing.extraction.statement_offsets import (
+    find_statement_span,
+    find_statement_span_near,
+)
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 
 
@@ -293,6 +296,7 @@ def _block_spans_for_page(
     bbox_index: BboxIndex,
     page_index: int,
     start_cursor: int,
+    fallback_start: int | None = None,
 ) -> tuple[list[MarkdownBlockSpan], int]:
     block_spans: list[MarkdownBlockSpan] = []
     cursor = start_cursor
@@ -304,10 +308,11 @@ def _block_spans_for_page(
         if not content.strip():
             continue
 
-        block_span = find_statement_span_near(
+        block_span = _find_statement_span_near_cursor(
             document_markdown,
             content,
-            start_at=cursor,
+            cursor=cursor,
+            fallback_start=fallback_start,
         )
         if block_span is None:
             continue
@@ -317,6 +322,30 @@ def _block_spans_for_page(
         block_spans.append(MarkdownBlockSpan(block=block, start=start, end=end))
 
     return block_spans, cursor
+
+
+def _find_statement_span_near_cursor(
+    markdown_text: str,
+    content: str,
+    *,
+    cursor: int,
+    fallback_start: int | None,
+) -> tuple[int, int] | None:
+    span = find_statement_span(markdown_text, content, start_at=cursor)
+    if span is not None:
+        return span
+    if fallback_start is None:
+        return None
+
+    clamped_fallback_start = max(0, min(fallback_start, len(markdown_text)))
+    clamped_cursor = max(0, min(cursor, len(markdown_text)))
+    if clamped_fallback_start >= clamped_cursor:
+        return None
+    return find_statement_span(
+        markdown_text,
+        content,
+        start_at=clamped_fallback_start,
+    )
 
 
 def align_ordered_block_spans(
@@ -430,6 +459,7 @@ def build_page_fragment_spans(
     pdf_line_index: dict[str, Any] | None,
     page_index: int,
     start_cursor: int,
+    fallback_start: int | None = None,
     line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
@@ -442,6 +472,7 @@ def build_page_fragment_spans(
         bbox_index=bbox_index,
         page_index=page_index,
         start_cursor=start_cursor,
+        fallback_start=fallback_start,
     )
     if not block_spans:
         return [], next_cursor

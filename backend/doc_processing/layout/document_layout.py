@@ -6,7 +6,7 @@ from typing import Any
 from doc_processing.layout.bbox_index import (
     BboxIndex,
     OcrBlocksPayload,
-    build_bbox_index,
+    build_document_statement_bbox_index,
 )
 
 from .layout_regions import LayoutRegionResolver
@@ -27,7 +27,9 @@ def build_document_layout_context(
     source_pdf: bytes | None,
 ) -> DocumentLayoutContext:
     bbox_index = (
-        build_bbox_index(document_id, ocr_blocks) if ocr_blocks is not None else None
+        build_document_statement_bbox_index(document_id, ocr_blocks)
+        if ocr_blocks is not None
+        else None
     )
     pdf_line_index = build_pdf_line_index(source_pdf)
     return DocumentLayoutContext(

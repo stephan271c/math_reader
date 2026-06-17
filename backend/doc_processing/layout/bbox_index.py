@@ -436,7 +436,7 @@ def _build_page_local_bbox_index(
     return index
 
 
-def build_bbox_index(
+def _build_bbox_index(
     document_id: str,
     payload: OcrBlocksPayload,
     *,
@@ -457,6 +457,35 @@ def build_bbox_index(
         )
 
     return _build_document_bbox_index(document_id, payload, norm_mode=norm_mode)
+
+
+def build_document_statement_bbox_index(
+    document_id: str,
+    payload: OcrBlocksPayload,
+) -> BboxIndex:
+    return _build_bbox_index(
+        document_id,
+        payload,
+        mode="document",
+        norm_mode="statement",
+    )
+
+
+def build_selection_page_geometry_bbox_index(
+    document_id: str,
+    payload: OcrBlocksPayload,
+    *,
+    page_index: int,
+    global_block_start: int | None = None,
+) -> BboxIndex:
+    return _build_bbox_index(
+        document_id,
+        payload,
+        mode="page_local",
+        page_index=page_index,
+        norm_mode="geometry",
+        global_block_start=global_block_start,
+    )
 
 
 def block_positions_for_page(index: BboxIndex, page_index: int) -> list[int]:

@@ -16,7 +16,8 @@ from doc_processing.references.context import ResolutionContext
 from doc_processing.references.stats import ResolutionStats
 from doc_processing.layout.bbox_index import (
     BboxIndex,
-    build_bbox_index as build_canonical_bbox_index,
+    _build_bbox_index,
+    build_document_statement_bbox_index,
 )
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
@@ -37,7 +38,7 @@ def _write_processed_bbox_fixture(
 
 
 def make_bbox_index() -> BboxIndex:
-    return build_canonical_bbox_index(
+    return build_document_statement_bbox_index(
         "paper-1",
         [
             [
@@ -56,8 +57,6 @@ def make_bbox_index() -> BboxIndex:
                 ),
             ]
         ],
-        mode="document",
-        norm_mode="statement",
     )
 
 
@@ -153,7 +152,7 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
         self.assertIs(require_document_bbox_index(document_index), document_index)
 
     def test_reference_bbox_consumers_reject_page_local_indexes(self) -> None:
-        bbox_index = build_canonical_bbox_index(
+        bbox_index = _build_bbox_index(
             "paper-1",
             [
                 [

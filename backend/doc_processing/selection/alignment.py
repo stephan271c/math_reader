@@ -18,7 +18,7 @@ from doc_processing.layout.fragment_interpolation import line_region_from_candid
 from doc_processing.layout.bbox_index import (
     BboxIndex,
     OcrBlocksPayload,
-    build_bbox_index,
+    build_selection_page_geometry_bbox_index,
     retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
@@ -90,12 +90,10 @@ def _bbox_index_for_page(
     page_index: int,
     global_block_start: int | None = None,
 ) -> BboxIndex:
-    return build_bbox_index(
+    return build_selection_page_geometry_bbox_index(
         document_id,
         ocr_blocks,
-        mode="page_local",
         page_index=page_index,
-        norm_mode="geometry",
         global_block_start=global_block_start,
     )
 
@@ -732,6 +730,7 @@ def _build_alignment_shard_for_page(
     source_hashes: AlignmentSourceHashes,
     pdf_line_index: dict[str, Any] | None,
     markdown_cursor: int,
+    markdown_fallback_start: int | None,
 ) -> tuple[SelectionAlignmentPageShard, int]:
     """Build one page's block-window alignments, then serialize its shard."""
     bbox_index = _bbox_index_for_page(
@@ -748,6 +747,7 @@ def _build_alignment_shard_for_page(
         pdf_line_index=pdf_line_index,
         page_index=page_index,
         start_cursor=markdown_cursor,
+        fallback_start=markdown_fallback_start,
         line_region_matcher=_line_region_matcher(pdf_line_index)
         if pdf_line_index is not None
         else None,
@@ -787,6 +787,7 @@ def iter_selection_alignment_page_shards(
 
     pdf_page_indexes: set[int] = set()
     markdown_cursor = 0
+    previous_page_markdown_start: int | None = None
     yielded_pages: set[int] = set()
 
     for pdf_line_index in iter_pdf_line_index_pages(source_pdf):
@@ -794,6 +795,7 @@ def iter_selection_alignment_page_shards(
         page_index = int(page_meta.get("page_index", 0))
         pdf_page_indexes.add(page_index)
         yielded_pages.add(page_index)
+        page_markdown_start = markdown_cursor
         shard, markdown_cursor = _build_alignment_shard_for_page(
             document_id=document_id,
             markdown_text=markdown_text,
@@ -806,12 +808,15 @@ def iter_selection_alignment_page_shards(
             source_hashes=source_hashes,
             pdf_line_index=pdf_line_index,
             markdown_cursor=markdown_cursor,
+            markdown_fallback_start=previous_page_markdown_start,
         )
+        previous_page_markdown_start = page_markdown_start
         yield shard
 
     if not pdf_page_indexes and ocr_blocks:
         for page_index in range(len(ocr_blocks)):
             yielded_pages.add(page_index)
+            page_markdown_start = markdown_cursor
             shard, markdown_cursor = _build_alignment_shard_for_page(
                 document_id=document_id,
                 markdown_text=markdown_text,
@@ -821,12 +826,15 @@ def iter_selection_alignment_page_shards(
                 source_hashes=source_hashes,
                 pdf_line_index=None,
                 markdown_cursor=markdown_cursor,
+                markdown_fallback_start=previous_page_markdown_start,
             )
+            previous_page_markdown_start = page_markdown_start
             yield shard
 
     for page_index in range(len(ocr_blocks)):
         if page_index in yielded_pages:
             continue
+        page_markdown_start = markdown_cursor
         shard, markdown_cursor = _build_alignment_shard_for_page(
             document_id=document_id,
             markdown_text=markdown_text,
@@ -836,7 +844,9 @@ def iter_selection_alignment_page_shards(
             source_hashes=source_hashes,
             pdf_line_index=None,
             markdown_cursor=markdown_cursor,
+            markdown_fallback_start=previous_page_markdown_start,
         )
+        previous_page_markdown_start = page_markdown_start
         yield shard
 
 

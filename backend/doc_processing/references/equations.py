@@ -15,7 +15,7 @@ from doc_processing.layout.bbox_index import (
     IndexedOcrBlock,
     OcrBlocksPayload,
     _is_equation_like_bbox_block,
-    build_bbox_index as _build_canonical_bbox_index,
+    build_document_statement_bbox_index,
     parse_glm_ocr_blocks_payload,
 )
 from doc_processing.matching.scoring import score_statements
@@ -66,12 +66,7 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
 
 
 def build_bbox_index(document_id: str, payload: OcrBlocksPayload) -> BboxIndex:
-    return _build_canonical_bbox_index(
-        document_id,
-        payload,
-        mode="document",
-        norm_mode="statement",
-    )
+    return build_document_statement_bbox_index(document_id, payload)
 
 
 def require_document_bbox_index(bbox_index: BboxIndex) -> BboxIndex:

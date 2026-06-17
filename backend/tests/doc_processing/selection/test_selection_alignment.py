@@ -609,6 +609,51 @@ class TestIterSelectionAlignmentPageShards:
         assert md[offsets["start"] : offsets["end"]] == "Target page line."
         assert page_one_shard.mapped_line_count == 1
 
+    def test_previous_page_fallback_floor_recovers_after_cursor_drift(self) -> None:
+        page_one = "Page one anchor."
+        recoverable = "Recoverable page two block."
+        drift = "Later page two block."
+        md = f"{page_one}\n{recoverable}\n{drift}"
+        pdf_bytes = _build_multi_page_pdf_bytes([[page_one], [recoverable]])
+        blocks = [
+            [
+                _ocr_block(
+                    index=0,
+                    content=page_one,
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 0),
+                ),
+                _ocr_block(
+                    index=1,
+                    content=drift,
+                    bbox_2d=[850, 850, 950, 900],
+                ),
+            ],
+            [
+                _ocr_block(
+                    index=0,
+                    content=recoverable,
+                    bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 1),
+                ),
+            ],
+        ]
+
+        shards = list(
+            iter_selection_alignment_page_shards(
+                document_id="test-doc",
+                source=AlignmentSourceSnapshot(
+                    markdown_text=md,
+                    ocr_blocks=blocks,
+                    source_pdf=pdf_bytes,
+                ),
+            )
+        )
+
+        page_two_line = shards[1].alignment_json["lines"][0]
+        offsets = page_two_line["markdown_fragments"][0]["markdown_offsets"]
+        assert page_two_line["text"] == recoverable
+        assert md[offsets["start"] : offsets["end"]] == recoverable
+        assert shards[1].markdown_start_offset == md.index(recoverable)
+
     def test_mapped_lines_contain_markdown_fragments_with_offsets(self) -> None:
         pdf_bytes = _build_pdf_bytes(["For every n the sequence converges."])
         md = "For every $n > 0$ the sequence converges."
