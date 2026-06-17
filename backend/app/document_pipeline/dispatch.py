@@ -4,6 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
+from app.document_pipeline.flow import PipelinePhase
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReference,
     ExtractionConfigReferencePayload,
@@ -25,19 +26,19 @@ settings = get_settings()
 pipeline_task_dispatcher = PipelineTaskDispatcher()
 
 OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
-    pipeline_phase="ocr",
+    pipeline_phase=PipelinePhase.OCR.value,
     task=process_document_ocr_task,
     queue=DOCUMENT_PIPELINE_QUEUE_NAME,
 )
 
 STATEMENT_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
-    pipeline_phase="statement_extraction",
+    pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION.value,
     task=process_document_statements_task,
     queue=DOCUMENT_PIPELINE_QUEUE_NAME,
 )
 
 RAG_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
-    pipeline_phase="rag",
+    pipeline_phase=PipelinePhase.RAG.value,
     task=process_document_rag_task,
     queue=DOCUMENT_PIPELINE_QUEUE_NAME,
 )
@@ -154,6 +155,40 @@ async def async_enqueue_document_rag(
         parent_request_id=parent_request_id,
         settings=settings,
     )
+
+
+async def async_enqueue_pipeline_phase(
+    phase: PipelinePhase | str,
+    *,
+    document_id: UUID | str,
+    extraction_config_reference: (
+        ExtractionConfigReferencePayload | ExtractionConfigReference | None
+    ) = None,
+    parent_request_id: str | None = None,
+) -> EnqueuedPipelineTask:
+    resolved_phase = PipelinePhase(phase)
+    if resolved_phase == PipelinePhase.OCR:
+        return await async_enqueue_document_ocr(
+            document_id,
+            extraction_config_reference,
+            parent_request_id=parent_request_id,
+        )
+    if resolved_phase == PipelinePhase.STATEMENT_EXTRACTION:
+        if extraction_config_reference is None:
+            raise ValueError(
+                "Statement extraction requires an extraction config reference."
+            )
+        return await async_enqueue_document_statements(
+            document_id,
+            extraction_config_reference,
+            parent_request_id=parent_request_id,
+        )
+    if resolved_phase == PipelinePhase.RAG:
+        return await async_enqueue_document_rag(
+            document_id,
+            parent_request_id=parent_request_id,
+        )
+    raise ValueError(f"Unsupported document pipeline phase: {phase!r}")
 
 
 def _document_statements_args(

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.celery_app import celery_app
 from app.core.config import get_settings
 from app.db.session import get_session_factory, task_session_factory_context
+from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
 from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
@@ -41,28 +42,13 @@ from doc_processing.extraction.contracts import (
 settings = get_settings()
 
 
-async def _mark_statement_failed(
+async def _mark_current_statement_phase_failed(
     session_factory: async_sessionmaker[AsyncSession],
     document_id: UUID,
 ) -> bool:
     async with session_factory() as session:
         try:
             await DocumentPipelineStateService(session).mark_statement_failed(
-                document_id
-            )
-        except DocumentPipelineDocumentMissing:
-            return False
-        await session.commit()
-        return True
-
-
-async def _mark_indexing_failed(
-    session_factory: async_sessionmaker[AsyncSession],
-    document_id: UUID,
-) -> bool:
-    async with session_factory() as session:
-        try:
-            await DocumentPipelineStateService(session).mark_indexing_failed(
                 document_id
             )
         except DocumentPipelineDocumentMissing:
@@ -85,7 +71,7 @@ async def _run_document_ocr_task(
         task_correlation = _task_correlation(
             correlation,
             document_id=document_uuid,
-            pipeline_phase="ocr",
+            pipeline_phase=PipelinePhase.OCR,
         )
         service = DocumentOcrService(
             session_factory,
@@ -98,23 +84,12 @@ async def _run_document_ocr_task(
         )
         if outcome == PipelineTaskOutcome.SKIPPED:
             return PipelineTaskOutcome.SKIPPED
-        if extraction_config_reference is None:
-            return PipelineTaskOutcome.COMPLETED
-        try:
-            from app.document_pipeline.dispatch import (
-                async_enqueue_document_statements,
-            )
-
-            await async_enqueue_document_statements(
-                document_id,
-                extraction_config_reference,
-                parent_request_id=task_correlation.parent_request_id,
-            )
-        except Exception:
-            if not await _mark_statement_failed(session_factory, document_uuid):
-                return PipelineTaskOutcome.SKIPPED
-            raise
-        return PipelineTaskOutcome.COMPLETED
+        return await DocumentPipelineFlow(session_factory).continue_after(
+            PipelinePhase.OCR,
+            document_id=document_id,
+            extraction_config_reference=extraction_config_reference,
+            correlation=task_correlation,
+        )
 
 
 @celery_app.task(
@@ -132,7 +107,7 @@ def process_document_ocr_task(
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
-            pipeline_phase="ocr",
+            pipeline_phase=PipelinePhase.OCR,
             celery_request=self.request,
             operation=lambda correlation: _run_document_ocr_task(
                 document_id,
@@ -178,7 +153,7 @@ async def process_document_statements(
     task_correlation = _task_correlation(
         correlation,
         document_id=document_uuid,
-        pipeline_phase="statement_extraction",
+        pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION,
         parent_request_id=parent_request_id,
     )
     try:
@@ -204,21 +179,17 @@ async def process_document_statements(
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except Exception:
-        if not await _mark_statement_failed(resolved_session_factory, document_uuid):
-            return PipelineTaskOutcome.SKIPPED
-        raise
-    try:
-        from app.document_pipeline.dispatch import async_enqueue_document_rag
-
-        await async_enqueue_document_rag(
+        if not await _mark_current_statement_phase_failed(
+            resolved_session_factory,
             document_uuid,
-            parent_request_id=task_correlation.parent_request_id,
-        )
-    except Exception:
-        if not await _mark_indexing_failed(resolved_session_factory, document_uuid):
+        ):
             return PipelineTaskOutcome.SKIPPED
         raise
-    return PipelineTaskOutcome.COMPLETED
+    return await DocumentPipelineFlow(resolved_session_factory).continue_after(
+        PipelinePhase.STATEMENT_EXTRACTION,
+        document_id=document_uuid,
+        correlation=task_correlation,
+    )
 
 
 async def _run_document_statements_task(
@@ -254,7 +225,7 @@ def process_document_statements_task(
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
-            pipeline_phase="statement_extraction",
+            pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION,
             celery_request=self.request,
             operation=lambda correlation: _run_document_statements_task(
                 document_id,
@@ -277,7 +248,7 @@ async def process_document_rag(
     document_uuid = UUID(str(document_id))
     task_correlation = (correlation or CorrelationSnapshot()).merge(
         document_id=document_uuid,
-        pipeline_phase="rag",
+        pipeline_phase=PipelinePhase.RAG,
     )
     try:
         async with resolved_session_factory() as session:
@@ -330,7 +301,7 @@ def process_document_rag_task(self, document_id: str) -> None:
     asyncio.run(
         run_pipeline_task_lifecycle(
             document_id=document_id,
-            pipeline_phase="rag",
+            pipeline_phase=PipelinePhase.RAG,
             celery_request=self.request,
             operation=lambda correlation: _run_document_rag_task(
                 document_id,
@@ -345,12 +316,12 @@ def _task_correlation(
     correlation: CorrelationSnapshot | None,
     *,
     document_id: UUID,
-    pipeline_phase: str,
+    pipeline_phase: PipelinePhase | str,
     parent_request_id: str | None = None,
 ) -> CorrelationSnapshot:
     base = correlation or CorrelationSnapshot(parent_request_id=parent_request_id)
     return base.merge(
         document_id=document_id,
-        pipeline_phase=pipeline_phase,
+        pipeline_phase=str(pipeline_phase),
         parent_request_id=base.parent_request_id or parent_request_id,
     )

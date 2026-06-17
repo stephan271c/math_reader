@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,10 +20,12 @@ from app.documents.enums import DocumentStatus
 import app.document_pipeline.dispatch as pipeline_dispatch
 import app.document_pipeline.tasks as pipeline_tasks
 from app.document_pipeline.dispatch import (
+    async_enqueue_pipeline_phase,
     enqueue_document_ocr,
     enqueue_document_rag,
     enqueue_document_statements,
 )
+from app.document_pipeline.flow import PipelinePhase
 from app.document_pipeline.tasks import (
     process_document_ocr_task,
     process_document_rag,
@@ -69,6 +72,7 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
         captured["args"] = args
         captured["queue"] = queue
         captured["headers"] = headers
+        return SimpleNamespace(id="ocr-task-id")
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
@@ -98,6 +102,7 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
         captured["args"] = args
         captured["queue"] = queue
         captured["headers"] = headers
+        return SimpleNamespace(id="statement-task-id")
 
     monkeypatch.setattr(
         process_document_statements_task, "apply_async", fake_apply_async
@@ -127,9 +132,11 @@ def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> 
 
     def capture_ocr_task(*, args, queue, headers):
         captured["ocr_args"] = args
+        return SimpleNamespace(id="ocr-task-id")
 
     def capture_statement_task(*, args, queue, headers):
         captured["statement_args"] = args
+        return SimpleNamespace(id="statement-task-id")
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
     monkeypatch.setattr(
@@ -168,6 +175,7 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
         captured["args"] = args
         captured["queue"] = queue
         captured["headers"] = headers
+        return SimpleNamespace(id="rag-task-id")
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
@@ -182,6 +190,91 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
     assert captured["headers"] == {}
     assert isinstance(dispatch, pipeline.EnqueuedPipelineTask)
     assert dispatch.pipeline_phase == "rag"
+
+
+async def test_async_enqueue_pipeline_phase_delegates_by_phase(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def capture_ocr_task(*, args, queue, headers):
+        captured["ocr_args"] = args
+        captured["ocr_queue"] = queue
+        captured["ocr_headers"] = headers
+        return SimpleNamespace(id="ocr-task-id")
+
+    def capture_statement_task(*, args, queue, headers):
+        captured["statement_args"] = args
+        captured["statement_queue"] = queue
+        captured["statement_headers"] = headers
+        return SimpleNamespace(id="statement-task-id")
+
+    def capture_rag_task(*, args, queue, headers):
+        captured["rag_args"] = args
+        captured["rag_queue"] = queue
+        captured["rag_headers"] = headers
+        return SimpleNamespace(id="rag-task-id")
+
+    async def fake_record_enqueued_pipeline_task(*args, **kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
+    monkeypatch.setattr(
+        process_document_statements_task,
+        "apply_async",
+        capture_statement_task,
+    )
+    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
+    monkeypatch.setattr(
+        pipeline,
+        "async_record_enqueued_pipeline_task",
+        fake_record_enqueued_pipeline_task,
+    )
+
+    document_id = uuid4()
+    extraction_config_reference = ExtractionConfigReference.environment().to_task_arg()
+
+    ocr_dispatch = await async_enqueue_pipeline_phase(
+        PipelinePhase.OCR,
+        document_id=document_id,
+        extraction_config_reference=extraction_config_reference,
+        parent_request_id="req_parent",
+    )
+    statement_dispatch = await async_enqueue_pipeline_phase(
+        PipelinePhase.STATEMENT_EXTRACTION,
+        document_id=document_id,
+        extraction_config_reference=extraction_config_reference,
+        parent_request_id="req_parent",
+    )
+    rag_dispatch = await async_enqueue_pipeline_phase(
+        PipelinePhase.RAG,
+        document_id=document_id,
+        parent_request_id="req_parent",
+    )
+
+    assert captured == {
+        "ocr_args": [str(document_id), extraction_config_reference],
+        "ocr_queue": "math_reader.ocr",
+        "ocr_headers": {"parent_request_id": "req_parent"},
+        "statement_args": [str(document_id), extraction_config_reference],
+        "statement_queue": "math_reader.ocr",
+        "statement_headers": {"parent_request_id": "req_parent"},
+        "rag_args": [str(document_id)],
+        "rag_queue": "math_reader.ocr",
+        "rag_headers": {"parent_request_id": "req_parent"},
+    }
+    assert ocr_dispatch.pipeline_phase == PipelinePhase.OCR
+    assert statement_dispatch.pipeline_phase == PipelinePhase.STATEMENT_EXTRACTION
+    assert rag_dispatch.pipeline_phase == PipelinePhase.RAG
+
+
+async def test_async_enqueue_pipeline_phase_requires_statement_config() -> None:
+    with pytest.raises(
+        ValueError,
+        match="Statement extraction requires an extraction config reference.",
+    ):
+        await async_enqueue_pipeline_phase(
+            PipelinePhase.STATEMENT_EXTRACTION,
+            document_id=uuid4(),
+        )
 
 
 def test_document_pipeline_task_names_are_registered_without_legacy_names() -> None:
@@ -239,16 +332,19 @@ def test_imported_task_modules_ignore_queue_env_vars(
         captured["ocr_args"] = args
         captured["ocr_queue"] = queue
         captured["ocr_headers"] = headers
+        return SimpleNamespace(id="ocr-task-id")
 
     def capture_statement_task(*, args, queue, headers):
         captured["statement_args"] = args
         captured["statement_queue"] = queue
         captured["statement_headers"] = headers
+        return SimpleNamespace(id="statement-task-id")
 
     def capture_rag_task(*, args, queue, headers):
         captured["rag_args"] = args
         captured["rag_queue"] = queue
         captured["rag_headers"] = headers
+        return SimpleNamespace(id="rag-task-id")
 
     monkeypatch.setattr(
         pipeline_tasks.process_document_ocr_task,
@@ -550,12 +646,13 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
         "app.document_pipeline.tasks.get_session_factory", lambda: session_factory
     )
 
-    async def fake_enqueue_document_rag(document_id, *, parent_request_id) -> None:
-        captured.update({"queued_document_id": document_id})
+    class _UnexpectedFlow:
+        def __init__(self, session_factory_arg) -> None:
+            captured["flow_called"] = True
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_rag",
-        fake_enqueue_document_rag,
+        "app.document_pipeline.tasks.DocumentPipelineFlow",
+        _UnexpectedFlow,
     )
 
     await process_document_statements(

@@ -11,27 +11,14 @@ from app.document_pipeline.state import (
     statement_extraction_progress,
 )
 import app.document_pipeline.tasks as pipeline_tasks
-from app.document_pipeline.tasks import (
-    process_document_rag_task,
-    process_document_statements,
-)
+from app.document_pipeline.flow import PipelinePhase
+from app.document_pipeline.tasks import process_document_statements
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.pipeline import EnqueuedPipelineTask
-from app.observability.models import ObservabilityEvent
+from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
 from app.statement_index.sanitization import AppResolvedStatements
-from tests.app.apply_async_capture import ApplyAsyncCapture
-
-
-def _rag_dispatch(document_id: UUID | str) -> EnqueuedPipelineTask:
-    return EnqueuedPipelineTask(
-        pipeline_phase="rag",
-        document_id=document_id,
-        celery_task_id="rag-task-id",
-        parent_request_id="req_parent",
-    )
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(
@@ -86,21 +73,25 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
 
-    async def fake_enqueue_document_rag(
-        queued_document_id, *, parent_request_id
-    ) -> EnqueuedPipelineTask:
-        captured.update(
-            {
-                "queued_document_id": queued_document_id,
-                "queued_parent_request_id": parent_request_id,
-            }
-        )
-        return _rag_dispatch(queued_document_id)
+    class _FakeFlow:
+        def __init__(self, session_factory_arg) -> None:
+            captured["flow_session_factory"] = session_factory_arg
 
-    monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_rag",
-        fake_enqueue_document_rag,
-    )
+        async def continue_after(
+            self,
+            phase,
+            *,
+            document_id,
+            extraction_config_reference=None,
+            correlation,
+        ) -> PipelineTaskOutcome:
+            captured["flow_phase"] = phase
+            captured["flow_document_id"] = document_id
+            captured["flow_extraction_config_reference"] = extraction_config_reference
+            captured["flow_correlation"] = correlation
+            return PipelineTaskOutcome.COMPLETED
+
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
 
     extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
@@ -111,7 +102,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         chunk_limit=10000,
     )
 
-    await pipeline_tasks._run_document_statements_task(
+    outcome = await pipeline_tasks._run_document_statements_task(
         str(document_id),
         app_factory.database_extraction_config_reference(extraction_config_id),
         correlation=CorrelationSnapshot(
@@ -132,8 +123,16 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         parent_request_id="req_parent",
     )
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
-    assert captured["queued_document_id"] == document_id
-    assert captured["queued_parent_request_id"] == "req_parent"
+    assert captured["flow_session_factory"] is session_factory
+    assert captured["flow_phase"] == PipelinePhase.STATEMENT_EXTRACTION
+    assert captured["flow_document_id"] == document_id
+    assert captured["flow_extraction_config_reference"] is None
+    assert captured["flow_correlation"] == CorrelationSnapshot(
+        document_id=document_id,
+        pipeline_phase="statement_extraction",
+        parent_request_id="req_parent",
+    )
+    assert outcome == PipelineTaskOutcome.COMPLETED
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -141,7 +140,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
         assert document.status == DocumentStatus.statements_pending
 
 
-async def test_process_document_statements_task_delegates_config_and_enqueues_rag(
+async def test_process_document_statements_task_delegates_config_and_continues_flow(
     session_factory,
     app_factory,
     monkeypatch,
@@ -184,8 +183,25 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
 
-    apply_async = ApplyAsyncCapture(result_id="rag-task-id")
-    monkeypatch.setattr(process_document_rag_task, "apply_async", apply_async)
+    class _FakeFlow:
+        def __init__(self, session_factory_arg) -> None:
+            captured["flow_session_factory"] = session_factory_arg
+
+        async def continue_after(
+            self,
+            phase,
+            *,
+            document_id,
+            extraction_config_reference=None,
+            correlation,
+        ) -> PipelineTaskOutcome:
+            captured["flow_phase"] = phase
+            captured["flow_document_id"] = document_id
+            captured["flow_extraction_config_reference"] = extraction_config_reference
+            captured["flow_correlation"] = correlation
+            return PipelineTaskOutcome.SKIPPED
+
+    monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
 
     extraction_config_id = await app_factory.request_extraction_config_record(
         document_id=document_id,
@@ -195,7 +211,7 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
         base_url="https://openrouter.ai/api/v1",
         chunk_limit=10000,
     )
-    await process_document_statements(
+    outcome = await process_document_statements(
         str(document_id),
         app_factory.database_extraction_config_reference(extraction_config_id),
     )
@@ -205,28 +221,20 @@ async def test_process_document_statements_task_delegates_config_and_enqueues_ra
     assert captured["api_key"] == "frontend-key"
     assert captured["model"] == "openrouter/owl-alpha"
     assert captured["status_when_service_called"] == DocumentStatus.statements_pending
-    assert UUID(apply_async.args[0]) == document_id
-    assert apply_async.queue == "math_reader.ocr"
-    assert apply_async.headers == {}
+    assert captured["flow_session_factory"] is session_factory
+    assert captured["flow_phase"] == PipelinePhase.STATEMENT_EXTRACTION
+    assert captured["flow_document_id"] == document_id
+    assert captured["flow_extraction_config_reference"] is None
+    assert captured["flow_correlation"] == CorrelationSnapshot(
+        document_id=document_id,
+        pipeline_phase="statement_extraction",
+    )
+    assert outcome == PipelineTaskOutcome.SKIPPED
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
         assert document.status == DocumentStatus.chunks_pending
-        events = (
-            await session.scalars(
-                select(ObservabilityEvent).where(
-                    ObservabilityEvent.document_id == document_id,
-                    ObservabilityEvent.pipeline_phase == "rag",
-                )
-            )
-        ).all()
-
-    by_type = {event.event_type: event for event in events}
-    event = by_type["document_pipeline.rag.enqueued"]
-    assert event.status == "enqueued"
-    assert event.celery_task_id == "rag-task-id"
-    assert event.payload_json == {"status": "enqueued"}
 
 
 async def test_process_document_statements_task_does_not_enqueue_rag_when_extraction_fails(
@@ -259,14 +267,13 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
         "app.document_pipeline.tasks.StatementExtractionService", _FailingService
     )
 
-    async def fake_enqueue_document_rag(
-        queued_document_id, *, parent_request_id
-    ) -> None:
-        captured.update({"queued_document_id": queued_document_id})
+    class _UnexpectedFlow:
+        def __init__(self, session_factory_arg) -> None:
+            captured["flow_called"] = True
 
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_rag",
-        fake_enqueue_document_rag,
+        "app.document_pipeline.tasks.DocumentPipelineFlow",
+        _UnexpectedFlow,
     )
 
     extraction_config_id = await app_factory.request_extraction_config_record(
@@ -283,7 +290,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
             app_factory.database_extraction_config_reference(extraction_config_id),
         )
 
-    assert "queued_document_id" not in captured
+    assert "flow_called" not in captured
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
@@ -422,7 +429,7 @@ async def test_process_document_statements_task_marks_failed_on_config_resolutio
         assert document.status == DocumentStatus.statement_failed
 
 
-async def test_process_document_statements_task_marks_indexing_failed_when_rag_enqueue_fails(
+async def test_process_document_statements_task_marks_indexing_failed_when_flow_enqueue_fails(
     session_factory,
     app_factory,
     monkeypatch,
@@ -468,7 +475,19 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
                 await session.commit()
             return {"resolved_statements": payload}
 
-    async def fail_enqueue(document_id, *, parent_request_id) -> None:
+    captured: dict[str, object] = {}
+
+    async def fail_enqueue_pipeline_phase(
+        phase,
+        *,
+        document_id,
+        extraction_config_reference,
+        parent_request_id,
+    ) -> None:
+        captured["flow_phase"] = phase
+        captured["flow_document_id"] = document_id
+        captured["flow_extraction_config_reference"] = extraction_config_reference
+        captured["flow_parent_request_id"] = parent_request_id
         raise ConnectionError("Redis is unavailable.")
 
     monkeypatch.setattr(
@@ -478,7 +497,8 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         "app.document_pipeline.tasks.StatementExtractionService", _FakeService
     )
     monkeypatch.setattr(
-        "app.document_pipeline.dispatch.async_enqueue_document_rag", fail_enqueue
+        "app.document_pipeline.dispatch.async_enqueue_pipeline_phase",
+        fail_enqueue_pipeline_phase,
     )
 
     extraction_config_id = await app_factory.request_extraction_config_record(
@@ -498,6 +518,11 @@ async def test_process_document_statements_task_marks_indexing_failed_when_rag_e
         assert str(exc) == "Redis is unavailable."
     else:
         raise AssertionError("Expected RAG enqueue failure to be re-raised.")
+
+    assert captured["flow_phase"] == PipelinePhase.RAG
+    assert captured["flow_document_id"] == document_id
+    assert captured["flow_extraction_config_reference"] is None
+    assert captured["flow_parent_request_id"] is None
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
