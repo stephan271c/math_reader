@@ -6,6 +6,7 @@ from dataclasses import replace
 import pymupdf
 import pytest
 
+from doc_processing.extraction import statement_spans as statement_spans_module
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
     ExtractionConfig,
@@ -27,7 +28,9 @@ from doc_processing.extraction.statement_pipeline import run_statement_pipeline_
 from doc_processing.extraction.statement_spans import (
     ExtractionSpanMismatchError,
     LocatedSpan,
-    _suffix_anchor_span,
+    _NextStatementBoundary,
+    _exact_suffix_anchor_candidates,
+    _partial_statement_recovery_window,
 )
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
@@ -1313,6 +1316,73 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_
     ]
 
 
+async def test_statement_pipeline_tries_later_suffix_candidate_after_validation_failure() -> (
+    None
+):
+    prefix_line = (
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega be "
+        "fixed."
+    )
+    middle_line = (
+        "Assume that every admissible object satisfies the bounded filtration "
+        "condition and the comparison map is injective across all stable cases."
+    )
+    extracted_suffix = (
+        "The projective dimension pdim closes this final condition with many "
+        "stable trailing words."
+    )
+    markdown_suffix = (
+        "The projective dimension p dim closes this final condition with many "
+        "stable trailing words."
+    )
+    decoy_suffix = extracted_suffix
+    proof_text = "Proof. The proof starts here."
+    statement_text = "\n".join([prefix_line, middle_line, extracted_suffix])
+    markdown_lines = [
+        prefix_line,
+        middle_line,
+        markdown_suffix,
+        decoy_suffix,
+        proof_text,
+    ]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(decoy_suffix) - 1
+    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
+    assert [region["global_line_index"] for region in statement["line_regions"]] == [
+        0,
+        1,
+        2,
+    ]
+
+
 async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift() -> (
     None
 ):
@@ -1404,6 +1474,70 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [1]
+
+
+async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_acceptance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prefix_line = (
+        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega be "
+        "fixed."
+    )
+    extracted_middle = (
+        "The calibrated object satisfies the bounded filtration condition and "
+        "the comparison map remains injective for all stable cases."
+    )
+    markdown_middle = (
+        "The calibrated object satisfies the bound filtraton condition and "
+        "the comparison map remains injective for all stable cases."
+    )
+    suffix_line = (
+        "The exact suffix anchor closes this final condition with many stable "
+        "trailing words."
+    )
+    proof_text = "Proof. The proof starts here."
+    statement_text = "\n".join([prefix_line, extracted_middle, suffix_line])
+    markdown_lines = [prefix_line, markdown_middle, suffix_line, proof_text]
+    markdown = "\n".join(markdown_lines)
+    source_pdf = _build_pdf_pages([markdown_lines])
+
+    def fail_tolerant_generation(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("tolerant suffix generation should be lazy")
+
+    monkeypatch.setattr(
+        statement_spans_module,
+        "_tolerant_suffix_anchor_candidates",
+        fail_tolerant_generation,
+    )
+
+    result = await run_statement_pipeline_async(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=_ocr_blocks_from_lines(
+            page_lines=[markdown_lines],
+            source_pdf=source_pdf,
+        ),
+        source_pdf=source_pdf,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            {
+                "response": [
+                    _statement_payload(
+                        statement=statement_text,
+                        proof=proof_text,
+                        statement_type="Lemma",
+                    )
+                ]
+            }
+        ],
+    )
+
+    statement = result["resolved_statements"]["statements"][0]
+
+    assert statement["markdown_start_offset"] == 0
+    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
+    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
 
 
 async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anchor() -> (
@@ -1566,22 +1700,67 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
     assert statement["line_regions"] == []
 
 
-def test_suffix_anchor_span_skips_non_extending_overlap_match() -> None:
+def test_exact_suffix_anchor_candidates_skip_non_extending_overlap_match() -> None:
     suffix = "taila tailb alpha tailc taild taile tailf tailg"
     document_markdown = f"{suffix} middle {suffix}"
     first_suffix_end = len(suffix)
 
-    anchor_span = _suffix_anchor_span(
+    candidates = _exact_suffix_anchor_candidates(
         document_markdown=document_markdown,
         statement_text=suffix,
         search_start=0,
         search_end=len(document_markdown),
         min_anchor_end=first_suffix_end,
+        expected_end=first_suffix_end,
     )
 
-    assert anchor_span == (
+    assert candidates
+    candidate = candidates[0]
+    assert candidate.span == (
         document_markdown.index(suffix, first_suffix_end),
         len(document_markdown),
+    )
+    assert candidate.mode == "exact"
+    assert candidate.token_precision == 1.0
+    assert candidate.token_recall == 1.0
+
+
+def test_suffix_recovery_window_excludes_far_exact_suffix_candidate() -> None:
+    prefix_line = "Lemma 1. " + " ".join(f"alpha{idx}" for idx in range(1, 31))
+    middle_line = " ".join(f"beta{idx}" for idx in range(1, 21))
+    suffix_line = " ".join(f"omega{idx}" for idx in range(1, 17))
+    statement_text = "\n".join([prefix_line, middle_line, suffix_line])
+    far_filler = [
+        f"Unrelated paragraph {idx} keeps an exact suffix outside the search band."
+        for idx in range(1, 45)
+    ]
+    document_markdown = "\n".join([prefix_line, *far_filler, suffix_line])
+
+    recovery_window = _partial_statement_recovery_window(
+        extraction_part=None,
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        start=0,
+        end=len(prefix_line),
+        proof_start=None,
+        next_statement_boundary=_NextStatementBoundary(
+            has_later_statement=False,
+            start=None,
+        ),
+    )
+
+    assert recovery_window is not None
+    assert document_markdown.index(suffix_line) > recovery_window.search_end
+    assert (
+        _exact_suffix_anchor_candidates(
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            search_start=recovery_window.search_start,
+            search_end=recovery_window.search_end,
+            min_anchor_end=len(prefix_line),
+            expected_end=recovery_window.expected_end,
+        )
+        == []
     )
 
 

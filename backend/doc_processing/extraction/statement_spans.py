@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import Literal, Sequence
 
 from doc_processing.layout.document_layout import DocumentLayoutContext
 from doc_processing.layout.geometry import line_regions_within_page_ratio
@@ -51,8 +52,18 @@ class LocatedSpan:
 
 
 @dataclass(slots=True, frozen=True)
-class _TolerantSuffixCandidate:
+class _SuffixRecoveryWindow:
+    search_start: int
+    search_end: int
+    expected_end: int
+    min_plausible_end: int
+    max_plausible_end: int
+
+
+@dataclass(slots=True, frozen=True)
+class _SuffixAnchorCandidate:
     span: tuple[int, int]
+    mode: Literal["exact", "tolerant"]
     suffix_token_count: int
     token_precision: float
     token_recall: float
@@ -249,16 +260,17 @@ def _overlapped_suffix_search_start(
     return span_start + matched_tokens[-overlap_count].raw_start
 
 
-def _suffix_anchor_span(
+def _exact_suffix_anchor_candidates(
     *,
     document_markdown: str,
     statement_text: str,
     search_start: int,
     search_end: int,
     min_anchor_end: int,
-) -> tuple[int, int] | None:
+    expected_end: int,
+) -> list[_SuffixAnchorCandidate]:
     if search_start >= search_end:
-        return None
+        return []
 
     statement_tokens = normalize_tokens_with_spans(
         statement_text,
@@ -266,7 +278,7 @@ def _suffix_anchor_span(
     )
     statement_values = token_values(statement_tokens)
     if len(statement_values) < min(_SUFFIX_ANCHOR_TOKEN_COUNTS):
-        return None
+        return []
 
     haystack = document_markdown[search_start:search_end]
     haystack_tokens = normalize_tokens_with_spans(
@@ -275,8 +287,9 @@ def _suffix_anchor_span(
     )
     haystack_values = token_values(haystack_tokens)
     if not haystack_values:
-        return None
+        return []
 
+    candidates: list[_SuffixAnchorCandidate] = []
     for count in _SUFFIX_ANCHOR_TOKEN_COUNTS:
         if len(statement_values) < count:
             continue
@@ -288,12 +301,23 @@ def _suffix_anchor_span(
             anchor_end = search_start + haystack_tokens[token_end - 1].raw_end
             if anchor_end <= min_anchor_end:
                 continue
-            return (
-                search_start + haystack_tokens[token_start].raw_start,
-                anchor_end,
+            candidates.append(
+                _SuffixAnchorCandidate(
+                    span=(
+                        search_start + haystack_tokens[token_start].raw_start,
+                        anchor_end,
+                    ),
+                    mode="exact",
+                    suffix_token_count=count,
+                    token_precision=1.0,
+                    token_recall=1.0,
+                    char_similarity=1.0,
+                    len_ratio=1.0,
+                    end_distance=abs(anchor_end - expected_end),
+                )
             )
 
-    return None
+    return _ordered_suffix_anchor_candidates(candidates)
 
 
 def _token_overlap_scores(
@@ -321,7 +345,7 @@ def _tolerant_suffix_window_sizes(suffix_token_count: int) -> range:
     return range(min_count, max_count + 1)
 
 
-def _tolerant_suffix_anchor_span(
+def _tolerant_suffix_anchor_candidates(
     *,
     document_markdown: str,
     statement_text: str,
@@ -329,9 +353,9 @@ def _tolerant_suffix_anchor_span(
     search_end: int,
     min_anchor_end: int,
     expected_end: int,
-) -> tuple[int, int] | None:
+) -> list[_SuffixAnchorCandidate]:
     if search_start >= search_end:
-        return None
+        return []
 
     statement_tokens = normalize_tokens_with_spans(
         statement_text,
@@ -339,7 +363,7 @@ def _tolerant_suffix_anchor_span(
     )
     statement_values = token_values(statement_tokens)
     if len(statement_values) < min(_SUFFIX_ANCHOR_TOKEN_COUNTS):
-        return None
+        return []
 
     haystack = document_markdown[search_start:search_end]
     haystack_tokens = normalize_tokens_with_spans(
@@ -348,9 +372,9 @@ def _tolerant_suffix_anchor_span(
     )
     haystack_values = token_values(haystack_tokens)
     if not haystack_values:
-        return None
+        return []
 
-    best: _TolerantSuffixCandidate | None = None
+    candidates: list[_SuffixAnchorCandidate] = []
     candidate_count = 0
     for suffix_token_count in _SUFFIX_ANCHOR_TOKEN_COUNTS:
         if len(statement_values) < suffix_token_count:
@@ -414,40 +438,49 @@ def _tolerant_suffix_anchor_span(
                 if char_similarity < _TOLERANT_SUFFIX_MIN_CHAR_SIMILARITY:
                     continue
 
-                candidate = _TolerantSuffixCandidate(
-                    span=(
-                        search_start + haystack_tokens[token_start].raw_start,
-                        anchor_end,
-                    ),
-                    suffix_token_count=suffix_token_count,
-                    token_precision=token_precision,
-                    token_recall=token_recall,
-                    char_similarity=char_similarity,
-                    len_ratio=len_ratio,
-                    end_distance=abs(anchor_end - expected_end),
+                candidates.append(
+                    _SuffixAnchorCandidate(
+                        span=(
+                            search_start + haystack_tokens[token_start].raw_start,
+                            anchor_end,
+                        ),
+                        mode="tolerant",
+                        suffix_token_count=suffix_token_count,
+                        token_precision=token_precision,
+                        token_recall=token_recall,
+                        char_similarity=char_similarity,
+                        len_ratio=len_ratio,
+                        end_distance=abs(anchor_end - expected_end),
+                    )
                 )
-                if best is None or _tolerant_suffix_candidate_key(
-                    candidate
-                ) > _tolerant_suffix_candidate_key(best):
-                    best = candidate
             if candidate_count > _MAX_TOLERANT_SUFFIX_CANDIDATES:
                 break
-        if best is not None or candidate_count > _MAX_TOLERANT_SUFFIX_CANDIDATES:
+        if candidate_count > _MAX_TOLERANT_SUFFIX_CANDIDATES:
             break
 
-    return best.span if best is not None else None
+    return _ordered_suffix_anchor_candidates(candidates)
 
 
-def _tolerant_suffix_candidate_key(
-    candidate: _TolerantSuffixCandidate,
-) -> tuple[int, float, float, float, int]:
+def _suffix_anchor_candidate_key(
+    candidate: _SuffixAnchorCandidate,
+) -> tuple[int, float, float, float, float, float, int, int, int]:
     return (
         candidate.suffix_token_count,
         min(candidate.token_precision, candidate.token_recall),
+        candidate.token_precision,
+        candidate.token_recall,
         candidate.char_similarity,
         1.0 - abs(1.0 - candidate.len_ratio),
         -candidate.end_distance,
+        -candidate.span[1],
+        -candidate.span[0],
     )
+
+
+def _ordered_suffix_anchor_candidates(
+    candidates: list[_SuffixAnchorCandidate],
+) -> list[_SuffixAnchorCandidate]:
+    return sorted(candidates, key=_suffix_anchor_candidate_key, reverse=True)
 
 
 def locate_statement_span(
@@ -496,6 +529,90 @@ def next_statement_boundary_after(
     return _NextStatementBoundary(has_later_statement=False, start=None)
 
 
+def _partial_statement_recovery_window(
+    *,
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    statement_text: str,
+    start: int,
+    end: int,
+    proof_start: int | None,
+    next_statement_boundary: _NextStatementBoundary,
+) -> _SuffixRecoveryWindow | None:
+    search_boundaries: list[int] = []
+    if extraction_part is not None:
+        search_boundaries.append(extraction_part.source_end)
+    if proof_start is not None:
+        search_boundaries.append(proof_start)
+    if next_statement_boundary.start is not None:
+        search_boundaries.append(next_statement_boundary.start)
+    hard_search_end = (
+        min(search_boundaries) if search_boundaries else len(document_markdown)
+    )
+    if end >= hard_search_end:
+        return None
+
+    overlapped_search_start = _overlapped_suffix_search_start(
+        document_markdown=document_markdown,
+        span_start=start,
+        span_end=end,
+    )
+    expected_len = len(_compact_whitespace(statement_text))
+    expected_end = start + expected_len
+    min_plausible_end = start + int(expected_len * _SUFFIX_ANCHOR_MIN_END_RATIO)
+    max_plausible_end = start + int(expected_len * _SUFFIX_ANCHOR_MAX_END_RATIO)
+    search_start = max(
+        0,
+        overlapped_search_start,
+        min_plausible_end - _SUFFIX_ANCHOR_SEARCH_SLACK,
+    )
+    search_end = min(
+        len(document_markdown),
+        hard_search_end,
+        max_plausible_end + _SUFFIX_ANCHOR_SEARCH_SLACK,
+    )
+    if search_start >= search_end:
+        return None
+
+    return _SuffixRecoveryWindow(
+        search_start=search_start,
+        search_end=search_end,
+        expected_end=expected_end,
+        min_plausible_end=min_plausible_end,
+        max_plausible_end=max_plausible_end,
+    )
+
+
+def _accepted_suffix_anchor_candidate(
+    *,
+    candidates: Sequence[_SuffixAnchorCandidate],
+    extraction_part: ExtractionPart | None,
+    document_markdown: str,
+    statement_text: str,
+    start: int,
+    end: int,
+    proof_start: int | None,
+    next_statement_boundary: _NextStatementBoundary,
+    layout_context: DocumentLayoutContext,
+) -> LocatedSpan | None:
+    for candidate in candidates:
+        recovered_span = _accepted_recovered_statement_span(
+            extraction_part=extraction_part,
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            start=start,
+            end=end,
+            anchor_end=candidate.span[1],
+            proof_start=proof_start,
+            next_statement_boundary=next_statement_boundary,
+            layout_context=layout_context,
+        )
+        if recovered_span is not None:
+            return recovered_span
+
+    return None
+
+
 def recover_partial_statement_span(
     *,
     extraction_part: ExtractionPart | None,
@@ -525,79 +642,63 @@ def recover_partial_statement_span(
     ):
         return statement_span
 
-    search_boundaries: list[int] = []
-    if extraction_part is not None:
-        search_boundaries.append(extraction_part.source_end)
-    if proof_start is not None:
-        search_boundaries.append(proof_start)
-    if next_statement_boundary.start is not None:
-        search_boundaries.append(next_statement_boundary.start)
-    search_end = min(search_boundaries) if search_boundaries else len(document_markdown)
-    if end >= search_end:
-        return statement_span
-
-    search_start = _overlapped_suffix_search_start(
-        document_markdown=document_markdown,
-        span_start=start,
-        span_end=end,
-    )
-    anchor_span = _suffix_anchor_span(
-        document_markdown=document_markdown,
-        statement_text=statement_text,
-        search_start=search_start,
-        search_end=search_end,
-        min_anchor_end=end,
-    )
-    if anchor_span is not None:
-        recovered_span = _accepted_recovered_statement_span(
-            extraction_part=extraction_part,
-            document_markdown=document_markdown,
-            statement_text=statement_text,
-            start=start,
-            end=end,
-            anchor_end=anchor_span[1],
-            proof_start=proof_start,
-            next_statement_boundary=next_statement_boundary,
-            layout_context=layout_context,
-        )
-        if recovered_span is not None:
-            return recovered_span
-
-    expected_len = len(_compact_whitespace(statement_text))
-    expected_end = start + expected_len
-    min_plausible_end = start + int(expected_len * _SUFFIX_ANCHOR_MIN_END_RATIO)
-    max_plausible_end = start + int(expected_len * _SUFFIX_ANCHOR_MAX_END_RATIO)
-    bounded_search_start = max(
-        search_start,
-        min_plausible_end - _SUFFIX_ANCHOR_SEARCH_SLACK,
-    )
-    bounded_search_end = min(
-        search_end,
-        max_plausible_end + _SUFFIX_ANCHOR_SEARCH_SLACK,
-    )
-    anchor_span = _tolerant_suffix_anchor_span(
-        document_markdown=document_markdown,
-        statement_text=statement_text,
-        search_start=bounded_search_start,
-        search_end=bounded_search_end,
-        min_anchor_end=end,
-        expected_end=expected_end,
-    )
-    if anchor_span is None:
-        return statement_span
-
-    recovered_span = _accepted_recovered_statement_span(
+    recovery_window = _partial_statement_recovery_window(
         extraction_part=extraction_part,
         document_markdown=document_markdown,
         statement_text=statement_text,
         start=start,
         end=end,
-        anchor_end=anchor_span[1],
+        proof_start=proof_start,
+        next_statement_boundary=next_statement_boundary,
+    )
+    if recovery_window is None:
+        return statement_span
+
+    exact_candidates = _exact_suffix_anchor_candidates(
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        search_start=recovery_window.search_start,
+        search_end=recovery_window.search_end,
+        min_anchor_end=end,
+        expected_end=recovery_window.expected_end,
+    )
+    recovered_span = _accepted_suffix_anchor_candidate(
+        candidates=exact_candidates,
+        extraction_part=extraction_part,
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        start=start,
+        end=end,
         proof_start=proof_start,
         next_statement_boundary=next_statement_boundary,
         layout_context=layout_context,
     )
-    return recovered_span if recovered_span is not None else statement_span
+    if recovered_span is not None:
+        return recovered_span
+
+    tolerant_candidates = _tolerant_suffix_anchor_candidates(
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        search_start=recovery_window.search_start,
+        search_end=recovery_window.search_end,
+        min_anchor_end=end,
+        expected_end=recovery_window.expected_end,
+    )
+    recovered_span = _accepted_suffix_anchor_candidate(
+        candidates=tolerant_candidates,
+        extraction_part=extraction_part,
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        start=start,
+        end=end,
+        proof_start=proof_start,
+        next_statement_boundary=next_statement_boundary,
+        layout_context=layout_context,
+    )
+    if recovered_span is not None:
+        return recovered_span
+
+    return statement_span
 
 
 def _accepted_recovered_statement_span(
