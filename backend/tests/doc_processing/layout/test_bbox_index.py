@@ -9,16 +9,13 @@ import pytest
 from doc_processing.layout.bbox_index import (
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
+    is_equation_like_bbox_block,
     iter_ocr_page_blocks,
     iter_ocr_page_blocks_for_page,
     parse_glm_ocr_blocks_payload,
     retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
-from doc_processing.references.equations import (
-    build_bbox_index as build_reference_index,
-)
-from doc_processing.selection.alignment import _bbox_index_for_page
 
 
 def _block(
@@ -179,28 +176,40 @@ def test_retained_ocr_block_starts_ignore_image_and_blank_blocks() -> None:
     assert retained_ocr_block_starts_by_page(payload) == [0, 1, 3]
 
 
-def test_reference_and_selection_builders_delegate_to_canonical_builder() -> None:
+def test_document_and_selection_builders_expose_distinct_index_domains() -> None:
     payload = [
         [_block(index=0, content="page zero")],
         [_block(index=5, label="formula", content="\\tag{3.4} page one")],
     ]
 
-    reference_index = build_reference_index("doc-1", payload)
-    selection_index = _bbox_index_for_page(
-        document_id="doc-1",
-        ocr_blocks=payload,
-        page_index=1,
-    )
-    canonical_selection_index = build_selection_page_geometry_bbox_index(
+    document_index = build_document_statement_bbox_index("doc-1", payload)
+    selection_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         payload,
         page_index=1,
     )
 
-    assert reference_index["mode"] == "document"
-    assert reference_index["page_to_blocks"] == {0: [0], 1: [1]}
-    assert reference_index["tag_to_blocks"] == {"3.4": [1]}
-    assert selection_index == canonical_selection_index
+    assert document_index["mode"] == "document"
+    assert document_index["page_to_blocks"] == {0: [0], 1: [1]}
+    assert document_index["tag_to_blocks"] == {"3.4": [1]}
+    assert selection_index["mode"] == "page_local"
+    assert selection_index["page_to_blocks"] == {1: [0]}
+    assert [block["global_block_index"] for block in selection_index["blocks"]] == [1]
+
+
+def test_is_equation_like_bbox_block_uses_label_native_label_and_content() -> None:
+    assert is_equation_like_bbox_block(
+        _block(label="formula", content="Displayed expression."),
+    )
+    assert is_equation_like_bbox_block(
+        _block(native_label="Equation", content="Displayed expression."),
+    )
+    assert is_equation_like_bbox_block(
+        _block(content="plain text with x + y"),
+    )
+    assert not is_equation_like_bbox_block(
+        _block(content="plain theorem text"),
+    )
 
 
 def test_parse_glm_ocr_blocks_payload_accepts_text_and_image_blocks() -> None:

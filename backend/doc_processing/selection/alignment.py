@@ -16,7 +16,6 @@ from typing import Any
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
 from doc_processing.layout.bbox_index import (
-    BboxIndex,
     OcrBlocksPayload,
     build_selection_page_geometry_bbox_index,
     retained_ocr_block_starts_by_page,
@@ -81,21 +80,6 @@ class SelectionAlignmentPageShard:
 
 class SelectionAlignmentBuildInvariantError(ValueError):
     """Selection alignment build parts violated the serializer contract."""
-
-
-def _bbox_index_for_page(
-    *,
-    document_id: str,
-    ocr_blocks: OcrBlocksPayload,
-    page_index: int,
-    global_block_start: int | None = None,
-) -> BboxIndex:
-    return build_selection_page_geometry_bbox_index(
-        document_id,
-        ocr_blocks,
-        page_index=page_index,
-        global_block_start=global_block_start,
-    )
 
 
 def _markdown_line_number_for_char_offset(
@@ -733,9 +717,9 @@ def _build_alignment_shard_for_page(
     markdown_fallback_start: int | None,
 ) -> tuple[SelectionAlignmentPageShard, int]:
     """Build one page's block-window alignments, then serialize its shard."""
-    bbox_index = _bbox_index_for_page(
-        document_id=document_id,
-        ocr_blocks=ocr_blocks,
+    bbox_index = build_selection_page_geometry_bbox_index(
+        document_id,
+        ocr_blocks,
         page_index=page_index,
         global_block_start=global_block_start,
     )

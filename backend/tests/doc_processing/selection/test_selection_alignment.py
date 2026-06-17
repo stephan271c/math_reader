@@ -21,6 +21,7 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     OcrPageBlocks,
     OcrTextBlockLabel,
+    build_selection_page_geometry_bbox_index,
 )
 from doc_processing.layout.line_span_candidates import (
     line_span_candidates_for_window,
@@ -37,7 +38,6 @@ from doc_processing.matching.tokens import normalize_tokens_with_spans, token_va
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
-    _bbox_index_for_page,
     _serialize_page_shard_from_alignment_parts,
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
@@ -579,9 +579,9 @@ class TestIterSelectionAlignmentPageShards:
                 ),
             ],
         ]
-        page_one_index = _bbox_index_for_page(
-            document_id="test-doc",
-            ocr_blocks=ocr_blocks,
+        page_one_index = build_selection_page_geometry_bbox_index(
+            "test-doc",
+            ocr_blocks,
             page_index=1,
         )
 

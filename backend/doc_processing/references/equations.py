@@ -13,9 +13,8 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 from doc_processing.layout.bbox_index import (
     BboxIndex,
     IndexedOcrBlock,
-    OcrBlocksPayload,
-    _is_equation_like_bbox_block,
     build_document_statement_bbox_index,
+    is_equation_like_bbox_block,
     parse_glm_ocr_blocks_payload,
 )
 from doc_processing.matching.scoring import score_statements
@@ -65,10 +64,6 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     return None, None
 
 
-def build_bbox_index(document_id: str, payload: OcrBlocksPayload) -> BboxIndex:
-    return build_document_statement_bbox_index(document_id, payload)
-
-
 def require_document_bbox_index(bbox_index: BboxIndex) -> BboxIndex:
     mode = bbox_index["mode"]
     if mode == "document":
@@ -91,7 +86,7 @@ def load_bbox_index(source_files: list[str]) -> BboxIndex | None:
         logger.warning("Could not parse GLM-OCR bbox file: %s", bbox_file)
         return None
 
-    index = build_bbox_index(paper_id, payload)
+    index = build_document_statement_bbox_index(paper_id, payload)
     index["bbox_file"] = str(bbox_file)
     return index
 
@@ -432,15 +427,15 @@ def _link_equation_reference(
                 continue
             for pos in range(max(0, start), min(max_index, end) + 1):
                 block = context.bbox_index["blocks"][pos]
-                if not _is_equation_like_bbox_block(block, block["content"]):
+                if not is_equation_like_bbox_block(block):
                     excluded_positions.add(pos)
             if start - 1 >= 0:
                 prev_block = context.bbox_index["blocks"][start - 1]
-                if not _is_equation_like_bbox_block(prev_block, prev_block["content"]):
+                if not is_equation_like_bbox_block(prev_block):
                     excluded_positions.add(start - 1)
             if end + 1 <= max_index:
                 next_block = context.bbox_index["blocks"][end + 1]
-                if not _is_equation_like_bbox_block(next_block, next_block["content"]):
+                if not is_equation_like_bbox_block(next_block):
                     excluded_positions.add(end + 1)
 
     linked_statement_indices: set[int] = set()

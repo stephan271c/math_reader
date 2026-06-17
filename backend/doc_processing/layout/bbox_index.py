@@ -52,7 +52,6 @@ GlmOcrBlock: TypeAlias = GlmOcrTextBlock | GlmOcrImageBlock
 OcrPageBlocks: TypeAlias = list[GlmOcrBlock]
 OcrBlocksPayload: TypeAlias = list[OcrPageBlocks]
 BboxIndexMode = Literal["document", "page_local"]
-BboxNormMode = Literal["statement", "geometry"]
 
 _GLM_OCR_BLOCK_KEYS = {
     "index",
@@ -260,17 +259,14 @@ def iter_ocr_page_blocks(payload: OcrBlocksPayload) -> Iterator[OcrPageBlock]:
         yield from iter_ocr_page_blocks_for_page(page, page_index=page_index)
 
 
-def retained_ocr_block_counts_by_page(payload: OcrBlocksPayload) -> list[int]:
+def retained_ocr_block_starts_by_page(payload: OcrBlocksPayload) -> list[int]:
     counts = [0 for _page in payload]
     for page_block in iter_ocr_page_blocks(payload):
         counts[page_block.page_index] += 1
-    return counts
 
-
-def retained_ocr_block_starts_by_page(payload: OcrBlocksPayload) -> list[int]:
     starts: list[int] = []
     retained_start = 0
-    for count in retained_ocr_block_counts_by_page(payload):
+    for count in counts:
         starts.append(retained_start)
         retained_start += count
     return starts
@@ -293,20 +289,14 @@ def _retained_ocr_block_start_for_page(
     return retained_start
 
 
-def _is_equation_like_bbox_block(raw_block: GlmOcrTextBlock, content: str) -> bool:
-    label = raw_block["label"].lower()
-    native_label = raw_block["native_label"].lower()
+def is_equation_like_bbox_block(block: GlmOcrTextBlock | IndexedOcrBlock) -> bool:
+    label = block["label"].lower()
+    native_label = block["native_label"].lower()
     if any(token in label for token in ("formula", "equation", "math")):
         return True
     if any(token in native_label for token in ("formula", "equation", "math")):
         return True
-    return bool(MATHY_CONTENT_RE.search(content))
-
-
-def _normalized_text(content: str, norm_mode: BboxNormMode) -> str:
-    if norm_mode == "geometry":
-        return normalize_geometry_match_text(content)
-    return normalize_statement_text(content)
+    return bool(MATHY_CONTENT_RE.search(block["content"]))
 
 
 def _indexed_block(
@@ -314,7 +304,7 @@ def _indexed_block(
     document_id: str,
     page_block: OcrPageBlock,
     global_block_index: int,
-    norm_mode: BboxNormMode,
+    norm: str,
 ) -> IndexedOcrBlock:
     raw_block = page_block.raw_block
     return {
@@ -328,7 +318,7 @@ def _indexed_block(
         "bbox_2d": raw_block["bbox_2d"],
         "polygon": raw_block["polygon"],
         "content": page_block.content,
-        "norm": _normalized_text(page_block.content, norm_mode),
+        "norm": norm,
     }
 
 
@@ -348,8 +338,6 @@ def _empty_index(document_id: str, *, mode: BboxIndexMode) -> BboxIndex:
 def _build_document_bbox_index(
     document_id: str,
     payload: OcrBlocksPayload,
-    *,
-    norm_mode: BboxNormMode,
 ) -> BboxIndex:
     index = _empty_index(document_id, mode="document")
     tag_to_blocks: dict[str, list[int]] = defaultdict(list)
@@ -364,7 +352,7 @@ def _build_document_bbox_index(
             document_id=document_id,
             page_block=page_block,
             global_block_index=global_block_index,
-            norm_mode=norm_mode,
+            norm=normalize_statement_text(page_block.content),
         )
         blocks.append(block)
         page_to_blocks[page_block.page_index].append(global_block_index)
@@ -377,7 +365,7 @@ def _build_document_bbox_index(
             if tag_label:
                 tag_to_blocks[tag_label].append(global_block_index)
 
-        if _is_equation_like_bbox_block(page_block.raw_block, page_block.content):
+        if is_equation_like_bbox_block(page_block.raw_block):
             for match in PAREN_BBOX_EQ_RE.finditer(page_block.content):
                 paren_label = normalize_label(match.group(1))
                 if paren_label:
@@ -396,7 +384,6 @@ def _build_page_local_bbox_index(
     payload: OcrBlocksPayload,
     *,
     page_index: int,
-    norm_mode: BboxNormMode,
     global_block_start: int | None = None,
 ) -> BboxIndex:
     index = _empty_index(document_id, mode="page_local")
@@ -424,7 +411,7 @@ def _build_page_local_bbox_index(
             document_id=document_id,
             page_block=page_block,
             global_block_index=global_block_index,
-            norm_mode=norm_mode,
+            norm=normalize_geometry_match_text(page_block.content),
         )
         index["page_to_blocks"][page_index].append(local_position)
         block_position_in_page[global_block_index] = local_position
@@ -436,39 +423,11 @@ def _build_page_local_bbox_index(
     return index
 
 
-def _build_bbox_index(
-    document_id: str,
-    payload: OcrBlocksPayload,
-    *,
-    mode: BboxIndexMode = "document",
-    page_index: int | None = None,
-    norm_mode: BboxNormMode = "statement",
-    global_block_start: int | None = None,
-) -> BboxIndex:
-    if mode == "page_local":
-        if page_index is None:
-            raise ValueError("page_index is required for page_local bbox indexes")
-        return _build_page_local_bbox_index(
-            document_id,
-            payload,
-            page_index=page_index,
-            norm_mode=norm_mode,
-            global_block_start=global_block_start,
-        )
-
-    return _build_document_bbox_index(document_id, payload, norm_mode=norm_mode)
-
-
 def build_document_statement_bbox_index(
     document_id: str,
     payload: OcrBlocksPayload,
 ) -> BboxIndex:
-    return _build_bbox_index(
-        document_id,
-        payload,
-        mode="document",
-        norm_mode="statement",
-    )
+    return _build_document_bbox_index(document_id, payload)
 
 
 def build_selection_page_geometry_bbox_index(
@@ -478,12 +437,10 @@ def build_selection_page_geometry_bbox_index(
     page_index: int,
     global_block_start: int | None = None,
 ) -> BboxIndex:
-    return _build_bbox_index(
+    return _build_page_local_bbox_index(
         document_id,
         payload,
-        mode="page_local",
         page_index=page_index,
-        norm_mode="geometry",
         global_block_start=global_block_start,
     )
 
