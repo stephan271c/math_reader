@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import TypedDict
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,17 +22,12 @@ from doc_processing.selection.resolution import MatchedBlocksByPage, SelectionOf
 _STATEMENT_EXPANSION_THRESHOLD = 0.5
 
 
-class _ExpandedOffsets(TypedDict):
-    start: int | None
-    end: int | None
-
-
 @dataclass(frozen=True, slots=True)
 class _ScoredStatement:
     statement: StatementIndexRecord
     coverage: float
     matched_parts: list[str]
-    expanded_offsets: _ExpandedOffsets
+    expanded_offsets: SelectionOffsets
 
 
 async def add_statement_context_to_selection(
@@ -85,8 +79,7 @@ async def add_statement_context_to_selection(
         item
         for item in scored
         if item.coverage >= _STATEMENT_EXPANSION_THRESHOLD
-        and item.expanded_offsets["start"] is not None
-        and item.expanded_offsets["end"] is not None
+        and item.expanded_offsets.has_valid_span
     ]
     result = _apply_statement_expansion(
         result=result,
@@ -125,8 +118,8 @@ def _apply_statement_expansion(
     ranges = [
         (start, end)
         for item in expanded
-        if isinstance((start := item.expanded_offsets["start"]), int)
-        and isinstance((end := item.expanded_offsets["end"]), int)
+        if isinstance((start := item.expanded_offsets.start), int)
+        and isinstance((end := item.expanded_offsets.end), int)
     ]
     if not ranges:
         return result
@@ -249,13 +242,13 @@ def _statement_part_spans(
     return spans
 
 
-def _expanded_offsets(spans: list[tuple[str, int, int]]) -> _ExpandedOffsets:
+def _expanded_offsets(spans: list[tuple[str, int, int]]) -> SelectionOffsets:
     if not spans:
-        return {"start": None, "end": None}
-    return {
-        "start": min(start for _part, start, _end in spans),
-        "end": max(end for _part, _start, end in spans),
-    }
+        return SelectionOffsets(start=None, end=None)
+    return SelectionOffsets(
+        start=min(start for _part, start, _end in spans),
+        end=max(end for _part, _start, end in spans),
+    )
 
 
 def _score_statement_by_offsets(
