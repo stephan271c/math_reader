@@ -43,6 +43,26 @@ class AlignmentBuildOrReplaceResult:
     cache_replaced: bool
     page_count: int
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.page_count, int) or isinstance(self.page_count, bool):
+            raise TypeError(
+                "AlignmentBuildOrReplaceResult.page_count must be an integer."
+            )
+        if self.page_count < 0:
+            raise ValueError(
+                "AlignmentBuildOrReplaceResult.page_count must be non-negative."
+            )
+        if self.cache_replaced and self.page_count == 0:
+            raise ValueError(
+                "AlignmentBuildOrReplaceResult.cache_replaced=True requires "
+                "page_count > 0."
+            )
+        if not self.cache_replaced and self.page_count != 0:
+            raise ValueError(
+                "AlignmentBuildOrReplaceResult.cache_replaced=False requires "
+                "page_count == 0."
+            )
+
     @property
     def has_pages(self) -> bool:
         return self.page_count > 0
