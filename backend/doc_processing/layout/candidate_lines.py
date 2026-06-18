@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .geometry import (
@@ -11,7 +12,7 @@ from .geometry import (
     rect_contains,
 )
 from .layout_region_config import LINE_REGION_MIN_OVERLAP
-from .layout_region_types import CandidateLine, PdfBlockRegion
+from .layout_region_types import CandidateLine, PdfRegion
 
 
 def _best_geometry_relation(
@@ -43,7 +44,7 @@ def _best_geometry_relation(
 
 def candidate_line_groups(
     pdf_line_index: dict[str, Any] | None,
-    bbox_regions: list[PdfBlockRegion],
+    bbox_regions: Sequence[PdfRegion],
 ) -> list[list[CandidateLine]]:
     if not pdf_line_index or not bbox_regions:
         return []

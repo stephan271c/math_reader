@@ -38,6 +38,7 @@ from doc_processing.layout.layout_region_types import (
 from doc_processing.layout.layout_regions import (
     LayoutRegionResolver,
     _split_query_units,
+    match_text_to_line_regions,
 )
 from doc_processing.layout.pdf_line_index import (
     PdfLine,
@@ -334,6 +335,28 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
     )
 
     assert [region["global_line_index"] for region in line_regions] == [2]
+
+
+def test_line_matching_accepts_minimal_pdf_regions() -> None:
+    text = "Theorem statement with a PDF-only fallback region"
+    line_index = _build_pdf(["Opening line", text, "Closing line"])
+    target_line = line_index["lines"][1]
+    pdf_region = {
+        "page_index": target_line["page_index"],
+        "bbox_2d": list(target_line["bbox_2d"]),
+        "coordinate_space": "pdf_page",
+    }
+
+    line_regions = match_text_to_line_regions(
+        text,
+        line_index,
+        bbox_regions=[pdf_region],
+        topk=1,
+    )
+
+    assert [region["global_line_index"] for region in line_regions] == [
+        target_line["global_line_index"]
+    ]
 
 
 def test_geometry_normalization_aligns_unicode_and_latex_tokens() -> None:

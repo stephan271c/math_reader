@@ -10,7 +10,7 @@ unmapped lines.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
@@ -25,7 +25,7 @@ from doc_processing.layout.layout_region_types import (
     DocumentFragmentSpan,
     LineSpanCandidate,
     LineRegion,
-    PdfBlockRegion,
+    PdfRegion,
 )
 from doc_processing.layout.line_candidate_selection import (
     select_monotonic_line_candidates,
@@ -661,7 +661,7 @@ def line_span_matcher(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
-    bbox_regions: list[PdfBlockRegion],
+    bbox_regions: Sequence[PdfRegion],
 ) -> list[LineRegion]:
     from doc_processing.layout.layout_regions import match_text_to_line_regions
 

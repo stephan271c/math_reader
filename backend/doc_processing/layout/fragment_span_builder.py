@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
@@ -19,6 +19,7 @@ from .layout_region_types import (
     MarkdownBlockSpan,
     OcrBlockRegion,
     PdfBlockRegion,
+    PdfRegion,
     block_to_ocr_region,
 )
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
@@ -290,7 +291,7 @@ def build_document_fragment_spans(
     bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
     *,
-    line_region_matcher: Callable[[str, list[PdfBlockRegion]], list[LineRegion]]
+    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
     if not document_markdown or bbox_index is None:
@@ -382,7 +383,7 @@ def align_ordered_block_spans(
     block_spans: list[MarkdownBlockSpan],
     pdf_line_index: dict[str, Any] | None,
     page_meta: dict[int, dict[str, float]],
-    line_region_matcher: Callable[[str, list[PdfBlockRegion]], list[LineRegion]]
+    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
     fragments: list[DocumentFragmentSpan] = []
@@ -493,7 +494,7 @@ def build_page_fragment_spans(
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
-    line_region_matcher: Callable[[str, list[PdfBlockRegion]], list[LineRegion]]
+    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
     if not document_markdown or bbox_index is None:

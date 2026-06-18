@@ -186,6 +186,62 @@ class RagChunkingTests(unittest.TestCase):
             statement_chunk["line_regions"][0]["geometry_relation"], "contained"
         )
 
+    def test_build_rag_chunks_resolves_line_regions_from_statement_highlights(
+        self,
+    ) -> None:
+        statement = "Theorem 4.1. PDF fallback regions still align to lines."
+        pdf_bytes, line_index = self._build_pdf(
+            [["Opening line", statement, "Closing line"]]
+        )
+        statement_line = next(
+            line for line in line_index["lines"] if line["text"] == statement
+        )
+        markdown = f"Intro text.\n\n{statement}\n\nTail text."
+        start = markdown.index(statement)
+        resolved = {
+            "statements": [
+                {
+                    "index": 4,
+                    "type": "Theorem",
+                    "author_label": "4.1",
+                    "statement": statement,
+                    "markdown_start_offset": start,
+                    "markdown_end_offset": start + len(statement),
+                    "pdf_regions": [
+                        {
+                            "page_index": statement_line["page_index"],
+                            "bbox_2d": list(statement_line["bbox_2d"]),
+                            "coordinate_space": "pdf_page",
+                        }
+                    ],
+                    "references": [],
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            markdown,
+            resolved,
+            document_id="doc-1",
+            source_pdf=pdf_bytes,
+            max_chars=200,
+            min_chunk_chars=0,
+        )
+
+        statement_chunk = next(
+            chunk for chunk in chunks if 4 in chunk["statement_indices"]
+        )
+        self.assertEqual(len(statement_chunk["pdf_regions"]), 1)
+        self.assertEqual(
+            statement_chunk["pdf_regions"][0]["source"], "statement_highlight"
+        )
+        self.assertEqual(len(statement_chunk["line_regions"]), 1)
+        self.assertEqual(
+            statement_chunk["line_regions"][0]["global_line_index"],
+            statement_line["global_line_index"],
+        )
+        self.assertEqual(statement_chunk["line_regions"][0]["source"], "alignment")
+
     def test_build_rag_chunks_keeps_statement_and_proof_atomic(self) -> None:
         statement = "Theorem 2.1. Every compact operator has a spectral radius."
         proof = (

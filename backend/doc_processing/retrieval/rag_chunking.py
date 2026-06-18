@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
@@ -17,6 +16,10 @@ from doc_processing.layout.layout_region_types import (
     LineRegion,
     PdfRegion,
     merge_pdf_regions,
+)
+from doc_processing.layout.region_payloads import (
+    line_region_list_from_payload,
+    pdf_region_list_from_payload,
 )
 from doc_processing.markdown.planning import (
     DEFAULT_BOUNDARY_PRIORITY,
@@ -134,50 +137,20 @@ def _list_field(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _region_payload_list(value: Any, *, field_name: str) -> list[Mapping[str, Any]]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise ValueError(f"RAG statement {field_name} must be a list")
-    regions: list[Mapping[str, Any]] = []
-    for index, item in enumerate(value):
-        if not isinstance(item, Mapping):
-            raise ValueError(f"RAG statement {field_name}[{index}] is not an object")
-        regions.append(item)
-    return regions
-
-
 def _pdf_region_list(value: Any, *, field_name: str) -> list[PdfRegion]:
-    regions: list[PdfRegion] = []
-    for index, region in enumerate(_region_payload_list(value, field_name=field_name)):
-        coordinate_space = region.get("coordinate_space")
-        if coordinate_space != "pdf_page":
-            raise ValueError(
-                f"RAG statement {field_name}[{index}] must be in pdf_page "
-                f"coordinate space; got {coordinate_space!r}"
-            )
-        page_index = region.get("page_index")
-        if not isinstance(page_index, int) or isinstance(page_index, bool):
-            raise ValueError(
-                f"RAG statement {field_name}[{index}].page_index is invalid"
-            )
-        bbox = region.get("bbox_2d")
-        if not isinstance(bbox, list) or len(bbox) != 4:
-            raise ValueError(f"RAG statement {field_name}[{index}].bbox_2d is invalid")
-        if not all(
-            isinstance(value, (int, float)) and not isinstance(value, bool)
-            for value in bbox
-        ):
-            raise ValueError(f"RAG statement {field_name}[{index}].bbox_2d is invalid")
-        regions.append(cast(PdfRegion, dict(region)))
-    return regions
+    return pdf_region_list_from_payload(
+        value,
+        field_name=field_name,
+        context="RAG statement",
+    )
 
 
 def _line_region_list(value: Any, *, field_name: str) -> list[LineRegion]:
-    return [
-        cast(LineRegion, dict(region))
-        for region in _region_payload_list(value, field_name=field_name)
-    ]
+    return line_region_list_from_payload(
+        value,
+        field_name=field_name,
+        context="RAG statement",
+    )
 
 
 def _strict_int_or_none(value: Any) -> int | None:
@@ -538,7 +511,6 @@ def _build_rag_chunks_with_diagnostics(
             topk=1,
         )
         pdf_region_source = "ocr_block"
-        line_regions: list[LineRegion] = []
         if not bbox_regions:
             fallback_region_groups: list[list[PdfRegion]] = []
             for interval in overlapping_statement_intervals:
@@ -557,15 +529,16 @@ def _build_rag_chunks_with_diagnostics(
             )
             pdf_region_source = "statement_highlight"
         else:
-            pdf_regions_for_chunk, line_regions = resolve_span_regions(
-                layout_context,
-                start=span.start,
-                end=span.end,
-                fallback_text=chunk_text,
-                max_block_span=max(1, len(statement_indices) or 1),
-                topk=1,
-                bbox_regions=bbox_regions,
-            )
+            pdf_regions_for_chunk = bbox_regions
+        pdf_regions_for_chunk, line_regions = resolve_span_regions(
+            layout_context,
+            start=span.start,
+            end=span.end,
+            fallback_text=chunk_text,
+            max_block_span=max(1, len(statement_indices) or 1),
+            topk=1,
+            bbox_regions=pdf_regions_for_chunk,
+        )
         pdf_regions = normalize_regions(pdf_regions_for_chunk, source=pdf_region_source)
         normalized_line_regions = normalize_regions(line_regions, source="alignment")
         page_indices = page_indices_from_regions(pdf_regions, normalized_line_regions)

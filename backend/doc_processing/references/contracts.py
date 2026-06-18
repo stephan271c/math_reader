@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Mapping, TypedDict, cast
+from typing import Any, Mapping, TypedDict
 
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
+from doc_processing.layout.region_payloads import (
+    line_region_list_from_payload,
+    pdf_region_list_from_payload,
+)
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -79,13 +83,27 @@ def build_reference_resolver_statements(
     """Project inputs into the statement payload shape owned by the resolver."""
     resolver_statements: list[ReferenceResolverStatementPayload] = []
     for statement in statements:
-        resolver_statement = {
-            key: value
-            for key, value in statement.items()
-            if key in RESOLVER_STATEMENT_FIELDS
-        }
+        resolver_statement: ReferenceResolverStatementPayload = {}
+        for key, value in statement.items():
+            if key not in RESOLVER_STATEMENT_FIELDS:
+                continue
+            if key in {"pdf_regions", "proof_pdf_regions"}:
+                resolver_statement[key] = pdf_region_list_from_payload(
+                    value,
+                    field_name=key,
+                    context="reference resolver statement",
+                )
+                continue
+            if key in {"line_regions", "proof_line_regions"}:
+                resolver_statement[key] = line_region_list_from_payload(
+                    value,
+                    field_name=key,
+                    context="reference resolver statement",
+                )
+                continue
+            resolver_statement[key] = value
         resolver_statements.append(resolver_statement)
-    return cast(list[ReferenceResolverStatementPayload], resolver_statements)
+    return resolver_statements
 
 
 __all__ = [

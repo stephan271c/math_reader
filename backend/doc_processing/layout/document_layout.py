@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from doc_processing.layout.bbox_index import (
     BboxIndex,
@@ -7,7 +8,7 @@ from doc_processing.layout.bbox_index import (
     build_document_statement_bbox_index,
 )
 
-from .layout_region_types import LineRegion, PdfBlockRegion
+from .layout_region_types import LineRegion, PdfRegion
 from .layout_regions import LayoutRegionResolver
 from .pdf_line_index import build_pdf_line_index
 
@@ -49,8 +50,8 @@ def resolve_span_regions(
     fallback_text: str,
     max_block_span: int,
     topk: int,
-    bbox_regions: list[PdfBlockRegion] | None = None,
-) -> tuple[list[PdfBlockRegion], list[LineRegion]]:
+    bbox_regions: Sequence[PdfRegion] | None = None,
+) -> tuple[list[PdfRegion], list[LineRegion]]:
     if bbox_regions is None:
         bbox_regions = layout_context.region_resolver.regions_for_span(
             start,
@@ -59,11 +60,12 @@ def resolve_span_regions(
             max_block_span=max_block_span,
             topk=topk,
         )
+    pdf_regions = list(bbox_regions)
     line_regions = layout_context.region_resolver.line_regions_for_span(
         start,
         end,
         fallback_text=fallback_text,
-        bbox_regions=bbox_regions,
+        bbox_regions=pdf_regions,
         topk=topk,
     )
-    return bbox_regions, line_regions
+    return pdf_regions, line_regions

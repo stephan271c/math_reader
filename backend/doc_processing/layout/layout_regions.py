@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
 
@@ -25,6 +26,7 @@ from .layout_region_types import (
     DocumentFragmentSpan,
     LineRegion,
     PdfBlockRegion,
+    PdfRegion,
     QueryUnit,
     line_to_region,
     merge_line_regions,
@@ -332,7 +334,7 @@ def _match_text_to_line_regions_direct(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
-    bbox_regions: list[PdfBlockRegion],
+    bbox_regions: Sequence[PdfRegion],
     topk: int,
 ) -> list[LineRegion]:
     if not pdf_line_index or not bbox_regions:
@@ -403,7 +405,7 @@ def match_text_to_line_regions(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
-    bbox_regions: list[PdfBlockRegion],
+    bbox_regions: Sequence[PdfRegion],
     topk: int,
 ) -> list[LineRegion]:
     if not pdf_line_index or not bbox_regions:
@@ -615,7 +617,7 @@ class LayoutRegionResolver:
         end: int | None,
         *,
         fallback_text: str = "",
-        bbox_regions: list[PdfBlockRegion] | None = None,
+        bbox_regions: Sequence[PdfRegion] | None = None,
         topk: int = 1,
     ) -> list[LineRegion]:
         if (

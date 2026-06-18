@@ -113,6 +113,17 @@ def test_resolver_loading_preserves_file_boundary_tolerance(tmp_path) -> None:
 def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None:
     debug_payload = {"kept": True}
     references: list[dict[str, Any]] = []
+    pdf_region = {
+        "page_index": 0,
+        "bbox_2d": [1, 2, 3, 4],
+        "coordinate_space": "pdf_page",
+    }
+    proof_pdf_region = {
+        "page_index": 1,
+        "bbox_2d": [5, 6, 7, 8],
+        "coordinate_space": "pdf_page",
+    }
+    line_region = {"page_index": 0, "global_line_index": 3}
     statement: dict[str, Any] = {
         "type": "Theorem",
         "author_label": "1",
@@ -123,6 +134,10 @@ def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None
         "equations": [],
         "references": references,
         "index": 0,
+        "pdf_regions": [pdf_region],
+        "line_regions": [line_region],
+        "proof_pdf_regions": [proof_pdf_region],
+        "proof_line_regions": [line_region],
         "part_file": "paper_part_001.json",
         "part_statement_index": 0,
         "source_chunk": "Theorem 1.",
@@ -136,12 +151,39 @@ def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None
     assert len(resolver_statements) == 1
     assert resolver_statements[0] is not statement
     assert resolver_statements[0]["references"] is references
+    assert resolver_statements[0]["pdf_regions"] == [pdf_region]
+    assert resolver_statements[0]["pdf_regions"][0] is not pdf_region
+    assert resolver_statements[0]["line_regions"] == [line_region]
+    assert resolver_statements[0]["line_regions"][0] is not line_region
+    assert resolver_statements[0]["proof_pdf_regions"] == [proof_pdf_region]
+    assert resolver_statements[0]["proof_pdf_regions"][0] is not proof_pdf_region
+    assert resolver_statements[0]["proof_line_regions"] == [line_region]
     assert "debug_payload" not in resolver_statements[0]
     assert "part_file" not in resolver_statements[0]
     assert "part_statement_index" not in resolver_statements[0]
     assert "source_chunk" not in resolver_statements[0]
     assert "source_offsets" not in resolver_statements[0]
     assert "proof_source_offsets" not in resolver_statements[0]
+
+
+@pytest.mark.parametrize("field_name", ["pdf_regions", "proof_pdf_regions"])
+def test_reference_resolver_statement_projection_rejects_ocr_regions(
+    field_name: str,
+) -> None:
+    statement = {
+        "index": 0,
+        "statement": "Theorem 1.",
+        field_name: [
+            {
+                "page_index": 0,
+                "bbox_2d": [1, 2, 3, 4],
+                "coordinate_space": "ocr_1000",
+            }
+        ],
+    }
+
+    with pytest.raises(ValueError, match=field_name):
+        build_reference_resolver_statements([statement])
 
 
 def test_resolver_preserves_validated_resolver_statement_fields(
