@@ -10,16 +10,13 @@ class StrictFullTextSpanMatch:
     strategy: str
 
 
-def _has_whitespace_token_boundaries(
-    text: str,
-    *,
-    start: int,
-    end: int,
-    window_start: int,
-    window_end: int,
-) -> bool:
-    return (start <= window_start or start <= 0 or text[start - 1].isspace()) and (
-        end >= window_end or end >= len(text) or text[end].isspace()
+def _is_token_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _has_token_boundaries(text: str, *, start: int, end: int) -> bool:
+    return (start <= 0 or not _is_token_char(text[start - 1])) and (
+        end >= len(text) or not _is_token_char(text[end])
     )
 
 
@@ -39,12 +36,10 @@ def _direct_match(
         if found < 0:
             return None
         span = (found, found + len(text))
-        if _has_whitespace_token_boundaries(
+        if _has_token_boundaries(
             markdown_text,
             start=span[0],
             end=span[1],
-            window_start=start_at,
-            window_end=end_at,
         ):
             return span
         search_at = found + 1
@@ -102,12 +97,10 @@ def find_strict_full_text_span_match(
     for match in re.finditer(pattern, window, flags=re.IGNORECASE):
         start = clamped_start + match.start()
         end = clamped_start + match.end()
-        if _has_whitespace_token_boundaries(
+        if _has_token_boundaries(
             markdown_text,
             start=start,
             end=end,
-            window_start=clamped_start,
-            window_end=clamped_end,
         ):
             return StrictFullTextSpanMatch(
                 span=(start, end),

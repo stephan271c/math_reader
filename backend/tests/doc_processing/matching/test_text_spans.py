@@ -17,6 +17,30 @@ def test_strict_full_text_span_matches_exact_content() -> None:
     assert match.strategy == "direct"
 
 
+def test_strict_full_text_span_matches_direct_content_inside_punctuation() -> None:
+    match = find_strict_full_text_span_match("(alpha beta)", "alpha beta")
+
+    assert match is not None
+    assert match.span == (1, 11)
+    assert match.strategy == "direct"
+
+
+def test_strict_full_text_span_matches_direct_content_inside_backticks() -> None:
+    match = find_strict_full_text_span_match("`alpha beta`", "alpha beta")
+
+    assert match is not None
+    assert match.span == (1, 11)
+    assert match.strategy == "direct"
+
+
+def test_strict_full_text_span_matches_direct_content_before_punctuation() -> None:
+    match = find_strict_full_text_span_match("alpha beta.", "alpha beta")
+
+    assert match is not None
+    assert match.span == (0, 10)
+    assert match.strategy == "direct"
+
+
 def test_strict_full_text_span_matches_case_insensitive_whitespace_content() -> None:
     markdown = "Header\nIf f is smooth,\nthen f vanishes.\nFooter"
 
@@ -58,16 +82,19 @@ def test_strict_full_text_span_in_window_rejects_partial_prefix_match() -> None:
     )
 
 
-def test_strict_full_text_span_in_window_accepts_window_edge_boundaries() -> None:
-    assert find_strict_full_text_span_in_window(
-        "xalpha beta",
-        "alpha beta",
-        start_at=1,
-        end_at=11,
-    ) == (1, 11)
+def test_strict_full_text_span_in_window_rejects_left_window_edge_boundary() -> None:
+    assert (
+        find_strict_full_text_span_in_window(
+            "xalpha beta",
+            "alpha beta",
+            start_at=1,
+            end_at=11,
+        )
+        is None
+    )
 
 
-def test_strict_full_text_span_in_window_accepts_case_insensitive_window_edges() -> (
+def test_strict_full_text_span_in_window_rejects_case_insensitive_window_edges() -> (
     None
 ):
     match = find_strict_full_text_span_match(
@@ -77,12 +104,10 @@ def test_strict_full_text_span_in_window_accepts_case_insensitive_window_edges()
         end_at=11,
     )
 
-    assert match is not None
-    assert match.span == (1, 11)
-    assert match.strategy == "case_insensitive_direct"
+    assert match is None
 
 
-def test_strict_full_text_span_in_window_accepts_normalized_window_edges() -> None:
+def test_strict_full_text_span_in_window_rejects_normalized_window_edges() -> None:
     match = find_strict_full_text_span_match(
         "xalpha\n betaY",
         "alpha beta",
@@ -90,9 +115,16 @@ def test_strict_full_text_span_in_window_accepts_normalized_window_edges() -> No
         end_at=12,
     )
 
-    assert match is not None
-    assert match.span == (1, 12)
-    assert match.strategy == "compact_whitespace"
+    assert match is None
+
+
+def test_strict_full_text_span_in_window_accepts_real_text_boundaries() -> None:
+    assert find_strict_full_text_span_in_window(
+        "x alpha beta y",
+        "alpha beta",
+        start_at=2,
+        end_at=12,
+    ) == (2, 12)
 
 
 def test_strict_full_text_span_in_window_rejects_embedded_token_inside_window() -> None:
