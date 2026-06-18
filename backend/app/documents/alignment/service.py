@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 import queue
@@ -94,9 +93,6 @@ class _PageShardProducerHandle(Protocol):
     async def join(self) -> None: ...
 
 
-_PageShardProducerFactory = Callable[..., _PageShardProducerHandle]
-
-
 class _ArtifactHashPolicy(Enum):
     PRESERVE_EXISTING = "preserve_existing"
     REFRESH_FROM_BUILD_SOURCE = "refresh_from_build_source"
@@ -110,15 +106,6 @@ class AlignmentIndexService:
     explicit mutations; document-id builds/replacements are reserved for repair
     callers.
     """
-
-    def __init__(
-        self,
-        *,
-        page_shard_producer_factory: _PageShardProducerFactory | None = None,
-    ) -> None:
-        self._page_shard_producer_factory = (
-            page_shard_producer_factory or _PageShardProducer
-        )
 
     async def build_or_replace_all_alignment_pages_from_source(
         self,
@@ -143,10 +130,9 @@ class AlignmentIndexService:
         artifact_hash_policy: _ArtifactHashPolicy,
     ) -> AlignmentBuildOrReplaceResult:
         alignment_pages = DocumentAlignmentRepository(session)
-        producer: _PageShardProducerHandle | None = None
 
         try:
-            producer = self._page_shard_producer_factory(
+            producer: _PageShardProducerHandle = _PageShardProducer(
                 document_id=str(source.document_id),
                 source=source.source,
             )
