@@ -11,7 +11,7 @@ from .geometry import (
     rect_contains,
 )
 from .layout_region_config import LINE_REGION_MIN_OVERLAP
-from .layout_region_types import CandidateLine
+from .layout_region_types import CandidateLine, PdfBlockRegion
 
 
 def _best_geometry_relation(
@@ -43,7 +43,7 @@ def _best_geometry_relation(
 
 def candidate_line_groups(
     pdf_line_index: dict[str, Any] | None,
-    bbox_regions: list[dict[str, Any]],
+    bbox_regions: list[PdfBlockRegion],
 ) -> list[list[CandidateLine]]:
     if not pdf_line_index or not bbox_regions:
         return []
@@ -57,16 +57,12 @@ def candidate_line_groups(
         int, list[tuple[float, float, float, float]]
     ] = {}
     for region in bbox_regions:
-        if region.get("coordinate_space") != "pdf_page":
-            continue
-        page_index = region.get("page_index")
-        if not isinstance(page_index, int):
-            continue
+        page_index = region["page_index"]
         page = page_meta.get(page_index)
         if page is None:
             continue
         raw_bbox = bbox_to_tuple(
-            region.get("bbox_2d"),
+            region["bbox_2d"],
             page_width=page["width"],
             page_height=page["height"],
         )

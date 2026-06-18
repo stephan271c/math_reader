@@ -838,9 +838,7 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     assert next_cursor == len(markdown)
 
 
-def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignment() -> (
-    None
-):
+def test_fragment_builder_does_not_call_line_region_matcher_for_ocr_fallback() -> None:
     markdown = "Fallback theorem statement."
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -860,8 +858,8 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
     )
 
     assert len(fragments) == 1
-    assert calls == [(markdown, [fragments[0].block_region])]
-    assert fragments[0].block_region["bbox_2d"] == [10, 20, 100, 40]
-    assert fragments[0].line_regions == (
-        {"match_mode": "fallback", "text_excerpt": markdown},
-    )
+    assert calls == []
+    assert fragments[0].pdf_block_region is None
+    assert fragments[0].ocr_block_region is not None
+    assert fragments[0].ocr_block_region["bbox_2d"] == [10, 20, 100, 40]
+    assert fragments[0].line_regions == ()

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
+
+NormalizableRegion = PdfRegion | LineRegion
+
 
 def _number_list(value: Any) -> list[float] | None:
     if not isinstance(value, (list, tuple)) or len(value) != 4:
@@ -15,7 +19,7 @@ def _number_list(value: Any) -> list[float] | None:
 
 
 def normalize_region(
-    region: dict[str, Any],
+    region: NormalizableRegion,
     *,
     source: str,
 ) -> dict[str, Any] | None:
@@ -57,17 +61,14 @@ def normalize_region(
 
 
 def normalize_regions(
-    regions: list[dict[str, Any]] | None,
+    regions: list[NormalizableRegion],
     *,
     source: str,
 ) -> list[dict[str, Any]]:
-    if not isinstance(regions, list):
-        return []
     return [
         normalized_region
         for region in regions
-        if isinstance(region, dict)
-        and (normalized_region := normalize_region(region, source=source)) is not None
+        if (normalized_region := normalize_region(region, source=source)) is not None
     ]
 
 

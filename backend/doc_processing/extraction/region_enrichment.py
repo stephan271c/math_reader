@@ -9,6 +9,7 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
     resolve_span_regions,
 )
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.references.contracts import ReferenceResolverStatementPayload
 from doc_processing.references.resolver import resolve_references
 from doc_processing.references.summary import build_reference_resolution_summary
@@ -66,8 +67,8 @@ def attach_statement_location(
     statement: RegionEnrichmentStatement,
     *,
     statement_span: LocatedSpan,
-    pdf_regions: list[dict[str, Any]],
-    line_regions: list[dict[str, Any]],
+    pdf_regions: list[PdfRegion],
+    line_regions: list[LineRegion],
 ) -> None:
     statement["markdown_start_offset"] = (
         statement_span.document_span[0]
@@ -87,8 +88,8 @@ def attach_proof_location(
     statement: RegionEnrichmentStatement,
     *,
     proof_span: LocatedSpan,
-    proof_pdf_regions: list[dict[str, Any]],
-    proof_line_regions: list[dict[str, Any]],
+    proof_pdf_regions: list[PdfRegion],
+    proof_line_regions: list[LineRegion],
 ) -> None:
     statement["proof_markdown_start_offset"] = (
         proof_span.document_span[0] if proof_span.document_span is not None else None
@@ -106,7 +107,7 @@ def _span_regions(
     span: tuple[int, int] | None,
     fallback_text: str,
     config: EnrichmentConfig,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[PdfRegion], list[LineRegion]]:
     start = span[0] if span is not None else None
     end = span[1] if span is not None else None
     return resolve_span_regions(
@@ -126,7 +127,7 @@ def _text_regions(
     text: str,
     config: EnrichmentConfig,
     suppress_fallback: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[PdfRegion], list[LineRegion]]:
     if not text.strip():
         return [], []
     if suppress_fallback and span is None:

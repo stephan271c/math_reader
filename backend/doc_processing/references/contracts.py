@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Mapping, TypedDict, cast
 
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
+
 
 class UsedByReferencePayload(TypedDict, total=False):
     raw: str
@@ -33,14 +35,14 @@ class ReferenceResolverStatementPayload(TypedDict, total=False):
     markdown_end_offset: int | None
     markdown_start_line: int | None
     markdown_end_line: int | None
-    pdf_regions: list[dict[str, object]]
-    line_regions: list[dict[str, object]]
+    pdf_regions: list[PdfRegion]
+    line_regions: list[LineRegion]
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
     proof_markdown_end_line: int | None
-    proof_pdf_regions: list[dict[str, object]]
-    proof_line_regions: list[dict[str, object]]
+    proof_pdf_regions: list[PdfRegion]
+    proof_line_regions: list[LineRegion]
     used_by: list[UsedByStatementPayload]
 
 

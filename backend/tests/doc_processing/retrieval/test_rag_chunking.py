@@ -287,35 +287,66 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(context["references"], [2])
         self.assertEqual(context["used_by"], [14])
 
-    def test_build_rag_chunks_drops_ocr_space_regions_from_pdf_regions(self) -> None:
+    def test_build_rag_chunks_rejects_ocr_space_pdf_region_payloads(self) -> None:
         statement = "Theorem. OCR-space regions are not PDF highlights."
-        resolved = {
-            "statements": [
-                {
-                    "index": 3,
-                    "statement": statement,
-                    "markdown_start_offset": 0,
-                    "markdown_end_offset": len(statement),
-                    "pdf_regions": [
-                        {
-                            "page_index": 0,
-                            "bbox_2d": [10, 20, 100, 40],
-                            "coordinate_space": "ocr_1000",
-                        }
-                    ],
-                }
-            ]
+        ocr_region = {
+            "page_index": 0,
+            "bbox_2d": [10, 20, 100, 40],
+            "coordinate_space": "ocr_1000",
         }
 
-        chunks = build_rag_chunks(
-            statement,
-            resolved,
-            max_chars=200,
-            min_chunk_chars=0,
-        )
+        for field_name in ("pdf_regions", "proof_pdf_regions"):
+            with self.subTest(field_name=field_name):
+                resolved = {
+                    "statements": [
+                        {
+                            "index": 3,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            field_name: [ocr_region],
+                        }
+                    ]
+                }
 
-        self.assertEqual(chunks[0]["pdf_regions"], [])
-        self.assertEqual(chunks[0]["statements"][0]["pdf_regions"], [])
+                with self.assertRaisesRegex(ValueError, field_name):
+                    build_rag_chunks(
+                        statement,
+                        resolved,
+                        max_chars=200,
+                        min_chunk_chars=0,
+                    )
+
+    def test_build_rag_chunks_rejects_pdf_regions_missing_coordinate_space(
+        self,
+    ) -> None:
+        statement = "Theorem. Ambiguous regions are not PDF highlights."
+        ambiguous_region = {
+            "page_index": 0,
+            "bbox_2d": [10, 20, 100, 40],
+        }
+
+        for field_name in ("pdf_regions", "proof_pdf_regions"):
+            with self.subTest(field_name=field_name):
+                resolved = {
+                    "statements": [
+                        {
+                            "index": 3,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            field_name: [ambiguous_region],
+                        }
+                    ]
+                }
+
+                with self.assertRaisesRegex(ValueError, field_name):
+                    build_rag_chunks(
+                        statement,
+                        resolved,
+                        max_chars=200,
+                        min_chunk_chars=0,
+                    )
 
     def test_build_rag_chunks_emits_oversized_statement_proof_atomic_unit(
         self,

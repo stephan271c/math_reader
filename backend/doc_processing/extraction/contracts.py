@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from project_paths import PROMPTS_ROOT
 
 # ── Pipeline-specific defaults (owned here, not imported) ──────────────
@@ -47,14 +48,14 @@ class EnrichedStatementPayload(ExtractedStatementPayload, total=False):
     markdown_end_offset: int | None
     markdown_start_line: int | None
     markdown_end_line: int | None
-    pdf_regions: list[dict[str, object]]
-    line_regions: list[dict[str, object]]
+    pdf_regions: list[PdfRegion]
+    line_regions: list[LineRegion]
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
     proof_markdown_end_line: int | None
-    proof_pdf_regions: list[dict[str, object]]
-    proof_line_regions: list[dict[str, object]]
+    proof_pdf_regions: list[PdfRegion]
+    proof_line_regions: list[LineRegion]
 
 
 class NormalizedExtractionPayload(TypedDict):

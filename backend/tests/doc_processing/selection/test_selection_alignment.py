@@ -223,7 +223,8 @@ def _build_page_alignment_for_fragment_lines(
     fragment = DocumentFragmentSpan(
         start=0,
         end=len(markdown_text),
-        block_region={"page_index": 0, "block_index": 0},
+        pdf_block_region=None,
+        ocr_block_region=None,
         line_regions=line_regions,
     )
     source_hashes = build_alignment_source_hashes(

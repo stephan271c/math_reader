@@ -39,6 +39,7 @@ from doc_processing.layout.bbox_index import (
     OcrPageBlocks,
 )
 from doc_processing.layout.document_layout import build_document_layout_context
+from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
 
@@ -175,10 +176,42 @@ def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
         "index": 0,
         "statement": "Theorem 1. Test.",
     }
-    pdf_regions = [{"page": 1, "bbox": [1, 2, 3, 4]}]
-    line_regions = [{"page": 1, "line": 2}]
-    proof_pdf_regions = [{"page": 1, "bbox": [4, 5, 6, 7]}]
-    proof_line_regions = [{"page": 1, "line": 3}]
+    pdf_regions: list[PdfRegion] = [
+        {
+            "page_index": 0,
+            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+            "coordinate_space": "pdf_page",
+        }
+    ]
+    line_regions: list[LineRegion] = [
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 2,
+            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+            "polygon": [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]],
+            "text_excerpt": "Theorem 1. Test.",
+        }
+    ]
+    proof_pdf_regions: list[PdfRegion] = [
+        {
+            "page_index": 0,
+            "bbox_2d": [4.0, 5.0, 6.0, 7.0],
+            "coordinate_space": "pdf_page",
+        }
+    ]
+    proof_line_regions: list[LineRegion] = [
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 3,
+            "global_line_index": 3,
+            "bbox_2d": [4.0, 5.0, 6.0, 7.0],
+            "polygon": [[4.0, 5.0], [6.0, 5.0], [6.0, 7.0], [4.0, 7.0]],
+            "text_excerpt": "Proof.",
+        }
+    ]
 
     attach_statement_location(
         statement,

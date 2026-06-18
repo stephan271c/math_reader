@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from .bbox_index import IndexedOcrBlock
 from .layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     LineSpanCandidate,
+    LineRegion,
     LineRegionSourceMode,
     MarkdownBlockSpan,
     PdfBlockRegion,
@@ -41,7 +41,7 @@ def line_region_from_candidate(
     line: CandidateLine,
     *,
     mode: LineRegionSourceMode,
-) -> dict[str, Any]:
+) -> LineRegion:
     match_kind = line_match_kind_from_region_source_mode(mode)
     return line_to_region(
         line.line,
@@ -120,12 +120,13 @@ def interpolated_fragment_spans(
             DocumentFragmentSpan(
                 start=raw_start,
                 end=raw_end,
-                block_region=fragment_owner_region(
+                pdf_block_region=fragment_owner_region(
                     raw_start,
                     raw_end,
                     block_spans,
                     pdf_region_for_block,
                 ),
+                ocr_block_region=None,
                 line_regions=(
                     line_region_from_candidate(
                         lines[unresolved_index], mode="interpolated"

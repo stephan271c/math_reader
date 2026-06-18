@@ -15,7 +15,9 @@ from .fragment_interpolation import (
 from .geometry import block_to_pdf_region, page_meta_by_index
 from .layout_region_types import (
     DocumentFragmentSpan,
+    LineRegion,
     MarkdownBlockSpan,
+    OcrBlockRegion,
     PdfBlockRegion,
     block_to_ocr_region,
 )
@@ -200,12 +202,13 @@ def _align_block_line_fragments(
             DocumentFragmentSpan(
                 start=window_start + candidate.raw_start,
                 end=window_start + candidate.raw_end,
-                block_region=fragment_owner_region(
+                pdf_block_region=fragment_owner_region(
                     window_start + candidate.raw_start,
                     window_start + candidate.raw_end,
                     block_spans,
                     pdf_region_for_block,
                 ),
+                ocr_block_region=None,
                 line_regions=(line_region_from_candidate(line, mode=candidate.mode),),
             )
         )
@@ -287,7 +290,7 @@ def build_document_fragment_spans(
     bbox_index: BboxIndex | None,
     pdf_line_index: dict[str, Any] | None,
     *,
-    line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
+    line_region_matcher: Callable[[str, list[PdfBlockRegion]], list[LineRegion]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
     if not document_markdown or bbox_index is None:
@@ -379,7 +382,7 @@ def align_ordered_block_spans(
     block_spans: list[MarkdownBlockSpan],
     pdf_line_index: dict[str, Any] | None,
     page_meta: dict[int, dict[str, float]],
-    line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
+    line_region_matcher: Callable[[str, list[PdfBlockRegion]], list[LineRegion]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
     fragments: list[DocumentFragmentSpan] = []
@@ -457,20 +460,23 @@ def align_ordered_block_spans(
             continue
 
         block_span = block_spans[position]
-        block_region = block_to_pdf_region(block_span.block, page_meta)
-        if block_region is None:
-            block_region = block_to_ocr_region(block_span.block)
+        pdf_block_region = block_to_pdf_region(block_span.block, page_meta)
+        ocr_block_region: OcrBlockRegion | None = None
+        if pdf_block_region is None:
+            ocr_block_region = block_to_ocr_region(block_span.block)
         content = block_span.block["content"]
+        line_regions = (
+            tuple(line_region_matcher(str(content), [pdf_block_region]))
+            if line_region_matcher is not None and pdf_block_region is not None
+            else ()
+        )
         fragments.append(
             DocumentFragmentSpan(
                 start=block_span.start,
                 end=block_span.end,
-                block_region=block_region,
-                line_regions=tuple(
-                    line_region_matcher(str(content), [block_region])
-                    if line_region_matcher is not None
-                    else ()
-                ),
+                pdf_block_region=pdf_block_region,
+                ocr_block_region=ocr_block_region,
+                line_regions=line_regions,
             )
         )
         consumed_positions.add(position)
@@ -487,7 +493,7 @@ def build_page_fragment_spans(
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
-    line_region_matcher: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]]
+    line_region_matcher: Callable[[str, list[PdfBlockRegion]], list[LineRegion]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
     if not document_markdown or bbox_index is None:

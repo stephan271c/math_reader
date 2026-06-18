@@ -23,9 +23,12 @@ from .layout_region_types import (
     AnchorCandidate,
     CandidateLine,
     DocumentFragmentSpan,
+    LineRegion,
+    PdfBlockRegion,
     QueryUnit,
     line_to_region,
-    merge_regions,
+    merge_line_regions,
+    merge_pdf_block_regions,
 )
 from doc_processing.markdown.parsing import (
     is_display_math_end,
@@ -288,7 +291,7 @@ def _select_anchor_sequence(
 def _regions_for_anchor_sequence(
     group: list[CandidateLine],
     anchors: list[AnchorCandidate],
-) -> tuple[list[dict[str, Any]], float] | None:
+) -> tuple[list[LineRegion], float] | None:
     if not anchors:
         return None
 
@@ -329,9 +332,9 @@ def _match_text_to_line_regions_direct(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
-    bbox_regions: list[dict[str, Any]],
+    bbox_regions: list[PdfBlockRegion],
     topk: int,
-) -> list[dict[str, Any]]:
+) -> list[LineRegion]:
     if not pdf_line_index or not bbox_regions:
         return []
 
@@ -393,16 +396,16 @@ def _match_text_to_line_regions_direct(
     selected = candidates[: max(1, topk)]
     if not selected:
         return []
-    return merge_regions(candidate["regions"] for candidate in selected)
+    return merge_line_regions(candidate["regions"] for candidate in selected)
 
 
 def match_text_to_line_regions(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
-    bbox_regions: list[dict[str, Any]],
+    bbox_regions: list[PdfBlockRegion],
     topk: int,
-) -> list[dict[str, Any]]:
+) -> list[LineRegion]:
     if not pdf_line_index or not bbox_regions:
         return []
 
@@ -453,7 +456,7 @@ def match_text_to_line_regions(
         )
         selected = anchor_results[: max(1, topk)]
         if selected:
-            return merge_regions(candidate["regions"] for candidate in selected)
+            return merge_line_regions(candidate["regions"] for candidate in selected)
 
     return _match_text_to_line_regions_direct(
         text,
@@ -470,7 +473,7 @@ def match_text_to_regions(
     max_block_span: int,
     topk: int,
     page_meta: dict[int, dict[str, float]],
-) -> list[dict[str, Any]]:
+) -> list[PdfBlockRegion]:
     if bbox_index is None or not page_meta:
         return []
 
@@ -561,7 +564,7 @@ class LayoutRegionResolver:
         *,
         max_block_span: int,
         topk: int,
-    ) -> list[dict[str, Any]]:
+    ) -> list[PdfBlockRegion]:
         return match_text_to_regions(
             text,
             self.bbox_index,
@@ -578,21 +581,21 @@ class LayoutRegionResolver:
         fallback_text: str = "",
         max_block_span: int,
         topk: int,
-    ) -> list[dict[str, Any]]:
+    ) -> list[PdfBlockRegion]:
         if (
             isinstance(start, int)
             and isinstance(end, int)
             and 0 <= start < end <= len(self.document_markdown)
         ):
             overlapping = [
-                item.block_region
+                item.pdf_block_region
                 for item in self.document_fragment_spans
                 if item.start < end
                 and item.end > start
-                and item.block_region.get("coordinate_space") == "pdf_page"
+                and item.pdf_block_region is not None
             ]
             if overlapping:
-                return merge_regions([overlapping])
+                return merge_pdf_block_regions([overlapping])
 
             if not fallback_text:
                 fallback_text = self.document_markdown[start:end]
@@ -612,15 +615,15 @@ class LayoutRegionResolver:
         end: int | None,
         *,
         fallback_text: str = "",
-        bbox_regions: list[dict[str, Any]] | None = None,
+        bbox_regions: list[PdfBlockRegion] | None = None,
         topk: int = 1,
-    ) -> list[dict[str, Any]]:
+    ) -> list[LineRegion]:
         if (
             isinstance(start, int)
             and isinstance(end, int)
             and 0 <= start < end <= len(self.document_markdown)
         ):
-            overlapping_line_regions = merge_regions(
+            overlapping_line_regions = merge_line_regions(
                 fragment.line_regions
                 for fragment in self.document_fragment_spans
                 if fragment.start < end

@@ -24,6 +24,8 @@ from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     LineSpanCandidate,
+    LineRegion,
+    PdfBlockRegion,
 )
 from doc_processing.layout.line_candidate_selection import (
     select_monotonic_line_candidates,
@@ -659,8 +661,8 @@ def line_span_matcher(
     text: str,
     pdf_line_index: dict[str, Any] | None,
     *,
-    bbox_regions: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    bbox_regions: list[PdfBlockRegion],
+) -> list[LineRegion]:
     from doc_processing.layout.layout_regions import match_text_to_line_regions
 
     return match_text_to_line_regions(

@@ -13,7 +13,6 @@ from doc_processing.layout.fragment_span_builder import (
     build_document_fragment_spans,
     build_page_fragment_spans,
 )
-from doc_processing.layout.candidate_lines import candidate_line_groups
 from doc_processing.layout.geometry import (
     bbox_to_tuple,
     block_to_pdf_region,
@@ -207,8 +206,10 @@ def test_pdf_backed_fragment_builder_without_page_meta_does_not_use_ocr_bbox_as_
     )
 
     assert len(fragments) == 1
-    assert fragments[0].block_region["coordinate_space"] == "ocr_1000"
-    assert fragments[0].block_region["bbox_2d"] == canonical_bbox
+    assert fragments[0].pdf_block_region is None
+    assert fragments[0].ocr_block_region is not None
+    assert fragments[0].ocr_block_region["coordinate_space"] == "ocr_1000"
+    assert fragments[0].ocr_block_region["bbox_2d"] == canonical_bbox
     assert fragments[0].line_regions == ()
     assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
 
@@ -226,7 +227,9 @@ def test_layout_resolver_without_pdf_metadata_returns_no_pdf_regions() -> None:
     )
 
     assert resolver.document_fragment_spans
-    assert resolver.document_fragment_spans[0].block_region["coordinate_space"] == (
+    assert resolver.document_fragment_spans[0].pdf_block_region is None
+    assert resolver.document_fragment_spans[0].ocr_block_region is not None
+    assert resolver.document_fragment_spans[0].ocr_block_region["coordinate_space"] == (
         "ocr_1000"
     )
     assert (
@@ -239,17 +242,6 @@ def test_layout_resolver_without_pdf_metadata_returns_no_pdf_regions() -> None:
         )
         == []
     )
-
-
-def test_pdf_line_alignment_ignores_ocr_space_block_regions() -> None:
-    line_index = _build_pdf(["First line."])
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [[_ocr_block(index=33, content="First line.", bbox_2d=[10, 20, 100, 40])]],
-    )
-    ocr_region = block_to_ocr_region(bbox_index["blocks"][0])
-
-    assert candidate_line_groups(line_index, [ocr_region]) == []
 
 
 def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
@@ -273,8 +265,10 @@ def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
     fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
 
     assert fragments
-    assert fragments[0].block_region["coordinate_space"] == "pdf_page"
-    assert fragments[0].block_region["bbox_2d"] == pytest.approx(
+    assert fragments[0].ocr_block_region is None
+    assert fragments[0].pdf_block_region is not None
+    assert fragments[0].pdf_block_region["coordinate_space"] == "pdf_page"
+    assert fragments[0].pdf_block_region["bbox_2d"] == pytest.approx(
         line_index["lines"][0]["bbox_2d"],
         abs=0.5,
     )
@@ -312,8 +306,10 @@ def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
 
     assert fragments
     assert next_cursor == len(markdown)
-    assert fragments[0].block_region["coordinate_space"] == "pdf_page"
-    assert fragments[0].block_region["bbox_2d"] == pytest.approx(
+    assert fragments[0].ocr_block_region is None
+    assert fragments[0].pdf_block_region is not None
+    assert fragments[0].pdf_block_region["coordinate_space"] == "pdf_page"
+    assert fragments[0].pdf_block_region["bbox_2d"] == pytest.approx(
         line_index["lines"][0]["bbox_2d"],
         abs=0.5,
     )

@@ -35,7 +35,8 @@ def _fragment_for_line(global_line_index: Any, text: str) -> DocumentFragmentSpa
     return DocumentFragmentSpan(
         start=0,
         end=len(text),
-        block_region={"page_index": 0, "block_index": 0},
+        pdf_block_region=None,
+        ocr_block_region=None,
         line_regions=(_line_region(global_line_index, text),),
     )
 
@@ -134,7 +135,8 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
     fragment = DocumentFragmentSpan(
         start=0,
         end=len(md),
-        block_region={"page_index": 0, "block_index": 0},
+        pdf_block_region=None,
+        ocr_block_region=None,
         line_regions=(
             _line_region(None, "Malformed line."),
             _line_region(0, "Known line."),

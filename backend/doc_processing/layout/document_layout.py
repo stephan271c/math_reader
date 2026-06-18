@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
 from doc_processing.layout.bbox_index import (
     BboxIndex,
     OcrBlocksPayload,
     build_document_statement_bbox_index,
 )
 
+from .layout_region_types import LineRegion, PdfBlockRegion
 from .layout_regions import LayoutRegionResolver
 from .pdf_line_index import build_pdf_line_index
 
@@ -50,8 +49,8 @@ def resolve_span_regions(
     fallback_text: str,
     max_block_span: int,
     topk: int,
-    bbox_regions: list[dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    bbox_regions: list[PdfBlockRegion] | None = None,
+) -> tuple[list[PdfBlockRegion], list[LineRegion]]:
     if bbox_regions is None:
         bbox_regions = layout_context.region_resolver.regions_for_span(
             start,

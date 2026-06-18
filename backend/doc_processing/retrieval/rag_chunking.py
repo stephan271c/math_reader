@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
@@ -12,7 +13,11 @@ from doc_processing.layout.document_layout import (
     resolve_span_regions,
 )
 from doc_processing.layout.bbox_index import OcrBlocksPayload
-from doc_processing.layout.layout_region_types import merge_regions
+from doc_processing.layout.layout_region_types import (
+    LineRegion,
+    PdfRegion,
+    merge_pdf_regions,
+)
 from doc_processing.markdown.planning import (
     DEFAULT_BOUNDARY_PRIORITY,
     ProtectedSpan,
@@ -129,17 +134,49 @@ def _list_field(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _dict_list_field(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
+def _region_payload_list(value: Any, *, field_name: str) -> list[Mapping[str, Any]]:
+    if value is None:
         return []
-    return [item for item in value if isinstance(item, dict)]
+    if not isinstance(value, list):
+        raise ValueError(f"RAG statement {field_name} must be a list")
+    regions: list[Mapping[str, Any]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"RAG statement {field_name}[{index}] is not an object")
+        regions.append(item)
+    return regions
 
 
-def _pdf_page_region_list(value: Any) -> list[dict[str, Any]]:
+def _pdf_region_list(value: Any, *, field_name: str) -> list[PdfRegion]:
+    regions: list[PdfRegion] = []
+    for index, region in enumerate(_region_payload_list(value, field_name=field_name)):
+        coordinate_space = region.get("coordinate_space")
+        if coordinate_space != "pdf_page":
+            raise ValueError(
+                f"RAG statement {field_name}[{index}] must be in pdf_page "
+                f"coordinate space; got {coordinate_space!r}"
+            )
+        page_index = region.get("page_index")
+        if not isinstance(page_index, int) or isinstance(page_index, bool):
+            raise ValueError(
+                f"RAG statement {field_name}[{index}].page_index is invalid"
+            )
+        bbox = region.get("bbox_2d")
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            raise ValueError(f"RAG statement {field_name}[{index}].bbox_2d is invalid")
+        if not all(
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            for value in bbox
+        ):
+            raise ValueError(f"RAG statement {field_name}[{index}].bbox_2d is invalid")
+        regions.append(cast(PdfRegion, dict(region)))
+    return regions
+
+
+def _line_region_list(value: Any, *, field_name: str) -> list[LineRegion]:
     return [
-        region
-        for region in _dict_list_field(value)
-        if region.get("coordinate_space") == "pdf_page"
+        cast(LineRegion, dict(region))
+        for region in _region_payload_list(value, field_name=field_name)
     ]
 
 
@@ -229,16 +266,28 @@ def _statement_context_from_payload(
         "markdown_start_line": statement_start_line,
         "markdown_end_line": statement_end_line,
         "page_indices": _strict_int_list(statement.get("page_indices")),
-        "pdf_regions": _pdf_page_region_list(statement.get("pdf_regions")),
-        "line_regions": _dict_list_field(statement.get("line_regions")),
+        "pdf_regions": _pdf_region_list(
+            statement.get("pdf_regions"),
+            field_name="pdf_regions",
+        ),
+        "line_regions": _line_region_list(
+            statement.get("line_regions"),
+            field_name="line_regions",
+        ),
         "proof": statement.get("proof"),
         "proof_markdown_start_offset": proof_span.start if proof_span else None,
         "proof_markdown_end_offset": proof_span.end if proof_span else None,
         "proof_markdown_start_line": proof_start_line,
         "proof_markdown_end_line": proof_end_line,
         "proof_page_indices": _strict_int_list(statement.get("proof_page_indices")),
-        "proof_pdf_regions": _pdf_page_region_list(statement.get("proof_pdf_regions")),
-        "proof_line_regions": _dict_list_field(statement.get("proof_line_regions")),
+        "proof_pdf_regions": _pdf_region_list(
+            statement.get("proof_pdf_regions"),
+            field_name="proof_pdf_regions",
+        ),
+        "proof_line_regions": _line_region_list(
+            statement.get("proof_line_regions"),
+            field_name="proof_line_regions",
+        ),
     }
 
 
@@ -439,8 +488,8 @@ def _build_rag_chunks_with_diagnostics(
         )
 
     chunks: list[dict[str, Any]] = []
-    statement_regions_by_index: dict[int, list[dict[str, Any]]] = {}
-    proof_regions_by_index: dict[int, list[dict[str, Any]]] = {}
+    statement_regions_by_index: dict[int, list[PdfRegion]] = {}
+    proof_regions_by_index: dict[int, list[PdfRegion]] = {}
     statement_context_by_index: dict[int, dict[str, Any]] = {}
     for item in statement_items:
         statement = item.statement
@@ -451,10 +500,13 @@ def _build_rag_chunks_with_diagnostics(
             line_starts=line_starts,
             text_length=len(text),
         )
-        pdf_regions = statement.get("pdf_regions")
-        statement_regions_by_index[index] = _pdf_page_region_list(pdf_regions)
-        proof_regions_by_index[index] = _pdf_page_region_list(
-            statement.get("proof_pdf_regions")
+        statement_regions_by_index[index] = _pdf_region_list(
+            statement.get("pdf_regions"),
+            field_name="pdf_regions",
+        )
+        proof_regions_by_index[index] = _pdf_region_list(
+            statement.get("proof_pdf_regions"),
+            field_name="proof_pdf_regions",
         )
 
     for idx, span in enumerate(spans, start=1):
@@ -486,8 +538,9 @@ def _build_rag_chunks_with_diagnostics(
             topk=1,
         )
         pdf_region_source = "ocr_block"
+        line_regions: list[LineRegion] = []
         if not bbox_regions:
-            fallback_region_groups: list[list[dict[str, Any]]] = []
+            fallback_region_groups: list[list[PdfRegion]] = []
             for interval in overlapping_statement_intervals:
                 if spans_overlap(interval.statement_span, span):
                     fallback_region_groups.append(
@@ -499,20 +552,21 @@ def _build_rag_chunks_with_diagnostics(
                     fallback_region_groups.append(
                         proof_regions_by_index.get(interval.statement_index, [])
                     )
-            bbox_regions = merge_regions(
+            pdf_regions_for_chunk: list[PdfRegion] = merge_pdf_regions(
                 region_group for region_group in fallback_region_groups
             )
             pdf_region_source = "statement_highlight"
-        bbox_regions, line_regions = resolve_span_regions(
-            layout_context,
-            start=span.start,
-            end=span.end,
-            fallback_text=chunk_text,
-            max_block_span=max(1, len(statement_indices) or 1),
-            topk=1,
-            bbox_regions=bbox_regions,
-        )
-        pdf_regions = normalize_regions(bbox_regions, source=pdf_region_source)
+        else:
+            pdf_regions_for_chunk, line_regions = resolve_span_regions(
+                layout_context,
+                start=span.start,
+                end=span.end,
+                fallback_text=chunk_text,
+                max_block_span=max(1, len(statement_indices) or 1),
+                topk=1,
+                bbox_regions=bbox_regions,
+            )
+        pdf_regions = normalize_regions(pdf_regions_for_chunk, source=pdf_region_source)
         normalized_line_regions = normalize_regions(line_regions, source="alignment")
         page_indices = page_indices_from_regions(pdf_regions, normalized_line_regions)
         oversized = span.oversized or (span.end - span.start) > max_chars

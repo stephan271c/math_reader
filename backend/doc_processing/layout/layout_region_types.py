@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, TypedDict
 
@@ -39,7 +39,13 @@ class OcrBlockRegion(TypedDict):
     coordinate_space: Literal["ocr_1000"]
 
 
-class PdfBlockRegion(TypedDict):
+class PdfRegion(TypedDict):
+    page_index: int
+    bbox_2d: list[float]
+    coordinate_space: Literal["pdf_page"]
+
+
+class PdfBlockRegion(PdfRegion):
     page_index: int
     block_index: int
     global_block_index: int
@@ -76,7 +82,8 @@ class LineMatchKind(NamedTuple):
 class DocumentFragmentSpan:
     start: int
     end: int
-    block_region: BlockRegion
+    pdf_block_region: PdfBlockRegion | None
+    ocr_block_region: OcrBlockRegion | None
     line_regions: tuple[LineRegion, ...]
 
 
@@ -140,10 +147,24 @@ class AnchorCandidate:
     spatial_score: float
 
 
-def _region_sort_key(region: Mapping[str, Any]) -> tuple[int, int, int, int, int]:
+def _pdf_block_region_sort_key(region: PdfBlockRegion) -> tuple[int, int, int]:
+    return (
+        region["page_index"],
+        region["global_block_index"],
+        region["block_index"],
+    )
+
+
+def _pdf_region_sort_key(region: PdfRegion) -> tuple[int, tuple[float, ...]]:
+    return (
+        region["page_index"],
+        tuple(region["bbox_2d"]),
+    )
+
+
+def _line_region_sort_key(region: LineRegion) -> tuple[int, int, int, int]:
     return (
         region.get("page_index", -1),
-        region.get("global_block_index", -1),
         region.get("global_line_index", -1),
         region.get("block_index", -1),
         region.get("line_index", -1),
@@ -189,27 +210,67 @@ def line_to_region(
     return region
 
 
-def merge_regions(
-    region_groups: Iterable[Iterable[Region | Mapping[str, Any]]],
-) -> list[Region]:
+def merge_pdf_block_regions(
+    region_groups: Iterable[Iterable[PdfBlockRegion]],
+) -> list[PdfBlockRegion]:
     seen: set[tuple[Any, ...]] = set()
-    merged: list[Region] = []
+    merged: list[PdfBlockRegion] = []
 
     for region_group in region_groups:
         for region in region_group:
-            if not isinstance(region, dict):
+            key = (
+                region["page_index"],
+                region["block_index"],
+                region["global_block_index"],
+            )
+            if key in seen:
                 continue
+            seen.add(key)
+            merged.append(region)
+
+    merged.sort(key=_pdf_block_region_sort_key)
+    return merged
+
+
+def merge_pdf_regions(
+    region_groups: Iterable[Iterable[PdfRegion]],
+) -> list[PdfRegion]:
+    seen: set[tuple[Any, ...]] = set()
+    merged: list[PdfRegion] = []
+
+    for region_group in region_groups:
+        for region in region_group:
+            key = (
+                region["page_index"],
+                tuple(region["bbox_2d"]),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(region)
+
+    merged.sort(key=_pdf_region_sort_key)
+    return merged
+
+
+def merge_line_regions(
+    region_groups: Iterable[Iterable[LineRegion]],
+) -> list[LineRegion]:
+    seen: set[tuple[Any, ...]] = set()
+    merged: list[LineRegion] = []
+
+    for region_group in region_groups:
+        for region in region_group:
             key = (
                 region.get("page_index"),
                 region.get("block_index"),
-                region.get("global_block_index"),
                 region.get("line_index"),
                 region.get("global_line_index"),
             )
             if key in seen:
                 continue
             seen.add(key)
-            merged.append(dict(region))  # type: ignore[arg-type]
+            merged.append(region)
 
-    merged.sort(key=_region_sort_key)
+    merged.sort(key=_line_region_sort_key)
     return merged
