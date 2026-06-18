@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage
@@ -18,7 +20,6 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
 )
-from doc_processing.selection.source_hashes import build_alignment_source_hashes
 
 
 class _FakeCheckpointHistory:
@@ -65,7 +66,7 @@ def _page_alignment_json(
     *,
     document_id: UUID,
     page_index: int,
-    source_hashes: dict[str, str | None],
+    source_hashes: Mapping[str, str | None],
     lines: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
@@ -73,7 +74,7 @@ def _page_alignment_json(
         "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
         "document_id": str(document_id),
         "page_index": page_index,
-        "source_hashes": source_hashes,
+        "source_hashes": dict(source_hashes),
         "lines": lines,
         "build_summary": {
             "line_count": len(lines),
@@ -93,13 +94,9 @@ async def _fake_build_or_replace_all_alignment_pages_from_source(
 ) -> AlignmentBuildOrReplaceResult:
     del self, commit_on_success
     document_id = source.document_id
-    source_hashes = build_alignment_source_hashes(
-        markdown_text="line 1\nline 2\nline 3\nline 4\n",
-        ocr_blocks=[],
-        source_pdf=None,
-    ).as_alignment_json()
+    source_hashes = source.source_hashes.as_alignment_json()
     await session.execute(
-        DocumentAlignmentPage.__table__.delete().where(
+        delete(DocumentAlignmentPage).where(
             DocumentAlignmentPage.document_id == document_id
         )
     )

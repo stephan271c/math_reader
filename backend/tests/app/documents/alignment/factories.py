@@ -20,7 +20,7 @@ def current_alignment_source_hashes(
     return AlignmentSourceHashes(
         ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
         ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256=None,
+        source_pdf_sha256="c" * 64,
     )
 
 

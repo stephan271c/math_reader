@@ -176,6 +176,11 @@ class AlignmentIndexService:
                             pending_pages = 0
                     if pending_pages:
                         await session.flush()
+                    if page_count == 0:
+                        raise SelectionAlignmentInvariantError(
+                            "Selection alignment build for document "
+                            f"{source.document_id} produced no page shards."
+                        )
 
                 result = AlignmentBuildOrReplaceResult(
                     cache_replaced=True,

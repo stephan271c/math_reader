@@ -12,6 +12,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.alignment.service import (
     AlignmentBuildOrReplaceResult,
     AlignmentIndexService,
+    SelectionAlignmentInvariantError,
 )
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
@@ -83,18 +84,6 @@ class _SuccessfulAlignmentIndexService:
         assert source.source_pdf == b"%PDF-1.4 fake"
         assert kwargs["commit_on_success"] is False
         return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
-
-
-class _WarningAlignmentIndexService:
-    async def build_or_replace_all_alignment_pages_from_source(
-        self, **kwargs
-    ) -> AlignmentBuildOrReplaceResult:
-        source = kwargs["source"]
-        assert source.markdown_text == "# Parsed OCR"
-        assert source.ocr_blocks == canonical_ocr_payload("Parsed OCR", index=1)
-        assert source.source_pdf == b"%PDF-1.4 fake"
-        assert kwargs["commit_on_success"] is False
-        return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=0)
 
 
 class _SourceContractFailingAlignmentIndexService:
@@ -615,17 +604,24 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
     assert warning.payload_json["alignment_pages_built_or_replaced"] is False
 
 
-async def test_document_ocr_service_records_alignment_warning_when_no_pages_built(
+async def test_document_ocr_service_records_alignment_warning_on_zero_page_invariant(
     session_factory,
     app_factory,
     monkeypatch,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
+    async def fail_build_or_replace_alignment_pages_from_source(self, **kwargs):
+        del self, kwargs
+        raise SelectionAlignmentInvariantError(
+            f"Selection alignment build for document {document_id} produced no page shards."
+        )
+
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
-        "app.ingestion.ocr.AlignmentIndexService",
-        _WarningAlignmentIndexService,
+        AlignmentIndexService,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_build_or_replace_alignment_pages_from_source,
     )
     service = DocumentOcrService(
         session_factory,
@@ -642,7 +638,10 @@ async def test_document_ocr_service_records_alignment_warning_when_no_pages_buil
         == "document_pipeline.ocr.alignment_build_or_replace.warning"
     )
     assert warning.level == "warning"
-    assert warning.error_type is None
+    assert warning.error_type == "SelectionAlignmentInvariantError"
+    assert warning.error_message == (
+        f"Selection alignment build for document {document_id} produced no page shards."
+    )
     assert warning.payload_json["alignment_pages_built_or_replaced"] is False
 
 

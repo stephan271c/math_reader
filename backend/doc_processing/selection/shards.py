@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import Any, TypeGuard
 
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
@@ -163,11 +163,26 @@ class SelectionAlignmentPageShard:
         confidence: str | None,
         alignment_json: dict[str, Any],
     ) -> SelectionAlignmentPageShard:
-        source_hashes = AlignmentSourceHashes(
-            ocr_markdown_sha256=source_ocr_markdown_sha256,
-            ocr_blocks_sha256=source_ocr_blocks_sha256,
-            source_pdf_sha256=source_pdf_sha256,
-        )
+        try:
+            source_hashes = AlignmentSourceHashes(
+                ocr_markdown_sha256=_required_stored_source_hash(
+                    source_ocr_markdown_sha256,
+                    field_name="source_ocr_markdown_sha256",
+                    page_index=page_index,
+                ),
+                ocr_blocks_sha256=_required_stored_source_hash(
+                    source_ocr_blocks_sha256,
+                    field_name="source_ocr_blocks_sha256",
+                    page_index=page_index,
+                ),
+                source_pdf_sha256=_required_stored_source_hash(
+                    source_pdf_sha256,
+                    field_name="source_pdf_sha256",
+                    page_index=page_index,
+                ),
+            )
+        except ValueError as exc:
+            raise SelectionAlignmentShardInvariantError(str(exc)) from exc
         shard = cls(
             page_index=page_index,
             alignment_json=alignment_json,
@@ -186,6 +201,19 @@ class SelectionAlignmentPageShard:
                 "alignment_json.source_alignment_version"
             )
         return shard
+
+
+def _required_stored_source_hash(
+    value: str | None,
+    *,
+    field_name: str,
+    page_index: int,
+) -> str:
+    if value is None:
+        raise SelectionAlignmentShardInvariantError(
+            f"current alignment page {page_index} {field_name} must be present"
+        )
+    return value
 
 
 def _validate_current_page_shard(
@@ -452,7 +480,7 @@ def _require_non_bool_int(value: object, context: str) -> None:
         raise SelectionAlignmentShardInvariantError(f"{context} must be an integer")
 
 
-def _is_non_bool_int(value: object) -> bool:
+def _is_non_bool_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 

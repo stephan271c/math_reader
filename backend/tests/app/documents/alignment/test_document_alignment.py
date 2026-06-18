@@ -87,7 +87,7 @@ def test_alignment_source_hashes_require_current_ocr_hashes() -> None:
         AlignmentSourceHashes(
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
+            source_pdf_sha256=None,  # type: ignore[arg-type]
         )
 
 
@@ -96,7 +96,7 @@ def test_alignment_source_hashes_require_current_ocr_blocks_hash() -> None:
         AlignmentSourceHashes(
             ocr_markdown_sha256="a" * 64,
             ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
+            source_pdf_sha256=None,  # type: ignore[arg-type]
         )
 
 
@@ -115,7 +115,7 @@ def test_alignment_source_hashes_reject_invalid_ocr_markdown_digest(
         AlignmentSourceHashes(
             ocr_markdown_sha256=ocr_markdown_sha256,
             ocr_blocks_sha256="b" * 64,
-            source_pdf_sha256=None,
+            source_pdf_sha256="c" * 64,
         )
 
 
@@ -123,15 +123,29 @@ def test_build_alignment_source_hashes_requires_ready_ocr_inputs() -> None:
     with pytest.raises(ValueError, match="non-empty OCR markdown"):
         build_alignment_source_hashes(
             markdown_text="",
-            ocr_blocks=[],
-            source_pdf=None,
+            ocr_blocks=[[]],
+            source_pdf=b"%PDF-1.4 fake",
         )
 
     with pytest.raises(ValueError, match="OCR blocks"):
         build_alignment_source_hashes(
             markdown_text="Mapped markdown.",
             ocr_blocks=None,
-            source_pdf=None,
+            source_pdf=b"%PDF-1.4 fake",
+        )
+
+    with pytest.raises(ValueError, match="OCR blocks"):
+        build_alignment_source_hashes(
+            markdown_text="Mapped markdown.",
+            ocr_blocks=[],
+            source_pdf=b"%PDF-1.4 fake",
+        )
+
+    with pytest.raises(ValueError, match="source_pdf"):
+        build_alignment_source_hashes(
+            markdown_text="Mapped markdown.",
+            ocr_blocks=[[]],
+            source_pdf=b"",
         )
 
 
@@ -180,7 +194,7 @@ def test_selection_read_source_rejects_mismatched_markdown_hash() -> None:
             source_hashes=AlignmentSourceHashes(
                 ocr_markdown_sha256=compute_ocr_markdown_sha256("Different markdown."),
                 ocr_blocks_sha256="b" * 64,
-                source_pdf_sha256=None,
+                source_pdf_sha256="c" * 64,
             ),
         )
 
@@ -365,7 +379,7 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
         ocr_markdown="Mapped markdown.",
         ocr_markdown_sha256=compute_ocr_markdown_sha256("Mapped markdown."),
         ocr_blocks_sha256="8" * 64,
-        source_pdf_sha256=None,
+        source_pdf_sha256="c" * 64,
     )
 
     source = selection_alignment_source_from_document(document)
@@ -375,12 +389,13 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
     assert source.source_hashes.as_alignment_json() == {
         "ocr_markdown_sha256": compute_ocr_markdown_sha256("Mapped markdown."),
         "ocr_blocks_sha256": "8" * 64,
-        "source_pdf_sha256": None,
+        "source_pdf_sha256": "c" * 64,
     }
 
 
 @pytest.mark.parametrize(
-    "missing_hash_field", ["ocr_markdown_sha256", "ocr_blocks_sha256"]
+    "missing_hash_field",
+    ["ocr_markdown_sha256", "ocr_blocks_sha256", "source_pdf_sha256"],
 )
 def test_read_sources_require_ocr_currentness_hashes(
     missing_hash_field: str,
@@ -398,7 +413,7 @@ def test_read_sources_require_ocr_currentness_hashes(
         ocr_markdown="Mapped markdown.",
         ocr_markdown_sha256="a" * 64,
         ocr_blocks_sha256="b" * 64,
-        source_pdf_sha256=None,
+        source_pdf_sha256="c" * 64,
     )
     setattr(document.artifact, missing_hash_field, None)
 
@@ -534,7 +549,7 @@ async def test_repository_alignment_page_build_source_returns_none_for_missing_d
 async def test_repository_alignment_page_build_source_returns_loaded_dto(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    blocks = []
+    blocks = [[]]
     async with session_factory() as session:
         document = Document(
             title="Build Source",
@@ -573,17 +588,21 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
 
 
 @pytest.mark.parametrize(
-    ("ocr_markdown", "ocr_blocks_json"),
+    ("ocr_markdown", "ocr_blocks_json", "source_pdf"),
     [
-        (None, []),
-        ("", []),
-        ("Mapped markdown.", None),
+        (None, [[]], b"pdf"),
+        ("", [[]], b"pdf"),
+        ("Mapped markdown.", None, b"pdf"),
+        ("Mapped markdown.", [], b"pdf"),
+        ("Mapped markdown.", [[]], None),
+        ("Mapped markdown.", [[]], b""),
     ],
 )
 async def test_repository_alignment_page_build_source_raises_without_ocr_source(
     session_factory: async_sessionmaker[AsyncSession],
     ocr_markdown: str | None,
     ocr_blocks_json: object | None,
+    source_pdf: bytes | None,
 ) -> None:
     async with session_factory() as session:
         document = Document(
@@ -599,7 +618,7 @@ async def test_repository_alignment_page_build_source_raises_without_ocr_source(
         session.add(
             DocumentArtifact(
                 document_id=document.id,
-                source_pdf=b"pdf",
+                source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=ocr_blocks_json,  # type: ignore[arg-type]
             )

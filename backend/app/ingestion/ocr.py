@@ -297,7 +297,7 @@ class DocumentOcrService:
                 session=session,
             )
             try:
-                alignment_result = await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
+                await AlignmentIndexService().build_or_replace_all_alignment_pages_from_source(
                     source=AlignmentPageBuildSource(
                         document_id=document_id,
                         source=source,
@@ -305,7 +305,7 @@ class DocumentOcrService:
                     session=session,
                     commit_on_success=False,
                 )
-                alignment_pages_available = alignment_result.has_pages
+                alignment_pages_available = True
             except (
                 AlignmentSourceInvariantError,
                 AlignmentSourceOcrNotReadyError,
@@ -332,28 +332,14 @@ class DocumentOcrService:
                     session=session,
                 )
             else:
-                if alignment_pages_available:
-                    await recorder.record(
-                        stage="alignment_build_or_replace",
-                        status="completed",
-                        message="OCR alignment build-or-replace completed.",
-                        duration_ms=_duration_ms(alignment_start),
-                        payload_json={"alignment_pages_built_or_replaced": True},
-                        session=session,
-                    )
-                else:
-                    await recorder.record(
-                        stage="alignment_build_or_replace",
-                        status="warning",
-                        message=(
-                            "OCR alignment build-or-replace did not produce "
-                            "alignment pages."
-                        ),
-                        level="warning",
-                        duration_ms=_duration_ms(alignment_start),
-                        payload_json={"alignment_pages_built_or_replaced": False},
-                        session=session,
-                    )
+                await recorder.record(
+                    stage="alignment_build_or_replace",
+                    status="completed",
+                    message="OCR alignment build-or-replace completed.",
+                    duration_ms=_duration_ms(alignment_start),
+                    payload_json={"alignment_pages_built_or_replaced": True},
+                    session=session,
+                )
             await session.commit()
             return alignment_pages_available
 

@@ -46,7 +46,7 @@ def test_require_current_page_shards_source_rejects_not_ready_hashes() -> None:
         AlignmentSourceHashes(
             ocr_markdown_sha256=None,
             ocr_blocks_sha256=None,
-            source_pdf_sha256=None,
+            source_pdf_sha256=None,  # type: ignore[arg-type]
         )
 
 
@@ -274,6 +274,6 @@ def _selection_read_source(
         source_hashes=AlignmentSourceHashes(
             ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
             ocr_blocks_sha256="b" * 64,
-            source_pdf_sha256=None,
+            source_pdf_sha256="c" * 64,
         ),
     )

@@ -7,11 +7,15 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+import pymupdf
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.documents.alignment.service as document_alignment_module
-from app.documents.alignment.service import AlignmentIndexService
+from app.documents.alignment.service import (
+    AlignmentIndexService,
+    SelectionAlignmentInvariantError,
+)
 from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
     SelectionAlignmentReadSource,
@@ -29,6 +33,14 @@ from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     build_alignment_source_hashes,
 )
+
+
+def _blank_pdf_bytes() -> bytes:
+    document = pymupdf.open()
+    document.new_page(width=360, height=400)
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
 
 
 async def _assert_single_current_alignment_page(
@@ -84,6 +96,56 @@ async def _assert_single_current_alignment_page(
         == []
     )
     return page
+
+
+async def _create_document_artifact_with_stale_alignment_page(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    title: str,
+    original_filename: str,
+    markdown_text: str,
+    ocr_blocks: OcrBlocksPayload,
+    original_hashes: tuple[str, str, str],
+    checksum_sha256: str,
+) -> Any:
+    async with session_factory() as session:
+        document = Document(
+            title=title,
+            original_filename=original_filename,
+            content_type="application/pdf",
+            file_size=3,
+            checksum_sha256=checksum_sha256,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        document_id = document.id
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                source_pdf=b"pdf",
+                ocr_markdown=markdown_text,
+                ocr_blocks_json=ocr_blocks,
+                ocr_markdown_sha256=original_hashes[0],
+                ocr_blocks_sha256=original_hashes[1],
+                source_pdf_sha256=original_hashes[2],
+            )
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=99,
+                alignment_version=0,
+                source_ocr_markdown_sha256=original_hashes[0],
+                source_ocr_blocks_sha256=original_hashes[1],
+                source_pdf_sha256=original_hashes[2],
+                pdf_line_count=1,
+                mapped_line_count=0,
+                alignment_json={"stale": True},
+            )
+        )
+        await session.commit()
+        return document_id
 
 
 def _test_alignment_shard(
@@ -159,6 +221,31 @@ def _single_shard_page_shard_producer_factory() -> Any:
             return None
 
     return Producer
+
+
+def _empty_page_shard_producer_factory() -> tuple[Any, list[Any]]:
+    instances: list[Any] = []
+
+    class Producer:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            self.stopped = False
+            self.joined = False
+            instances.append(self)
+
+        def start(self) -> None:
+            return None
+
+        async def next(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        async def join(self) -> None:
+            self.joined = True
+
+    return Producer, instances
 
 
 def _blocking_page_shard_producer_factory() -> tuple[Any, list[Any]]:
@@ -270,11 +357,12 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
 ) -> None:
     markdown_text = "Mapped markdown."
     ocr_blocks: OcrBlocksPayload = [[]]
+    source_pdf = _blank_pdf_bytes()
     stale_artifact_hashes = ("a" * 64, "b" * 64, "c" * 64)
     source_hashes = build_alignment_source_hashes(
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
-        source_pdf=None,
+        source_pdf=source_pdf,
     )
     async with session_factory() as session:
         document = Document(
@@ -321,7 +409,7 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
                 source=AlignmentSourceSnapshot(
                     markdown_text=markdown_text,
                     ocr_blocks=ocr_blocks,
-                    source_pdf=None,
+                    source_pdf=source_pdf,
                 ),
             ),
             session=session,
@@ -359,10 +447,11 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
 ) -> None:
     markdown_text = "Wrapper markdown."
     ocr_blocks: OcrBlocksPayload = [[]]
+    source_pdf = _blank_pdf_bytes()
     source_hashes = build_alignment_source_hashes(
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
-        source_pdf=None,
+        source_pdf=source_pdf,
     )
     async with session_factory() as session:
         document = Document(
@@ -379,7 +468,7 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
         session.add(
             DocumentArtifact(
                 document_id=document_id,
-                source_pdf=None,
+                source_pdf=source_pdf,
                 ocr_markdown=markdown_text,
                 ocr_blocks_json=ocr_blocks,
                 ocr_markdown_sha256="a" * 64,
@@ -449,44 +538,15 @@ async def test_build_or_replace_for_document_caller_owned_failure_rolls_back_has
     markdown_text = "Caller owned atomic markdown."
     ocr_blocks: OcrBlocksPayload = [[]]
     original_hashes = ("a" * 64, "b" * 64, "c" * 64)
-
-    async with session_factory() as session:
-        document = Document(
-            title="Caller Owned Atomic Failure",
-            original_filename="caller-owned-atomic-failure.pdf",
-            content_type="application/pdf",
-            file_size=3,
-            checksum_sha256="5" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        document_id = document.id
-        session.add(
-            DocumentArtifact(
-                document_id=document_id,
-                source_pdf=None,
-                ocr_markdown=markdown_text,
-                ocr_blocks_json=ocr_blocks,
-                ocr_markdown_sha256=original_hashes[0],
-                ocr_blocks_sha256=original_hashes[1],
-                source_pdf_sha256=original_hashes[2],
-            )
-        )
-        session.add(
-            DocumentAlignmentPage(
-                document_id=document_id,
-                page_index=99,
-                alignment_version=0,
-                source_ocr_markdown_sha256=original_hashes[0],
-                source_ocr_blocks_sha256=original_hashes[1],
-                source_pdf_sha256=original_hashes[2],
-                pdf_line_count=1,
-                mapped_line_count=0,
-                alignment_json={"stale": True},
-            )
-        )
-        await session.commit()
+    document_id = await _create_document_artifact_with_stale_alignment_page(
+        session_factory=session_factory,
+        title="Caller Owned Atomic Failure",
+        original_filename="caller-owned-atomic-failure.pdf",
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        original_hashes=original_hashes,
+        checksum_sha256="5" * 64,
+    )
 
     events: list[str] = []
     producer_factory, _ = _failing_page_shard_producer_factory(
@@ -521,44 +581,15 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
     markdown_text = "Owned atomic markdown."
     ocr_blocks: OcrBlocksPayload = [[]]
     original_hashes = ("d" * 64, "e" * 64, "f" * 64)
-
-    async with session_factory() as session:
-        document = Document(
-            title="Owned Atomic Failure",
-            original_filename="owned-atomic-failure.pdf",
-            content_type="application/pdf",
-            file_size=3,
-            checksum_sha256="6" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        document_id = document.id
-        session.add(
-            DocumentArtifact(
-                document_id=document_id,
-                source_pdf=None,
-                ocr_markdown=markdown_text,
-                ocr_blocks_json=ocr_blocks,
-                ocr_markdown_sha256=original_hashes[0],
-                ocr_blocks_sha256=original_hashes[1],
-                source_pdf_sha256=original_hashes[2],
-            )
-        )
-        session.add(
-            DocumentAlignmentPage(
-                document_id=document_id,
-                page_index=99,
-                alignment_version=0,
-                source_ocr_markdown_sha256=original_hashes[0],
-                source_ocr_blocks_sha256=original_hashes[1],
-                source_pdf_sha256=original_hashes[2],
-                pdf_line_count=1,
-                mapped_line_count=0,
-                alignment_json={"stale": True},
-            )
-        )
-        await session.commit()
+    document_id = await _create_document_artifact_with_stale_alignment_page(
+        session_factory=session_factory,
+        title="Owned Atomic Failure",
+        original_filename="owned-atomic-failure.pdf",
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        original_hashes=original_hashes,
+        checksum_sha256="6" * 64,
+    )
 
     events: list[str] = []
     producer_factory, _ = _failing_page_shard_producer_factory(
@@ -578,6 +609,62 @@ async def test_build_or_replace_for_document_owned_failure_rolls_back_hashes_and
             )
 
     assert events == ["rollback"]
+
+    async with session_factory() as session:
+        assert await _artifact_hash_tuple(session, document_id) == original_hashes
+        assert await _alignment_payloads(session, document_id) == [{"stale": True}]
+
+
+@pytest.mark.parametrize(
+    ("commit_on_success", "expected_rollback_events"),
+    [(False, []), (True, ["rollback"])],
+    ids=["caller-owned", "owned"],
+)
+async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pages(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    commit_on_success: bool,
+    expected_rollback_events: list[str],
+) -> None:
+    markdown_text = "Empty markdown."
+    ocr_blocks: OcrBlocksPayload = [[]]
+    original_hashes = ("1" * 64, "2" * 64, "3" * 64)
+    document_id = await _create_document_artifact_with_stale_alignment_page(
+        session_factory=session_factory,
+        title="Empty Build",
+        original_filename="empty-build.pdf",
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        original_hashes=original_hashes,
+        checksum_sha256="7" * 64,
+    )
+
+    events: list[str] = []
+    producer_factory, producer_instances = _empty_page_shard_producer_factory()
+    _patch_page_shard_producer(monkeypatch, producer_factory)
+    _record_async_session_rollback(monkeypatch, events)
+
+    async with session_factory() as session:
+        with pytest.raises(
+            SelectionAlignmentInvariantError,
+            match=f"Selection alignment build for document {document_id} produced no page shards.",
+        ):
+            await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
+                document_id=document_id,
+                session=session,
+                commit_on_success=commit_on_success,
+            )
+
+        assert events == expected_rollback_events
+        if not commit_on_success:
+            assert session.in_transaction()
+            assert await _artifact_hash_tuple(session, document_id) == original_hashes
+            assert await _alignment_payloads(session, document_id) == [{"stale": True}]
+            await session.commit()
+
+    assert len(producer_instances) == 1
+    assert producer_instances[0].stopped is True
+    assert producer_instances[0].joined is True
 
     async with session_factory() as session:
         assert await _artifact_hash_tuple(session, document_id) == original_hashes
@@ -605,7 +692,7 @@ async def test_build_or_replace_all_alignment_pages_for_document_rolls_back_arti
         session.add(
             DocumentArtifact(
                 document_id=document_id,
-                source_pdf=None,
+                source_pdf=b"pdf",
                 ocr_markdown=markdown_text,
                 ocr_blocks_json=ocr_blocks,
                 ocr_markdown_sha256="a" * 64,
@@ -643,8 +730,17 @@ def test_alignment_source_snapshot_rejects_blank_markdown() -> None:
     with pytest.raises(ValueError, match="non-empty OCR markdown"):
         AlignmentSourceSnapshot(
             markdown_text="",
+            ocr_blocks=[[]],
+            source_pdf=b"pdf",
+        )
+
+
+def test_alignment_source_snapshot_rejects_empty_ocr_page_payload() -> None:
+    with pytest.raises(ValueError, match="OCR blocks"):
+        AlignmentSourceSnapshot(
+            markdown_text="Mapped markdown.",
             ocr_blocks=[],
-            source_pdf=None,
+            source_pdf=b"pdf",
         )
 
 
@@ -664,8 +760,8 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_build
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
                         markdown_text="Mapped markdown.",
-                        ocr_blocks=[],
-                        source_pdf=None,
+                        ocr_blocks=[[]],
+                        source_pdf=b"pdf",
                     ),
                 ),
                 session=session,
@@ -700,8 +796,8 @@ async def test_build_or_replace_all_alignment_pages_from_source_propagates_inser
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
                         markdown_text="Mapped markdown.",
-                        ocr_blocks=[],
-                        source_pdf=None,
+                        ocr_blocks=[[]],
+                        source_pdf=b"pdf",
                     ),
                 ),
                 session=session,
@@ -739,8 +835,8 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
                     document_id=document_id,
                     source=AlignmentSourceSnapshot(
                         markdown_text="Mapped markdown.",
-                        ocr_blocks=[],
-                        source_pdf=None,
+                        ocr_blocks=[[]],
+                        source_pdf=b"pdf",
                     ),
                 ),
                 session=session,
@@ -768,8 +864,8 @@ async def test_build_or_replace_from_source_preserves_caller_transaction_on_fail
                     document_id=uuid4(),
                     source=AlignmentSourceSnapshot(
                         markdown_text="Mapped markdown.",
-                        ocr_blocks=[],
-                        source_pdf=None,
+                        ocr_blocks=[[]],
+                        source_pdf=b"pdf",
                     ),
                 ),
                 session=session,
@@ -799,7 +895,7 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
             document_id=document.id,
             source_pdf=b"pdf",
             ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
+            ocr_blocks_json=[[]],
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -814,7 +910,7 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
                     document_id=document.id,
                     source=AlignmentSourceSnapshot(
                         markdown_text="Mapped markdown.",
-                        ocr_blocks=[],
+                        ocr_blocks=[[]],
                         source_pdf=b"pdf",
                     ),
                 ),

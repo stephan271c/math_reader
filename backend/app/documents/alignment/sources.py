@@ -95,7 +95,7 @@ class AlignmentPageBuildSource:
         return self.source.ocr_blocks
 
     @property
-    def source_pdf(self) -> bytes | None:
+    def source_pdf(self) -> bytes:
         return self.source.source_pdf
 
     @property
@@ -123,9 +123,14 @@ def selection_alignment_source_from_document(
         raise AlignmentSourceOcrNotReadyError(
             f"{context} requires available OCR markdown"
         ) from exc
+    ocr_markdown = artifact.ocr_markdown
+    if ocr_markdown is None:
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires available OCR markdown"
+        )
     return SelectionAlignmentReadSource(
         document_id=document_id,
-        ocr_markdown=artifact.ocr_markdown,
+        ocr_markdown=ocr_markdown,
         source_hashes=_source_hashes_from_loaded_artifact(
             artifact,
             context=context,
@@ -196,12 +201,37 @@ def _source_hashes_from_loaded_artifact(
 ) -> AlignmentSourceHashes:
     try:
         return AlignmentSourceHashes(
-            ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-            ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-            source_pdf_sha256=artifact.source_pdf_sha256,
+            ocr_markdown_sha256=_required_source_hash(
+                artifact.ocr_markdown_sha256,
+                field_name="ocr_markdown_sha256",
+                context=context,
+            ),
+            ocr_blocks_sha256=_required_source_hash(
+                artifact.ocr_blocks_sha256,
+                field_name="ocr_blocks_sha256",
+                context=context,
+            ),
+            source_pdf_sha256=_required_source_hash(
+                artifact.source_pdf_sha256,
+                field_name="source_pdf_sha256",
+                context=context,
+            ),
         )
     except ValueError as exc:
         raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
+
+
+def _required_source_hash(
+    value: str | None,
+    *,
+    field_name: str,
+    context: str,
+) -> str:
+    if value is None:
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires artifact.{field_name}"
+        )
+    return value
 
 
 def _document_id(document: Document, *, context: str) -> UUID:

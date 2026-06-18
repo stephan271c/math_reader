@@ -10,7 +10,23 @@ from app.documents.models import Document, DocumentArtifact
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import ProjectDocument
 from app.statement_index.models import DocumentStatement
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from tests.app.factories import AppTestFactory
+
+
+def _ocr_blocks_payload(content: str) -> OcrBlocksPayload:
+    return [
+        [
+            {
+                "index": 0,
+                "label": "text",
+                "native_label": "text",
+                "bbox_2d": [0, 0, 10, 10],
+                "polygon": [[0, 0], [10, 0], [10, 10], [0, 10]],
+                "content": content,
+            }
+        ]
+    ]
 
 
 async def test_app_factory_add_artifact_sets_fields_and_hashes(
@@ -18,12 +34,13 @@ async def test_app_factory_add_artifact_sets_fields_and_hashes(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     document_id = await app_factory.create_document()
+    ocr_blocks = _ocr_blocks_payload("OCR text")
 
     await app_factory.add_artifact(
         document_id,
         source_pdf=b"%PDF-1.4",
         ocr_markdown="OCR text",
-        ocr_blocks_json=[{"page": 1, "lines": ["OCR text"]}],
+        ocr_blocks_json=ocr_blocks,
         rag_manifest_json={"chunk_count": 1},
     )
 
@@ -33,7 +50,7 @@ async def test_app_factory_add_artifact_sets_fields_and_hashes(
     assert artifact is not None
     assert artifact.source_pdf == b"%PDF-1.4"
     assert artifact.ocr_markdown == "OCR text"
-    assert artifact.ocr_blocks_json == [{"page": 1, "lines": ["OCR text"]}]
+    assert artifact.ocr_blocks_json == ocr_blocks
     assert artifact.rag_manifest_json == {"chunk_count": 1}
     assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
@@ -45,7 +62,7 @@ async def test_app_factory_add_artifact_preserves_omitted_fields(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     document_id = await app_factory.create_document()
-    ocr_blocks = [{"page": 1, "lines": ["old"]}]
+    ocr_blocks = _ocr_blocks_payload("old")
     rag_manifest = {"chunk_count": 1}
     await app_factory.add_artifact(
         document_id,
@@ -117,7 +134,8 @@ async def test_app_factory_create_project_with_ocr_document_creates_link_and_art
     assert link is not None
     assert artifact is not None
     assert artifact.ocr_markdown == "line 1\nline 2\nline 3\nline 4\n"
-    assert artifact.ocr_blocks_json == []
+    assert artifact.ocr_blocks_json == [[]]
+    assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None
 
@@ -146,7 +164,8 @@ async def test_app_factory_add_project_document_creates_link_and_optional_artifa
     assert link is not None
     assert artifact is not None
     assert artifact.ocr_markdown == "OCR text for Added"
-    assert artifact.ocr_blocks_json == []
+    assert artifact.ocr_blocks_json == [[]]
+    assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None
 
@@ -177,9 +196,10 @@ async def test_app_factory_create_ocr_ready_document_creates_hashed_ocr_artifact
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    ocr_blocks = _ocr_blocks_payload("OCR text")
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown="OCR text",
-        ocr_blocks_json=[{"page": 1, "lines": ["OCR text"]}],
+        ocr_blocks_json=ocr_blocks,
     )
 
     async with session_factory() as session:
@@ -190,7 +210,7 @@ async def test_app_factory_create_ocr_ready_document_creates_hashed_ocr_artifact
     assert document.status == DocumentStatus.ocr_ready
     assert artifact is not None
     assert artifact.ocr_markdown == "OCR text"
-    assert artifact.ocr_blocks_json == [{"page": 1, "lines": ["OCR text"]}]
+    assert artifact.ocr_blocks_json == ocr_blocks
     assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None

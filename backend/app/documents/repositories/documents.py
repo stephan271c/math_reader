@@ -17,7 +17,6 @@ from app.documents.alignment.sources import (
     page_alignment_summary_read_source_from_document,
     selection_alignment_source_from_document,
 )
-from app.documents.repositories.artifacts import require_ocr_source_artifact
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -190,7 +189,7 @@ class DocumentsRepository:
                 ProjectDocument.document_id == document_id
             )
         )
-        return list(result.all())
+        return [UUID(str(project_id)) for project_id in result.all()]
 
     async def delete_orphaned_documents(
         self, document_ids: Sequence[UUID]
@@ -289,15 +288,15 @@ def _alignment_page_build_source_from_loaded_document(
         raise AlignmentSourceInvariantError(f"{context} requires a document id")
     document_id = UUID(str(document.id))
 
-    try:
-        require_ocr_source_artifact(artifact, document_id=document_id)
-    except ValueError as exc:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires available OCR markdown and blocks"
-        ) from exc
+    _require_selection_alignment_source_artifact(
+        artifact,
+        document_id=document_id,
+        context=context,
+    )
 
     assert isinstance(artifact.ocr_markdown, str)
-    assert artifact.ocr_blocks_json is not None
+    assert isinstance(artifact.ocr_blocks_json, list)
+    assert isinstance(artifact.source_pdf, bytes)
     try:
         return AlignmentPageBuildSource(
             document_id=document_id,
@@ -311,3 +310,23 @@ def _alignment_page_build_source_from_loaded_document(
         raise AlignmentSourceInvariantError(str(exc)) from exc
     except ValueError as exc:
         raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
+
+
+def _require_selection_alignment_source_artifact(
+    artifact: DocumentArtifact,
+    *,
+    document_id: UUID,
+    context: str,
+) -> None:
+    if not isinstance(artifact.ocr_markdown, str) or not artifact.ocr_markdown.strip():
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires non-empty OCR markdown for document {document_id}"
+        )
+    if not isinstance(artifact.ocr_blocks_json, list) or not artifact.ocr_blocks_json:
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires OCR page blocks for document {document_id}"
+        )
+    if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires source PDF bytes for document {document_id}"
+        )

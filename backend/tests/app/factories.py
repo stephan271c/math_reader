@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
+import pymupdf
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
@@ -29,6 +30,26 @@ class _Unset:
 
 
 _UNSET = _Unset()
+
+
+def _blank_pdf_bytes() -> bytes:
+    document = pymupdf.open()
+    try:
+        document.new_page(width=360, height=400)
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+_DEFAULT_OCR_SOURCE_PDF = _blank_pdf_bytes()
+
+
+def default_ocr_source_pdf() -> bytes:
+    return _DEFAULT_OCR_SOURCE_PDF
+
+
+def default_ocr_blocks_json() -> OcrBlocksPayload:
+    return [[]]
 
 
 class AppTestFactory:
@@ -70,10 +91,11 @@ class AppTestFactory:
         if source_pdf is not _UNSET:
             artifact.source_pdf = cast(bytes | None, source_pdf)
         if annotated_pdf is not _UNSET:
-            artifact.annotated_pdf = cast(bytes | None, annotated_pdf)
+            annotated_pdf_value = cast(bytes | None, annotated_pdf)
+            artifact.annotated_pdf = annotated_pdf_value
             artifact.annotated_pdf_sha256 = (
-                hashlib.sha256(artifact.annotated_pdf).hexdigest()
-                if artifact.annotated_pdf is not None
+                hashlib.sha256(annotated_pdf_value).hexdigest()
+                if annotated_pdf_value is not None
                 else None
             )
         if ocr_markdown is not _UNSET:
@@ -141,7 +163,7 @@ class AppTestFactory:
         *,
         title: str = "Doc",
         original_filename: str = "doc.pdf",
-        source_pdf: bytes | None = b"%PDF-1.4 fake",
+        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
         ocr_markdown: str = "# Parsed OCR",
         ocr_blocks_json: OcrBlocksPayload | None = None,
         rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
@@ -158,7 +180,11 @@ class AppTestFactory:
                 document_id,
                 source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
-                ocr_blocks_json=[] if ocr_blocks_json is None else ocr_blocks_json,
+                ocr_blocks_json=(
+                    default_ocr_blocks_json()
+                    if ocr_blocks_json is None
+                    else ocr_blocks_json
+                ),
                 rag_manifest_json=rag_manifest_json,
             )
             await session.commit()
@@ -169,7 +195,7 @@ class AppTestFactory:
         *,
         title: str = "Statement Document",
         original_filename: str = "statements.pdf",
-        source_pdf: bytes | None = b"%PDF-1.4 fake",
+        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
         ocr_markdown: str = "# Parsed OCR",
         ocr_blocks_json: OcrBlocksPayload | None = None,
         resolved_statements: dict[str, Any] | None = None,
@@ -186,7 +212,11 @@ class AppTestFactory:
                 document_id,
                 source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
-                ocr_blocks_json=[] if ocr_blocks_json is None else ocr_blocks_json,
+                ocr_blocks_json=(
+                    default_ocr_blocks_json()
+                    if ocr_blocks_json is None
+                    else ocr_blocks_json
+                ),
             )
             if resolved_statements is not None:
                 await StatementIndexRepository(session).replace_for_document(
@@ -231,6 +261,7 @@ class AppTestFactory:
         *,
         title: str = "OCR document",
         original_filename: str = "ocr.pdf",
+        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
         ocr_markdown: str = "line 1\nline 2\nline 3\nline 4\n",
         ocr_blocks_json: OcrBlocksPayload | None = None,
     ) -> tuple[UUID, UUID]:
@@ -249,8 +280,13 @@ class AppTestFactory:
             await self._update_artifact_in_session(
                 session,
                 document_id,
+                source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
-                ocr_blocks_json=[] if ocr_blocks_json is None else ocr_blocks_json,
+                ocr_blocks_json=(
+                    default_ocr_blocks_json()
+                    if ocr_blocks_json is None
+                    else ocr_blocks_json
+                ),
             )
             await session.commit()
             return project_id, document_id
@@ -262,6 +298,7 @@ class AppTestFactory:
         title: str = "Added document",
         status: DocumentStatus = DocumentStatus.ocr_ready,
         with_ocr: bool = True,
+        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
     ) -> UUID:
         async with self._session_factory() as session:
             document_id = await self._create_document_in_session(
@@ -274,8 +311,9 @@ class AppTestFactory:
                 await self._update_artifact_in_session(
                     session,
                     document_id,
+                    source_pdf=source_pdf,
                     ocr_markdown=f"OCR text for {title}",
-                    ocr_blocks_json=[],
+                    ocr_blocks_json=default_ocr_blocks_json(),
                 )
             await ProjectsRepository(session).add_documents(project_id, [document_id])
             await session.commit()
@@ -443,6 +481,7 @@ class AppTestFactory:
         document_id: UUID,
         *,
         title: str | None = None,
+        source_pdf: bytes | None | _Unset = _DEFAULT_OCR_SOURCE_PDF,
         ocr_markdown: str = "OCR text after baseline",
         ocr_blocks_json: OcrBlocksPayload | None = None,
     ) -> None:
@@ -455,9 +494,13 @@ class AppTestFactory:
             artifact = await DocumentArtifactRepository(session).get_or_create_artifact(
                 document_id
             )
+            if source_pdf is not _UNSET:
+                artifact.source_pdf = cast(bytes | None, source_pdf)
             artifact.ocr_markdown = ocr_markdown
             artifact.ocr_blocks_json = (
-                [] if ocr_blocks_json is None else ocr_blocks_json
+                default_ocr_blocks_json()
+                if ocr_blocks_json is None
+                else ocr_blocks_json
             )
             set_artifact_source_hashes(artifact)
             await session.commit()

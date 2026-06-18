@@ -23,7 +23,11 @@ from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )
 from doc_processing.selection.source_hashes import build_alignment_source_hashes
-from tests.app.factories import AppTestFactory
+from tests.app.factories import (
+    AppTestFactory,
+    default_ocr_blocks_json,
+    default_ocr_source_pdf,
+)
 from tests.app.chat_run_service_helpers import (
     _page_alignment_json,
     _service_request,
@@ -277,8 +281,8 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     source_hashes = build_alignment_source_hashes(
         markdown_text="line 1\nline 2\nline 3\nline 4\n",
-        ocr_blocks=[],
-        source_pdf=None,
+        ocr_blocks=default_ocr_blocks_json(),
+        source_pdf=default_ocr_source_pdf(),
     ).as_alignment_json()
     async with session_factory() as session:
         session.add(

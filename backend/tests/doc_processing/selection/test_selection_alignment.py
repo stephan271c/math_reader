@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import Any, cast
 
 import pymupdf
 import pytest
@@ -29,6 +29,7 @@ from doc_processing.layout.line_span_candidates import (
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
+    LineRegion,
 )
 from doc_processing.layout.pdf_line_index import (
     build_pdf_line_index,
@@ -142,15 +143,18 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         pdf_block_region=None,
         ocr_block_region=None,
         line_regions=(
-            {
-                "global_line_index": 0,
-                "page_index": 0,
-                "block_index": 0,
-                "line_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-                "text_excerpt": "abcdef",
-                "match_mode": "inferred",
-            },
+            cast(
+                LineRegion,
+                {
+                    "global_line_index": 0,
+                    "page_index": 0,
+                    "block_index": 0,
+                    "line_index": 0,
+                    "bbox_2d": [0, 0, 100, 20],
+                    "text_excerpt": "abcdef",
+                    "match_mode": "inferred",
+                },
+            ),
         ),
     )
 
@@ -159,7 +163,7 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         page_index=0,
         source_hashes=build_alignment_source_hashes(
             markdown_text=markdown_text,
-            ocr_blocks=[],
+            ocr_blocks=[[]],
             source_pdf=b"%PDF-1.4 fake",
         ),
         markdown_text=markdown_text,
@@ -213,7 +217,7 @@ def _page_alignment_json(
     document_id: str,
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
-    source_pdf: bytes | None,
+    source_pdf: bytes,
 ) -> dict[str, Any]:
     shards = list(
         iter_selection_alignment_page_shards(
@@ -246,15 +250,18 @@ def _build_page_alignment_for_fragment_lines(
         for index, text in enumerate(line_texts)
     ]
     line_regions = tuple(
-        {
-            "global_line_index": line["global_line_index"],
-            "page_index": line["page_index"],
-            "block_index": line["block_index"],
-            "line_index": line["line_index"],
-            "bbox_2d": line["bbox_2d"],
-            "text_excerpt": line["text"],
-            "match_mode": "inferred",
-        }
+        cast(
+            LineRegion,
+            {
+                "global_line_index": line["global_line_index"],
+                "page_index": line["page_index"],
+                "block_index": line["block_index"],
+                "line_index": line["line_index"],
+                "bbox_2d": line["bbox_2d"],
+                "text_excerpt": line["text"],
+                "match_mode": "inferred",
+            },
+        )
         for line in lines
     )
     fragment = DocumentFragmentSpan(
@@ -266,8 +273,8 @@ def _build_page_alignment_for_fragment_lines(
     )
     source_hashes = build_alignment_source_hashes(
         markdown_text=markdown_text,
-        ocr_blocks=[],
-        source_pdf=None,
+        ocr_blocks=[[]],
+        source_pdf=b"%PDF-1.4 fake",
     )
     shard = build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
@@ -435,6 +442,7 @@ class TestIterSelectionAlignmentPageShards:
     def test_basic_page_shard_structure(self) -> None:
         md = "First sentence. Second sentence."
         blocks: OcrBlocksPayload = [[]]
+        pdf_bytes = _build_pdf_bytes([])
 
         shards = list(
             iter_selection_alignment_page_shards(
@@ -442,7 +450,7 @@ class TestIterSelectionAlignmentPageShards:
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
                     ocr_blocks=blocks,
-                    source_pdf=None,
+                    source_pdf=pdf_bytes,
                 ),
             )
         )
@@ -472,6 +480,7 @@ class TestIterSelectionAlignmentPageShards:
     def test_source_hashes_deterministic(self) -> None:
         md = "Test."
         blocks: OcrBlocksPayload = [[]]
+        pdf_bytes = _build_pdf_bytes([])
 
         shard1 = next(
             iter_selection_alignment_page_shards(
@@ -479,7 +488,7 @@ class TestIterSelectionAlignmentPageShards:
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
                     ocr_blocks=blocks,
-                    source_pdf=None,
+                    source_pdf=pdf_bytes,
                 ),
             )
         )
@@ -489,7 +498,7 @@ class TestIterSelectionAlignmentPageShards:
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
                     ocr_blocks=blocks,
-                    source_pdf=None,
+                    source_pdf=pdf_bytes,
                 ),
             )
         )
@@ -507,13 +516,15 @@ class TestIterSelectionAlignmentPageShards:
         )
         expected_hashes = source.source_hashes
 
-        blocks[0][0]["content"] = "Mutated OCR line."
+        first_block = cast(GlmOcrTextBlock, blocks[0][0])
+        first_block["content"] = "Mutated OCR line."
         blocks.append([_ocr_block(index=1, content="Injected OCR page.")])
 
         returned_blocks = source.ocr_blocks
         assert returned_blocks[0][0]["content"] == md
-        returned_blocks[0][0]["content"] = "Direct mutation."
-        returned_blocks[0][0] |= {"content": "Merged OCR line."}
+        returned_first_block = cast(GlmOcrTextBlock, returned_blocks[0][0])
+        returned_first_block["content"] = "Direct mutation."
+        returned_first_block.update({"content": "Merged OCR line."})
         returned_blocks.append([_ocr_block(index=1, content="Returned OCR page.")])
 
         assert source.ocr_blocks[0][0]["content"] == md
@@ -559,7 +570,7 @@ class TestIterSelectionAlignmentPageShards:
             [["Page one first.", "Page one second."], ["Page two first."]]
         )
         md = "Page one first.\nPage one second.\nPage two first."
-        blocks = [
+        blocks: OcrBlocksPayload = [
             [_ocr_block(index=0, content="Page one first.\nPage one second.")],
             [_ocr_block(index=0, content="Page two first.")],
         ]
@@ -590,30 +601,6 @@ class TestIterSelectionAlignmentPageShards:
             for line in shard.alignment_json["lines"]
         ] == [0, 1, 2]
 
-    def test_pdf_page_without_ocr_page_keeps_empty_page_local_index(self) -> None:
-        pdf_bytes = _build_multi_page_pdf_bytes(
-            [["OCR-backed page."], ["PDF-only page."]]
-        )
-        md = "OCR-backed page."
-        blocks = [[_ocr_block(index=0, content="OCR-backed page.")]]
-
-        shards = list(
-            iter_selection_alignment_page_shards(
-                document_id="test-doc",
-                source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
-                    source_pdf=pdf_bytes,
-                ),
-            )
-        )
-
-        assert [shard.page_index for shard in shards] == [0, 1]
-        pdf_only_shard = shards[1]
-        assert pdf_only_shard.alignment_json["lines"][0]["text"] == "PDF-only page."
-        assert pdf_only_shard.alignment_json["lines"][0]["markdown_fragments"] == []
-        assert pdf_only_shard.mapped_line_count == 0
-
     def test_skipped_earlier_ocr_blocks_do_not_shift_page_local_selection_mapping(
         self,
     ) -> None:
@@ -623,7 +610,7 @@ class TestIterSelectionAlignmentPageShards:
         pdf_line_index = build_pdf_line_index(pdf_bytes)
         assert pdf_line_index is not None
         md = "Earlier retained block.\nTarget page line."
-        ocr_blocks = [
+        ocr_blocks: OcrBlocksPayload = [
             [
                 _ocr_block(index=4, content=""),
                 _ocr_block(
@@ -654,12 +641,14 @@ class TestIterSelectionAlignmentPageShards:
             ocr_blocks,
             page_index=1,
         )
+        page_one_mode = page_one_index.get("mode")
+        page_one_page_to_blocks = page_one_index.get("page_to_blocks")
+        page_one_blocks = page_one_index.get("blocks")
 
-        assert page_one_index["mode"] == "page_local"
-        assert page_one_index["page_to_blocks"] == {1: [0]}
-        assert [block["global_block_index"] for block in page_one_index["blocks"]] == [
-            1
-        ]
+        assert page_one_mode == "page_local"
+        assert page_one_page_to_blocks == {1: [0]}
+        assert page_one_blocks is not None
+        assert [block["global_block_index"] for block in page_one_blocks] == [1]
 
         shards = list(
             iter_selection_alignment_page_shards(
@@ -685,7 +674,7 @@ class TestIterSelectionAlignmentPageShards:
         drift = "Later page two block."
         md = f"{page_one}\n{recoverable}\n{drift}"
         pdf_bytes = _build_multi_page_pdf_bytes([[page_one], [recoverable]])
-        blocks = [
+        blocks: OcrBlocksPayload = [
             [
                 _ocr_block(
                     index=0,
@@ -744,7 +733,7 @@ class TestIterSelectionAlignmentPageShards:
     def test_ocr_1000_unit_bboxes_are_scaled_to_pdf_page_space(self) -> None:
         pdf_bytes = _build_pdf_bytes(["First line.", "Second line."])
         md = "First line."
-        blocks = [
+        blocks: OcrBlocksPayload = [
             [
                 _ocr_block(
                     index=0,
@@ -921,7 +910,7 @@ class TestIterSelectionAlignmentPageShards:
         payload = _page_alignment_json(
             document_id="test-doc",
             markdown_text="Unrelated markdown.",
-            ocr_blocks=[],
+            ocr_blocks=[[]],
             source_pdf=pdf_bytes,
         )
 
@@ -937,7 +926,7 @@ class TestIterSelectionAlignmentPageShards:
             document_id="test-doc",
             markdown_text=md,
             ocr_blocks=blocks,
-            source_pdf=None,
+            source_pdf=_build_pdf_bytes([]),
         )
 
         # Should be fully JSON-serializable.
