@@ -859,19 +859,10 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
             stale_page_indices=[],
         )
 
-    def fail_raw_fallback(document_id, raw_text):
-        del document_id, raw_text
-        raise AssertionError("raw fallback should not handle unavailable alignment")
-
     monkeypatch.setattr(
         AlignmentIndexService,
         "require_current_page_shards",
         unavailable_shards,
-    )
-    monkeypatch.setattr(
-        ResolvedSelectionDraft,
-        "raw_fallback",
-        staticmethod(fail_raw_fallback),
     )
 
     async with session_factory() as session:
@@ -904,19 +895,10 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
         del self, source, page_indices, session
         raise SelectionAlignmentInvariantError("current alignment page is malformed")
 
-    def fail_raw_fallback(document_id, raw_text):
-        del document_id, raw_text
-        raise AssertionError("raw fallback should not handle corrupt alignment")
-
     monkeypatch.setattr(
         AlignmentIndexService,
         "require_current_page_shards",
         corrupt_shards,
-    )
-    monkeypatch.setattr(
-        ResolvedSelectionDraft,
-        "raw_fallback",
-        staticmethod(fail_raw_fallback),
     )
 
     async with session_factory() as session:

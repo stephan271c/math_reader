@@ -715,7 +715,7 @@ def _build_alignment_shard_for_page(
         else None,
     )
     return (
-        _serialize_page_shard_from_alignment_parts(
+        build_selection_alignment_page_shard_from_fragments(
             document_id=document_id,
             page_index=page_index,
             source_hashes=source_hashes,
@@ -812,7 +812,7 @@ def iter_selection_alignment_page_shards(
         yield shard
 
 
-def _serialize_page_shard_from_alignment_parts(
+def build_selection_alignment_page_shard_from_fragments(
     *,
     document_id: str,
     page_index: int,
@@ -821,7 +821,7 @@ def _serialize_page_shard_from_alignment_parts(
     pdf_line_index: dict[str, Any] | None,
     fragment_spans: list[DocumentFragmentSpan],
 ) -> SelectionAlignmentPageShard:
-    """Serialize line records and page summary into the stable shard payload."""
+    """Serialize fragment spans into the stable selection page-shard contract."""
     line_records_by_index: dict[int, dict[str, Any]] = {}
     pdf_backed = pdf_line_index is not None
     if pdf_backed:

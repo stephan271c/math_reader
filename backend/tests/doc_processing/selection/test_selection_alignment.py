@@ -38,8 +38,7 @@ from doc_processing.matching.tokens import normalize_tokens_with_spans, token_va
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
-    _page_window_from_lines,
-    _serialize_page_shard_from_alignment_parts,
+    build_selection_alignment_page_shard_from_fragments,
     iter_selection_alignment_page_shards,
     split_markdown_sentences,
 )
@@ -127,19 +126,57 @@ def _build_multi_page_pdf_bytes(pages: list[list[str]]) -> bytes:
     return pdf_bytes
 
 
-def test_page_window_ignores_zero_length_markdown_offsets() -> None:
-    result = _page_window_from_lines(
-        markdown_text="abcdef",
-        lines=[
+def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
+    markdown_text = "abcdef"
+    line = {
+        "global_line_index": 0,
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "bbox_2d": [0, 0, 100, 20],
+        "text": "abcdef",
+    }
+    fragment = DocumentFragmentSpan(
+        start=2,
+        end=2,
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(
             {
-                "markdown_fragments": [
-                    {"markdown_offsets": {"start": 2, "end": 2}},
-                ],
+                "global_line_index": 0,
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+                "text_excerpt": "abcdef",
+                "match_mode": "inferred",
             },
-        ],
+        ),
     )
 
-    assert result == (None, None, None, None, None, 0)
+    shard = build_selection_alignment_page_shard_from_fragments(
+        document_id="test-doc",
+        page_index=0,
+        source_hashes=build_alignment_source_hashes(
+            markdown_text=markdown_text,
+            ocr_blocks=[],
+            source_pdf=b"%PDF-1.4 fake",
+        ),
+        markdown_text=markdown_text,
+        pdf_line_index={"lines": [line]},
+        fragment_spans=[fragment],
+    )
+
+    assert shard.mapped_line_count == 0
+    assert shard.markdown_start_offset is None
+    assert shard.markdown_end_offset is None
+    assert shard.markdown_start_line is None
+    assert shard.markdown_end_line is None
+    assert shard.confidence is None
+    assert shard.alignment_json["build_summary"] == {
+        "line_count": 1,
+        "mapped_line_count": 0,
+    }
 
 
 def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload:
@@ -232,7 +269,7 @@ def _build_page_alignment_for_fragment_lines(
         ocr_blocks=[],
         source_pdf=None,
     )
-    shard = _serialize_page_shard_from_alignment_parts(
+    shard = build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
         source_hashes=source_hashes,

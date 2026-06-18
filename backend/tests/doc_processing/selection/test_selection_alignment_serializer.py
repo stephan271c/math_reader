@@ -9,7 +9,7 @@ import pytest
 from doc_processing.layout.layout_region_types import DocumentFragmentSpan
 from doc_processing.selection.alignment import (
     SelectionAlignmentBuildInvariantError,
-    _serialize_page_shard_from_alignment_parts,
+    build_selection_alignment_page_shard_from_fragments,
 )
 from doc_processing.selection.source_hashes import build_alignment_source_hashes
 
@@ -65,7 +65,7 @@ def _serialize(
         resolved_pdf_line_index = None if pdf_lines is None else {"lines": pdf_lines}
     else:
         resolved_pdf_line_index = pdf_line_index
-    return _serialize_page_shard_from_alignment_parts(
+    return build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
         source_hashes=build_alignment_source_hashes(
@@ -147,7 +147,7 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
         SelectionAlignmentBuildInvariantError,
         match=r"page 0 has malformed global_line_index None",
     ):
-        _serialize_page_shard_from_alignment_parts(
+        build_selection_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
             source_hashes=build_alignment_source_hashes(
