@@ -927,6 +927,13 @@ class TestIterSelectionAlignmentPageShards:
         source_fixture = alignment_source_fixture(
             "A sentence.\n\n```python\ncode()\n```\n\nAnother sentence."
         )
+        assert [block["content"] for block in source_fixture.ocr_blocks[0]] == [
+            "A sentence.",
+            "```python",
+            "code()",
+            "```",
+            "Another sentence.",
+        ]
 
         payload = _page_alignment_json(
             document_id="test-doc",
@@ -939,3 +946,4 @@ class TestIterSelectionAlignmentPageShards:
         serialized = json.dumps(payload)
         deserialized = json.loads(serialized)
         assert deserialized["version"] == SELECTION_ALIGNMENT_SHARD_VERSION
+        assert len(deserialized["lines"]) == 5

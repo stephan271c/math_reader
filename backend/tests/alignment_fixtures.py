@@ -94,16 +94,28 @@ def alignment_source_fixture(
     source_pdf = one_page_pdf_with_text(markdown_text)
     pdf_line_index = build_pdf_line_index(source_pdf)
     assert pdf_line_index is not None
-    assert pdf_line_index["lines"]
-    bbox = ocr_1000_bbox_from_pdf_bbox(
-        pdf_line_index,
-        pdf_line_index["lines"][0]["bbox_2d"],
-        page_index=0,
+    assert pdf_line_index["lines"], (
+        "alignment_source_fixture requires text that renders at least one PDF line"
     )
+    page_blocks = []
+    for index, pdf_line in enumerate(pdf_line_index["lines"]):
+        bbox_2d = pdf_line.get("bbox_2d")
+        assert isinstance(bbox_2d, list) and len(bbox_2d) == 4, (
+            "alignment_source_fixture requires every rendered PDF line to have "
+            "bbox_2d geometry"
+        )
+        bbox = ocr_1000_bbox_from_pdf_bbox(
+            pdf_line_index,
+            bbox_2d,
+            page_index=pdf_line["page_index"],
+        )
+        page_blocks.append(
+            ocr_text_block(index=index, content=pdf_line["text"], bbox_2d=bbox)
+        )
     return AlignmentSourceFixture(
         markdown_text=markdown_text,
         source_pdf=source_pdf,
-        ocr_blocks=[[ocr_text_block(index=0, content=markdown_text, bbox_2d=bbox)]],
+        ocr_blocks=[page_blocks],
     )
 
 
