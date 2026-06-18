@@ -33,8 +33,10 @@ from doc_processing.layout.line_candidate_selection import (
     select_monotonic_line_candidates,
 )
 from doc_processing.layout.line_span_candidates import line_span_candidates_for_window
-from doc_processing.layout import pdf_line_index as pdf_line_index_module
-from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
+from doc_processing.layout.pdf_line_index import (
+    build_pdf_page_line_index,
+    normalize_geometry_match_text,
+)
 from doc_processing.markdown.parsing import split_markdown_sentences  # noqa: F401
 from doc_processing.matching.tokens import (
     NormalizedToken,
@@ -709,7 +711,7 @@ def _iter_required_pdf_line_index_pages(
 ) -> Iterator[dict[str, Any]]:
     global_line_index = 0
     for page_index, page in enumerate(document):
-        page_line_index, global_line_index = pdf_line_index_module._pdf_page_line_index(
+        page_line_index, global_line_index = build_pdf_page_line_index(
             page_index=page_index,
             page=page,
             global_line_start=global_line_index,

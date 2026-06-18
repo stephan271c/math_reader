@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.bbox_index import OcrBlocksPayload, iter_ocr_page_blocks
 
 _SHA256_HEX_LENGTH = 64
 
@@ -91,6 +91,10 @@ class AlignmentSourceSnapshot:
             ocr_blocks,
             "AlignmentSourceSnapshot requires OCR blocks page payload.",
         )
+        _require_retained_ocr_text_blocks(
+            ocr_blocks,
+            "AlignmentSourceSnapshot requires at least one retained OCR text block.",
+        )
         _require_source_pdf(source_pdf, "AlignmentSourceSnapshot.source_pdf")
         owned_ocr_blocks = deepcopy(ocr_blocks)
         object.__setattr__(self, "markdown_text", markdown_text)
@@ -147,6 +151,15 @@ def _require_alignment_ocr_blocks_payload(payload: object, context: str) -> None
         raise ValueError(context)
     if not payload:
         raise ValueError(context)
+
+
+def _require_retained_ocr_text_blocks(payload: OcrBlocksPayload, context: str) -> None:
+    try:
+        if any(True for _page_block in iter_ocr_page_blocks(payload)):
+            return
+    except (KeyError, TypeError, AttributeError):
+        pass
+    raise ValueError(context)
 
 
 def _require_sha256_hex(value: object, context: str) -> None:

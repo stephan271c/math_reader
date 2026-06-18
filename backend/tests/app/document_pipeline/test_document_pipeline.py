@@ -4,7 +4,6 @@ import hashlib
 import json
 from uuid import uuid4
 
-import pymupdf
 import pytest
 from sqlalchemy import select
 
@@ -28,9 +27,9 @@ from app.statement_index.sanitization import AppResolvedStatements
 from app.statement_index.service import StatementIndexService
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from tests.alignment_fixtures import rag_chunking_source_fixture
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -87,6 +86,12 @@ async def test_document_pipeline_service_stores_statement_outputs(
         ocr_markdown=source_markdown,
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.source_pdf is not None
+        expected_source_pdf = artifact.source_pdf
+
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
     original_store_statement_success = (
@@ -105,7 +110,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
         assert kwargs["markdown_text"] == source_markdown
-        assert kwargs["source_pdf"] == b"%PDF-1.4 fake"
+        assert kwargs["source_pdf"] == expected_source_pdf
         return {
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},
@@ -674,63 +679,14 @@ async def test_document_pipeline_service_stores_rag_chunks(
     session_factory, monkeypatch
 ) -> None:
     document_id = uuid4()
-    statement = "Theorem 1. For every epsilon there exists delta."
-    document = pymupdf.open()
-    page = document.new_page(width=360, height=400)
-    page.insert_text((48, 72), statement, fontsize=12)
-    source_pdf = document.tobytes()
-    document.close()
-    line_index = build_pdf_line_index(source_pdf)
-    assert line_index is not None
-    statement_line = line_index["lines"][0]
-    statement_bbox = [int(round(value)) for value in statement_line["bbox_2d"]]
-    x0, y0, x1, y1 = statement_bbox
-    statement_polygon = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-    markdown = "\n".join(
-        [
-            "# Section",
-            "",
-            "Introductory text before the theorem statement.",
-            "",
-            statement,
-            "",
-            "Closing paragraph after the theorem statement.",
-            "",
-        ]
-    )
-    start = markdown.index(statement)
-    resolved = {
-        "statements": [
-            {
-                "index": 3,
-                "type": "Theorem",
-                "author_label": "1",
-                "statement": statement,
-                "markdown_start_offset": start,
-                "markdown_end_offset": start + len(statement),
-                "pdf_regions": [],
-            }
-        ],
-        "summary": {},
-    }
+    source_fixture = rag_chunking_source_fixture()
     await _seed_document(
         session_factory,
         document_id=document_id,
-        markdown=markdown,
-        blocks=[
-            [
-                {
-                    "index": 2,
-                    "label": "text",
-                    "native_label": "paragraph",
-                    "bbox_2d": statement_bbox,
-                    "polygon": statement_polygon,
-                    "content": statement,
-                }
-            ]
-        ],
-        resolved_statements=resolved,
-        source_pdf=source_pdf,
+        markdown=source_fixture.markdown,
+        blocks=source_fixture.ocr_blocks,
+        resolved_statements=source_fixture.resolved_statements,
+        source_pdf=source_fixture.source_pdf,
     )
 
     monkeypatch.setattr(
@@ -820,19 +776,6 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert intro_chunk.pdf_regions_json == []
         assert intro_chunk.line_regions_json == []
 
-        ocr_bbox = [float(value) for value in statement_bbox]
-        pdf_bbox = [float(value) for value in statement_line["bbox_2d"]]
-        expected_pdf_region = {
-            "page_index": 0,
-            "bbox_2d": ocr_bbox,
-        }
-        expected_line_region = {
-            "page_index": 0,
-            "bbox_2d": pdf_bbox,
-            "block_index": 0,
-            "line_index": 0,
-            "global_line_index": 0,
-        }
         assert statement_chunk.statement_indices_json == [3]
         assert statement_chunk.markdown_start_line == 5
         assert statement_chunk.markdown_end_line == 7
@@ -842,8 +785,10 @@ async def test_document_pipeline_service_stores_rag_chunks(
         assert statement_chunk.page_indices_json == [0]
         assert statement_chunk.page_start_index == 0
         assert statement_chunk.page_end_index == 0
-        assert statement_chunk.pdf_regions_json == [expected_pdf_region]
-        assert statement_chunk.line_regions_json == [expected_line_region]
+        assert statement_chunk.pdf_regions_json == [source_fixture.expected_pdf_region]
+        assert statement_chunk.line_regions_json == [
+            source_fixture.expected_line_region
+        ]
 
 
 async def test_rag_chunking_fails_without_statement_rows(

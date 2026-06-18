@@ -272,6 +272,27 @@ def _pdf_page_line_index(
     )
 
 
+def build_pdf_page_line_index(
+    *,
+    page_index: int,
+    page: Any,
+    global_line_start: int,
+) -> tuple[dict[str, Any], int]:
+    """Build a page-local line index for an already-open PyMuPDF page.
+
+    The caller owns opening, closing, and validating the containing PDF
+    document. ``global_line_start`` is used as the first stable global line id,
+    and the returned integer is the next global line id after this page. The
+    payload contains exactly one page metadata entry plus this page's extracted
+    line records.
+    """
+    return _pdf_page_line_index(
+        page_index=page_index,
+        page=page,
+        global_line_start=global_line_start,
+    )
+
+
 def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[dict[str, Any]]:
     """Yield page-local line indexes while preserving global line ids."""
     if not source_pdf:
@@ -286,7 +307,7 @@ def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[dict[str, An
     global_line_index = 0
     try:
         for page_index, page in enumerate(document):
-            page_index_payload, global_line_index = _pdf_page_line_index(
+            page_index_payload, global_line_index = build_pdf_page_line_index(
                 page_index=page_index,
                 page=page,
                 global_line_start=global_line_index,
@@ -312,7 +333,7 @@ def build_pdf_line_index(source_pdf: bytes | None) -> dict[str, Any] | None:
 
     try:
         for page_index, page in enumerate(document):
-            page_index_payload, _next_global_line_index = _pdf_page_line_index(
+            page_index_payload, _next_global_line_index = build_pdf_page_line_index(
                 page_index=page_index,
                 page=page,
                 global_line_start=len(lines),
@@ -338,6 +359,7 @@ __all__ = [
     "PdfLine",
     "PdfPageMeta",
     "build_pdf_line_index",
+    "build_pdf_page_line_index",
     "iter_pdf_line_index_pages",
     "normalize_geometry_match_text",
 ]

@@ -38,6 +38,7 @@ from doc_processing.selection.source_hashes import (
     build_artifact_source_digest_update,
     compute_ocr_markdown_sha256,
 )
+from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.alignment.factories import (
     current_alignment_source_hashes,
 )
@@ -120,11 +121,13 @@ def test_alignment_source_hashes_reject_invalid_ocr_markdown_digest(
 
 
 def test_build_alignment_source_hashes_requires_ready_ocr_inputs() -> None:
+    valid_source = alignment_source_fixture()
+
     with pytest.raises(ValueError, match="non-empty OCR markdown"):
         build_alignment_source_hashes(
             markdown_text="",
-            ocr_blocks=[[]],
-            source_pdf=b"%PDF-1.4 fake",
+            ocr_blocks=valid_source.ocr_blocks,
+            source_pdf=valid_source.source_pdf,
         )
 
     with pytest.raises(ValueError, match="OCR blocks"):
@@ -143,8 +146,8 @@ def test_build_alignment_source_hashes_requires_ready_ocr_inputs() -> None:
 
     with pytest.raises(ValueError, match="source_pdf"):
         build_alignment_source_hashes(
-            markdown_text="Mapped markdown.",
-            ocr_blocks=[[]],
+            markdown_text=valid_source.markdown_text,
+            ocr_blocks=valid_source.ocr_blocks,
             source_pdf=b"",
         )
 
@@ -549,7 +552,7 @@ async def test_repository_alignment_page_build_source_returns_none_for_missing_d
 async def test_repository_alignment_page_build_source_returns_loaded_dto(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    blocks = [[]]
+    source_fixture = alignment_source_fixture("Mapped markdown.")
     async with session_factory() as session:
         document = Document(
             title="Build Source",
@@ -564,9 +567,9 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
         session.add(
             DocumentArtifact(
                 document_id=document.id,
-                source_pdf=b"pdf",
-                ocr_markdown="Mapped markdown.",
-                ocr_blocks_json=blocks,
+                source_pdf=source_fixture.source_pdf,
+                ocr_markdown=source_fixture.markdown_text,
+                ocr_blocks_json=source_fixture.ocr_blocks,
             )
         )
         document_id = document.id
@@ -580,9 +583,9 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
     assert source == AlignmentPageBuildSource(
         document_id=document_id,
         source=AlignmentSourceSnapshot(
-            markdown_text="Mapped markdown.",
-            ocr_blocks=blocks,
-            source_pdf=b"pdf",
+            markdown_text=source_fixture.markdown_text,
+            ocr_blocks=source_fixture.ocr_blocks,
+            source_pdf=source_fixture.source_pdf,
         ),
     )
 

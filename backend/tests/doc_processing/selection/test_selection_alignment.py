@@ -15,7 +15,6 @@ from typing import Any, cast
 import pymupdf
 import pytest
 
-from doc_processing.layout import pdf_line_index as pdf_line_index_module
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     OcrBlocksPayload,
@@ -47,6 +46,7 @@ from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
     build_alignment_source_hashes,
 )
+from tests.alignment_fixtures import alignment_source_fixture
 
 
 def _union_bbox(*bboxes: list[float] | None) -> list[float]:
@@ -327,7 +327,7 @@ def test_build_pdf_line_index_preserves_whitespace_spans(
             pass
 
     monkeypatch.setattr(
-        pdf_line_index_module.pymupdf,
+        pymupdf,
         "open",
         lambda **_kwargs: FakeDocument(),
     )
@@ -440,17 +440,15 @@ class TestSplitMarkdownSentences:
 
 class TestIterSelectionAlignmentPageShards:
     def test_basic_page_shard_structure(self) -> None:
-        md = "First sentence. Second sentence."
-        blocks: OcrBlocksPayload = [[]]
-        pdf_bytes = _build_pdf_bytes([])
+        source_fixture = alignment_source_fixture("First sentence. Second sentence.")
 
         shards = list(
             iter_selection_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
-                    source_pdf=pdf_bytes,
+                    markdown_text=source_fixture.markdown_text,
+                    ocr_blocks=source_fixture.ocr_blocks,
+                    source_pdf=source_fixture.source_pdf,
                 ),
             )
         )
@@ -471,24 +469,22 @@ class TestIterSelectionAlignmentPageShards:
         assert "page_to_sentence_indices" not in payload
 
         summary = payload["build_summary"]
-        assert summary["line_count"] == 0
-        assert summary["mapped_line_count"] == 0
+        assert summary["line_count"] == 1
+        assert summary["mapped_line_count"] == 1
         assert "sentence_count" not in summary
         assert "mapped_sentence_count" not in summary
         assert "unmapped_sentence_count" not in summary
 
     def test_source_hashes_deterministic(self) -> None:
-        md = "Test."
-        blocks: OcrBlocksPayload = [[]]
-        pdf_bytes = _build_pdf_bytes([])
+        source_fixture = alignment_source_fixture("Test.")
 
         shard1 = next(
             iter_selection_alignment_page_shards(
                 document_id="doc1",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
-                    source_pdf=pdf_bytes,
+                    markdown_text=source_fixture.markdown_text,
+                    ocr_blocks=source_fixture.ocr_blocks,
+                    source_pdf=source_fixture.source_pdf,
                 ),
             )
         )
@@ -496,9 +492,9 @@ class TestIterSelectionAlignmentPageShards:
             iter_selection_alignment_page_shards(
                 document_id="doc2",
                 source=AlignmentSourceSnapshot(
-                    markdown_text=md,
-                    ocr_blocks=blocks,
-                    source_pdf=pdf_bytes,
+                    markdown_text=source_fixture.markdown_text,
+                    ocr_blocks=source_fixture.ocr_blocks,
+                    source_pdf=source_fixture.source_pdf,
                 ),
             )
         )
@@ -905,28 +901,38 @@ class TestIterSelectionAlignmentPageShards:
         assert md[offsets["start"] : offsets["end"]] == "End anchor."
 
     def test_unmapped_pdf_lines_remain_present(self) -> None:
-        pdf_bytes = _build_pdf_bytes(["A raw PDF line."])
-
-        payload = _page_alignment_json(
-            document_id="test-doc",
-            markdown_text="Unrelated markdown.",
-            ocr_blocks=[[]],
-            source_pdf=pdf_bytes,
-        )
-
-        assert len(payload["lines"]) == 1
-        assert payload["lines"][0]["text"] == "A raw PDF line."
-        assert payload["lines"][0]["markdown_fragments"] == []
-
-    def test_page_shard_json_serializable(self) -> None:
-        md = "A sentence.\n\n```python\ncode()\n```\n\nAnother sentence."
-        blocks: OcrBlocksPayload = [[]]
+        pdf_bytes = _build_pdf_bytes(["A mapped OCR line.", "A raw PDF line."])
+        md = "A mapped OCR line."
 
         payload = _page_alignment_json(
             document_id="test-doc",
             markdown_text=md,
-            ocr_blocks=blocks,
-            source_pdf=_build_pdf_bytes([]),
+            ocr_blocks=[
+                [
+                    _ocr_block(
+                        index=0,
+                        content=md,
+                        bbox_2d=_bbox_as_ocr_1000_units(pdf_bytes, 0),
+                    )
+                ]
+            ],
+            source_pdf=pdf_bytes,
+        )
+
+        assert len(payload["lines"]) == 2
+        assert payload["lines"][1]["text"] == "A raw PDF line."
+        assert payload["lines"][1]["markdown_fragments"] == []
+
+    def test_page_shard_json_serializable(self) -> None:
+        source_fixture = alignment_source_fixture(
+            "A sentence.\n\n```python\ncode()\n```\n\nAnother sentence."
+        )
+
+        payload = _page_alignment_json(
+            document_id="test-doc",
+            markdown_text=source_fixture.markdown_text,
+            ocr_blocks=source_fixture.ocr_blocks,
+            source_pdf=source_fixture.source_pdf,
         )
 
         # Should be fully JSON-serializable.
