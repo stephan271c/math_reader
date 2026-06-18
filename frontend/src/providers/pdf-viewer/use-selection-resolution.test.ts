@@ -1,0 +1,552 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  createElement,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
+import { renderToString } from "react-dom/server";
+import { toast } from "sonner";
+import type { ToastT } from "sonner";
+
+import type { PendingSelection } from "@/lib/chat-scope";
+import type { RegionGeometry } from "@/lib/pdf-highlights";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type {
+  EmbedPdfFormattedSelection,
+  EmbedPdfSelectionCapability,
+} from "./embedpdf-capabilities";
+import { useSelectionResolution } from "./use-selection-resolution";
+
+type SelectionControls = ReturnType<typeof useSelectionResolution>;
+
+type FetchCall = {
+  bodyText: string;
+  method: string;
+  url: string;
+};
+
+type HighlightEvent =
+  | { documentId?: string; type: "clear" }
+  | { documentId: string; regions: RegionGeometry[]; type: "highlight" };
+
+const rawSelectionPages = [
+  {
+    page_index: 0,
+    rects: [
+      {
+        x0: 1,
+        x1: 11,
+        y0: 2,
+        y1: 22,
+      },
+    ],
+  },
+];
+
+const formattedSelection: EmbedPdfFormattedSelection[] = [
+  {
+    pageIndex: 0,
+    rect: {
+      origin: { x: 1, y: 2 },
+      size: { width: 10, height: 20 },
+    },
+    segmentRects: [],
+  },
+];
+
+const existingPendingSelection: PendingSelection = {
+  document_id: "backend-doc",
+  document_title: "Active Paper.pdf",
+  pages: rawSelectionPages,
+  text: "Existing selection",
+};
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  reject: (reason?: unknown) => void;
+  resolve: (value: T | PromiseLike<T>) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
+function createRef<T>(current: T): RefObject<T> {
+  return { current };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    headers: { "content-type": "application/json" },
+    status,
+  });
+}
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry;
+}
+
+async function captureCall(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<FetchCall> {
+  const request = input instanceof Request ? input : new Request(input, init);
+  return {
+    bodyText: await request.clone().text(),
+    method: request.method,
+    url: request.url,
+  };
+}
+
+function installSelectionResolveFetch(
+  t: { after: (fn: () => void) => void },
+  responseForCall: (
+    callCount: number,
+    call: FetchCall,
+  ) => Promise<Response> | Response,
+): FetchCall[] {
+  const calls: FetchCall[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const call = await captureCall(input, init);
+    calls.push(call);
+    return responseForCall(calls.length, call);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  return calls;
+}
+
+async function waitFor(assertion: () => void): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  throw lastError;
+}
+
+function resolvedSelectionResponse(overrides: Record<string, unknown> = {}) {
+  return {
+    document_id: "backend-doc",
+    line_regions: [],
+    matched_blocks_by_page: [],
+    matched_page_indices: [0],
+    raw_pdf_text: "Raw PDF text",
+    resolution_method: "selection_alignment",
+    sentence_indices: [2],
+    source_offsets: { end: 30, start: 10 },
+    text: "Resolved markdown",
+    text_match_score: 0.95,
+    ...overrides,
+  };
+}
+
+function createSelectionCapability({
+  formattedSelections = formattedSelection,
+  selectedTextPromise,
+  textSegments = ["Raw PDF text"],
+}: {
+  formattedSelections?: EmbedPdfFormattedSelection[];
+  selectedTextPromise?: Promise<string[]>;
+  textSegments?: string[];
+} = {}): EmbedPdfSelectionCapability {
+  return {
+    forDocument: () => ({
+      getFormattedSelection: () => formattedSelections,
+      getSelectedText: () => ({
+        toPromise: () => selectedTextPromise ?? Promise.resolve(textSegments),
+      }),
+    }),
+    onSelectionChange: () => () => {},
+  };
+}
+
+function createSelectionHarness({
+  idMap = new Map([["viewer-doc", "backend-doc"]]),
+  initialPendingSelection = null,
+  viewerDocuments = {
+    "viewer-doc": {
+      error: null,
+      id: "viewer-doc",
+      name: "Active Paper.pdf",
+      status: "loaded" as const,
+    },
+  },
+}: {
+  idMap?: Map<string, string>;
+  initialPendingSelection?: PendingSelection | null;
+  viewerDocuments?: ViewerState["documents"];
+} = {}): {
+  controls: SelectionControls;
+  getPendingSelection: () => PendingSelection | null;
+  highlightEvents: HighlightEvent[];
+  idMapRef: RefObject<Map<string, string>>;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+} {
+  let pendingSelection = initialPendingSelection;
+  const highlightEvents: HighlightEvent[] = [];
+  const idMapRef = createRef(idMap);
+  const viewerDocumentsRef = createRef(viewerDocuments);
+  const setPendingSelection: Dispatch<
+    SetStateAction<PendingSelection | null>
+  > = (action) => {
+    pendingSelection =
+      typeof action === "function" ? action(pendingSelection) : action;
+  };
+  let controls: SelectionControls | null = null;
+
+  function Harness() {
+    controls = useSelectionResolution({
+      apiUrl: "http://api.test",
+      clearDocumentHighlights: (documentId) => {
+        highlightEvents.push({ documentId, type: "clear" });
+      },
+      highlightOpenDocumentRegions: (documentId, regions) => {
+        highlightEvents.push({ documentId, regions, type: "highlight" });
+      },
+      idMapRef,
+      setPendingSelection,
+      viewerDocumentsRef,
+    });
+    return null;
+  }
+
+  renderToString(createElement(Harness));
+  assert.ok(controls);
+
+  return {
+    controls,
+    getPendingSelection: () => pendingSelection,
+    highlightEvents,
+    idMapRef,
+    viewerDocumentsRef,
+  };
+}
+
+test("selection resolution posts raw geometry and applies expanded resolved metadata", async (t) => {
+  const calls = installSelectionResolveFetch(t, () =>
+    jsonResponse(
+      resolvedSelectionResponse({
+        debug_metrics: {
+          resolution_method: "selection_alignment",
+          text_match_score: 0.95,
+        },
+        line_regions: [
+          {
+            bbox_2d: ["11", "12", "13", "14"],
+            page_index: 1,
+          },
+        ],
+        resolved_pages: [
+          {
+            page_index: 1,
+            rects: [{ x0: 4, x1: 6, y0: 5, y1: 7 }],
+          },
+        ],
+        selection_expansion: {
+          expanded_offsets: { end: 60, start: 10 },
+          expanded_statement_indices: [2],
+          expanded_statement_names: ["Theorem 2"],
+          original_offsets: { end: 30, start: 10 },
+          threshold: 0.5,
+        },
+        statements: [
+          {
+            coverage: 0.75,
+            matched_parts: ["statement"],
+            name: "Theorem 2",
+            reference_names: ["Lemma 1"],
+            references: [1],
+            statement_index: 2,
+            used_by: [3],
+            used_by_names: ["Corollary 3"],
+          },
+        ],
+      }),
+    ),
+  );
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness();
+
+  await controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    true,
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0].url,
+    "http://api.test/api/v1/documents/backend-doc/selection/resolve",
+  );
+  assert.equal(calls[0].method, "POST");
+  assert.deepEqual(JSON.parse(calls[0].bodyText), {
+    pages: rawSelectionPages,
+    text: "Raw PDF text",
+  });
+  assert.deepEqual(highlightEvents, [
+    {
+      documentId: "viewer-doc",
+      regions: [{ bbox_2d: [11, 12, 13, 14], page_index: 1 }],
+      type: "highlight",
+    },
+  ]);
+  assert.deepEqual(getPendingSelection(), {
+    debug_metrics: {
+      resolution_method: "selection_alignment",
+      text_match_score: 0.95,
+    },
+    document_id: "backend-doc",
+    document_title: "Active Paper.pdf",
+    pages: [{ page_index: 1, rects: [{ x0: 4, x1: 6, y0: 5, y1: 7 }] }],
+    raw_pdf_text: "Raw PDF text",
+    selection_expansion: {
+      expanded_offsets: { end: 60, start: 10 },
+      expanded_statement_indices: [2],
+      expanded_statement_names: ["Theorem 2"],
+      original_offsets: { end: 30, start: 10 },
+      threshold: 0.5,
+    },
+    sentence_indices: [2],
+    source_offsets: { end: 30, start: 10 },
+    statements: [
+      {
+        coverage: 0.75,
+        matched_parts: ["statement"],
+        name: "Theorem 2",
+        reference_names: ["Lemma 1"],
+        references: [1],
+        statement_index: 2,
+        used_by: [3],
+        used_by_names: ["Corollary 3"],
+      },
+    ],
+    text: "Resolved markdown",
+  });
+});
+
+test("resolved selections without expansion clear transient viewer highlights", async (t) => {
+  installSelectionResolveFetch(t, () => jsonResponse(resolvedSelectionResponse()));
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness();
+
+  await controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    true,
+  );
+
+  assert.deepEqual(highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+  assert.equal(getPendingSelection()?.document_id, "backend-doc");
+  assert.equal(getPendingSelection()?.text, "Resolved markdown");
+});
+
+test("malformed viewer selection clears pending selection and viewer highlights", async (t) => {
+  const calls = installSelectionResolveFetch(t, () => {
+    throw new Error("Malformed selection should not call the backend");
+  });
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness({
+      initialPendingSelection: existingPendingSelection,
+    });
+
+  await controls.syncPendingSelection(
+    createSelectionCapability({
+      formattedSelections: [
+        {
+          pageIndex: 0,
+          rect: {},
+          segmentRects: [],
+        },
+      ],
+    }),
+    "viewer-doc",
+    true,
+  );
+
+  assert.equal(calls.length, 0);
+  assert.equal(getPendingSelection(), null);
+  assert.deepEqual(highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+});
+
+test("selected-text capture failure clears pending selection and viewer highlights", async (t) => {
+  const calls = installSelectionResolveFetch(t, () => {
+    throw new Error("Capture failure should not call the backend");
+  });
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness({
+      initialPendingSelection: existingPendingSelection,
+    });
+
+  await controls.syncPendingSelection(
+    createSelectionCapability({
+      selectedTextPromise: Promise.reject(new Error("Capture failed")),
+    }),
+    "viewer-doc",
+    true,
+  );
+
+  assert.equal(calls.length, 0);
+  assert.equal(getPendingSelection(), null);
+  assert.deepEqual(highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+});
+
+test("backend resolution failure preserves raw PDF selection as mapped fallback", async (t) => {
+  const toastCount = toast.getToasts().length;
+  const consoleError = t.mock.method(console, "error", () => {});
+  const calls = installSelectionResolveFetch(t, () => {
+    throw new Error("Backend unavailable");
+  });
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness();
+
+  await controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    true,
+  );
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].bodyText), {
+    pages: rawSelectionPages,
+    text: "Raw PDF text",
+  });
+  assert.equal(consoleError.mock.callCount(), 1);
+  assert.equal(
+    consoleError.mock.calls[0]?.arguments[0],
+    "Selection resolution failed",
+  );
+  assert.deepEqual(highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+  assert.deepEqual(getPendingSelection(), {
+    document_id: "backend-doc",
+    document_title: "Active Paper.pdf",
+    pages: rawSelectionPages,
+    text: "Raw PDF text",
+  });
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  const toastEntry = lastToast();
+  assert.equal(toastEntry.title, "Selection resolution failed");
+  assert.equal(
+    toastEntry.description,
+    "Using raw PDF text because OCR or alignment is unavailable.",
+  );
+});
+
+test("stale selected-text capture does not resolve or mutate after cancel", async (t) => {
+  const calls = installSelectionResolveFetch(t, () => {
+    throw new Error("Stale capture should not call the backend");
+  });
+  const selectedText = createDeferred<string[]>();
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness({
+      initialPendingSelection: existingPendingSelection,
+    });
+
+  const staleSync = controls.syncPendingSelection(
+    createSelectionCapability({ selectedTextPromise: selectedText.promise }),
+    "viewer-doc",
+    true,
+  );
+  await controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    false,
+  );
+
+  selectedText.resolve(["Raw PDF text"]);
+  await staleSync;
+
+  assert.equal(calls.length, 0);
+  assert.equal(getPendingSelection(), null);
+  assert.deepEqual(highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+});
+
+test("stale backend resolution does not update pending selection or highlights", async (t) => {
+  const backendResponse = createDeferred<Response>();
+  const calls = installSelectionResolveFetch(t, () => backendResponse.promise);
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness();
+
+  const staleSync = controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    true,
+  );
+  await waitFor(() => assert.equal(calls.length, 1));
+  await controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    false,
+  );
+
+  backendResponse.resolve(
+    jsonResponse(
+      resolvedSelectionResponse({
+        line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
+        selection_expansion: {
+          expanded_offsets: { end: 20, start: 0 },
+          expanded_statement_indices: [1],
+          original_offsets: { end: 10, start: 0 },
+          threshold: 0.5,
+        },
+      }),
+    ),
+  );
+  await staleSync;
+
+  assert.equal(getPendingSelection(), null);
+  assert.deepEqual(highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+});
+
+test("clearPendingSelectionForDocument matches viewer and backend document ids", () => {
+  const backendPending = createSelectionHarness({
+    initialPendingSelection: existingPendingSelection,
+  });
+  backendPending.controls.clearPendingSelectionForDocument("viewer-doc");
+
+  assert.equal(backendPending.getPendingSelection(), null);
+  assert.deepEqual(backendPending.highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+
+  const viewerPending = createSelectionHarness({
+    initialPendingSelection: {
+      ...existingPendingSelection,
+      document_id: "viewer-doc",
+    },
+  });
+  viewerPending.controls.clearPendingSelectionForDocument("backend-doc");
+
+  assert.equal(viewerPending.getPendingSelection(), null);
+  assert.deepEqual(viewerPending.highlightEvents, [
+    { documentId: "backend-doc", type: "clear" },
+  ]);
+});
