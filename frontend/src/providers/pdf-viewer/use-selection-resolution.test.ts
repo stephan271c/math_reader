@@ -526,6 +526,32 @@ test("stale backend resolution does not update pending selection or highlights",
   ]);
 });
 
+test("clearing one document preserves pending selection for another document", async () => {
+  const unrelatedSelection: PendingSelection = {
+    ...existingPendingSelection,
+    document_id: "other-backend-doc",
+    document_title: "Other Paper.pdf",
+  };
+  const harness = createSelectionHarness({
+    idMap: new Map([
+      ["viewer-doc", "backend-doc"],
+      ["other-viewer-doc", "other-backend-doc"],
+    ]),
+    initialPendingSelection: unrelatedSelection,
+  });
+
+  await harness.controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-doc",
+    false,
+  );
+
+  assert.deepEqual(harness.getPendingSelection(), unrelatedSelection);
+  assert.deepEqual(harness.highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+});
+
 test("clearPendingSelectionForDocument matches viewer and backend document ids", () => {
   const backendPending = createSelectionHarness({
     initialPendingSelection: existingPendingSelection,
