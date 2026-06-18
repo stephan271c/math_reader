@@ -552,6 +552,28 @@ test("clearing one document preserves pending selection for another document", a
   ]);
 });
 
+test("clearPendingSelectionForDocument preserves unrelated pending selection", () => {
+  const unrelatedSelection: PendingSelection = {
+    ...existingPendingSelection,
+    document_id: "other-backend-doc",
+    document_title: "Other Paper.pdf",
+  };
+  const harness = createSelectionHarness({
+    idMap: new Map([
+      ["viewer-doc", "backend-doc"],
+      ["other-viewer-doc", "other-backend-doc"],
+    ]),
+    initialPendingSelection: unrelatedSelection,
+  });
+
+  harness.controls.clearPendingSelectionForDocument("viewer-doc");
+
+  assert.deepEqual(harness.getPendingSelection(), unrelatedSelection);
+  assert.deepEqual(harness.highlightEvents, [
+    { documentId: "viewer-doc", type: "clear" },
+  ]);
+});
+
 test("clearPendingSelectionForDocument matches viewer and backend document ids", () => {
   const backendPending = createSelectionHarness({
     initialPendingSelection: existingPendingSelection,
