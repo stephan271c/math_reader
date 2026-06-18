@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from statistics import median
 from typing import Any
 
-from .bbox_index import BboxIndex, IndexedOcrBlock
+from .bbox_index import IndexedOcrBlock
 from .layout_region_config import (
     LINE_REGION_CONTAINMENT_TOLERANCE_MIN,
     LINE_REGION_CONTAINMENT_TOLERANCE_RATIO,
     LINE_REGION_MARGIN_RATIO,
 )
-from .layout_region_types import BlockRegion, block_to_region
+from .layout_region_types import PdfBlockRegion
 
 
 def bbox_to_tuple(
@@ -18,7 +17,6 @@ def bbox_to_tuple(
     *,
     page_width: float | None = None,
     page_height: float | None = None,
-    ocr_1000_units: bool = False,
 ) -> tuple[float, float, float, float] | None:
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         return None
@@ -38,73 +36,58 @@ def bbox_to_tuple(
         x1 *= page_width
         y0 *= page_height
         y1 *= page_height
-    elif (
-        ocr_1000_units
-        and page_width
-        and page_height
-        and page_width > 1.0
-        and page_height > 1.0
-    ):
-        x0 *= page_width / 1000.0
-        x1 *= page_width / 1000.0
-        y0 *= page_height / 1000.0
-        y1 *= page_height / 1000.0
-    elif (
-        page_width
-        and page_height
-        and page_width > 1.0
-        and page_height > 1.0
-        and min(x0, y0, x1, y1) >= 0.0
-        and max(abs(x0), abs(x1)) <= 1000.0
-        and max(abs(y0), abs(y1)) <= 1000.0
-        and (
-            max(abs(x0), abs(x1)) > page_width * 1.05
-            or max(abs(y0), abs(y1)) > page_height * 1.05
-        )
-    ):
-        # GLM OCR layout boxes are commonly page-normalized to 0..1000.
-        x0 *= page_width / 1000.0
-        x1 *= page_width / 1000.0
-        y0 *= page_height / 1000.0
-        y1 *= page_height / 1000.0
 
     left, right = sorted((x0, x1))
     top, bottom = sorted((y0, y1))
     return left, top, right, bottom
 
 
-def _bbox_numeric_values(bbox: Any) -> tuple[float, float, float, float] | None:
-    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
-        return None
-    try:
-        return tuple(float(value) for value in bbox)
-    except (TypeError, ValueError):
-        return None
-
-
-def _page_uses_ocr_1000_bboxes(
-    bboxes: list[Any],
+def scale_ocr_1000_bbox_to_page(
+    bbox: Any,
     *,
     page_width: float,
     page_height: float,
-) -> bool:
-    max_x = 0.0
-    max_y = 0.0
-    for bbox in bboxes:
-        values = _bbox_numeric_values(bbox)
-        if values is None:
-            continue
-        x0, y0, x1, y1 = values
-        if min(x0, y0, x1, y1) < 0.0:
-            return False
-        max_x = max(max_x, abs(x0), abs(x1))
-        max_y = max(max_y, abs(y0), abs(y1))
+) -> tuple[float, float, float, float] | None:
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(value) for value in bbox)
+    except (TypeError, ValueError):
+        return None
 
-    return (
-        max_x <= 1000.0
-        and max_y <= 1000.0
-        and (max_x > page_width * 1.05 or max_y > page_height * 1.05)
-    )
+    x0 *= page_width / 1000.0
+    x1 *= page_width / 1000.0
+    y0 *= page_height / 1000.0
+    y1 *= page_height / 1000.0
+    left, right = sorted((x0, x1))
+    top, bottom = sorted((y0, y1))
+    return left, top, right, bottom
+
+
+def scale_ocr_1000_polygon_to_page(
+    polygon: Any,
+    *,
+    page_width: float,
+    page_height: float,
+) -> list[list[float]] | None:
+    if not isinstance(polygon, (list, tuple)):
+        return None
+
+    scaled: list[list[float]] = []
+    for point in polygon:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            return None
+        try:
+            x, y = (float(value) for value in point)
+        except (TypeError, ValueError):
+            return None
+        scaled.append(
+            [
+                x * page_width / 1000.0,
+                y * page_height / 1000.0,
+            ]
+        )
+    return scaled
 
 
 def page_meta_by_index(
@@ -125,64 +108,36 @@ def page_meta_by_index(
     }
 
 
-def _pages_using_ocr_1000_units(
-    bbox_index: BboxIndex | None,
-    pdf_line_index: dict[str, Any] | None,
-) -> frozenset[int]:
-    if bbox_index is None or not pdf_line_index:
-        return frozenset()
+def block_to_pdf_region(
+    block: IndexedOcrBlock,
+    page_meta: dict[int, dict[str, float]],
+) -> PdfBlockRegion | None:
+    page = page_meta.get(block["page_index"])
+    if page is None:
+        return None
 
-    page_meta = page_meta_by_index(pdf_line_index)
-    if not page_meta:
-        return frozenset()
-
-    page_bboxes: dict[int, list[Any]] = {}
-    blocks = bbox_index["blocks"]
-
-    for block in blocks:
-        page_bboxes.setdefault(block["page_index"], []).append(block["bbox_2d"])
-
-    return frozenset(
-        page_index
-        for page_index, bboxes in page_bboxes.items()
-        if page_index in page_meta
-        and _page_uses_ocr_1000_bboxes(
-            bboxes,
-            page_width=page_meta[page_index]["width"],
-            page_height=page_meta[page_index]["height"],
-        )
+    bbox = scale_ocr_1000_bbox_to_page(
+        block["bbox_2d"],
+        page_width=page["width"],
+        page_height=page["height"],
     )
+    polygon = scale_ocr_1000_polygon_to_page(
+        block["polygon"],
+        page_width=page["width"],
+        page_height=page["height"],
+    )
+    if bbox is None or polygon is None:
+        return None
 
-
-def build_block_region_converter(
-    bbox_index: BboxIndex | None,
-    pdf_line_index: dict[str, Any] | None,
-) -> Callable[[IndexedOcrBlock], BlockRegion]:
-    page_meta = page_meta_by_index(pdf_line_index)
-    pages_1000 = _pages_using_ocr_1000_units(bbox_index, pdf_line_index)
-    if not page_meta or not pages_1000:
-        return block_to_region
-
-    def region_for_block(block: IndexedOcrBlock) -> BlockRegion:
-        region = block_to_region(block)
-        region["bbox_2d"] = [float(value) for value in block["bbox_2d"]]
-        page_index = block["page_index"]
-        if page_index not in pages_1000:
-            return region
-        page = page_meta.get(page_index)
-        if page is None:
-            return region
-        bbox = bbox_to_tuple(
-            block["bbox_2d"],
-            page_width=page["width"],
-            page_height=page["height"],
-            ocr_1000_units=True,
-        )
-        if bbox is not None:
-            region["bbox_2d"] = list(bbox)
-        return region
-
-    return region_for_block
+    return {
+        "page_index": block["page_index"],
+        "block_index": block["block_index"],
+        "global_block_index": block["global_block_index"],
+        "bbox_2d": list(bbox),
+        "polygon": polygon,
+        "text_excerpt": block["content"][:220],
+        "coordinate_space": "pdf_page",
+    }
 
 
 def expand_rect(

@@ -46,6 +46,7 @@ def normalize_region(
         "global_line_index",
         "polygon",
         "text_excerpt",
+        "coordinate_space",
         "match_mode",
         "inference_reason",
         "geometry_relation",

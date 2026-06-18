@@ -10,18 +10,23 @@ from doc_processing.retrieval.rag_chunking import build_rag_chunks, run_rag_chun
 
 
 class RagChunkingTests(unittest.TestCase):
-    def _glm_bbox_from_pdf_bbox(self, bbox: list[float]) -> list[int]:
+    def _ocr_1000_bbox_from_pdf_bbox(
+        self, line_index: dict, bbox: list[float], *, page_index: int
+    ) -> list[int]:
+        page = next(
+            page for page in line_index["pages"] if page["page_index"] == page_index
+        )
         return [
-            math.floor(bbox[0]),
-            math.floor(bbox[1]),
-            math.ceil(bbox[2]),
-            math.ceil(bbox[3]),
+            math.floor(bbox[0] / page["width"] * 1000.0),
+            math.floor(bbox[1] / page["height"] * 1000.0),
+            math.ceil(bbox[2] / page["width"] * 1000.0),
+            math.ceil(bbox[3] / page["height"] * 1000.0),
         ]
 
     def _ocr_block(
-        self, *, index: int, content: str, bbox_2d: list[float]
+        self, *, index: int, content: str, bbox_2d: list[int]
     ) -> GlmOcrTextBlock:
-        bbox = self._glm_bbox_from_pdf_bbox(bbox_2d)
+        bbox = list(bbox_2d)
         return {
             "index": index,
             "label": "text",
@@ -123,11 +128,15 @@ class RagChunkingTests(unittest.TestCase):
                 self._ocr_block(
                     index=4,
                     content=statement,
-                    bbox_2d=statement_line["bbox_2d"],
+                    bbox_2d=self._ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        statement_line["bbox_2d"],
+                        page_index=statement_line["page_index"],
+                    ),
                 )
             ],
         ]
-        expected_ocr_bbox = ocr_blocks[2][0]["bbox_2d"]
+        expected_pdf_bbox = statement_line["bbox_2d"]
 
         chunks = build_rag_chunks(
             markdown,
@@ -159,9 +168,12 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(len(statement_chunk["pdf_regions"]), 1)
         self.assertEqual(statement_chunk["pdf_regions"][0]["page_index"], 2)
         self.assertEqual(statement_chunk["pdf_regions"][0]["page_number"], 3)
-        self.assertEqual(
-            statement_chunk["pdf_regions"][0]["bbox_2d"], expected_ocr_bbox
-        )
+        for actual, expected in zip(
+            statement_chunk["pdf_regions"][0]["bbox_2d"],
+            expected_pdf_bbox,
+            strict=True,
+        ):
+            self.assertAlmostEqual(actual, expected, delta=1.0)
         self.assertEqual(statement_chunk["pdf_regions"][0]["source"], "ocr_block")
         self.assertEqual(len(statement_chunk["line_regions"]), 1)
         self.assertEqual(
@@ -196,7 +208,11 @@ class RagChunkingTests(unittest.TestCase):
         )
         statement_start = markdown.index(statement)
         proof_start = markdown.index(proof)
-        proof_region = {"page_index": 1, "bbox_2d": [10, 20, 30, 40]}
+        proof_region = {
+            "page_index": 1,
+            "bbox_2d": [10, 20, 30, 40],
+            "coordinate_space": "pdf_page",
+        }
         resolved = {
             "statements": [
                 {
@@ -207,7 +223,13 @@ class RagChunkingTests(unittest.TestCase):
                     "statement": statement,
                     "markdown_start_offset": statement_start,
                     "markdown_end_offset": statement_start + len(statement),
-                    "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                    "pdf_regions": [
+                        {
+                            "page_index": 0,
+                            "bbox_2d": [1, 2, 3, 4],
+                            "coordinate_space": "pdf_page",
+                        }
+                    ],
                     "line_regions": [{"page_index": 0, "global_line_index": 4}],
                     "proof": proof,
                     "proof_markdown_start_offset": proof_start,
@@ -264,6 +286,36 @@ class RagChunkingTests(unittest.TestCase):
         )
         self.assertEqual(context["references"], [2])
         self.assertEqual(context["used_by"], [14])
+
+    def test_build_rag_chunks_drops_ocr_space_regions_from_pdf_regions(self) -> None:
+        statement = "Theorem. OCR-space regions are not PDF highlights."
+        resolved = {
+            "statements": [
+                {
+                    "index": 3,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "pdf_regions": [
+                        {
+                            "page_index": 0,
+                            "bbox_2d": [10, 20, 100, 40],
+                            "coordinate_space": "ocr_1000",
+                        }
+                    ],
+                }
+            ]
+        }
+
+        chunks = build_rag_chunks(
+            statement,
+            resolved,
+            max_chars=200,
+            min_chunk_chars=0,
+        )
+
+        self.assertEqual(chunks[0]["pdf_regions"], [])
+        self.assertEqual(chunks[0]["statements"][0]["pdf_regions"], [])
 
     def test_build_rag_chunks_emits_oversized_statement_proof_atomic_unit(
         self,

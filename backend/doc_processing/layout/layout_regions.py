@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-from .bbox_index import BboxIndex, IndexedOcrBlock, block_positions_for_page
+from .bbox_index import BboxIndex, block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_span_builder import build_document_fragment_spans
-from .geometry import build_block_region_converter
+from .geometry import block_to_pdf_region, page_meta_by_index
 from .layout_region_config import (
     HIGHLIGHT_THRESHOLDS,
     LINE_ANCHOR_CONTAINED_BONUS,
@@ -22,11 +21,9 @@ from .layout_region_config import (
 from .layout_region_helpers import accepted_score_match
 from .layout_region_types import (
     AnchorCandidate,
-    BlockRegion,
     CandidateLine,
     DocumentFragmentSpan,
     QueryUnit,
-    block_to_region,
     line_to_region,
     merge_regions,
 )
@@ -472,9 +469,9 @@ def match_text_to_regions(
     *,
     max_block_span: int,
     topk: int,
-    region_for_block: Callable[[IndexedOcrBlock], BlockRegion] = block_to_region,
+    page_meta: dict[int, dict[str, float]],
 ) -> list[dict[str, Any]]:
-    if bbox_index is None:
+    if bbox_index is None or not page_meta:
         return []
 
     query_norm = normalize_statement_text(text)
@@ -509,11 +506,20 @@ def match_text_to_regions(
                     continue
                 match_score, _composite = accepted
 
+                regions = [
+                    region
+                    for idx in span
+                    if (region := block_to_pdf_region(blocks[idx], page_meta))
+                    is not None
+                ]
+                if len(regions) != len(span):
+                    continue
+
                 candidates.append(
                     {
                         "page_index": page_index,
                         "match_score": match_score,
-                        "regions": [region_for_block(blocks[idx]) for idx in span],
+                        "regions": regions,
                     }
                 )
 
@@ -542,10 +548,7 @@ class LayoutRegionResolver:
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
         self.bbox_index: BboxIndex | None = bbox_index
-        self.region_for_block = build_block_region_converter(
-            bbox_index,
-            pdf_line_index,
-        )
+        self.pdf_page_meta = page_meta_by_index(pdf_line_index)
         self.document_fragment_spans = _build_layout_document_fragment_spans(
             document_markdown,
             self.bbox_index,
@@ -564,7 +567,7 @@ class LayoutRegionResolver:
             self.bbox_index,
             max_block_span=max_block_span,
             topk=topk,
-            region_for_block=self.region_for_block,
+            page_meta=self.pdf_page_meta,
         )
 
     def regions_for_span(
@@ -584,7 +587,9 @@ class LayoutRegionResolver:
             overlapping = [
                 item.block_region
                 for item in self.document_fragment_spans
-                if item.start < end and item.end > start
+                if item.start < end
+                and item.end > start
+                and item.block_region.get("coordinate_space") == "pdf_page"
             ]
             if overlapping:
                 return merge_regions([overlapping])

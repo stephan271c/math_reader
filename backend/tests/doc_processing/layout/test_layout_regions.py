@@ -58,18 +58,8 @@ def _union_bbox(*bboxes: list[float] | None) -> list[float]:
     ]
 
 
-def _glm_bbox_from_pdf_bbox(bbox: list[float]) -> list[int]:
-    return [
-        math.floor(bbox[0]),
-        math.floor(bbox[1]),
-        math.ceil(bbox[2]),
-        math.ceil(bbox[3]),
-    ]
-
-
-def _bbox_as_ocr_1000_units(line_index: dict, line_position: int) -> list[int]:
+def _ocr_1000_bbox_from_pdf_bbox(line_index: dict, bbox: list[float]) -> list[int]:
     page = line_index["pages"][0]
-    bbox = line_index["lines"][line_position]["bbox_2d"]
     return [
         math.floor(bbox[0] / page["width"] * 1000.0),
         math.floor(bbox[1] / page["height"] * 1000.0),
@@ -82,10 +72,10 @@ def _ocr_block(
     *,
     index: int,
     content: str,
-    bbox_2d: list[float],
+    bbox_2d: list[int],
     native_label: str = "paragraph",
 ) -> GlmOcrTextBlock:
-    bbox = _glm_bbox_from_pdf_bbox(bbox_2d)
+    bbox = list(bbox_2d)
     return {
         "index": index,
         "label": "text",
@@ -318,7 +308,17 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
     target_line = line_index["lines"][2]
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
-        [[_ocr_block(index=5, content=repeated, bbox_2d=target_line["bbox_2d"])]],
+        [
+            [
+                _ocr_block(
+                    index=5,
+                    content=repeated,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index, target_line["bbox_2d"]
+                    ),
+                )
+            ]
+        ],
     )
     resolver = LayoutRegionResolver(
         document_markdown=f"{repeated}\nDistractor line\n{repeated}",
@@ -463,7 +463,10 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
                 _ocr_block(
                     index=8,
                     content="\n".join(query_lines),
-                    bbox_2d=_union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    ),
                 )
             ]
         ],
@@ -509,7 +512,10 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
                 _ocr_block(
                     index=9,
                     content="Only matching line.",
-                    bbox_2d=_union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    ),
                 )
             ]
         ],
@@ -551,7 +557,10 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
                 _ocr_block(
                     index=11,
                     content=markdown,
-                    bbox_2d=_union_bbox(first_line["bbox_2d"], second_line["bbox_2d"]),
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        _union_bbox(first_line["bbox_2d"], second_line["bbox_2d"]),
+                    ),
                 )
             ]
         ],
@@ -596,7 +605,10 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
                 _ocr_block(
                     index=12,
                     content=markdown,
-                    bbox_2d=_union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                    ),
                 )
             ]
         ],
@@ -628,7 +640,15 @@ def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
-        [[_ocr_block(index=13, content=markdown, bbox_2d=line["bbox_2d"])]],
+        [
+            [
+                _ocr_block(
+                    index=13,
+                    content=markdown,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, line["bbox_2d"]),
+                )
+            ]
+        ],
     )
     resolver = LayoutRegionResolver(
         document_markdown=markdown,
@@ -740,8 +760,16 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
         "doc-1",
         [
             [
-                _ocr_block(index=20, content=block_one, bbox_2d=left_bbox),
-                _ocr_block(index=21, content=block_two, bbox_2d=right_bbox),
+                _ocr_block(
+                    index=20,
+                    content=block_one,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, left_bbox),
+                ),
+                _ocr_block(
+                    index=21,
+                    content=block_two,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, right_bbox),
+                ),
             ]
         ],
     )
@@ -775,8 +803,16 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
         "doc-1",
         [
             [
-                _ocr_block(index=20, content=block_one, bbox_2d=left_bbox),
-                _ocr_block(index=21, content=block_two, bbox_2d=right_bbox),
+                _ocr_block(
+                    index=20,
+                    content=block_one,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, left_bbox),
+                ),
+                _ocr_block(
+                    index=21,
+                    content=block_two,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, right_bbox),
+                ),
             ]
         ],
     )
@@ -808,7 +844,7 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
     markdown = "Fallback theorem statement."
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
-        [[_ocr_block(index=30, content=markdown, bbox_2d=[10.0, 20.0, 100.0, 40.0])]],
+        [[_ocr_block(index=30, content=markdown, bbox_2d=[10, 20, 100, 40])]],
     )
     calls = []
 
@@ -825,132 +861,7 @@ def test_fragment_builder_calls_fallback_line_region_matcher_once_without_alignm
 
     assert len(fragments) == 1
     assert calls == [(markdown, [fragments[0].block_region])]
+    assert fragments[0].block_region["bbox_2d"] == [10, 20, 100, 40]
     assert fragments[0].line_regions == (
         {"match_mode": "fallback", "text_excerpt": markdown},
     )
-
-
-def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
-    line_index = _build_pdf(["First line.", "Second line."])
-    markdown = "First line."
-    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [
-            [
-                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
-                _ocr_block(
-                    index=1,
-                    content="Unmatched page-bottom OCR block.",
-                    bbox_2d=[850, 850, 950, 900],
-                ),
-            ]
-        ],
-    )
-
-    fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
-
-    assert fragments
-    assert fragments[0].block_region["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
-        abs=0.5,
-    )
-    assert fragments[0].line_regions
-    assert fragments[0].line_regions[0]["global_line_index"] == 0
-    assert fragments[0].line_regions[0]["geometry_relation"] == "contained"
-    assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
-
-
-def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
-    line_index = _build_pdf(["First line.", "Second line."])
-    markdown = "First line."
-    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [
-            [
-                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
-                _ocr_block(
-                    index=1,
-                    content="Unmatched page-bottom OCR block.",
-                    bbox_2d=[850, 850, 950, 900],
-                ),
-            ]
-        ],
-    )
-
-    fragments, next_cursor = build_page_fragment_spans(
-        document_markdown=markdown,
-        bbox_index=bbox_index,
-        pdf_line_index=line_index,
-        page_index=0,
-        start_cursor=0,
-    )
-
-    assert fragments
-    assert next_cursor == len(markdown)
-    assert fragments[0].block_region["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
-        abs=0.5,
-    )
-    assert fragments[0].line_regions
-    assert fragments[0].line_regions[0]["global_line_index"] == 0
-    assert fragments[0].line_regions[0]["geometry_relation"] == "contained"
-    assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
-
-
-def test_layout_resolver_keeps_canonical_index_while_scaling_ocr_1000_regions() -> None:
-    line_index = _build_pdf(["First line.", "Second line."])
-    markdown = "First line."
-    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [
-            [
-                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
-                _ocr_block(
-                    index=1,
-                    content="Unmatched page-bottom OCR block.",
-                    bbox_2d=[850, 850, 950, 900],
-                ),
-            ]
-        ],
-    )
-
-    resolver = LayoutRegionResolver(
-        document_markdown=markdown,
-        bbox_index=bbox_index,
-        pdf_line_index=line_index,
-    )
-
-    assert resolver.bbox_index is bbox_index
-    assert resolver.bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
-
-    direct_line_regions = [
-        line_region
-        for fragment in resolver.document_fragment_spans
-        for line_region in fragment.line_regions
-        if line_region.get("global_line_index") == 0
-    ]
-    assert len(direct_line_regions) == 1
-    assert direct_line_regions[0]["match_mode"] == "direct"
-    assert direct_line_regions[0]["geometry_relation"] == "contained"
-    assert direct_line_regions[0]["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
-        abs=0.5,
-    )
-
-    regions = resolver.regions_for_span(
-        0,
-        len(markdown),
-        fallback_text=markdown,
-        max_block_span=1,
-        topk=1,
-    )
-
-    assert regions
-    assert regions[0]["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
-        abs=0.5,
-    )
-    assert regions[0]["bbox_2d"] != canonical_bbox

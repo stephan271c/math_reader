@@ -29,13 +29,24 @@ LineRegionSourceMode = LineCandidateMode | Literal["interpolated"]
 GeometryRelation = Literal["contained", "overlap", "line_region"]
 
 
-class BlockRegion(TypedDict, total=False):
+class OcrBlockRegion(TypedDict):
     page_index: int
     block_index: int
     global_block_index: int
-    bbox_2d: list[float] | None
+    bbox_2d: list[float]
     polygon: list[list[float]]
     text_excerpt: str
+    coordinate_space: Literal["ocr_1000"]
+
+
+class PdfBlockRegion(TypedDict):
+    page_index: int
+    block_index: int
+    global_block_index: int
+    bbox_2d: list[float]
+    polygon: list[list[float]]
+    text_excerpt: str
+    coordinate_space: Literal["pdf_page"]
 
 
 class LineRegion(TypedDict, total=False):
@@ -51,6 +62,7 @@ class LineRegion(TypedDict, total=False):
     geometry_relation: GeometryRelation | str | None
 
 
+BlockRegion = OcrBlockRegion | PdfBlockRegion
 Region = BlockRegion | LineRegion
 
 
@@ -138,14 +150,15 @@ def _region_sort_key(region: Mapping[str, Any]) -> tuple[int, int, int, int, int
     )
 
 
-def block_to_region(block: IndexedOcrBlock) -> BlockRegion:
+def block_to_ocr_region(block: IndexedOcrBlock) -> OcrBlockRegion:
     return {
         "page_index": block["page_index"],
         "block_index": block["block_index"],
         "global_block_index": block["global_block_index"],
-        "bbox_2d": block["bbox_2d"],
-        "polygon": block["polygon"],
+        "bbox_2d": list(block["bbox_2d"]),
+        "polygon": [list(point) for point in block["polygon"]],
         "text_excerpt": block["content"][:220],
+        "coordinate_space": "ocr_1000",
     }
 
 

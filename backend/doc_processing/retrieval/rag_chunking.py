@@ -135,6 +135,14 @@ def _dict_list_field(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
+def _pdf_page_region_list(value: Any) -> list[dict[str, Any]]:
+    return [
+        region
+        for region in _dict_list_field(value)
+        if region.get("coordinate_space") == "pdf_page"
+    ]
+
+
 def _strict_int_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -221,7 +229,7 @@ def _statement_context_from_payload(
         "markdown_start_line": statement_start_line,
         "markdown_end_line": statement_end_line,
         "page_indices": _strict_int_list(statement.get("page_indices")),
-        "pdf_regions": _dict_list_field(statement.get("pdf_regions")),
+        "pdf_regions": _pdf_page_region_list(statement.get("pdf_regions")),
         "line_regions": _dict_list_field(statement.get("line_regions")),
         "proof": statement.get("proof"),
         "proof_markdown_start_offset": proof_span.start if proof_span else None,
@@ -229,7 +237,7 @@ def _statement_context_from_payload(
         "proof_markdown_start_line": proof_start_line,
         "proof_markdown_end_line": proof_end_line,
         "proof_page_indices": _strict_int_list(statement.get("proof_page_indices")),
-        "proof_pdf_regions": _dict_list_field(statement.get("proof_pdf_regions")),
+        "proof_pdf_regions": _pdf_page_region_list(statement.get("proof_pdf_regions")),
         "proof_line_regions": _dict_list_field(statement.get("proof_line_regions")),
     }
 
@@ -444,8 +452,8 @@ def _build_rag_chunks_with_diagnostics(
             text_length=len(text),
         )
         pdf_regions = statement.get("pdf_regions")
-        statement_regions_by_index[index] = _dict_list_field(pdf_regions)
-        proof_regions_by_index[index] = _dict_list_field(
+        statement_regions_by_index[index] = _pdf_page_region_list(pdf_regions)
+        proof_regions_by_index[index] = _pdf_page_region_list(
             statement.get("proof_pdf_regions")
         )
 

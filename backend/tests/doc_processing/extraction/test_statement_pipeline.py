@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from dataclasses import replace
 
@@ -98,10 +99,10 @@ def _ocr_block(
     index: int,
     content: str,
     *,
-    bbox_2d: list[float] | None = None,
+    bbox_2d: list[int] | None = None,
 ) -> GlmOcrTextBlock:
     bbox = (
-        [int(round(coord)) for coord in bbox_2d]
+        list(bbox_2d)
         if bbox_2d
         else [
             10,
@@ -119,6 +120,23 @@ def _ocr_block(
         "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
         "content": content,
     }
+
+
+def _ocr_1000_bbox_from_pdf_bbox(
+    line_index: dict,
+    bbox: list[float],
+    *,
+    page_index: int,
+) -> list[int]:
+    page = next(
+        page for page in line_index["pages"] if page["page_index"] == page_index
+    )
+    return [
+        math.floor(bbox[0] / page["width"] * 1000.0),
+        math.floor(bbox[1] / page["height"] * 1000.0),
+        math.ceil(bbox[2] / page["width"] * 1000.0),
+        math.ceil(bbox[3] / page["height"] * 1000.0),
+    ]
 
 
 def _ocr_blocks_from_lines(
@@ -141,7 +159,11 @@ def _ocr_blocks_from_lines(
                 _ocr_block(
                     local_index,
                     line_text,
-                    bbox_2d=line_index["lines"][line_id]["bbox_2d"],
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        line_index["lines"][line_id]["bbox_2d"],
+                        page_index=page_index,
+                    ),
                 )
             )
         pages.append(page_blocks)
@@ -745,7 +767,7 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
             ],
         }
     ]
-    assert theorem["pdf_regions"]
+    assert theorem["pdf_regions"] == []
     assert theorem["line_regions"] == []
     assert theorem["markdown_start_offset"] == markdown.index(theorem_text)
     assert theorem["markdown_end_offset"] == markdown.index(theorem_text) + len(
@@ -847,9 +869,8 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
     assert statement["proof_markdown_start_offset"] == proof_start
     assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
-    assert statement["pdf_regions"]
-    assert statement["proof_pdf_regions"]
-    assert statement["pdf_regions"] != statement["proof_pdf_regions"]
+    assert statement["pdf_regions"] == []
+    assert statement["proof_pdf_regions"] == []
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
@@ -1104,7 +1125,7 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
     assert statement["markdown_end_offset"] == markdown.index(statement_text) + len(
         statement_text
     )
-    assert statement["pdf_regions"]
+    assert statement["pdf_regions"] == []
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_pdf_regions"] == []
@@ -1125,8 +1146,24 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
         markdown_text=markdown,
         ocr_blocks=[
             [
-                _ocr_block(1, statement_text, bbox_2d=statement_line["bbox_2d"]),
-                _ocr_block(2, proof_text, bbox_2d=proof_line["bbox_2d"]),
+                _ocr_block(
+                    1,
+                    statement_text,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        statement_line["bbox_2d"],
+                        page_index=statement_line["page_index"],
+                    ),
+                ),
+                _ocr_block(
+                    2,
+                    proof_text,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        proof_line["bbox_2d"],
+                        page_index=proof_line["page_index"],
+                    ),
+                ),
             ]
         ],
         source_pdf=pdf_bytes,

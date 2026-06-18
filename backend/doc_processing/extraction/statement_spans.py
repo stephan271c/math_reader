@@ -18,7 +18,10 @@ from doc_processing.statement_span_validation import (
 )
 
 from .extraction_runner import ExtractionPart
-from .statement_offsets import find_text_span, find_text_span_match
+from .statement_offsets import (
+    find_statement_recovery_span,
+    find_statement_recovery_span_match,
+)
 
 _PARTIAL_STATEMENT_TOKEN_COVERAGE = 0.70
 _SUFFIX_ANCHOR_TOKEN_COUNTS = (16, 12, 8)
@@ -99,7 +102,7 @@ def _locate_text_span(
         return LocatedSpan(source_span=None, document_span=None)
 
     source_match = (
-        find_text_span_match(
+        find_statement_recovery_span_match(
             extraction_part.source_text,
             text,
             start_at=source_start_at,
@@ -120,7 +123,7 @@ def _locate_text_span(
 
     if extraction_part is not None:
         document_match = (
-            find_text_span_match(document_markdown, text, start_at=0)
+            find_statement_recovery_span_match(document_markdown, text, start_at=0)
             if document_markdown
             else None
         )
@@ -139,7 +142,11 @@ def _locate_text_span(
         )
 
     document_match = (
-        find_text_span_match(document_markdown, text, start_at=document_start_at)
+        find_statement_recovery_span_match(
+            document_markdown,
+            text,
+            start_at=document_start_at,
+        )
         if document_markdown
         else None
     )
@@ -507,7 +514,7 @@ def next_statement_boundary_after(
         candidate_text = candidate.get("statement")
         if not isinstance(candidate_text, str) or not candidate_text.strip():
             continue
-        candidate_span = find_text_span(
+        candidate_span = find_statement_recovery_span(
             document_markdown,
             candidate_text,
             start_at=start_at,

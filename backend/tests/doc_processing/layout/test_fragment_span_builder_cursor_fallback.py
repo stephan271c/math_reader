@@ -4,7 +4,10 @@ from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     build_document_statement_bbox_index,
 )
-from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
+from doc_processing.layout.fragment_span_builder import (
+    build_document_fragment_spans,
+    build_page_fragment_spans,
+)
 
 
 def _ocr_block(*, index: int, content: str) -> GlmOcrTextBlock:
@@ -95,6 +98,52 @@ def test_page_fragment_builder_bounded_fallback_recovers_without_rewinding_curso
     assert next_cursor == start_cursor
 
 
+def test_page_fragment_builder_matches_case_insensitive_whitespace_normalized_content() -> (
+    None
+):
+    ocr_content = "If f is smooth, then f vanishes."
+    markdown_match = "IF f is smooth,\nthen f vanishes."
+    markdown = f"Header\n{markdown_match}\nFooter"
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [[_ocr_block(index=0, content=ocr_content)]],
+    )
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=None,
+        page_index=0,
+        start_cursor=0,
+    )
+
+    match_start = markdown.index(markdown_match)
+    match_end = match_start + len(markdown_match)
+    assert [(fragment.start, fragment.end) for fragment in fragments] == [
+        (match_start, match_end)
+    ]
+    assert next_cursor == match_end
+
+
+def test_page_fragment_builder_rejects_embedded_token_normalized_content() -> None:
+    markdown = "Header\nalpha\nbetamax\nFooter"
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [[_ocr_block(index=0, content="alpha beta")]],
+    )
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=None,
+        page_index=0,
+        start_cursor=0,
+    )
+
+    assert fragments == []
+    assert next_cursor == 0
+
+
 def test_page_fragment_builder_does_not_fall_back_before_floor() -> None:
     repeated = "Repeated running header."
     previous_page = "Previous page body."
@@ -150,7 +199,9 @@ def test_page_fragment_builder_fallback_does_not_cross_cursor() -> None:
     assert next_cursor == start_cursor
 
 
-def test_page_fragment_builder_bounded_fallback_recovers_prefix_before_cursor() -> None:
+def test_page_fragment_builder_bounded_fallback_rejects_word_prefix_before_cursor() -> (
+    None
+):
     previous_page = "Previous page anchor."
     ocr_words = [f"word{idx}" for idx in range(1, 31)]
     markdown_words = [
@@ -179,11 +230,28 @@ def test_page_fragment_builder_bounded_fallback_recovers_prefix_before_cursor() 
         fallback_start=0,
     )
 
-    recoverable_start = markdown.index(recoverable_markdown)
-    recoverable_end = recoverable_start + len(" ".join(ocr_words[:24]))
-    assert [(fragment.start, fragment.end) for fragment in fragments] == [
-        (recoverable_start, recoverable_end)
-    ]
+    assert fragments == []
+    assert next_cursor == start_cursor
+
+
+def test_page_fragment_builder_rejects_character_prefix_match() -> None:
+    markdown = f"{'a' * 60} different\nLater page block."
+    start_cursor = markdown.index("Later")
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [[_ocr_block(index=0, content=f"{'a' * 70} suffix")]],
+    )
+
+    fragments, next_cursor = build_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=None,
+        page_index=0,
+        start_cursor=start_cursor,
+        fallback_start=0,
+    )
+
+    assert fragments == []
     assert next_cursor == start_cursor
 
 
@@ -227,3 +295,36 @@ def test_page_fragment_builder_first_page_matches_without_fallback_floor() -> No
         (0, len(markdown))
     ]
     assert next_cursor == len(markdown)
+
+
+def test_layout_fragment_builder_does_not_import_statement_recovery_apis() -> None:
+    import inspect
+
+    import doc_processing.layout.fragment_span_builder as fragment_span_builder
+
+    source = inspect.getsource(fragment_span_builder)
+
+    assert "find_statement_recovery_" not in source
+    assert "find_text_span" not in source
+
+
+def test_document_fragment_builder_rejects_prefix_block_match() -> None:
+    ocr_words = [f"word{idx}" for idx in range(1, 31)]
+    markdown_words = [
+        *ocr_words[:24],
+        "different25",
+        *ocr_words[25:],
+    ]
+    markdown = " ".join(markdown_words)
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [[_ocr_block(index=0, content=" ".join(ocr_words))]],
+    )
+
+    fragments = build_document_fragment_spans(
+        markdown,
+        bbox_index,
+        None,
+    )
+
+    assert fragments == []

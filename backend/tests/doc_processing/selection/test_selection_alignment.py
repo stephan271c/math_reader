@@ -69,12 +69,17 @@ def _polygon_from_bbox(bbox: list[int]) -> list[list[int]]:
     ]
 
 
-def _glm_bbox_from_pdf_bbox(bbox: list[float]) -> list[int]:
+def _ocr_1000_bbox_from_pdf_bbox(
+    pdf_line_index: dict[str, Any], bbox: list[float], *, page_index: int = 0
+) -> list[int]:
+    page = next(
+        page for page in pdf_line_index["pages"] if page["page_index"] == page_index
+    )
     return [
-        math.floor(bbox[0]),
-        math.floor(bbox[1]),
-        math.ceil(bbox[2]),
-        math.ceil(bbox[3]),
+        math.floor(bbox[0] / page["width"] * 1000.0),
+        math.floor(bbox[1] / page["height"] * 1000.0),
+        math.ceil(bbox[2] / page["width"] * 1000.0),
+        math.ceil(bbox[3] / page["height"] * 1000.0),
     ]
 
 
@@ -82,11 +87,11 @@ def _ocr_block(
     *,
     index: int,
     content: str,
-    bbox_2d: list[float] | None = None,
+    bbox_2d: list[int] | None = None,
     label: OcrTextBlockLabel = "text",
     native_label: str = "paragraph",
 ) -> GlmOcrTextBlock:
-    bbox = _glm_bbox_from_pdf_bbox(bbox_2d) if bbox_2d is not None else [0, 0, 100, 100]
+    bbox = list(bbox_2d) if bbox_2d is not None else [0, 0, 1000, 1000]
     return {
         "index": index,
         "label": label,
@@ -144,7 +149,10 @@ def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload
         _ocr_block(
             index=0,
             content=content,
-            bbox_2d=_union_bbox(*(line.get("bbox_2d") for line in line_index["lines"])),
+            bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                line_index,
+                _union_bbox(*(line.get("bbox_2d") for line in line_index["lines"])),
+            ),
         )
     ]
     return [page]
@@ -583,7 +591,11 @@ class TestIterSelectionAlignmentPageShards:
                 _ocr_block(
                     index=5,
                     content="Earlier retained block.",
-                    bbox_2d=pdf_line_index["lines"][0]["bbox_2d"],
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        pdf_line_index,
+                        pdf_line_index["lines"][0]["bbox_2d"],
+                        page_index=0,
+                    ),
                 ),
                 _ocr_block(index=6, content="   "),
             ],
@@ -591,7 +603,11 @@ class TestIterSelectionAlignmentPageShards:
                 _ocr_block(
                     index=9,
                     content="Target page line.",
-                    bbox_2d=pdf_line_index["lines"][1]["bbox_2d"],
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        pdf_line_index,
+                        pdf_line_index["lines"][1]["bbox_2d"],
+                        page_index=1,
+                    ),
                 ),
             ],
         ]

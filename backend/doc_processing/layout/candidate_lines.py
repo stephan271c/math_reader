@@ -57,6 +57,8 @@ def candidate_line_groups(
         int, list[tuple[float, float, float, float]]
     ] = {}
     for region in bbox_regions:
+        if region.get("coordinate_space") != "pdf_page":
+            continue
         page_index = region.get("page_index")
         if not isinstance(page_index, int):
             continue
