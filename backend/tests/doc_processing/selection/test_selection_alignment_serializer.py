@@ -11,9 +11,14 @@ from doc_processing.selection.alignment import (
     SelectionAlignmentBuildInvariantError,
     build_selection_alignment_page_shard_from_fragments,
 )
-from doc_processing.selection.source_hashes import build_alignment_source_hashes
+from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
 _MISSING_LINE_KEY = object()
+_SYNTHETIC_SOURCE_HASHES = AlignmentSourceHashes(
+    ocr_markdown_sha256="a" * 64,
+    ocr_blocks_sha256="b" * 64,
+    source_pdf_sha256="c" * 64,
+)
 
 
 def _line_region(global_line_index: Any, text: str) -> LineRegion:
@@ -62,11 +67,7 @@ def _serialize(
     return build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
-        source_hashes=build_alignment_source_hashes(
-            markdown_text=markdown_text,
-            ocr_blocks=[[]],
-            source_pdf=b"%PDF-1.4 fake",
-        ),
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
         markdown_text=markdown_text,
         pdf_line_index=pdf_line_index,
         fragment_spans=[_fragment_for_line(fragment_global_line_index, markdown_text)],
@@ -141,11 +142,7 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
         build_selection_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
-            source_hashes=build_alignment_source_hashes(
-                markdown_text=md,
-                ocr_blocks=[[]],
-                source_pdf=b"%PDF-1.4 fake",
-            ),
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
             markdown_text=md,
             pdf_line_index={"lines": [_pdf_line(0, "Known line.")]},
             fragment_spans=[fragment],

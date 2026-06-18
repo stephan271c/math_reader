@@ -144,6 +144,13 @@ def test_build_alignment_source_hashes_requires_ready_ocr_inputs() -> None:
             source_pdf=b"%PDF-1.4 fake",
         )
 
+    with pytest.raises(ValueError, match="retained OCR text block"):
+        build_alignment_source_hashes(
+            markdown_text=valid_source.markdown_text,
+            ocr_blocks=[[]],
+            source_pdf=valid_source.source_pdf,
+        )
+
     with pytest.raises(ValueError, match="source_pdf"):
         build_alignment_source_hashes(
             markdown_text=valid_source.markdown_text,

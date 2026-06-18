@@ -43,10 +43,17 @@ from doc_processing.selection.alignment import (
     split_markdown_sentences,
 )
 from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
     AlignmentSourceSnapshot,
     build_alignment_source_hashes,
 )
 from tests.alignment_fixtures import alignment_source_fixture
+
+_SYNTHETIC_SOURCE_HASHES = AlignmentSourceHashes(
+    ocr_markdown_sha256="a" * 64,
+    ocr_blocks_sha256="b" * 64,
+    source_pdf_sha256="c" * 64,
+)
 
 
 def _union_bbox(*bboxes: list[float] | None) -> list[float]:
@@ -127,6 +134,47 @@ def _build_multi_page_pdf_bytes(pages: list[list[str]]) -> bytes:
     return pdf_bytes
 
 
+def test_alignment_source_snapshot_rejects_no_retained_ocr_blocks() -> None:
+    source_fixture = alignment_source_fixture()
+
+    with pytest.raises(ValueError, match="retained OCR text block"):
+        AlignmentSourceSnapshot(
+            markdown_text=source_fixture.markdown_text,
+            ocr_blocks=[[]],
+            source_pdf=source_fixture.source_pdf,
+        )
+
+
+def test_build_alignment_source_hashes_rejects_no_retained_ocr_blocks() -> None:
+    source_fixture = alignment_source_fixture()
+
+    with pytest.raises(ValueError, match="retained OCR text block"):
+        build_alignment_source_hashes(
+            markdown_text=source_fixture.markdown_text,
+            ocr_blocks=[[]],
+            source_pdf=source_fixture.source_pdf,
+        )
+
+
+def test_alignment_source_hashes_allow_blank_page_with_retained_ocr_elsewhere() -> None:
+    markdown_text = "Retained OCR line."
+    source_pdf = _build_multi_page_pdf_bytes([[], [markdown_text]])
+    ocr_blocks: OcrBlocksPayload = [[], [_ocr_block(index=0, content=markdown_text)]]
+
+    source_hashes = build_alignment_source_hashes(
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+    )
+    snapshot = AlignmentSourceSnapshot(
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+    )
+
+    assert snapshot.source_hashes == source_hashes
+
+
 def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
     markdown_text = "abcdef"
     line = {
@@ -161,11 +209,7 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
     shard = build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
-        source_hashes=build_alignment_source_hashes(
-            markdown_text=markdown_text,
-            ocr_blocks=[[]],
-            source_pdf=b"%PDF-1.4 fake",
-        ),
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
         markdown_text=markdown_text,
         pdf_line_index={"lines": [line]},
         fragment_spans=[fragment],
@@ -271,15 +315,10 @@ def _build_page_alignment_for_fragment_lines(
         ocr_block_region=None,
         line_regions=line_regions,
     )
-    source_hashes = build_alignment_source_hashes(
-        markdown_text=markdown_text,
-        ocr_blocks=[[]],
-        source_pdf=b"%PDF-1.4 fake",
-    )
     shard = build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
-        source_hashes=source_hashes,
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
         markdown_text=markdown_text,
         pdf_line_index={"lines": lines},
         fragment_spans=[fragment],

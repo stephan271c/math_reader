@@ -85,17 +85,21 @@ class AlignmentSourceSnapshot:
         ocr_blocks: OcrBlocksPayload,
         source_pdf: bytes,
     ) -> None:
-        if not isinstance(markdown_text, str) or not markdown_text.strip():
-            raise ValueError("AlignmentSourceSnapshot requires non-empty OCR markdown.")
-        _require_alignment_ocr_blocks_payload(
-            ocr_blocks,
-            "AlignmentSourceSnapshot requires OCR blocks page payload.",
+        _require_alignment_ready_source_material(
+            markdown_text=markdown_text,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+            markdown_context=(
+                "AlignmentSourceSnapshot requires non-empty OCR markdown."
+            ),
+            ocr_blocks_context=(
+                "AlignmentSourceSnapshot requires OCR blocks page payload."
+            ),
+            retained_ocr_context=(
+                "AlignmentSourceSnapshot requires at least one retained OCR text block."
+            ),
+            source_pdf_context="AlignmentSourceSnapshot.source_pdf",
         )
-        _require_retained_ocr_text_blocks(
-            ocr_blocks,
-            "AlignmentSourceSnapshot requires at least one retained OCR text block.",
-        )
-        _require_source_pdf(source_pdf, "AlignmentSourceSnapshot.source_pdf")
         owned_ocr_blocks = deepcopy(ocr_blocks)
         object.__setattr__(self, "markdown_text", markdown_text)
         object.__setattr__(self, "_ocr_blocks", owned_ocr_blocks)
@@ -103,7 +107,7 @@ class AlignmentSourceSnapshot:
         object.__setattr__(
             self,
             "source_hashes",
-            build_alignment_source_hashes(
+            _build_alignment_source_hashes_from_ready_material(
                 markdown_text=self.markdown_text,
                 ocr_blocks=owned_ocr_blocks,
                 source_pdf=self.source_pdf,
@@ -162,6 +166,23 @@ def _require_retained_ocr_text_blocks(payload: OcrBlocksPayload, context: str) -
     raise ValueError(context)
 
 
+def _require_alignment_ready_source_material(
+    *,
+    markdown_text: object,
+    ocr_blocks: OcrBlocksPayload,
+    source_pdf: object,
+    markdown_context: str,
+    ocr_blocks_context: str,
+    retained_ocr_context: str,
+    source_pdf_context: str,
+) -> None:
+    if not isinstance(markdown_text, str) or not markdown_text.strip():
+        raise ValueError(markdown_context)
+    _require_alignment_ocr_blocks_payload(ocr_blocks, ocr_blocks_context)
+    _require_retained_ocr_text_blocks(ocr_blocks, retained_ocr_context)
+    _require_source_pdf(source_pdf, source_pdf_context)
+
+
 def _require_sha256_hex(value: object, context: str) -> None:
     if not isinstance(value, str):
         raise ValueError(f"{context} must be a SHA-256 hex digest.")
@@ -179,13 +200,30 @@ def build_alignment_source_hashes(
     ocr_blocks: OcrBlocksPayload,
     source_pdf: bytes,
 ) -> AlignmentSourceHashes:
-    if not isinstance(markdown_text, str) or not markdown_text.strip():
-        raise ValueError("Alignment source hashes require non-empty OCR markdown.")
-    _require_alignment_ocr_blocks_payload(
-        ocr_blocks,
-        "Alignment source hashes require OCR blocks page payload.",
+    _require_alignment_ready_source_material(
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+        markdown_context="Alignment source hashes require non-empty OCR markdown.",
+        ocr_blocks_context="Alignment source hashes require OCR blocks page payload.",
+        retained_ocr_context=(
+            "Alignment source hashes require at least one retained OCR text block."
+        ),
+        source_pdf_context="Alignment source hashes source_pdf",
     )
-    _require_source_pdf(source_pdf, "Alignment source hashes source_pdf")
+    return _build_alignment_source_hashes_from_ready_material(
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=source_pdf,
+    )
+
+
+def _build_alignment_source_hashes_from_ready_material(
+    *,
+    markdown_text: str,
+    ocr_blocks: OcrBlocksPayload,
+    source_pdf: bytes,
+) -> AlignmentSourceHashes:
     return AlignmentSourceHashes(
         ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
         ocr_blocks_sha256=_canonical_json_sha256(ocr_blocks),
