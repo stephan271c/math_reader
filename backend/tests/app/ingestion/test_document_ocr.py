@@ -9,7 +9,10 @@ from sqlalchemy import event, select
 
 from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.enums import DocumentStatus
-from app.documents.alignment.service import AlignmentBuildOrReplaceResult
+from app.documents.alignment.service import (
+    AlignmentBuildOrReplaceResult,
+    AlignmentIndexService,
+)
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.ocr import DocumentOcrService, OcrSourcePdfMissingError
@@ -576,26 +579,15 @@ async def test_document_ocr_service_records_alignment_warning_without_failing_oc
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
 
-    class FailingProducer:
-        def __init__(self, **kwargs) -> None:
-            del kwargs
-
-        def start(self) -> None:
-            return None
-
-        async def next(self):
-            raise RuntimeError("alignment failed")
-
-        def stop(self) -> None:
-            return None
-
-        async def join(self) -> None:
-            return None
+    async def fail_build_or_replace_alignment_pages_from_source(self, **kwargs):
+        del self, kwargs
+        raise RuntimeError("alignment failed")
 
     monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
     monkeypatch.setattr(
-        "app.documents.alignment.service._PageShardProducer",
-        FailingProducer,
+        AlignmentIndexService,
+        "build_or_replace_all_alignment_pages_from_source",
+        fail_build_or_replace_alignment_pages_from_source,
     )
     service = DocumentOcrService(
         session_factory,
