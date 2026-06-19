@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.results import dml_rowcount
 from app.documents.repositories.alignment import DocumentAlignmentRepository
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.enums import DocumentStatus
@@ -93,7 +94,7 @@ class DocumentPipelineStateService:
                 processing_progress_json=None,
             )
         )
-        if result.rowcount == 0:
+        if dml_rowcount(result) == 0:
             return None
         document = await self.session.get(Document, document_id)
         if document is not None:

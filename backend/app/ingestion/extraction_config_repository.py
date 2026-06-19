@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.results import dml_rowcount
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 
@@ -75,7 +76,7 @@ class ExtractionPipelineConfigRepository:
                 ExtractionPipelineConfigRecord.id == config_id
             )
         )
-        return _dml_rowcount(result)
+        return dml_rowcount(result)
 
     async def delete_configs_for_document(self, *, document_id: UUID) -> int:
         result = await self.session.execute(
@@ -83,7 +84,7 @@ class ExtractionPipelineConfigRepository:
                 ExtractionPipelineConfigRecord.document_id == document_id
             )
         )
-        return _dml_rowcount(result)
+        return dml_rowcount(result)
 
     async def prune_expired(self, *, now: datetime) -> int:
         now = _require_aware_utc(now)
@@ -92,7 +93,7 @@ class ExtractionPipelineConfigRepository:
                 ExtractionPipelineConfigRecord.expires_at < now
             )
         )
-        return _dml_rowcount(result)
+        return dml_rowcount(result)
 
     async def delete_expired(self, *, now: datetime) -> int:
         return await self.prune_expired(now=now)
@@ -102,12 +103,3 @@ def _require_aware_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         raise ValueError("Extraction config timestamps must be timezone-aware.")
     return value.astimezone(UTC)
-
-
-def _dml_rowcount(result: object) -> int:
-    rowcount = getattr(result, "rowcount", None)
-    if rowcount is None:
-        return 0
-    if not isinstance(rowcount, int):
-        raise TypeError("DML rowcount must be an integer.")
-    return rowcount

@@ -6,11 +6,11 @@ from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.db.results import dml_rowcount
 from app.chat.models import (
     ChatMessage,
     ChatThread,
@@ -366,7 +366,7 @@ class ChatRepository:
             .where(ChatMessage.context_human_message_id == human_message_id)
             .execution_options(synchronize_session=False)
         )
-        deleted_count = _rowcount(result)
+        deleted_count = dml_rowcount(result)
         for draft in generated_context_drafts:
             self.session.add(
                 _new_generated_context_message(
@@ -522,7 +522,3 @@ def _metadata_json_to_dict(
 
 def _sql_bool(expression: object) -> ColumnElement[bool]:
     return cast(ColumnElement[bool], expression)
-
-
-def _rowcount(result: object) -> int:
-    return cast(CursorResult[Any], result).rowcount or 0

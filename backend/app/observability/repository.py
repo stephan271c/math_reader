@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.results import dml_rowcount
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 
@@ -131,10 +132,10 @@ class ObservabilityRepository:
         result = await self.session.execute(
             delete(ObservabilityEvent).where(ObservabilityEvent.created_at < cutoff)
         )
-        return result.rowcount or 0
+        return dml_rowcount(result)
 
     async def delete_llm_usage_events_before(self, cutoff: datetime) -> int:
         result = await self.session.execute(
             delete(LlmUsageEvent).where(LlmUsageEvent.created_at < cutoff)
         )
-        return result.rowcount or 0
+        return dml_rowcount(result)
