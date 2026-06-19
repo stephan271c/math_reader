@@ -117,7 +117,15 @@ def test_statement_search_data_part_persistence() -> None:
         "document_title": "Doc One",
         "statement_index": 4,
         "name": "Lemma 4.4",
-        "targets": [{"kind": "statement", "page_indices": [2]}],
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [],
+                "pdf_regions": [],
+            }
+        ],
     }
     output_result = tool_output_result(
         ToolMessage(

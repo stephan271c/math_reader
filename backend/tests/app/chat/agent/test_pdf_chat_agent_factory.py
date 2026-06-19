@@ -19,7 +19,7 @@ def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) 
 
     result = pdf_chat_module.create_pdf_chat_agent()
 
-    assert result is sentinel
+    assert getattr(result, "_compiled_graph") is sentinel
     assert isinstance(captured["model"], EchoChatModel)
     assert {tool.name for tool in captured["tools"]} == {
         "list_project_documents",

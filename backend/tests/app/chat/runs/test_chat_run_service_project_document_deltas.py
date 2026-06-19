@@ -6,6 +6,7 @@ from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
@@ -365,22 +366,24 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
     )
 
     async with session_factory() as session:
-        await ChatRepository(session).create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.context,
-            content="<project_document_changed>legacy</project_document_changed>",
-            metadata_json={
-                "generated_context": True,
-                "context_event": "project_document_changed",
-                "human_message_id": str(uuid4()),
-                "project_document": {
-                    "id": str(document_id),
-                    "title": "Scoped document with OCR",
-                    "status": "ocr_ready",
-                    "is_current": False,
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<project_document_changed>legacy</project_document_changed>",
+                metadata_json={
+                    "generated_context": True,
+                    "context_event": "project_document_changed",
+                    "human_message_id": str(uuid4()),
+                    "project_document": {
+                        "id": str(document_id),
+                        "title": "Scoped document with OCR",
+                        "status": "ocr_ready",
+                        "is_current": False,
+                    },
                 },
-            },
-            turn_id=uuid4(),
+                turn_id=uuid4(),
+            )
         )
         await session.commit()
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -28,7 +29,7 @@ async def _seed_thread(
         return UUID(str(project.id)), UUID(str(thread.id))
 
 
-async def test_create_message_does_not_project_generated_context_from_metadata(
+async def test_create_message_rejects_generated_context_identity_metadata(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, thread_id = await _seed_thread(session_factory)
@@ -42,21 +43,18 @@ async def test_create_message_does_not_project_generated_context_from_metadata(
             content="human",
             message_id=human_id,
         )
-        message = await repository.create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.context,
-            content="<active_selection>selected text</active_selection>",
-            metadata_json={
-                "generated_context": True,
-                "context_event": "active_selection",
-                "human_message_id": str(human_id),
-            },
-        )
+        with pytest.raises(ValueError, match="Unknown chat message metadata keys"):
+            await repository.create_message(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<active_selection>selected text</active_selection>",
+                metadata_json={
+                    "generated_context": True,  # type: ignore[typeddict-unknown-key]
+                    "context_event": "active_selection",
+                    "human_message_id": str(human_id),
+                },
+            )
         await session.commit()
-
-    assert message.is_generated_context is False
-    assert message.context_event is None
-    assert message.context_human_message_id is None
 
 
 async def test_update_message_clears_generated_context_columns(
@@ -94,7 +92,7 @@ async def test_update_message_clears_generated_context_columns(
         updated = await repository.update_message(
             message,
             content="plain context",
-            metadata_json={"note": "manual context"},
+            metadata_json={"selection": None},
         )
         await session.commit()
 

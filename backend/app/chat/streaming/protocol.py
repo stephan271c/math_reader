@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.chat.context.message_metadata_types import StreamMessageMetadata
+from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class StreamChunkModel(BaseModel):
@@ -137,13 +138,6 @@ class DataSourcesChunk(StreamChunkModel):
     transient: bool | None = None
 
 
-class DataStatementSearchSourceChunk(StreamChunkModel):
-    type: Literal["data-statement-search-source"] = "data-statement-search-source"
-    id: str | None = None
-    data: dict[str, Any]
-    transient: bool | None = None
-
-
 class RagCitationSource(StreamChunkModel):
     source_id: str = Field(alias="sourceId")
     source_ref: str = Field(alias="sourceRef")
@@ -164,6 +158,30 @@ class RagCitationSource(StreamChunkModel):
 class RagSourcesData(StreamChunkModel):
     tool_call_id: str = Field(alias="toolCallId")
     sources: list[RagCitationSource]
+
+
+class StatementSearchSourceTarget(StreamChunkModel):
+    kind: str
+    label: str
+    page_indices: list[int]
+    line_regions: list[AppLineRegionPayload]
+    pdf_regions: list[AppPdfRegionPayload]
+
+
+class StatementSearchSourceData(StreamChunkModel):
+    tool_call_id: str = Field(alias="toolCallId")
+    document_id: str
+    document_title: str
+    statement_index: int
+    name: str
+    targets: list[StatementSearchSourceTarget]
+
+
+class DataStatementSearchSourceChunk(StreamChunkModel):
+    type: Literal["data-statement-search-source"] = "data-statement-search-source"
+    id: str | None = None
+    data: StatementSearchSourceData
+    transient: bool | None = None
 
 
 class DataRagSourcesChunk(StreamChunkModel):

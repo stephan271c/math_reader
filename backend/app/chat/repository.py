@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
@@ -39,8 +39,19 @@ VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # the stricter model if multi-writer ordering matters.
 
 
-type ChatMetadataJson = (
-    ChatMessageMetadata | GeneratedContextMetadata | Mapping[str, object]
+type ChatMetadataJson = ChatMessageMetadata | GeneratedContextMetadata
+
+_CHAT_METADATA_KEYS = frozenset(
+    (
+        "selection",
+        "ui_parts",
+        "empty_response",
+        "citation_context",
+        "reading_position",
+        "current_pdf_page",
+        "project_document_events",
+        "mentioned_statements",
+    )
 )
 
 
@@ -517,6 +528,10 @@ def _metadata_json_to_dict(
 ) -> dict[str, Any] | None:
     if metadata_json is None:
         return None
+    unknown_keys = frozenset(metadata_json) - _CHAT_METADATA_KEYS
+    if unknown_keys:
+        formatted_keys = ", ".join(sorted(unknown_keys))
+        raise ValueError(f"Unknown chat message metadata keys: {formatted_keys}.")
     return {key: value for key, value in metadata_json.items()}
 
 

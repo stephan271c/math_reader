@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, TypeGuard, cast
 
 from langchain_core.messages import ToolMessage
+from pydantic import ValidationError
 
 from app.chat.context.message_metadata_types import (
     PersistedDataPart,
@@ -18,11 +19,16 @@ from app.chat.streaming.protocol import (
     DataStatementSearchSourceChunk,
     RagCitationSource,
     RagSourcesData,
+    StatementSearchSourceData,
+    StatementSearchSourceTarget,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
 )
-from app.statement_index.types import StatementSearchSourceArtifact
+from app.statement_index.types import (
+    StatementSearchSourceArtifact,
+    StatementSearchSourceTarget as StatementSearchSourceTargetPayload,
+)
 
 _TOOL_STEP_TITLES = {
     "retrieve_project_context": "Retrieving context",
@@ -172,8 +178,9 @@ def _statement_search_source_chunk(
         return None
     if not _is_statement_search_artifact(artifact):
         return None
-    data: dict[str, Any] = dict(artifact)
-    data["toolCallId"] = tool_call_id
+    data = _statement_search_source_data(tool_call_id, artifact)
+    if data is None:
+        return None
     return DataStatementSearchSourceChunk(
         id=tool_call_id,
         data=data,
@@ -213,14 +220,42 @@ def _is_rag_sources_artifact(
     return "targets" not in artifact and isinstance(artifact.get("sources"), list)
 
 
+def _statement_search_source_data(
+    tool_call_id: str,
+    artifact: StatementSearchSourceArtifact,
+) -> StatementSearchSourceData | None:
+    try:
+        return StatementSearchSourceData(
+            toolCallId=tool_call_id,
+            document_id=artifact["document_id"],
+            document_title=artifact["document_title"],
+            statement_index=artifact["statement_index"],
+            name=artifact["name"],
+            targets=[
+                _statement_search_source_target(target)
+                for target in artifact["targets"]
+            ],
+        )
+    except (KeyError, TypeError, ValidationError):
+        return None
+
+
+def _statement_search_source_target(
+    target: StatementSearchSourceTargetPayload,
+) -> StatementSearchSourceTarget:
+    return StatementSearchSourceTarget(
+        kind=target["kind"],
+        label=target["label"],
+        page_indices=target["page_indices"],
+        line_regions=target["line_regions"],
+        pdf_regions=target["pdf_regions"],
+    )
+
+
 def _persisted_data_part(
     chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
 ) -> PersistedUiPart:
-    data = (
-        chunk.data.model_dump(by_alias=True)
-        if isinstance(chunk, DataRagSourcesChunk)
-        else chunk.data
-    )
+    data = chunk.data.model_dump(by_alias=True)
     part: PersistedDataPart = {
         "type": chunk.type,
         "data": data,

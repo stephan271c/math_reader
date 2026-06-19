@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from time import perf_counter
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import UUID
 
 from langchain.agents import create_agent
@@ -39,7 +39,42 @@ from app.chat.observability import (
 from app.observability.contracts import CorrelationSnapshot
 
 
+type PdfChatStreamMode = (
+    Literal["values", "updates", "messages"] | Sequence[Literal["updates", "messages"]]
+)
+type PdfChatStreamVersion = Literal["v1", "v2"]
+
+
 class PdfChatAgent(Protocol):
+    def astream(
+        self,
+        input: PdfTurnAgentInput,
+        config: RunnableConfig | None = None,
+        *,
+        context: PdfChatModelCallContext,
+        stream_mode: PdfChatStreamMode | None = None,
+        version: PdfChatStreamVersion = "v1",
+    ) -> AsyncIterator[Any]: ...
+
+    async def ainvoke(
+        self,
+        input: PdfTurnAgentInput,
+        config: RunnableConfig | None = None,
+        *,
+        context: PdfChatModelCallContext,
+        stream_mode: Literal["values"] = "values",
+        version: PdfChatStreamVersion = "v1",
+    ) -> Any: ...
+
+    async def aget_state(
+        self,
+        config: RunnableConfig,
+        *,
+        subgraphs: bool = False,
+    ) -> StateSnapshot: ...
+
+
+class _CompiledPdfChatGraph(Protocol):
     def astream(
         self,
         input: PdfTurnAgentInput,
@@ -68,6 +103,53 @@ class PdfChatAgent(Protocol):
         *,
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
+
+
+class _PdfChatAgentAdapter:
+    def __init__(self, compiled_graph: _CompiledPdfChatGraph) -> None:
+        self._compiled_graph = compiled_graph
+
+    def astream(
+        self,
+        input: PdfTurnAgentInput,
+        config: RunnableConfig | None = None,
+        *,
+        context: PdfChatModelCallContext,
+        stream_mode: PdfChatStreamMode | None = None,
+        version: PdfChatStreamVersion = "v1",
+    ) -> AsyncIterator[Any]:
+        return self._compiled_graph.astream(
+            input,
+            config=config,
+            context=_require_model_call_context(context),
+            stream_mode=stream_mode,
+            version=version,
+        )
+
+    async def ainvoke(
+        self,
+        input: PdfTurnAgentInput,
+        config: RunnableConfig | None = None,
+        *,
+        context: PdfChatModelCallContext,
+        stream_mode: Literal["values"] = "values",
+        version: PdfChatStreamVersion = "v1",
+    ) -> Any:
+        return await self._compiled_graph.ainvoke(
+            input,
+            config=config,
+            context=_require_model_call_context(context),
+            stream_mode=stream_mode,
+            version=version,
+        )
+
+    async def aget_state(
+        self,
+        config: RunnableConfig,
+        *,
+        subgraphs: bool = False,
+    ) -> StateSnapshot:
+        return await self._compiled_graph.aget_state(config, subgraphs=subgraphs)
 
 
 def create_pdf_chat_agent(
@@ -113,9 +195,9 @@ def create_pdf_chat_agent(
         checkpointer=checkpointer,
         name="pdf_chat",
     )
-    # LangGraph's compiled graph accepts a wider runtime input shape and optional
-    # context; the app-facing protocol keeps chat callers on PdfTurnAgentInput.
-    return cast(PdfChatAgent, agent)
+    # LangGraph's compiled graph exposes optional context and broad kwargs.
+    # Keep that shape here so internal callers use the app-owned contract.
+    return _PdfChatAgentAdapter(cast(_CompiledPdfChatGraph, agent))
 
 
 class SelectPdfChatModelMiddleware(
