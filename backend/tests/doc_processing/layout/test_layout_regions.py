@@ -349,6 +349,51 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
     assert [region["global_line_index"] for region in line_regions] == [2]
 
 
+def test_regions_for_span_uses_markdown_slice_when_fragments_do_not_overlap() -> None:
+    text = "Fallback theorem statement."
+    markdown = f"Opening line.\n{text}\nClosing line."
+    line_index = _build_pdf(["Opening line.", text, "Closing line."])
+    target_line = line_index.lines[1]
+    bbox_index = build_document_statement_bbox_index(
+        "doc-1",
+        [
+            [
+                _ocr_block(
+                    index=6,
+                    content=text,
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                        line_index,
+                        target_line.bbox_2d,
+                    ),
+                )
+            ]
+        ],
+    )
+    resolver = LayoutRegionResolver(
+        document_markdown=markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=line_index,
+    )
+    resolver.document_fragment_spans = []
+
+    start = markdown.index(text)
+    regions = resolver.regions_for_span(
+        start,
+        start + len(text),
+        fallback_text="",
+        max_block_span=1,
+        topk=1,
+    )
+
+    assert regions
+    assert regions[0]["coordinate_space"] == "pdf_page"
+    assert regions[0]["text_excerpt"] == text
+    assert regions[0]["bbox_2d"] == pytest.approx(
+        target_line.bbox_2d.to_list(),
+        abs=0.5,
+    )
+
+
 def test_line_matching_accepts_minimal_pdf_regions() -> None:
     text = "Theorem statement with a PDF-only fallback region"
     line_index = _build_pdf(["Opening line", text, "Closing line"])

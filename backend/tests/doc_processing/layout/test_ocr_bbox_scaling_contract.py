@@ -225,7 +225,7 @@ def test_pdf_backed_fragment_builder_without_page_meta_does_not_use_ocr_bbox_as_
     assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
 
 
-def test_layout_resolver_without_pdf_metadata_returns_no_pdf_regions() -> None:
+def test_text_layout_resolver_returns_ocr_regions_without_pdf_api() -> None:
     markdown = "OCR-only theorem statement."
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -242,16 +242,16 @@ def test_layout_resolver_without_pdf_metadata_returns_no_pdf_regions() -> None:
     assert resolver.document_fragment_spans[0].ocr_block_region["coordinate_space"] == (
         "ocr_1000"
     )
-    assert (
-        resolver.regions_for_span(
-            0,
-            len(markdown),
-            fallback_text=markdown,
-            max_block_span=1,
-            topk=1,
-        )
-        == []
-    )
+    assert not hasattr(resolver, "pdf_line_index")
+    assert not hasattr(resolver, "pdf_page_meta")
+    assert not hasattr(resolver, "regions_for_span")
+    assert not hasattr(resolver, "line_regions_for_span")
+
+    regions = resolver.ocr_regions_for_span(0, len(markdown))
+
+    assert len(regions) == 1
+    assert regions[0]["coordinate_space"] == "ocr_1000"
+    assert regions[0]["bbox_2d"] == [10, 20, 100, 40]
 
 
 def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:

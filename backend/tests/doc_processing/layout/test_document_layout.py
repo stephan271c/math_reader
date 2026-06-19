@@ -10,7 +10,6 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
     build_text_document_layout_context,
 )
-from doc_processing.layout.layout_regions import LayoutModeError
 
 
 def _pdf_with_text(text: str = "PDF backed theorem.") -> bytes:
@@ -22,6 +21,17 @@ def _pdf_with_text(text: str = "PDF backed theorem.") -> bytes:
         return document.tobytes()
     finally:
         document.close()
+
+
+def _ocr_text_block(content: str) -> dict:
+    return {
+        "index": 0,
+        "label": "text",
+        "native_label": "paragraph",
+        "bbox_2d": [10, 20, 100, 40],
+        "polygon": [[10, 20], [100, 20], [100, 40], [10, 40]],
+        "content": content,
+    }
 
 
 def test_document_layout_context_builds_bbox_index_for_empty_ocr_payload() -> None:
@@ -73,18 +83,23 @@ def test_pdf_backed_layout_context_builds_required_pdf_line_index() -> None:
     assert context.region_resolver.pdf_line_index.lines
 
 
-def test_text_layout_context_is_explicit_and_rejects_line_regions() -> None:
+def test_text_layout_context_exposes_only_ocr_span_regions() -> None:
+    markdown = "Text only theorem."
     context = build_text_document_layout_context(
         document_id="doc-1",
-        markdown_text="Text only theorem.",
-        ocr_blocks=[],
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_text_block(markdown)]],
     )
 
     assert isinstance(context, TextDocumentLayoutContext)
-    assert context.region_resolver.pdf_line_index is None
-    with pytest.raises(LayoutModeError, match="PDF line regions require"):
-        context.region_resolver.line_regions_for_span(
-            0,
-            len("Text only theorem."),
-            fallback_text="Text only theorem.",
-        )
+    assert not hasattr(context.region_resolver, "pdf_line_index")
+    assert not hasattr(context.region_resolver, "pdf_page_meta")
+    assert not hasattr(context.region_resolver, "regions_for_text")
+    assert not hasattr(context.region_resolver, "regions_for_span")
+    assert not hasattr(context.region_resolver, "line_regions_for_span")
+
+    ocr_regions = context.region_resolver.ocr_regions_for_span(0, len(markdown))
+
+    assert len(ocr_regions) == 1
+    assert ocr_regions[0]["coordinate_space"] == "ocr_1000"
+    assert ocr_regions[0]["bbox_2d"] == [10, 20, 100, 40]

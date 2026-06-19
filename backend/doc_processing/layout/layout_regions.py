@@ -28,6 +28,7 @@ from .layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
     LineRegion,
+    OcrBlockRegion,
     PdfBlockRegion,
     PdfRegion,
     QueryUnit,
@@ -65,6 +66,54 @@ def _build_layout_document_fragment_spans(
             )
         ),
     )
+
+
+def _fragment_spans_for_markdown_span(
+    document_fragment_spans: Sequence[DocumentFragmentSpan],
+    *,
+    document_markdown: str,
+    start: int | None,
+    end: int | None,
+) -> list[DocumentFragmentSpan]:
+    if not (
+        isinstance(start, int)
+        and isinstance(end, int)
+        and 0 <= start < end <= len(document_markdown)
+    ):
+        return []
+    return [
+        fragment
+        for fragment in document_fragment_spans
+        if fragment.start < end and fragment.end > start
+    ]
+
+
+def _merge_ocr_block_regions(
+    region_groups: Sequence[Sequence[OcrBlockRegion]],
+) -> list[OcrBlockRegion]:
+    seen: set[tuple[int, int, int]] = set()
+    merged: list[OcrBlockRegion] = []
+
+    for region_group in region_groups:
+        for region in region_group:
+            key = (
+                region["page_index"],
+                region["block_index"],
+                region["global_block_index"],
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(region)
+
+    merged.sort(
+        key=lambda region: (
+            region["page_index"],
+            region["global_block_index"],
+            region["block_index"],
+        )
+    )
+    return merged
 
 
 def _split_sentence_like_units(line: str) -> list[str]:
@@ -595,23 +644,28 @@ class LayoutRegionResolver:
         max_block_span: int,
         topk: int,
     ) -> list[PdfBlockRegion]:
-        if (
+        valid_span = (
             isinstance(start, int)
             and isinstance(end, int)
             and 0 <= start < end <= len(self.document_markdown)
-        ):
+        )
+        overlapping_fragments = _fragment_spans_for_markdown_span(
+            self.document_fragment_spans,
+            document_markdown=self.document_markdown,
+            start=start,
+            end=end,
+        )
+        if overlapping_fragments:
             overlapping = [
-                item.pdf_block_region
-                for item in self.document_fragment_spans
-                if item.start < end
-                and item.end > start
-                and item.pdf_block_region is not None
+                fragment.pdf_block_region
+                for fragment in overlapping_fragments
+                if fragment.pdf_block_region is not None
             ]
             if overlapping:
                 return merge_pdf_block_regions([overlapping])
 
-            if not fallback_text:
-                fallback_text = self.document_markdown[start:end]
+        if valid_span and not fallback_text:
+            fallback_text = self.document_markdown[start:end]
 
         if not fallback_text:
             return []
@@ -631,17 +685,17 @@ class LayoutRegionResolver:
         bbox_regions: Sequence[PdfRegion] | None = None,
         topk: int = 1,
     ) -> list[LineRegion]:
-        if (
-            isinstance(start, int)
-            and isinstance(end, int)
-            and 0 <= start < end <= len(self.document_markdown)
-        ):
+        overlapping_fragments = _fragment_spans_for_markdown_span(
+            self.document_fragment_spans,
+            document_markdown=self.document_markdown,
+            start=start,
+            end=end,
+        )
+        if overlapping_fragments:
             overlapping_line_regions = merge_line_regions(
                 fragment.line_regions
-                for fragment in self.document_fragment_spans
-                if fragment.start < end
-                and fragment.end > start
-                and fragment.line_regions
+                for fragment in overlapping_fragments
+                if fragment.line_regions
             )
             if overlapping_line_regions:
                 return overlapping_line_regions
@@ -681,74 +735,29 @@ class TextLayoutRegionResolver:
         bbox_index: BboxIndex | None,
     ) -> None:
         self.document_markdown = document_markdown
-        self.pdf_line_index = None
         self.bbox_index: BboxIndex | None = bbox_index
-        self.pdf_page_meta: dict[int, dict[str, float]] = {}
         self.document_fragment_spans = build_text_document_fragment_spans(
             document_markdown,
             self.bbox_index,
         )
 
-    def regions_for_text(
-        self,
-        text: str,
-        *,
-        max_block_span: int,
-        topk: int,
-    ) -> list[PdfBlockRegion]:
-        return match_text_to_regions(
-            text,
-            self.bbox_index,
-            max_block_span=max_block_span,
-            topk=topk,
-            page_meta=self.pdf_page_meta,
-        )
-
-    def regions_for_span(
+    def ocr_regions_for_span(
         self,
         start: int | None,
         end: int | None,
-        *,
-        fallback_text: str = "",
-        max_block_span: int,
-        topk: int,
-    ) -> list[PdfBlockRegion]:
-        if (
-            isinstance(start, int)
-            and isinstance(end, int)
-            and 0 <= start < end <= len(self.document_markdown)
-        ):
-            overlapping = [
-                item.pdf_block_region
-                for item in self.document_fragment_spans
-                if item.start < end
-                and item.end > start
-                and item.pdf_block_region is not None
+    ) -> list[OcrBlockRegion]:
+        overlapping_fragments = _fragment_spans_for_markdown_span(
+            self.document_fragment_spans,
+            document_markdown=self.document_markdown,
+            start=start,
+            end=end,
+        )
+        return _merge_ocr_block_regions(
+            [
+                [
+                    fragment.ocr_block_region
+                    for fragment in overlapping_fragments
+                    if fragment.ocr_block_region is not None
+                ]
             ]
-            if overlapping:
-                return merge_pdf_block_regions([overlapping])
-
-            if not fallback_text:
-                fallback_text = self.document_markdown[start:end]
-
-        if not fallback_text:
-            return []
-
-        return self.regions_for_text(
-            fallback_text,
-            max_block_span=max_block_span,
-            topk=topk,
-        )
-
-    def line_regions_for_span(
-        self,
-        start: int | None,
-        end: int | None,
-        *,
-        fallback_text: str = "",
-        bbox_regions: Sequence[PdfRegion] | None = None,
-        topk: int = 1,
-    ) -> list[LineRegion]:
-        raise LayoutModeError(
-            "PDF line regions require a PDF-backed document layout context."
         )
