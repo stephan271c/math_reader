@@ -247,6 +247,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         batch_char_limit=None,
                         dry_run=False,
                         skip_existing=True,
+                        api_key="key",
                     )
                 )
 
@@ -319,6 +320,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     batch_char_limit=None,
                     dry_run=False,
                     skip_existing=True,
+                    api_key="key",
                 )
             )
             self.assertEqual(skipped_stats.parts_skipped, 1)
@@ -357,6 +359,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         batch_char_limit=None,
                         dry_run=False,
                         skip_existing=False,
+                        api_key="key",
                     )
                 )
 
@@ -376,6 +379,37 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self.assertEqual(rewritten["results"][0]["response"], [])
             self.assertEqual(rewritten["results"][0]["audited_references"], [])
             self.assertEqual(rewritten["results"][0]["usage"]["total_tokens"], 2)
+
+    def test_process_files_async_requires_api_key_for_pending_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _, part_file, prompt_file = self._setup_part_tree(root)
+            self._write_single_statement_payload(part_file)
+
+            with patch(
+                "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client"
+            ) as get_client_mock:
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "A LiteLLM API key is required for reference audit requests.",
+                ):
+                    asyncio.run(
+                        process_files_async(
+                            input_paths=[root],
+                            prompt_file=prompt_file,
+                            model="GLM-5",
+                            source_model="GLM-5",
+                            output_model="reference-audit-GLM-5",
+                            delay=0,
+                            delay_after_request=0,
+                            concurrency=1,
+                            batch_char_limit=None,
+                            dry_run=False,
+                            skip_existing=True,
+                        )
+                    )
+
+            get_client_mock.assert_not_called()
 
     def test_parse_reference_response_rejects_malformed_completion_envelopes(
         self,
@@ -534,6 +568,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         batch_char_limit=700,
                         dry_run=False,
                         skip_existing=True,
+                        api_key="key",
                     )
                 )
 
@@ -616,6 +651,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=None,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 
@@ -655,6 +691,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=None,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 
@@ -707,6 +744,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=None,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 
@@ -758,6 +796,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=None,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 
@@ -812,6 +851,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                                     batch_char_limit=None,
                                     dry_run=False,
                                     skip_existing=True,
+                                    api_key="key",
                                 )
                             )
 
@@ -864,6 +904,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=None,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 
@@ -916,6 +957,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=None,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 
@@ -968,6 +1010,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             batch_char_limit=5000,
                             dry_run=False,
                             skip_existing=True,
+                            api_key="key",
                         )
                     )
 

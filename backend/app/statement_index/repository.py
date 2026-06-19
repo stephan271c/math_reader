@@ -89,7 +89,7 @@ def _labels_for_statement(statement: DocumentStatement) -> list[dict[str, str]]:
 
 def _aliases_from_parts(
     *,
-    display_name: str | None,
+    display_name: str,
     author_label: str | None,
     system_number: str | None,
     labels: Sequence[str],

@@ -53,6 +53,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
                     delay=0,
                     delay_after_request=0,
                     concurrency=1,
+                    api_key="key",
                 )
             )
 

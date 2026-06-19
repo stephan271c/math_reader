@@ -68,10 +68,8 @@ def optional_cost_string(value: object | None) -> str | None:
     return cost_string(value)
 
 
-def cost_string(value: object | None) -> str:
-    if value is None:
-        decimal_value = ZERO_COST
-    elif isinstance(value, Decimal):
+def cost_string(value: object) -> str:
+    if isinstance(value, Decimal):
         decimal_value = value
     else:
         decimal_value = Decimal(str(value))

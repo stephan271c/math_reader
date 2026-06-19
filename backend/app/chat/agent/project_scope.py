@@ -11,9 +11,7 @@ class ProjectScope:
     project_id: UUID
 
 
-def project_scope_from_context(context: PdfChatContext | None) -> ProjectScope:
-    if context is None:
-        raise ValueError("PDF chat tools require runtime context.")
+def project_scope_from_context(context: PdfChatContext) -> ProjectScope:
     return ProjectScope(
         project_id=UUID(context["project_id"]),
     )

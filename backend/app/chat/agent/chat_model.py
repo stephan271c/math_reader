@@ -288,12 +288,12 @@ def _is_zai_route(provider: str, base_url: str) -> bool:
     return hostname == "z.ai" or hostname.endswith(".z.ai")
 
 
-def _is_openrouter_route(provider: str, base_url: str | None, model: str) -> bool:
+def _is_openrouter_route(provider: str, base_url: str, model: str) -> bool:
     if provider == "openrouter":
         return True
     if model.startswith("openrouter/"):
         return True
-    hostname = urlparse(base_url or "").hostname or ""
+    hostname = urlparse(base_url).hostname or ""
     return hostname == "openrouter.ai" or hostname.endswith(".openrouter.ai")
 
 

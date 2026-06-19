@@ -23,6 +23,7 @@ _UPLOAD_FORM_FIELD_ALIASES = {
     "chunk_limit": "extraction_chunk_limit",
     "reasoning_effort": "extraction_reasoning_effort",
 }
+_EMPTY_FIELD_ALIASES: Mapping[str, str] = {}
 
 
 def resolve_request_extraction_config(
@@ -86,13 +87,10 @@ def require_request_extraction_config(
 def _request_validation_error(
     exc: ValidationError,
     *,
-    field_aliases: Mapping[str, str] | None = None,
+    field_aliases: Mapping[str, str] = _EMPTY_FIELD_ALIASES,
 ) -> RequestValidationError:
     return RequestValidationError(
-        [
-            _request_error(error, field_aliases=field_aliases or {})
-            for error in exc.errors()
-        ]
+        [_request_error(error, field_aliases=field_aliases) for error in exc.errors()]
     )
 
 

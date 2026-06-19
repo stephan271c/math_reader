@@ -53,7 +53,7 @@ def retrieval_model_result(
     *,
     document_title: str,
     citation_ref: RetrievalCitationRef,
-    statements: list[StatementContextResult] | None = None,
+    statements: list[StatementContextResult],
 ) -> RetrievalModelResult:
     document_id = str(item.document_id)
     return {
@@ -72,8 +72,7 @@ def retrieval_model_result(
             "end_offset": item.markdown_end_offset,
         },
         "statements": [
-            retrieval_model_statement_context(statement)
-            for statement in (statements or [])
+            retrieval_model_statement_context(statement) for statement in statements
         ],
     }
 
@@ -149,7 +148,7 @@ def retrieval_artifact_source(
     }
 
 
-def _retrieval_snippet(text: str | None) -> str | None:
+def _retrieval_snippet(text: str) -> str | None:
     if not text:
         return None
     normalized = " ".join(text.split())

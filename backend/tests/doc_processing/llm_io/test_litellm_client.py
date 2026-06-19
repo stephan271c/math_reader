@@ -23,6 +23,15 @@ class _UsageObserver:
         self.records.append(telemetry)
 
 
+@pytest.mark.parametrize("api_key", [None, ""])
+def test_get_client_requires_api_key(api_key: str | None) -> None:
+    with pytest.raises(
+        ValueError,
+        match="An API key must be dynamically provided from the frontend configuration.",
+    ):
+        get_client(api_key=api_key)
+
+
 def test_get_client_does_not_hardcode_thinking_for_non_zai_provider() -> None:
     client = get_client(
         api_key="key",

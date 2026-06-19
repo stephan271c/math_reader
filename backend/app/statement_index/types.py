@@ -49,8 +49,6 @@ class StatementContextResult(TypedDict):
     proof_pdf_regions: list[AppPdfRegionPayload]
     proof_line_regions: list[AppLineRegionPayload]
     snippet: str | None
-    matched_parts: NotRequired[list[str]]
-    coverage: NotRequired[float]
 
 
 class StatementMarkdownLocation(TypedDict):

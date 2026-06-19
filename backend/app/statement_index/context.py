@@ -90,8 +90,6 @@ def statement_context(
     statement: StatementIndexRecord,
     *,
     document_title: str | None = None,
-    matched_parts: list[str] | None = None,
-    coverage: float | None = None,
 ) -> StatementContextResult:
     display_name = statement_display_name(statement)
     payload: StatementContextResult = {
@@ -128,10 +126,6 @@ def statement_context(
         "proof_line_regions": line_regions_to_payload(statement.proof_line_regions),
         "snippet": _snippet(statement.statement_text or statement.proof_text),
     }
-    if matched_parts is not None:
-        payload["matched_parts"] = matched_parts
-    if coverage is not None:
-        payload["coverage"] = round(coverage, 4)
     return payload
 
 

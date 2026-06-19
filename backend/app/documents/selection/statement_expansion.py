@@ -167,12 +167,10 @@ def _apply_statement_expansion(
     )
 
 
-def _statement_names(statements: Iterable[StatementIndexRecord | None]) -> list[str]:
+def _statement_names(statements: Iterable[StatementIndexRecord]) -> list[str]:
     output: list[str] = []
     seen: set[str] = set()
     for statement in statements:
-        if statement is None:
-            continue
         name = statement_display_name(statement)
         if not name or name in seen:
             continue

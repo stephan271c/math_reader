@@ -24,14 +24,14 @@ def _error_content(
     *,
     code: str,
     message: str,
-    details: dict[str, Any] | None,
+    details: dict[str, Any],
     request_id: str,
 ) -> dict[str, Any]:
     return {
         "error": {
             "code": code,
             "message": message,
-            "details": details or {},
+            "details": details,
             "request_id": request_id,
         }
     }
@@ -42,7 +42,7 @@ def _error_response(
     status_code: int,
     code: str,
     message: str,
-    details: dict[str, Any] | None,
+    details: dict[str, Any],
     request_id: str,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:

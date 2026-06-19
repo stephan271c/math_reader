@@ -731,6 +731,7 @@ async def process_files_async(
     batch_char_limit: int | None = DEFAULT_BATCH_CHAR_LIMIT,
     dry_run: bool = False,
     skip_existing: bool = True,
+    api_key: str | None = None,
 ) -> RunStats:
     prompt_text = load_prompt_file(prompt_file)
     system_prompt = build_system_prompt(prompt_text, batch_char_limit=batch_char_limit)
@@ -819,7 +820,10 @@ async def process_files_async(
         logger.info("All matching parts already processed or invalid.")
         return stats
 
-    client = get_client()
+    if not api_key:
+        raise ValueError("A LiteLLM API key is required for reference audit requests.")
+    required_api_key: str = api_key
+    client = get_client(api_key=required_api_key)
 
     async def run_batch_job(
         batch_job: StatementBatchJob, idx: int, total: int
@@ -982,6 +986,12 @@ Examples:
         help="Reprocess parts even if audit output already exists",
     )
     parser.add_argument(
+        "--api-key",
+        type=str,
+        default=None,
+        help="LiteLLM API key required for non-dry-run requests that process work",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -1015,6 +1025,7 @@ Examples:
                 batch_char_limit=args.batch_char_limit,
                 dry_run=args.dry_run,
                 skip_existing=not args.force,
+                api_key=args.api_key,
             )
         )
     except FileNotFoundError as exc:

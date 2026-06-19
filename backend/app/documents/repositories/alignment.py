@@ -90,17 +90,15 @@ class DocumentAlignmentRepository:
         self,
         *,
         document_id: UUID,
-        page_indices: Sequence[int] | None = None,
+        page_indices: Sequence[int],
     ) -> list[DocumentAlignmentPage]:
-        statement = select(DocumentAlignmentPage).where(
-            DocumentAlignmentPage.document_id == document_id
+        if not page_indices:
+            return []
+        statement = (
+            select(DocumentAlignmentPage)
+            .where(DocumentAlignmentPage.document_id == document_id)
+            .where(DocumentAlignmentPage.page_index.in_(list(page_indices)))
         )
-        if page_indices is not None:
-            if not page_indices:
-                return []
-            statement = statement.where(
-                DocumentAlignmentPage.page_index.in_(list(page_indices))
-            )
         result = await self.session.scalars(
             statement.order_by(DocumentAlignmentPage.page_index.asc())
         )

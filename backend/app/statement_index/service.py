@@ -279,10 +279,8 @@ def _parse_statement_name_query(query: str) -> tuple[str, tuple[str, ...]] | Non
 
 def _is_exact_label_match(
     statement: StatementIndexRecord,
-    named_query: tuple[str, tuple[str, ...]] | None,
+    named_query: tuple[str, tuple[str, ...]],
 ) -> bool:
-    if named_query is None:
-        return False
     normalized_type, normalized_labels = named_query
     for label in statement.labels:
         if (
