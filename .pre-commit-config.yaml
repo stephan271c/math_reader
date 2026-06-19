@@ -13,3 +13,10 @@ repos:
         language: system
         types_or: [python, pyi]
         files: ^backend/
+      - id: pyright
+        name: pyright
+        entry: bash -c 'cd backend && uv run pyright'
+        language: system
+        types_or: [python, pyi]
+        files: ^backend/
+        pass_filenames: false
