@@ -6,6 +6,8 @@ from uuid import UUID
 
 import numpy as np
 from sqlalchemy import Integer, cast, false, func, literal_column, select, text
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import UnboundExecutionError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -30,10 +32,19 @@ TEXT_SEARCH_CONFIG = "simple"
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
 
 
+class RetrievalDatabaseBoundaryError(RuntimeError):
+    """Raised when retrieval cannot determine a supported database boundary."""
+
+
 class RetrievalService:
     """Hybrid retrieval backed by pgvector and PostgreSQL full-text search."""
 
     def __init__(self, session: AsyncSession) -> None:
+        if not isinstance(session, AsyncSession):
+            raise TypeError(
+                "RetrievalService requires sqlalchemy.ext.asyncio.AsyncSession; "
+                f"got {type(session).__name__}."
+            )
         self.session = session
         self._is_pg = _is_postgresql_session(session)
 
@@ -208,7 +219,7 @@ class RetrievalService:
             similarity = float(np.dot(query_arr, emb))
             semantic_ranked.append((similarity, chunk))
         semantic_ranked.sort(
-            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
+            key=lambda pair: (-pair[0], str(pair[1].document_uuid), pair[1].chunk_id)
         )
 
         semantic_ranks = {
@@ -231,7 +242,7 @@ class RetrievalService:
             > 0
         ]
         keyword_ranked.sort(
-            key=lambda pair: (-pair[0], str(pair[1].document_id), pair[1].chunk_id)
+            key=lambda pair: (-pair[0], str(pair[1].document_uuid), pair[1].chunk_id)
         )
         keyword_ranks = {
             chunk.id: rank
@@ -253,7 +264,7 @@ class RetrievalService:
                 -item[0],
                 item[1] if item[1] is not None else len(chunks) + 1,
                 item[2] if item[2] is not None else len(chunks) + 1,
-                str(item[3].document_id),
+                str(item[3].document_uuid),
                 item[3].chunk_id,
             )
         )
@@ -280,19 +291,28 @@ def _rrf_candidate_limit(limit: int) -> int:
     return max(limit, 1) * RRF_CANDIDATE_MULTIPLIER + RRF_MIN_CANDIDATES
 
 
-def _is_postgresql_session(session: object) -> bool:
-    get_bind = getattr(session, "get_bind", None)
-    bind = get_bind() if callable(get_bind) else getattr(session, "bind", None)
-    if bind is None:
-        return False
+def _is_postgresql_session(session: AsyncSession) -> bool:
+    try:
+        bind = session.get_bind()
+    except UnboundExecutionError as exc:
+        raise RetrievalDatabaseBoundaryError(
+            "RetrievalService requires an AsyncSession with a bound Engine "
+            "or Connection."
+        ) from exc
 
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = getattr(dialect, "name", None)
-    if isinstance(dialect_name, str):
-        return dialect_name == "postgresql"
+    if not isinstance(bind, Engine | Connection):
+        raise RetrievalDatabaseBoundaryError(
+            "RetrievalService expected AsyncSession.get_bind() to return "
+            f"a SQLAlchemy Engine or Connection; got {type(bind).__name__}."
+        )
 
-    url = getattr(bind, "url", None)
-    return "postgresql" in str(url) if url is not None else False
+    dialect_name = bind.dialect.name
+    if not dialect_name:
+        raise RetrievalDatabaseBoundaryError(
+            "RetrievalService could not determine the SQLAlchemy dialect name "
+            "from the session bind."
+        )
+    return dialect_name == "postgresql"
 
 
 def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:

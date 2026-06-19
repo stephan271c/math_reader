@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -15,6 +16,10 @@ from app.db.types import (
 
 if TYPE_CHECKING:
     from app.documents.models import Document
+
+
+class DocumentChunkContractError(ValueError):
+    """Raised when a persisted document chunk violates the model boundary."""
 
 
 class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -39,6 +44,17 @@ class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     document_id: Mapped[object] = mapped_column(
         ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
     )
+
+    @property
+    def document_uuid(self) -> UUID:
+        value = self.document_id
+        if not isinstance(value, UUID):
+            raise DocumentChunkContractError(
+                "DocumentChunk document_id must be a UUID "
+                f"for chunk_id={self.chunk_id!r}; got {type(value).__name__}."
+            )
+        return value
+
     chunk_id: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
     text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)

@@ -49,7 +49,7 @@ def retrieval_result_from_persisted_chunk(
     score: float,
 ) -> RetrievalResult:
     return RetrievalResult(
-        document_id=_document_id_for_chunk(chunk),
+        document_id=chunk.document_uuid,
         chunk_id=chunk.chunk_id,
         score=score,
         text=chunk.text,
@@ -83,19 +83,6 @@ def retrieval_result_from_persisted_chunk(
             chunk=chunk,
         ),
     )
-
-
-def _document_id_for_chunk(chunk: DocumentChunk) -> UUID:
-    value = chunk.document_id
-    if isinstance(value, UUID):
-        return value
-    try:
-        return UUID(str(value))
-    except (TypeError, ValueError, AttributeError) as exc:
-        raise RAGChunkContractError(
-            "DocumentChunk document_id must be a UUID-compatible value "
-            f"for chunk_id={chunk.chunk_id!r}; got {type(value).__name__}."
-        ) from exc
 
 
 def _nullable_list(

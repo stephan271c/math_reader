@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.rag.models import DocumentChunk
+from app.rag.models import DocumentChunk, DocumentChunkContractError
 from app.rag.retrieval_results import (
     RAGChunkContractError,
     required_search_text_for_retrieval,
@@ -124,6 +124,24 @@ def test_required_search_text_rejects_empty_persisted_search_text() -> None:
     message = str(exc_info.value)
     assert "search_text" in message
     assert chunk_id in message
+
+
+def test_retrieval_result_from_chunk_rejects_non_uuid_document_id() -> None:
+    chunk_id = "chunk-bad-document-id"
+    chunk = _chunk(
+        uuid4(),
+        chunk_id,
+        [1.0, 0.0],
+    )
+    chunk.document_id = "not-a-uuid"
+
+    with pytest.raises(DocumentChunkContractError) as exc_info:
+        retrieval_result_from_persisted_chunk(chunk, score=1.0)
+
+    message = str(exc_info.value)
+    assert "document_id" in message
+    assert chunk_id in message
+    assert "str" in message
 
 
 def _chunk(

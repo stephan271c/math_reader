@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import Engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
-from app.rag.retrieval import RetrievalService
+from app.rag.retrieval import RetrievalDatabaseBoundaryError, RetrievalService
 from doc_processing.retrieval.search_normalization import normalize_search_text
 
 
@@ -88,40 +90,47 @@ async def test_retrieval_returns_no_results_for_blank_query(
     assert results == []
 
 
+def test_retrieval_service_rejects_non_async_session() -> None:
+    with pytest.raises(TypeError, match="AsyncSession"):
+        RetrievalService(object())  # type: ignore[arg-type]
+
+
+def test_retrieval_service_rejects_unbound_async_session() -> None:
+    with pytest.raises(RetrievalDatabaseBoundaryError, match="bound Engine"):
+        RetrievalService(AsyncSession())
+
+
+def test_retrieval_service_rejects_unsupported_bind_shape() -> None:
+    class _UnsupportedBindSession(AsyncSession):
+        def get_bind(self, *args, **kwargs):
+            del args, kwargs
+            return object()
+
+    with pytest.raises(RetrievalDatabaseBoundaryError, match="Engine or Connection"):
+        RetrievalService(_UnsupportedBindSession())
+
+
 async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_settings(
     monkeypatch,
 ) -> None:
-    captured = {"statements": []}
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
+    session = _CapturedPostgresSession()
 
-    class _Rows:
-        def all(self):
-            return []
-
-    class _FakeSession:
-        bind = SimpleNamespace(url="postgresql+asyncpg://example/test")
-
-        async def execute(self, stmt):
-            captured["statements"].append(stmt)
-            if "SELECT" in str(stmt):
-                return _Rows()
-            return None
-
-    await RetrievalService(_FakeSession()).retrieve(
+    await RetrievalService(session).retrieve(
         query=r'"\alpha \leq beta" OR \mathbb{R} -\gamma',
         project_id=uuid4(),
         document_id=uuid4(),
         limit=3,
     )
 
-    rendered_statements = [str(statement) for statement in captured["statements"]]
+    rendered_statements = [str(statement) for statement in session.statements]
     assert rendered_statements[:2] == [
         "SET LOCAL hnsw.ef_search = 200",
         "SET LOCAL hnsw.iterative_scan = strict_order",
     ]
 
-    compiled = str(captured["statements"][-1].compile(dialect=postgresql.dialect()))
-    params = captured["statements"][-1].compile(dialect=postgresql.dialect()).params
+    compiled = str(session.statements[-1].compile(dialect=postgresql.dialect()))
+    params = session.statements[-1].compile(dialect=postgresql.dialect()).params
     string_params = {value for value in params.values() if isinstance(value, str)}
     assert "<#>" in compiled
     assert "<=>" not in compiled
@@ -141,33 +150,43 @@ async def test_retrieval_pg_query_uses_project_join_inner_product_and_hnsw_setti
 async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
     monkeypatch,
 ) -> None:
-    captured = {"statements": []}
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
+    session = _CapturedPostgresSession()
 
-    class _Rows:
-        def all(self):
-            return []
-
-    class _FakeSession:
-        bind = SimpleNamespace(url="postgresql+asyncpg://example/test")
-
-        async def execute(self, stmt):
-            captured["statements"].append(stmt)
-            if "SELECT" in str(stmt):
-                return _Rows()
-            return None
-
-    await RetrievalService(_FakeSession()).retrieve(
+    await RetrievalService(session).retrieve(
         query="!!!",
         project_id=uuid4(),
         limit=3,
     )
 
-    compiled = str(captured["statements"][-1].compile(dialect=postgresql.dialect()))
+    compiled = str(session.statements[-1].compile(dialect=postgresql.dialect()))
     assert "websearch_to_tsquery" not in compiled
     assert "ts_rank_cd" not in compiled
     assert "FULL OUTER JOIN" in compiled
     assert "CAST(NULL AS INTEGER)" in compiled
+
+
+class _Rows:
+    def all(self):
+        return []
+
+
+class _CapturedPostgresSession(AsyncSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.statements: list[object] = []
+        self._bind = create_engine("postgresql+psycopg://example/test")
+
+    def get_bind(self, *args, **kwargs) -> Engine:
+        del args, kwargs
+        return self._bind
+
+    async def execute(self, stmt, *args, **kwargs):
+        del args, kwargs
+        self.statements.append(stmt)
+        if "SELECT" in str(stmt):
+            return _Rows()
+        return None
 
 
 def _document(document_id: UUID, *, checksum_char: str) -> Document:
