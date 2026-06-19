@@ -18,5 +18,5 @@ class ErrorResponse(BaseModel):
 
 def error_response_metadata(
     *status_codes: int,
-) -> dict[int, dict[str, type[ErrorResponse]]]:
+) -> dict[int | str, dict[str, Any]]:
     return {status_code: {"model": ErrorResponse} for status_code in status_codes}

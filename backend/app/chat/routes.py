@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
@@ -33,7 +34,7 @@ from app.projects.repository import ProjectsRepository
 router = APIRouter()
 
 
-STREAM_RESPONSE = {
+STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "Server-sent chat events.",
         "content": {
