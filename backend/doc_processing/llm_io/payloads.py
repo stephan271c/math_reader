@@ -296,11 +296,8 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
             if isinstance(choices, list) and choices and isinstance(choices[0], dict)
             else {}
         )
-        message = (
-            first_choice.get("message")
-            if isinstance(first_choice.get("message"), dict)
-            else {}
-        )
+        raw_message = first_choice.get("message")
+        message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else {}
 
         extracted_text = _message_content_to_text(message.get("content"))
         if not isinstance(extracted_text, str):

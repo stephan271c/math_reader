@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import inspect
 import logging
 from time import perf_counter
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast, overload
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -139,6 +139,46 @@ class PipelineStageRecorder:
 T = TypeVar("T")
 
 
+@overload
+async def run_observed_stage(
+    *,
+    recorder: PipelineStageRecorder,
+    stage: str,
+    started_message: str,
+    completed_message: str,
+    operation: Callable[[], Awaitable[T]],
+    completed_status: str = "completed",
+    started_status: str = "started",
+    started_payload: Mapping[str, Any] | None = None,
+    completed_payload: Callable[[T], dict[str, Any] | None]
+    | Mapping[str, Any]
+    | None = None,
+    failed_message: str | None = None,
+    failed_payload: Mapping[str, Any] | None = None,
+    exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
+) -> T: ...
+
+
+@overload
+async def run_observed_stage(
+    *,
+    recorder: PipelineStageRecorder,
+    stage: str,
+    started_message: str,
+    completed_message: str,
+    operation: Callable[[], T],
+    completed_status: str = "completed",
+    started_status: str = "started",
+    started_payload: Mapping[str, Any] | None = None,
+    completed_payload: Callable[[T], dict[str, Any] | None]
+    | Mapping[str, Any]
+    | None = None,
+    failed_message: str | None = None,
+    failed_payload: Mapping[str, Any] | None = None,
+    exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
+) -> T: ...
+
+
 async def run_observed_stage(
     *,
     recorder: PipelineStageRecorder,
@@ -164,9 +204,12 @@ async def run_observed_stage(
     )
     started_at = perf_counter()
     try:
-        result = operation()
-        if inspect.isawaitable(result):
-            result = await result
+        maybe_result = operation()
+        result: T
+        if inspect.isawaitable(maybe_result):
+            result = await cast(Awaitable[T], maybe_result)
+        else:
+            result = cast(T, maybe_result)
     except Exception as exc:
         policy = _exception_status(exception_statuses, exc)
         if policy is not None:

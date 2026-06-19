@@ -17,8 +17,11 @@ from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.llm_io.payloads import safe_provider_completion_summary
 
 from .chunks import MarkdownChunk
-from .contracts import ExtractionConfig
-from .normalization import normalize_extraction_completion
+from .contracts import ExtractionConfig, NormalizedExtractionPayload
+from .normalization import (
+    as_normalized_extraction_payload,
+    normalize_extraction_completion,
+)
 from .observability import (
     StatementPipelineObserver,
     StatementTelemetryStage,
@@ -26,6 +29,7 @@ from .observability import (
     notify_statement_event,
     observe_statement_stage,
 )
+from .parts import ExtractionPartPayloadError
 from .progress import ProgressCallback, report_required_progress
 
 logger = logging.getLogger(__name__)
@@ -39,7 +43,7 @@ class StatementExtractionCache(Protocol):
         *,
         run_key: str,
         chunks: list[MarkdownChunk],
-    ) -> Mapping[str, dict[str, Any]]: ...
+    ) -> Mapping[str, NormalizedExtractionPayload]: ...
 
     async def clear_parts(
         self,
@@ -53,7 +57,7 @@ class StatementExtractionCache(Protocol):
         *,
         run_key: str,
         chunk: MarkdownChunk,
-        payload: dict[str, Any],
+        payload: NormalizedExtractionPayload,
     ) -> None: ...
 
 
@@ -64,7 +68,7 @@ class ExtractionPart:
     source_text: str
     source_start: int
     source_end: int
-    payload: dict[str, Any]
+    payload: NormalizedExtractionPayload
 
 
 def extraction_source_text_sha256(source_text: str) -> str:
@@ -105,7 +109,7 @@ def build_extraction_run_key(
 
 def _extraction_part_from_payload(
     chunk: MarkdownChunk,
-    payload: dict[str, Any],
+    payload: NormalizedExtractionPayload,
 ) -> ExtractionPart:
     return ExtractionPart(
         part_name=f"{chunk.chunk_id}.json",
@@ -115,6 +119,38 @@ def _extraction_part_from_payload(
         source_end=chunk.end,
         payload=payload,
     )
+
+
+_MISSING = object()
+
+
+def _payload_type_name(value: object) -> str:
+    return "missing" if value is _MISSING else type(value).__name__
+
+
+def _normalized_fixture_payload(
+    chunk: MarkdownChunk,
+    payload: Mapping[str, Any],
+) -> NormalizedExtractionPayload:
+    part_name = f"{chunk.chunk_id}.json"
+    response = payload.get("response", _MISSING)
+    if not isinstance(response, list):
+        raise ExtractionPartPayloadError(
+            f"Extraction part {part_name} payload['response'] must be a list; "
+            f"got {_payload_type_name(response)}"
+        )
+    for local_idx, item in enumerate(response):
+        if not isinstance(item, Mapping):
+            raise ExtractionPartPayloadError(
+                f"Extraction part {part_name} response[{local_idx}] "
+                f"must be an object; got {type(item).__name__}"
+            )
+    try:
+        return as_normalized_extraction_payload(payload)
+    except ValueError as exc:
+        raise ExtractionPartPayloadError(
+            f"Extraction part {part_name} violates normalized extraction contract: {exc}"
+        ) from exc
 
 
 def _chunk_observability_payload(
@@ -169,7 +205,7 @@ async def _extract_markdown_chunk(
     run_key: str | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
-) -> dict[str, Any]:
+) -> NormalizedExtractionPayload:
     logger.info("[%d/%d] Extracting statements from %s", idx, total, chunk.chunk_id)
     llm_call_id = f"llm_{uuid4()}"
     chunk_payload = _chunk_observability_payload(chunk=chunk, idx=idx, total=total)
@@ -258,7 +294,7 @@ async def _run_llm_extraction(
         system_prompt=system_prompt,
         config=config,
     )
-    cached_payloads: Mapping[str, dict[str, Any]] = {}
+    cached_payloads: Mapping[str, NormalizedExtractionPayload] = {}
     if extraction_cache is not None:
         if force_refresh:
             await extraction_cache.clear_parts(run_key=run_key, chunks=chunks)
@@ -357,13 +393,13 @@ async def _run_llm_extraction(
             raise first_failure.exception
         raise RuntimeError(first_failure.error or "LLM extraction job failed")
 
-    new_payloads_by_chunk_id: dict[str, dict[str, Any]] = {}
+    new_payloads_by_chunk_id: dict[str, NormalizedExtractionPayload] = {}
     for result in results:
         if result.value is None:
             raise RuntimeError("LLM extraction job returned no payload.")
         new_payloads_by_chunk_id[result.item.chunk_id] = result.value
 
-    payloads: list[dict[str, Any]] = []
+    payloads: list[NormalizedExtractionPayload] = []
     for chunk in chunks:
         payload = cached_payloads.get(chunk.chunk_id)
         if payload is None:
@@ -404,6 +440,10 @@ async def _run_extraction_async(
                 completed=len(chunks),
                 total=len(chunks),
             )
+        normalized_payloads = [
+            _normalized_fixture_payload(chunk, payload)
+            for chunk, payload in zip(chunks, extraction_payloads, strict=True)
+        ]
         return (
             {
                 "provider": "fixture",
@@ -415,7 +455,7 @@ async def _run_extraction_async(
             },
             [
                 _extraction_part_from_payload(chunk, payload)
-                for chunk, payload in zip(chunks, extraction_payloads, strict=True)
+                for chunk, payload in zip(chunks, normalized_payloads, strict=True)
             ],
         )
 

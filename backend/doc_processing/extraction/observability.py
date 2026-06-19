@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 import inspect
 from time import perf_counter
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TypeVar, cast, overload
 
 from app.observability.timing import duration_ms_since
 
@@ -106,6 +106,34 @@ async def notify_statement_event(
     )
 
 
+@overload
+async def observe_statement_stage(
+    observer: StatementPipelineObserver | None,
+    *,
+    stage: StatementTelemetryStage,
+    payload_json: dict[str, Any] | None,
+    operation: Callable[[], Awaitable[T]],
+    emit_started: bool = True,
+    emit_completed: bool = True,
+    failed_level: str = "error",
+    completed_payload_json: Callable[[T], dict[str, Any] | None] | None = None,
+) -> T: ...
+
+
+@overload
+async def observe_statement_stage(
+    observer: StatementPipelineObserver | None,
+    *,
+    stage: StatementTelemetryStage,
+    payload_json: dict[str, Any] | None,
+    operation: Callable[[], T],
+    emit_started: bool = True,
+    emit_completed: bool = True,
+    failed_level: str = "error",
+    completed_payload_json: Callable[[T], dict[str, Any] | None] | None = None,
+) -> T: ...
+
+
 async def observe_statement_stage(
     observer: StatementPipelineObserver | None,
     *,
@@ -128,10 +156,11 @@ async def observe_statement_stage(
     start = perf_counter()
     try:
         maybe_result = operation()
+        result: T
         if inspect.isawaitable(maybe_result):
-            result = await maybe_result
+            result = await cast(Awaitable[T], maybe_result)
         else:
-            result = maybe_result
+            result = cast(T, maybe_result)
     except Exception as exc:
         elapsed_ms = duration_ms(start)
         try:

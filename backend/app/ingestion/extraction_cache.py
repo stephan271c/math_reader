@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.upsert import dialect_upsert_insert
 from app.documents.models import DocumentStatementExtractionPart
 from doc_processing.extraction.chunks import MarkdownChunk
+from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.extraction.extraction_runner import (
     extraction_source_text_sha256,
 )
+from doc_processing.extraction.normalization import as_normalized_extraction_payload
 
 
 class DocumentStatementExtractionCache:
@@ -29,7 +31,7 @@ class DocumentStatementExtractionCache:
         *,
         run_key: str,
         chunks: list[MarkdownChunk],
-    ) -> Mapping[str, dict]:
+    ) -> Mapping[str, NormalizedExtractionPayload]:
         if not chunks:
             return {}
 
@@ -44,7 +46,7 @@ class DocumentStatementExtractionCache:
             )
             rows = list(result.all())
 
-        payloads: dict[str, dict] = {}
+        payloads: dict[str, NormalizedExtractionPayload] = {}
         for row in rows:
             chunk = chunks_by_id.get(row.chunk_id)
             if chunk is None:
@@ -55,7 +57,9 @@ class DocumentStatementExtractionCache:
                 chunk.source_text
             ):
                 continue
-            payloads[row.chunk_id] = dict(row.payload_json)
+            payloads[row.chunk_id] = as_normalized_extraction_payload(
+                dict(row.payload_json)
+            )
         return payloads
 
     async def clear_parts(
@@ -84,14 +88,14 @@ class DocumentStatementExtractionCache:
         *,
         run_key: str,
         chunk: MarkdownChunk,
-        payload: dict,
+        payload: NormalizedExtractionPayload,
     ) -> None:
         source_text_sha256 = extraction_source_text_sha256(chunk.source_text)
         values = {
             "source_start": chunk.start,
             "source_end": chunk.end,
             "source_text_sha256": source_text_sha256,
-            "payload_json": payload,
+            "payload_json": dict(payload),
         }
         async with self.session_factory() as session:
             statement = dialect_upsert_insert(

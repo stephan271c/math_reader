@@ -29,6 +29,7 @@ INITIAL_RETRY_DELAY = 10.0
 logger = logging.getLogger(__name__)
 
 _dotenv_loaded = False
+_COMPLETION_MISSING = object()
 
 
 class LlmUsageObserverContractError(TypeError):
@@ -65,6 +66,7 @@ async def send_llm_request(
     retry_delay = INITIAL_RETRY_DELAY
     llm_call_id = llm_call_id or f"llm_{uuid4()}"
     request_start = perf_counter()
+    completion: Any = _COMPLETION_MISSING
 
     for attempt in range(MAX_RETRIES):
         try:
@@ -162,6 +164,9 @@ async def send_llm_request(
         else:
             break
 
+    if completion is _COMPLETION_MISSING:
+        raise RuntimeError("LiteLLM request loop completed without a response.")
+
     try:
         completion_dump = _completion_model_dump(completion)
     except Exception as exc:
@@ -221,12 +226,16 @@ async def _record_litellm_usage(
             provider=provider,
             model=model,
             duration_ms=duration_ms,
+            input_tokens=normalized_usage.input_tokens,
+            cached_input_tokens=normalized_usage.cached_input_tokens,
+            output_tokens=normalized_usage.output_tokens,
+            reasoning_tokens=normalized_usage.reasoning_tokens,
+            total_tokens=normalized_usage.total_tokens,
             cost_usd=cost_usd,
             cost_source=cost_source,
             raw_usage_json=raw_usage,
             raw_response_metadata_json=safe_litellm_response_metadata(completion_dump),
             observability_metadata_json=observability_metadata,
-            **normalized_usage.as_record_kwargs(),
         ),
     )
 

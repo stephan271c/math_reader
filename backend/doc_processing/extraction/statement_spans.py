@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -502,7 +503,7 @@ def locate_statement_span(
 
 def next_statement_boundary_after(
     *,
-    statements: list[dict],
+    statements: Sequence[Mapping[str, object]],
     current_index: int,
     document_markdown: str,
     start_at: int | None,

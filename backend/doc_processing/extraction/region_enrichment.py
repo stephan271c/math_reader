@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import MutableMapping
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -26,7 +25,7 @@ from .statement_spans import (
     validate_statement_span,
 )
 
-RegionEnrichmentStatement = MutableMapping[str, Any]
+RegionEnrichmentStatement = ReferenceResolverStatementPayload
 StatementSpanCounts = dict[str, int]
 
 

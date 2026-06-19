@@ -1,5 +1,17 @@
 """Shared app-facing utilities for LLM clients, jobs, and payload normalization."""
 
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .client_config import get_client
+    from .litellm_client import send_llm_request
+    from .payloads import (
+        extract_json_from_text,
+        extract_response_text,
+        normalize_llm_payload,
+        parse_response_entries,
+    )
+
 __all__ = [
     "extract_json_from_text",
     "extract_response_text",
@@ -19,7 +31,7 @@ _LAZY_EXPORTS = {
 }
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     try:
         module_name, symbol_name = _LAZY_EXPORTS[name]
     except KeyError as exc:

@@ -39,6 +39,29 @@ def _canonical_json_sha256(payload: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _normalized_extraction_payload(statement_text: str) -> dict:
+    return {
+        "source_file": "chunk_001.md",
+        "model": "test-model",
+        "usage": {},
+        "finish_reason": "stop",
+        "reasoning": [],
+        "raw_response_chars": len(statement_text),
+        "response": [
+            {
+                "type": "Theorem",
+                "author_label": None,
+                "system_number": None,
+                "inferred": False,
+                "statement": statement_text,
+                "proof": None,
+                "equations": [],
+                "references": [],
+            }
+        ],
+    }
+
+
 async def _seed_document(
     session_factory,
     *,
@@ -364,16 +387,10 @@ async def test_statement_extraction_cache_persists_and_loads_matching_parts(
         end=22,
         metadata={},
     )
-    payload = {
-        "source_file": "chunk_001.md",
-        "response": [{"statement": "Statement text."}],
-    }
+    payload = _normalized_extraction_payload("Statement text.")
 
     await cache.store_part(run_key="a" * 64, chunk=chunk, payload=payload)
-    updated_payload = {
-        "source_file": "chunk_001.md",
-        "response": [{"statement": "Updated statement text."}],
-    }
+    updated_payload = _normalized_extraction_payload("Updated statement text.")
     await cache.store_part(
         run_key="a" * 64,
         chunk=chunk,

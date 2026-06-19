@@ -176,9 +176,25 @@ def normalize_extraction_completion(
     return cast(NormalizedExtractionPayload, normalized)
 
 
+def as_normalized_extraction_payload(
+    payload: Mapping[str, Any],
+) -> NormalizedExtractionPayload:
+    if "raw_completion" in payload or "choices" in payload:
+        raise ValueError("Raw provider completions are not cached extraction payloads")
+    normalized = normalize_llm_payload(dict(payload))
+    raw_items = _normalize_response_data(normalized.get("response"))
+    response = [
+        as_extracted_statement_payload(item, statement_index=statement_index)
+        for statement_index, item in enumerate(raw_items)
+    ]
+    normalized["response"] = response
+    return cast(NormalizedExtractionPayload, normalized)
+
+
 __all__ = [
     "EXTRACTION_STATEMENT_TYPES",
     "REFERENCE_KINDS",
+    "as_normalized_extraction_payload",
     "as_extracted_statement_payload",
     "normalize_extraction_completion",
 ]
