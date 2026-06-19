@@ -5,8 +5,9 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -20,10 +21,11 @@ from .absolute import normalize_resolved_indices, resolve_single_absolute_refere
 from .classification import assign_analysis_status
 from .context import ResolutionContext
 from .contracts import (
+    InternalReferenceResolverStatementPayload,
     ReferenceResolverStatementPayload,
     UsedByReferencePayload,
     UsedByStatementPayload,
-    build_reference_resolver_statements,
+    build_internal_reference_resolver_statements,
 )
 from .equations import load_bbox_index
 from .identity import semantic_locator_parts
@@ -54,6 +56,12 @@ RESOLVABLE_TYPE_CANONICAL = {
 
 PART_PATTERN = "*_part_*.json"
 
+_ResolverStatementT = TypeVar(
+    "_ResolverStatementT",
+    ReferenceResolverStatementPayload,
+    InternalReferenceResolverStatementPayload,
+)
+
 
 def discover_part_files(input_dir: Path) -> list[Path]:
     return sorted(path for path in input_dir.glob(PART_PATTERN) if path.is_file())
@@ -61,7 +69,7 @@ def discover_part_files(input_dir: Path) -> list[Path]:
 
 def load_flattened_statements(
     part_files: list[Path],
-) -> tuple[list[dict[str, Any]], int, int, list[str]]:
+) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
     skipped = 0
     payloads: list[tuple[str, dict[str, Any]]] = []
 
@@ -89,7 +97,7 @@ def load_flattened_statements(
 
 
 def build_statement_registry(
-    statements: Sequence[ReferenceResolverStatementPayload],
+    statements: Sequence[InternalReferenceResolverStatementPayload],
 ) -> dict[tuple[str, str], list[int]]:
     registry: dict[tuple[str, str], list[int]] = defaultdict(list)
 
@@ -111,7 +119,7 @@ def build_statement_registry(
 
 
 def build_equation_statement_registry(
-    statements: Sequence[ReferenceResolverStatementPayload],
+    statements: Sequence[InternalReferenceResolverStatementPayload],
 ) -> dict[str, list[int]]:
     eq_registry: dict[str, list[int]] = defaultdict(list)
     for statement in statements:
@@ -151,7 +159,7 @@ def _set_resolution_metadata(
 def _resolve_semantic_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: ReferenceResolverStatementPayload,
+    statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
 ) -> None:
     _ = (statement, context)
@@ -191,7 +199,8 @@ def _compact_used_by_reference(ref: dict[str, Any]) -> UsedByReferencePayload:
 
 
 def _required_resolver_statement_index(
-    statement: ReferenceResolverStatementPayload,
+    statement: ReferenceResolverStatementPayload
+    | InternalReferenceResolverStatementPayload,
     *,
     position: int,
 ) -> int:
@@ -204,9 +213,9 @@ def _required_resolver_statement_index(
 
 
 def _statement_by_index(
-    statements: list[ReferenceResolverStatementPayload],
-) -> dict[int, ReferenceResolverStatementPayload]:
-    statement_by_index: dict[int, ReferenceResolverStatementPayload] = {}
+    statements: Sequence[_ResolverStatementT],
+) -> dict[int, _ResolverStatementT]:
+    statement_by_index: dict[int, _ResolverStatementT] = {}
     for position, statement in enumerate(statements):
         index = _required_resolver_statement_index(statement, position=position)
         if index in statement_by_index:
@@ -215,13 +224,28 @@ def _statement_by_index(
     return statement_by_index
 
 
-def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) -> None:
+def attach_used_by_links(
+    statements: Sequence[
+        ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload
+    ],
+) -> None:
     """Attach reverse statement-use links derived from resolved references."""
-    statement_by_index = _statement_by_index(statements)
+    statement_by_index: dict[
+        int,
+        ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload,
+    ] = {}
+    for position, statement in enumerate(statements):
+        index = _required_resolver_statement_index(statement, position=position)
+        if index in statement_by_index:
+            raise ValueError(f"resolver statement index {index} appears more than once")
+        statement_by_index[index] = statement
 
     pending_by_target: dict[int, dict[int, UsedByStatementPayload]] = defaultdict(dict)
-    for source_statement in statements:
-        source_index = source_statement["index"]
+    for position, source_statement in enumerate(statements):
+        source_index = _required_resolver_statement_index(
+            source_statement,
+            position=position,
+        )
         references = source_statement.get("references")
         if not isinstance(references, list):
             continue
@@ -251,10 +275,10 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
             target_links = pending_by_target[target_index]
             source_entry = target_links.get(source_index)
             if source_entry is None:
-                source_entry = {
-                    "statement_index": source_index,
-                    "references": [],
-                }
+                source_entry = UsedByStatementPayload(
+                    statement_index=source_index,
+                    references=[],
+                )
                 target_links[source_index] = source_entry
             source_entry["references"].append(_compact_used_by_reference(ref))
 
@@ -271,7 +295,7 @@ def attach_used_by_links(statements: list[ReferenceResolverStatementPayload]) ->
 def _resolve_non_absolute_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: ReferenceResolverStatementPayload,
+    statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
     kind_key: str,
 ) -> None:
@@ -290,7 +314,7 @@ def _resolve_non_absolute_reference(
 def _resolve_absolute_reference_and_record(
     ref_copy: dict[str, Any],
     *,
-    statement: ReferenceResolverStatementPayload,
+    statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     unresolved: list[UnresolvedReferenceRecord],
@@ -325,7 +349,7 @@ def _resolve_absolute_reference_and_record(
 
 
 def _resolve_statement_references(
-    statement: ReferenceResolverStatementPayload,
+    statement: InternalReferenceResolverStatementPayload,
     *,
     context: ResolutionContext,
     stats: ResolutionStats,
@@ -396,7 +420,7 @@ def resolve_references(
 ) -> ReferenceResolutionResult:
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
-    resolver_statements = build_reference_resolver_statements(statements)
+    resolver_statements = build_internal_reference_resolver_statements(statements)
     statement_by_index = _statement_by_index(resolver_statements)
     registry = build_statement_registry(resolver_statements)
     equation_statement_registry = build_equation_statement_registry(resolver_statements)

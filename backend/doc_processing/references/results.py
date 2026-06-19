@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .contracts import ReferenceResolverStatementPayload
+    from .contracts import InternalReferenceResolverStatementPayload
 
 
 @dataclass(slots=True, frozen=True)
@@ -18,7 +19,7 @@ class UnresolvedReferenceRecord:
 
     @classmethod
     def from_payload(
-        cls, statement: dict[str, Any], ref_copy: dict[str, Any]
+        cls, statement: Mapping[str, Any], ref_copy: Mapping[str, Any]
     ) -> UnresolvedReferenceRecord:
         return cls(
             index=statement.get("index"),
@@ -44,4 +45,4 @@ class UnresolvedReferenceRecord:
 class ReferenceResolutionResult:
     stats: dict[str, Any]
     unresolved: list[UnresolvedReferenceRecord]
-    statements: list[ReferenceResolverStatementPayload]
+    statements: list[InternalReferenceResolverStatementPayload]

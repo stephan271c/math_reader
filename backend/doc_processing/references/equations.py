@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -12,16 +12,18 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.layout.bbox_index import (
     BboxIndex,
+    DocumentBboxIndex,
     IndexedOcrBlock,
     build_document_statement_bbox_index,
     is_equation_like_bbox_block,
     parse_glm_ocr_blocks_payload,
+    require_strict_bbox_index,
 )
 from doc_processing.matching.scoring import score_statements
 
 if TYPE_CHECKING:
     from .context import ResolutionContext
-    from .contracts import ReferenceResolverStatementPayload
+    from .contracts import InternalReferenceResolverStatementPayload
     from .stats import ResolutionStats
 
 logger = logging.getLogger(__name__)
@@ -64,10 +66,13 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     return None, None
 
 
-def require_document_bbox_index(bbox_index: BboxIndex) -> BboxIndex:
-    mode = bbox_index["mode"]
+def require_document_bbox_index(
+    bbox_index: BboxIndex | DocumentBboxIndex,
+) -> DocumentBboxIndex:
+    strict_bbox_index = require_strict_bbox_index(bbox_index)
+    mode = strict_bbox_index["mode"]
     if mode == "document":
-        return bbox_index
+        return cast(DocumentBboxIndex, strict_bbox_index)
     raise ValueError(
         "Reference equation matching requires a document bbox index; "
         f"got mode={mode!r}."
@@ -289,9 +294,9 @@ def _associate_bbox_to_statement(
     bbox_ref: dict[str, Any],
     *,
     referring_statement_index: int,
-    statements: Sequence[ReferenceResolverStatementPayload],
+    statements: Sequence[InternalReferenceResolverStatementPayload],
     statement_norms: dict[int, str],
-    bbox_index: BboxIndex,
+    bbox_index: BboxIndex | DocumentBboxIndex,
 ) -> tuple[int | None, dict[str, float] | None]:
     document_bbox_index = require_document_bbox_index(bbox_index)
     blocks = document_bbox_index["blocks"]
@@ -361,7 +366,7 @@ def _dedupe_bbox_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _link_equation_reference(
     ref_copy: dict[str, Any],
     *,
-    statement: ReferenceResolverStatementPayload,
+    statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
     bbox_near_window: int,
@@ -414,7 +419,8 @@ def _link_equation_reference(
     primary_anchor_index = anchors[0]["anchor_global_block_index"] if anchors else None
     excluded_positions: set[int] = set()
     if context.bbox_index is not None and anchors:
-        max_index = len(context.bbox_index["blocks"]) - 1
+        document_bbox_index = require_document_bbox_index(context.bbox_index)
+        max_index = len(document_bbox_index["blocks"]) - 1
         for anchor in anchors:
             start = int(
                 anchor.get(
@@ -426,15 +432,15 @@ def _link_equation_reference(
             if start < 0:
                 continue
             for pos in range(max(0, start), min(max_index, end) + 1):
-                block = context.bbox_index["blocks"][pos]
+                block = document_bbox_index["blocks"][pos]
                 if not is_equation_like_bbox_block(block):
                     excluded_positions.add(pos)
             if start - 1 >= 0:
-                prev_block = context.bbox_index["blocks"][start - 1]
+                prev_block = document_bbox_index["blocks"][start - 1]
                 if not is_equation_like_bbox_block(prev_block):
                     excluded_positions.add(start - 1)
             if end + 1 <= max_index:
-                next_block = context.bbox_index["blocks"][end + 1]
+                next_block = document_bbox_index["blocks"][end + 1]
                 if not is_equation_like_bbox_block(next_block):
                     excluded_positions.add(end + 1)
 
@@ -468,7 +474,8 @@ def _link_equation_reference(
             elif source.startswith("global_bbox"):
                 stats.record_equation_label_global_bbox()
 
-            if allow_statement_links:
+            if allow_statement_links and context.bbox_index is not None:
+                document_bbox_index = require_document_bbox_index(context.bbox_index)
                 association_candidates: list[tuple[int, dict[str, float]]] = []
                 for bbox_ref in bbox_refs:
                     match_idx, match_score = _associate_bbox_to_statement(
@@ -476,7 +483,7 @@ def _link_equation_reference(
                         referring_statement_index=statement_index,
                         statements=context.statements,
                         statement_norms=context.statement_norms,
-                        bbox_index=context.bbox_index,
+                        bbox_index=document_bbox_index,
                     )
                     if match_idx is not None and match_score is not None:
                         bbox_ref["match_score"] = match_score

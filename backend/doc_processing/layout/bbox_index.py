@@ -105,7 +105,7 @@ class BboxIndex(TypedDict, total=False):
     mode: BboxIndexMode
 
 
-class StrictBboxIndex(TypedDict):
+class _StrictBboxIndexBase(TypedDict):
     paper_id: str
     bbox_file: str | None
     blocks: list[IndexedOcrBlock]
@@ -113,11 +113,17 @@ class StrictBboxIndex(TypedDict):
     block_position_in_page: dict[int, int]
     tag_to_blocks: dict[str, list[int]]
     paren_eq_to_blocks: dict[str, list[int]]
-    mode: BboxIndexMode
 
 
-DocumentBboxIndex: TypeAlias = StrictBboxIndex
-PageLocalBboxIndex: TypeAlias = StrictBboxIndex
+class DocumentBboxIndex(_StrictBboxIndexBase):
+    mode: Literal["document"]
+
+
+class PageLocalBboxIndex(_StrictBboxIndexBase):
+    mode: Literal["page_local"]
+
+
+StrictBboxIndex: TypeAlias = DocumentBboxIndex | PageLocalBboxIndex
 
 
 _BBOX_INDEX_REQUIRED_KEYS = (
@@ -140,11 +146,13 @@ def _sorted_keys(keys: Collection[object]) -> list[object]:
     return sorted(keys, key=repr)
 
 
-def is_strict_bbox_index(index: BboxIndex) -> TypeGuard[StrictBboxIndex]:
+def is_strict_bbox_index(
+    index: BboxIndex | StrictBboxIndex,
+) -> TypeGuard[StrictBboxIndex]:
     return all(key in index for key in _BBOX_INDEX_REQUIRED_KEYS)
 
 
-def require_strict_bbox_index(index: BboxIndex) -> StrictBboxIndex:
+def require_strict_bbox_index(index: BboxIndex | StrictBboxIndex) -> StrictBboxIndex:
     if is_strict_bbox_index(index):
         return cast(StrictBboxIndex, index)
     missing = [key for key in _BBOX_INDEX_REQUIRED_KEYS if key not in index]

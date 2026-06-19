@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Mapping, TypedDict
+from typing import Any, Mapping, NotRequired, TypedDict, cast
 
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.region_payloads import (
@@ -50,6 +50,33 @@ class ReferenceResolverStatementPayload(TypedDict, total=False):
     used_by: list[UsedByStatementPayload]
 
 
+class InternalReferenceResolverStatementPayload(TypedDict):
+    """Validated resolver-internal statement shape."""
+
+    type: str
+    author_label: str | None
+    system_number: str | None
+    inferred: bool
+    statement: str
+    proof: str | None
+    equations: list[str]
+    references: list[Any]
+    index: int
+    markdown_start_offset: NotRequired[int | None]
+    markdown_end_offset: NotRequired[int | None]
+    markdown_start_line: NotRequired[int | None]
+    markdown_end_line: NotRequired[int | None]
+    pdf_regions: NotRequired[list[PdfRegion]]
+    line_regions: NotRequired[list[LineRegion]]
+    proof_markdown_start_offset: NotRequired[int | None]
+    proof_markdown_end_offset: NotRequired[int | None]
+    proof_markdown_start_line: NotRequired[int | None]
+    proof_markdown_end_line: NotRequired[int | None]
+    proof_pdf_regions: NotRequired[list[PdfRegion]]
+    proof_line_regions: NotRequired[list[LineRegion]]
+    used_by: NotRequired[list[UsedByStatementPayload]]
+
+
 RESOLVER_STATEMENT_FIELDS = frozenset(
     {
         "type",
@@ -75,6 +102,176 @@ RESOLVER_STATEMENT_FIELDS = frozenset(
         "proof_line_regions",
     }
 )
+
+_OPTIONAL_INTERNAL_RESOLVER_FIELDS = RESOLVER_STATEMENT_FIELDS - {
+    "type",
+    "author_label",
+    "system_number",
+    "inferred",
+    "statement",
+    "proof",
+    "equations",
+    "references",
+    "index",
+}
+
+
+def _missing_required_field(position: int, field_name: str) -> ValueError:
+    if field_name == "index":
+        return ValueError(
+            f"resolver statement at position {position} is missing integer index"
+        )
+    return ValueError(
+        f"resolver statement at position {position} is missing required "
+        f"field {field_name!r}"
+    )
+
+
+def _required_field(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+    field_name: str,
+) -> object:
+    if field_name not in statement:
+        raise _missing_required_field(position, field_name)
+    return statement[field_name]
+
+
+def _required_str(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+    field_name: str,
+) -> str:
+    value = _required_field(statement, position=position, field_name=field_name)
+    if not isinstance(value, str):
+        raise ValueError(
+            f"resolver statement at position {position} field {field_name!r} "
+            "must be a string"
+        )
+    return value
+
+
+def _required_optional_str(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+    field_name: str,
+) -> str | None:
+    value = _required_field(statement, position=position, field_name=field_name)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(
+            f"resolver statement at position {position} field {field_name!r} "
+            "must be a string or null"
+        )
+    return value
+
+
+def _required_bool(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+    field_name: str,
+) -> bool:
+    value = _required_field(statement, position=position, field_name=field_name)
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"resolver statement at position {position} field {field_name!r} "
+            "must be a boolean"
+        )
+    return value
+
+
+def _required_int_index(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+) -> int:
+    value = statement.get("index")
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise _missing_required_field(position, "index")
+    return value
+
+
+def _required_str_list(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+    field_name: str,
+) -> list[str]:
+    value = _required_field(statement, position=position, field_name=field_name)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(
+            f"resolver statement at position {position} field {field_name!r} "
+            "must be a list of strings"
+        )
+    return value
+
+
+def _required_list(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+    field_name: str,
+) -> list[Any]:
+    value = _required_field(statement, position=position, field_name=field_name)
+    if not isinstance(value, list):
+        raise ValueError(
+            f"resolver statement at position {position} field {field_name!r} "
+            "must be a list"
+        )
+    return value
+
+
+def _validate_internal_reference_resolver_statement(
+    statement: ReferenceResolverStatementPayload,
+    *,
+    position: int,
+) -> InternalReferenceResolverStatementPayload:
+    resolver_statement: dict[str, Any] = {
+        "type": _required_str(statement, position=position, field_name="type"),
+        "author_label": _required_optional_str(
+            statement,
+            position=position,
+            field_name="author_label",
+        ),
+        "system_number": _required_optional_str(
+            statement,
+            position=position,
+            field_name="system_number",
+        ),
+        "inferred": _required_bool(
+            statement,
+            position=position,
+            field_name="inferred",
+        ),
+        "statement": _required_str(
+            statement,
+            position=position,
+            field_name="statement",
+        ),
+        "proof": _required_optional_str(
+            statement,
+            position=position,
+            field_name="proof",
+        ),
+        "equations": _required_str_list(
+            statement,
+            position=position,
+            field_name="equations",
+        ),
+        "references": _required_list(
+            statement,
+            position=position,
+            field_name="references",
+        ),
+        "index": _required_int_index(statement, position=position),
+    }
+    for key in _OPTIONAL_INTERNAL_RESOLVER_FIELDS:
+        if key in statement:
+            resolver_statement[key] = statement[key]
+    return cast(InternalReferenceResolverStatementPayload, resolver_statement)
 
 
 def build_reference_resolver_statements(
@@ -106,10 +303,26 @@ def build_reference_resolver_statements(
     return resolver_statements
 
 
+def build_internal_reference_resolver_statements(
+    statements: Sequence[Mapping[str, Any]],
+) -> list[InternalReferenceResolverStatementPayload]:
+    """Project and validate inputs for resolver-internal processing."""
+    projected_statements = build_reference_resolver_statements(statements)
+    return [
+        _validate_internal_reference_resolver_statement(
+            statement,
+            position=position,
+        )
+        for position, statement in enumerate(projected_statements)
+    ]
+
+
 __all__ = [
+    "InternalReferenceResolverStatementPayload",
     "ReferenceResolverStatementPayload",
     "RESOLVER_STATEMENT_FIELDS",
     "UsedByReferencePayload",
     "UsedByStatementPayload",
+    "build_internal_reference_resolver_statements",
     "build_reference_resolver_statements",
 ]

@@ -7,7 +7,9 @@ from doc_processing.layout.document_layout import (
     resolve_span_regions,
 )
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
-from doc_processing.references.contracts import ReferenceResolverStatementPayload
+from doc_processing.references.contracts import (
+    InternalReferenceResolverStatementPayload,
+)
 from doc_processing.references.resolver import resolve_references
 from doc_processing.references.summary import build_reference_resolution_summary
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
@@ -25,7 +27,7 @@ from .statement_spans import (
     validate_statement_span,
 )
 
-RegionEnrichmentStatement = ReferenceResolverStatementPayload
+RegionEnrichmentStatement = InternalReferenceResolverStatementPayload
 StatementSpanCounts = dict[str, int]
 
 
@@ -138,7 +140,7 @@ def _text_regions(
 
 
 def _attach_statement_regions(
-    statements: list[ReferenceResolverStatementPayload],
+    statements: list[RegionEnrichmentStatement],
     *,
     document_markdown: str,
     statement_part_contexts: dict[int, ExtractionPart],

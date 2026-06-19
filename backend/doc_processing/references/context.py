@@ -6,13 +6,13 @@ from typing import Any
 
 from doc_processing.layout.bbox_index import BboxIndex
 
-from .contracts import ReferenceResolverStatementPayload
+from .contracts import InternalReferenceResolverStatementPayload
 
 
 @dataclass(slots=True)
 class ResolutionContext:
-    statements: Sequence[ReferenceResolverStatementPayload]
-    statement_by_index: dict[int, ReferenceResolverStatementPayload]
+    statements: Sequence[InternalReferenceResolverStatementPayload]
+    statement_by_index: dict[int, InternalReferenceResolverStatementPayload]
     registry: dict[tuple[str, str], list[int]]
     equation_statement_registry: dict[str, list[int]]
     bbox_index: BboxIndex | None
