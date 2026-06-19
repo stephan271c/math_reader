@@ -12,7 +12,7 @@ from doc_processing.selection.alignment import (
     iter_selection_alignment_page_shards,
 )
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
-from tests.alignment_fixtures import ocr_1000_bbox_from_pdf_bbox, ocr_text_block
+from tests.ocr_source_fixtures import ocr_1000_bbox_from_pdf_bbox, ocr_text_block
 
 
 def _build_multi_page_pdf_bytes(pages: list[list[str]]) -> bytes:

@@ -19,16 +19,10 @@ from app.documents.models import DocumentAlignmentPage
 from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
-from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_VERSION,
 )
-from doc_processing.selection.source_hashes import build_alignment_source_hashes
-from tests.alignment_fixtures import ocr_text_block
-from tests.app.factories import (
-    AppTestFactory,
-    default_ocr_source_pdf,
-)
+from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
     _page_alignment_json,
     _service_request,
@@ -221,7 +215,10 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
         "build_or_replace_all_alignment_pages_for_document",
         fail_alignment_build_or_replace,
     )
-    project_id, document_id = await app_factory.create_project_with_ocr_document()
+    (
+        project_id,
+        document_id,
+    ) = await app_factory.create_project_with_alignment_ready_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
@@ -278,19 +275,20 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
         "build_or_replace_all_alignment_pages_for_document",
         fail_alignment_build_or_replace,
     )
-    ocr_markdown = "line 1\nline 2\nline 3\nline 4\n"
-    ocr_blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=ocr_markdown)]]
-    project_id, document_id = await app_factory.create_project_with_ocr_document(
-        ocr_markdown=ocr_markdown,
-        ocr_blocks_json=ocr_blocks,
+    markdown_text = "line 1\nline 2\nline 3\nline 4\n"
+    (
+        project_id,
+        document_id,
+    ) = await app_factory.create_project_with_alignment_ready_document(
+        markdown_text=markdown_text
     )
     _, thread_id = await app_factory.create_thread(project_id=project_id)
-    source_hashes = build_alignment_source_hashes(
-        markdown_text=ocr_markdown,
-        ocr_blocks=ocr_blocks,
-        source_pdf=default_ocr_source_pdf(),
-    ).as_alignment_json()
     async with session_factory() as session:
+        source = await DocumentsRepository(
+            session
+        ).get_page_alignment_summary_read_source(document_id)
+        assert source is not None
+        source_hashes = source.source_hashes.as_alignment_json()
         session.add(
             DocumentAlignmentPage(
                 document_id=document_id,
@@ -386,7 +384,10 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
         "build_or_replace_all_alignment_pages_for_document",
         fail_alignment_build_or_replace,
     )
-    project_id, document_id = await app_factory.create_project_with_ocr_document()
+    (
+        project_id,
+        document_id,
+    ) = await app_factory.create_project_with_alignment_ready_document()
     _, thread_id = await app_factory.create_thread(project_id=project_id)
     async with session_factory() as session:
         session.add(

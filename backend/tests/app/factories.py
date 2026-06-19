@@ -23,6 +23,7 @@ from app.projects.repository import ProjectsRepository
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from tests.alignment_fixtures import alignment_source_fixture
 
 
 class _Unset:
@@ -32,7 +33,7 @@ class _Unset:
 _UNSET = _Unset()
 
 
-def _blank_pdf_bytes() -> bytes:
+def _blank_partial_non_alignment_pdf_bytes() -> bytes:
     document = pymupdf.open()
     try:
         document.new_page(width=360, height=400)
@@ -41,14 +42,16 @@ def _blank_pdf_bytes() -> bytes:
         document.close()
 
 
-_DEFAULT_OCR_SOURCE_PDF = _blank_pdf_bytes()
+_PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF = _blank_partial_non_alignment_pdf_bytes()
 
 
-def default_ocr_source_pdf() -> bytes:
-    return _DEFAULT_OCR_SOURCE_PDF
+def partial_non_alignment_ocr_source_pdf() -> bytes:
+    """Blank PDF bytes for tests that only need a partial OCR artifact."""
+    return _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF
 
 
-def default_ocr_blocks_json() -> OcrBlocksPayload:
+def partial_non_alignment_ocr_blocks_json() -> OcrBlocksPayload:
+    """OCR blocks with no retained text; not valid selection-alignment input."""
     return [[]]
 
 
@@ -163,11 +166,12 @@ class AppTestFactory:
         *,
         title: str = "Doc",
         original_filename: str = "doc.pdf",
-        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
+        source_pdf: bytes | None = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
         ocr_markdown: str = "# Parsed OCR",
         ocr_blocks_json: OcrBlocksPayload | None = None,
         rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
     ) -> UUID:
+        """Create OCR-ready state with partial defaults for non-alignment tests."""
         async with self._session_factory() as session:
             document_id = await self._create_document_in_session(
                 session,
@@ -181,7 +185,7 @@ class AppTestFactory:
                 source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=(
-                    default_ocr_blocks_json()
+                    partial_non_alignment_ocr_blocks_json()
                     if ocr_blocks_json is None
                     else ocr_blocks_json
                 ),
@@ -190,16 +194,35 @@ class AppTestFactory:
             await session.commit()
             return document_id
 
+    async def create_alignment_ready_document(
+        self,
+        *,
+        title: str = "Alignment document",
+        original_filename: str = "alignment.pdf",
+        markdown_text: str = "Mapped markdown.",
+        rag_manifest_json: dict[str, Any] | None | _Unset = _UNSET,
+    ) -> UUID:
+        source_fixture = alignment_source_fixture(markdown_text)
+        return await self.create_ocr_ready_document(
+            title=title,
+            original_filename=original_filename,
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
+            rag_manifest_json=rag_manifest_json,
+        )
+
     async def create_statement_ready_document(
         self,
         *,
         title: str = "Statement Document",
         original_filename: str = "statements.pdf",
-        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
+        source_pdf: bytes | None = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
         ocr_markdown: str = "# Parsed OCR",
         ocr_blocks_json: OcrBlocksPayload | None = None,
         resolved_statements: dict[str, Any] | None = None,
     ) -> UUID:
+        """Create statement-ready state with partial defaults for non-alignment tests."""
         async with self._session_factory() as session:
             document_id = await self._create_document_in_session(
                 session,
@@ -213,7 +236,7 @@ class AppTestFactory:
                 source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=(
-                    default_ocr_blocks_json()
+                    partial_non_alignment_ocr_blocks_json()
                     if ocr_blocks_json is None
                     else ocr_blocks_json
                 ),
@@ -261,10 +284,11 @@ class AppTestFactory:
         *,
         title: str = "OCR document",
         original_filename: str = "ocr.pdf",
-        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
+        source_pdf: bytes | None = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
         ocr_markdown: str = "line 1\nline 2\nline 3\nline 4\n",
         ocr_blocks_json: OcrBlocksPayload | None = None,
     ) -> tuple[UUID, UUID]:
+        """Create a project OCR document with partial defaults unless overridden."""
         async with self._session_factory() as session:
             project = await ProjectsRepository(session).create(
                 name=f"Project {uuid4()}"
@@ -283,13 +307,29 @@ class AppTestFactory:
                 source_pdf=source_pdf,
                 ocr_markdown=ocr_markdown,
                 ocr_blocks_json=(
-                    default_ocr_blocks_json()
+                    partial_non_alignment_ocr_blocks_json()
                     if ocr_blocks_json is None
                     else ocr_blocks_json
                 ),
             )
             await session.commit()
             return project_id, document_id
+
+    async def create_project_with_alignment_ready_document(
+        self,
+        *,
+        title: str = "Alignment document",
+        original_filename: str = "alignment.pdf",
+        markdown_text: str = "Mapped markdown.",
+    ) -> tuple[UUID, UUID]:
+        source_fixture = alignment_source_fixture(markdown_text)
+        return await self.create_project_with_ocr_document(
+            title=title,
+            original_filename=original_filename,
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
+        )
 
     async def add_project_document(
         self,
@@ -298,7 +338,7 @@ class AppTestFactory:
         title: str = "Added document",
         status: DocumentStatus = DocumentStatus.ocr_ready,
         with_ocr: bool = True,
-        source_pdf: bytes | None = _DEFAULT_OCR_SOURCE_PDF,
+        source_pdf: bytes | None = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
     ) -> UUID:
         async with self._session_factory() as session:
             document_id = await self._create_document_in_session(
@@ -313,7 +353,7 @@ class AppTestFactory:
                     document_id,
                     source_pdf=source_pdf,
                     ocr_markdown=f"OCR text for {title}",
-                    ocr_blocks_json=default_ocr_blocks_json(),
+                    ocr_blocks_json=partial_non_alignment_ocr_blocks_json(),
                 )
             await ProjectsRepository(session).add_documents(project_id, [document_id])
             await session.commit()
@@ -481,10 +521,11 @@ class AppTestFactory:
         document_id: UUID,
         *,
         title: str | None = None,
-        source_pdf: bytes | None | _Unset = _DEFAULT_OCR_SOURCE_PDF,
+        source_pdf: bytes | None | _Unset = _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF,
         ocr_markdown: str = "OCR text after baseline",
         ocr_blocks_json: OcrBlocksPayload | None = None,
     ) -> None:
+        """Mark OCR-ready with partial defaults for non-alignment tests."""
         async with self._session_factory() as session:
             document = await DocumentsRepository(session).get_basic(document_id)
             assert document is not None
@@ -498,12 +539,28 @@ class AppTestFactory:
                 artifact.source_pdf = cast(bytes | None, source_pdf)
             artifact.ocr_markdown = ocr_markdown
             artifact.ocr_blocks_json = (
-                default_ocr_blocks_json()
+                partial_non_alignment_ocr_blocks_json()
                 if ocr_blocks_json is None
                 else ocr_blocks_json
             )
             set_artifact_source_hashes(artifact)
             await session.commit()
+
+    async def mark_alignment_ready(
+        self,
+        document_id: UUID,
+        *,
+        title: str | None = None,
+        markdown_text: str = "Mapped markdown.",
+    ) -> None:
+        source_fixture = alignment_source_fixture(markdown_text)
+        await self.mark_ocr_ready(
+            document_id,
+            title=title,
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
+        )
 
     async def create_thread(
         self,

@@ -337,6 +337,7 @@ async def test_read_source_requires_artifact_relationship_loaded_without_lazy_lo
 async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    source_fixture = alignment_source_fixture("Mapped markdown.")
     async with session_factory() as session:
         document = Document(
             title="Unloaded Hashes",
@@ -350,9 +351,9 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         await session.flush()
         artifact = DocumentArtifact(
             document_id=document.id,
-            source_pdf=b"pdf",
-            ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -448,6 +449,7 @@ async def test_repository_selection_read_source_returns_none_for_missing_documen
 async def test_repository_selection_read_source_returns_loaded_dto(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    source_fixture = alignment_source_fixture("Mapped markdown.")
     async with session_factory() as session:
         document = Document(
             title="Selection Source",
@@ -461,9 +463,9 @@ async def test_repository_selection_read_source_returns_loaded_dto(
         await session.flush()
         artifact = DocumentArtifact(
             document_id=document.id,
-            source_pdf=b"pdf",
-            ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)
@@ -681,6 +683,7 @@ async def test_repository_page_summary_read_source_returns_none_for_missing_docu
 async def test_repository_page_summary_read_source_returns_loaded_hashes(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    source_fixture = alignment_source_fixture("Mapped markdown.")
     async with session_factory() as session:
         document = Document(
             title="Page Summary Source",
@@ -694,9 +697,9 @@ async def test_repository_page_summary_read_source_returns_loaded_hashes(
         await session.flush()
         artifact = DocumentArtifact(
             document_id=document.id,
-            source_pdf=b"pdf",
-            ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
+            source_pdf=source_fixture.source_pdf,
+            ocr_markdown=source_fixture.markdown_text,
+            ocr_blocks_json=source_fixture.ocr_blocks,
         )
         set_artifact_source_hashes(artifact)
         session.add(artifact)

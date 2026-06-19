@@ -29,8 +29,8 @@ from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
-from tests.alignment_fixtures import rag_chunking_source_fixture
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.rag_fixtures import rag_chunking_source_fixture
 
 
 def _canonical_json_sha256(payload: object) -> str:

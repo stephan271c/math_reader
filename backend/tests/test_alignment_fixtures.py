@@ -8,8 +8,8 @@ from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from tests.alignment_fixtures import (
     AlignmentSourceFixture,
     alignment_source_fixture,
-    ocr_1000_bbox_from_pdf_bbox,
 )
+from tests.ocr_source_fixtures import ocr_1000_bbox_from_pdf_bbox
 
 
 def _pdf_line_index(source_fixture: AlignmentSourceFixture) -> dict[str, Any]:

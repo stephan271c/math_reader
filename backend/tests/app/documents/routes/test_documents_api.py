@@ -19,7 +19,6 @@ from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.core.request_id import REQUEST_ID_HEADER
 from app.documents.alignment.service import AlignmentIndexService
-from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -1106,12 +1105,10 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
     app_factory,
     monkeypatch,
 ) -> None:
-    document_id = await app_factory.create_ocr_ready_document(
+    document_id = await app_factory.create_alignment_ready_document(
         title="Ready Document",
         original_filename="ready.pdf",
-        source_pdf=b"pdf",
-        ocr_markdown="Mapped markdown.",
-        ocr_blocks_json=[],
+        markdown_text="Mapped markdown.",
     )
     async with session_factory() as session:
         stale_source_hashes = {
@@ -1220,29 +1217,14 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
 async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard(
     client,
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
-    async with session_factory() as session:
-        document = Document(
-            title="Ready Without Alignment",
-            original_filename="ready-without-alignment.pdf",
-            content_type="application/pdf",
-            file_size=8,
-            checksum_sha256="4" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        artifact = DocumentArtifact(
-            document_id=document.id,
-            source_pdf=b"pdf",
-            ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
-        )
-        set_artifact_source_hashes(artifact)
-        session.add(artifact)
-        document_id = document.id
-        await session.commit()
+    document_id = await app_factory.create_alignment_ready_document(
+        title="Ready Without Alignment",
+        original_filename="ready-without-alignment.pdf",
+        markdown_text="Mapped markdown.",
+    )
 
     async def fail_alignment_build_or_replace(*args, **kwargs):
         del args, kwargs
@@ -1283,31 +1265,21 @@ async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard
 async def test_selection_resolve_returns_alignment_unavailable_for_partial_shards(
     client,
     session_factory,
+    app_factory,
     monkeypatch,
 ) -> None:
+    document_id = await app_factory.create_alignment_ready_document(
+        title="Partially Aligned Document",
+        original_filename="partially-aligned.pdf",
+        markdown_text="Mapped markdown.",
+    )
     async with session_factory() as session:
-        document = Document(
-            title="Partially Aligned Document",
-            original_filename="partially-aligned.pdf",
-            content_type="application/pdf",
-            file_size=8,
-            checksum_sha256="5" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        artifact = DocumentArtifact(
-            document_id=document.id,
-            source_pdf=b"pdf",
-            ocr_markdown="Mapped markdown.",
-            ocr_blocks_json=[],
-        )
-        set_artifact_source_hashes(artifact)
-        session.add(artifact)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
         current_alignment_json = {
             "version": SELECTION_ALIGNMENT_SHARD_VERSION,
             "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
-            "document_id": str(document.id),
+            "document_id": str(document_id),
             "page_index": 0,
             "source_hashes": {
                 "ocr_markdown_sha256": artifact.ocr_markdown_sha256,
@@ -1322,7 +1294,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
         }
         session.add(
             DocumentAlignmentPage(
-                document_id=document.id,
+                document_id=document_id,
                 page_index=0,
                 alignment_version=SELECTION_ALIGNMENT_VERSION,
                 source_ocr_markdown_sha256=artifact.ocr_markdown_sha256,
@@ -1333,7 +1305,6 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
                 alignment_json=current_alignment_json,
             )
         )
-        document_id = document.id
         await session.commit()
 
     async def fail_alignment_build_or_replace(*args, **kwargs):

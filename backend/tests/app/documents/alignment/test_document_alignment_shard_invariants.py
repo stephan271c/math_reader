@@ -20,6 +20,7 @@ from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.alignment.factories import (
     current_alignment_page,
     current_alignment_source_hashes,
@@ -321,6 +322,7 @@ async def test_get_current_page_shards_returns_empty_without_alignment_build_or_
         "build_or_replace_all_alignment_pages_for_document",
         fail_alignment_build_or_replace,
     )
+    source_fixture = alignment_source_fixture("Mapped markdown.")
     document = Document(
         id=uuid4(),
         title="Missing Shards",
@@ -331,9 +333,9 @@ async def test_get_current_page_shards_returns_empty_without_alignment_build_or_
         status=DocumentStatus.ocr_ready,
     )
     document.artifact = DocumentArtifact(
-        source_pdf=b"pdf",
-        ocr_markdown="Mapped markdown.",
-        ocr_blocks_json=[],
+        source_pdf=source_fixture.source_pdf,
+        ocr_markdown=source_fixture.markdown_text,
+        ocr_blocks_json=source_fixture.ocr_blocks,
     )
     set_artifact_source_hashes(document.artifact)
     source = selection_alignment_source_from_document(document)

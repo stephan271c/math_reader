@@ -2,16 +2,24 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
+from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import ProjectDocument
 from app.statement_index.models import DocumentStatement
 from doc_processing.layout.bbox_index import OcrBlocksPayload
-from tests.app.factories import AppTestFactory
+from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from tests.app.factories import (
+    AppTestFactory,
+    partial_non_alignment_ocr_blocks_json,
+    partial_non_alignment_ocr_source_pdf,
+)
 
 
 def _ocr_blocks_payload(content: str) -> OcrBlocksPayload:
@@ -113,7 +121,7 @@ async def test_app_factory_add_artifact_explicit_none_clears_field_and_hash(
     assert artifact.ocr_blocks_sha256 is not None
 
 
-async def test_app_factory_create_project_with_ocr_document_creates_link_and_artifact(
+async def test_app_factory_create_project_with_ocr_document_creates_partial_artifact(
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -134,13 +142,14 @@ async def test_app_factory_create_project_with_ocr_document_creates_link_and_art
     assert link is not None
     assert artifact is not None
     assert artifact.ocr_markdown == "line 1\nline 2\nline 3\nline 4\n"
-    assert artifact.ocr_blocks_json == [[]]
+    assert artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
+    assert artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
     assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None
 
 
-async def test_app_factory_add_project_document_creates_link_and_optional_artifact(
+async def test_app_factory_add_project_document_creates_partial_artifact(
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -164,7 +173,8 @@ async def test_app_factory_add_project_document_creates_link_and_optional_artifa
     assert link is not None
     assert artifact is not None
     assert artifact.ocr_markdown == "OCR text for Added"
-    assert artifact.ocr_blocks_json == [[]]
+    assert artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
+    assert artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
     assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None
@@ -214,6 +224,86 @@ async def test_app_factory_create_ocr_ready_document_creates_hashed_ocr_artifact
     assert artifact.source_pdf_sha256 is not None
     assert artifact.ocr_markdown_sha256 is not None
     assert artifact.ocr_blocks_sha256 is not None
+
+
+async def test_app_factory_partial_ocr_defaults_are_not_alignment_ready(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document()
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
+        assert artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
+
+        with pytest.raises(AlignmentSourceOcrNotReadyError, match="retained OCR"):
+            await DocumentsRepository(session).get_alignment_page_build_source(
+                document_id
+            )
+
+
+async def test_app_factory_create_alignment_ready_document_creates_coherent_source(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    document_id = await app_factory.create_alignment_ready_document(
+        markdown_text="Mapped markdown."
+    )
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        source = await DocumentsRepository(session).get_alignment_page_build_source(
+            document_id
+        )
+
+    assert document is not None
+    assert document.status == DocumentStatus.ocr_ready
+    assert artifact is not None
+    assert isinstance(artifact.source_pdf, bytes)
+    assert isinstance(artifact.ocr_markdown, str)
+    assert isinstance(artifact.ocr_blocks_json, list)
+    assert artifact.ocr_markdown == "Mapped markdown."
+    assert artifact.ocr_blocks_json != partial_non_alignment_ocr_blocks_json()
+    assert source is not None
+    assert source.document_id == document_id
+    assert source.source == AlignmentSourceSnapshot(
+        markdown_text=artifact.ocr_markdown,
+        ocr_blocks=artifact.ocr_blocks_json,
+        source_pdf=artifact.source_pdf,
+    )
+    assert artifact.ocr_markdown_sha256 == source.source_hashes.ocr_markdown_sha256
+    assert artifact.ocr_blocks_sha256 == source.source_hashes.ocr_blocks_sha256
+    assert artifact.source_pdf_sha256 == source.source_hashes.source_pdf_sha256
+
+
+async def test_app_factory_create_project_with_alignment_ready_document_links_source(
+    app_factory: AppTestFactory,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    (
+        project_id,
+        document_id,
+    ) = await app_factory.create_project_with_alignment_ready_document(
+        markdown_text="Project mapped markdown."
+    )
+
+    async with session_factory() as session:
+        link = await session.scalar(
+            select(ProjectDocument).where(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.document_id == document_id,
+            )
+        )
+        source = await DocumentsRepository(session).get_alignment_page_build_source(
+            document_id
+        )
+
+    assert link is not None
+    assert source is not None
+    assert source.markdown_text == "Project mapped markdown."
 
 
 async def test_app_factory_create_statement_ready_document_can_seed_index(
