@@ -4,9 +4,10 @@ import hashlib
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import update
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.upsert import dialect_upsert_insert
 from app.documents.models import DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.source_hashes import (
@@ -143,18 +144,19 @@ class DocumentArtifactRepository:
             "rag_manifest_json": None,
             **source_hashes.as_artifact_update(),
         }
-        result = await self.session.execute(
-            update(DocumentArtifact)
-            .where(DocumentArtifact.document_id == document_id)
-            .values(**values)
+        statement = dialect_upsert_insert(self.session, DocumentArtifact).values(
+            document_id=document_id,
+            **values,
         )
-        if result.rowcount == 0:
-            self.session.add(
-                DocumentArtifact(
-                    document_id=document_id,
-                    **values,
-                )
+        await self.session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[DocumentArtifact.__table__.c.document_id],
+                set_={
+                    **{key: getattr(statement.excluded, key) for key in values},
+                    "updated_at": func.now(),
+                },
             )
+        )
         await self.session.flush()
 
     async def store_annotated_pdf(

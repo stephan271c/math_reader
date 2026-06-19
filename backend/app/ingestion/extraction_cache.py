@@ -3,10 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.upsert import dialect_upsert_insert
 from app.documents.models import DocumentStatementExtractionPart
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.extraction_runner import (
@@ -94,38 +94,26 @@ class DocumentStatementExtractionCache:
             "payload_json": payload,
         }
         async with self.session_factory() as session:
-            result = await session.execute(
-                update(DocumentStatementExtractionPart)
-                .where(
-                    DocumentStatementExtractionPart.document_id == self.document_id,
-                    DocumentStatementExtractionPart.run_key == run_key,
-                    DocumentStatementExtractionPart.chunk_id == chunk.chunk_id,
-                )
-                .values(**values)
+            statement = dialect_upsert_insert(
+                session,
+                DocumentStatementExtractionPart,
+            ).values(
+                document_id=self.document_id,
+                run_key=run_key,
+                chunk_id=chunk.chunk_id,
+                **values,
             )
-            if result.rowcount:
-                await session.commit()
-                return
-
-            session.add(
-                DocumentStatementExtractionPart(
-                    document_id=self.document_id,
-                    run_key=run_key,
-                    chunk_id=chunk.chunk_id,
-                    **values,
+            await session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[
+                        DocumentStatementExtractionPart.__table__.c.document_id,
+                        DocumentStatementExtractionPart.__table__.c.run_key,
+                        DocumentStatementExtractionPart.__table__.c.chunk_id,
+                    ],
+                    set_={
+                        **{key: getattr(statement.excluded, key) for key in values},
+                        "updated_at": func.now(),
+                    },
                 )
             )
-            try:
-                await session.commit()
-            except IntegrityError:
-                await session.rollback()
-                await session.execute(
-                    update(DocumentStatementExtractionPart)
-                    .where(
-                        DocumentStatementExtractionPart.document_id == self.document_id,
-                        DocumentStatementExtractionPart.run_key == run_key,
-                        DocumentStatementExtractionPart.chunk_id == chunk.chunk_id,
-                    )
-                    .values(**values)
-                )
-                await session.commit()
+            await session.commit()
