@@ -5,6 +5,8 @@ from uuid import UUID
 from app.documents.schemas import (
     DocumentStatementCatalogItem,
     DocumentStatementDetailRead,
+    LineRegion,
+    PdfRegion,
 )
 from app.region_geometry import line_regions_to_payload, pdf_regions_to_payload
 from app.statement_index.context import statement_context
@@ -34,6 +36,22 @@ def serialize_statement_detail(
     document_title: str,
 ) -> DocumentStatementDetailRead:
     context = statement_context(statement)
+    pdf_regions = [
+        PdfRegion(**payload)
+        for payload in pdf_regions_to_payload(statement.pdf_regions)
+    ]
+    line_regions = [
+        LineRegion(**payload)
+        for payload in line_regions_to_payload(statement.line_regions)
+    ]
+    proof_pdf_regions = [
+        PdfRegion(**payload)
+        for payload in pdf_regions_to_payload(statement.proof_pdf_regions)
+    ]
+    proof_line_regions = [
+        LineRegion(**payload)
+        for payload in line_regions_to_payload(statement.proof_line_regions)
+    ]
     return DocumentStatementDetailRead(
         document_id=UUID(context["document_id"]),
         document_title=document_title,
@@ -48,13 +66,13 @@ def serialize_statement_detail(
         references=statement.references,
         used_by=statement.used_by,
         page_indices=statement.page_indices,
-        pdf_regions=pdf_regions_to_payload(statement.pdf_regions),
-        line_regions=line_regions_to_payload(statement.line_regions),
+        pdf_regions=pdf_regions,
+        line_regions=line_regions,
         markdown_start_line=statement.markdown_start_line,
         markdown_end_line=statement.markdown_end_line,
         proof_page_indices=statement.proof_page_indices,
-        proof_pdf_regions=pdf_regions_to_payload(statement.proof_pdf_regions),
-        proof_line_regions=line_regions_to_payload(statement.proof_line_regions),
+        proof_pdf_regions=proof_pdf_regions,
+        proof_line_regions=proof_line_regions,
         proof_markdown_start_line=statement.proof_markdown_start_line,
         proof_markdown_end_line=statement.proof_markdown_end_line,
     )

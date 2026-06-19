@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from statistics import median
 from typing import Any
 
@@ -217,7 +218,7 @@ def _center_inside(
 
 
 def _line_region_bbox_2d(
-    region: dict[str, Any],
+    region: Mapping[str, Any],
 ) -> tuple[float, float, float, float] | None:
     bbox = region.get("bbox_2d")
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
@@ -240,7 +241,7 @@ def _page_heights_by_index(pdf_line_index: PdfLineIndex) -> dict[int, float]:
 
 def _line_region_page_bounds(
     *,
-    line_regions: list[dict[str, Any]],
+    line_regions: Sequence[Mapping[str, Any]],
     page_heights: dict[int, float],
 ) -> dict[int, tuple[float, float]] | None:
     page_bounds: dict[int, tuple[float, float]] = {}
@@ -267,7 +268,7 @@ def _line_region_page_bounds(
 
 def _line_region_extent(
     *,
-    line_regions: list[dict[str, Any]],
+    line_regions: Sequence[Mapping[str, Any]],
     page_heights: dict[int, float],
 ) -> float | None:
     page_bounds = _line_region_page_bounds(
@@ -299,7 +300,7 @@ def _line_region_extent(
 def line_regions_within_page_ratio(
     *,
     pdf_line_index: PdfLineIndex,
-    line_regions: list[dict[str, Any]],
+    line_regions: Sequence[Mapping[str, Any]],
     max_page_ratio: float,
 ) -> bool:
     page_heights = _page_heights_by_index(pdf_line_index)

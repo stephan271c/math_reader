@@ -3,8 +3,6 @@ from __future__ import annotations
 import math
 from typing import NotRequired, TypedDict, cast
 
-from pydantic import ConfigDict
-
 from doc_processing.selection.resolution import (
     SELECTION_RESOLUTION_METHODS,
     SelectionResolutionMethod,
@@ -12,8 +10,6 @@ from doc_processing.selection.resolution import (
 
 
 class SelectionDebugMetrics(TypedDict, total=False):
-    __pydantic_config__ = ConfigDict(extra="forbid")
-
     resolution_method: SelectionResolutionMethod
     final_resolution_method: SelectionResolutionMethod
     text_match_score: float

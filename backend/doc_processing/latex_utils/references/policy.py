@@ -5,14 +5,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+TextualAbsoluteMode = Literal["guarded", "legacy", "off"]
+
 
 @dataclass(frozen=True)
 class ReferencePolicy:
     profile: Literal["gold", "legacy"] = "gold"
     enable_bracket_citations: bool = False
-    textual_absolute_mode: Literal["guarded", "legacy", "off"] = "guarded"
+    textual_absolute_mode: TextualAbsoluteMode = "guarded"
     reference_scope: Literal["math", "all"] = "math"
     suppress_low_confidence_textual_unlinked: bool = False
+
+
+def _parse_textual_absolute_mode(value: str) -> TextualAbsoluteMode:
+    if value == "guarded":
+        return "guarded"
+    if value == "legacy":
+        return "legacy"
+    if value == "off":
+        return "off"
+    raise ValueError(f"Unsupported textual absolute mode: {value}")
 
 
 def build_reference_policy(
@@ -25,7 +37,7 @@ def build_reference_policy(
 ) -> ReferencePolicy:
     if profile == "legacy":
         effective_brackets = True
-        effective_textual_mode: Literal["guarded", "legacy", "off"] = "legacy"
+        effective_textual_mode: TextualAbsoluteMode = "legacy"
     else:
         effective_brackets = False
         effective_textual_mode = "guarded"
@@ -34,11 +46,7 @@ def build_reference_policy(
         effective_brackets = True
 
     if textual_absolute_mode is not None:
-        if textual_absolute_mode not in {"guarded", "legacy", "off"}:
-            raise ValueError(
-                f"Unsupported textual absolute mode: {textual_absolute_mode}"
-            )
-        effective_textual_mode = textual_absolute_mode
+        effective_textual_mode = _parse_textual_absolute_mode(textual_absolute_mode)
 
     effective_reference_scope: Literal["math", "all"] = "math"
     if reference_scope is not None:

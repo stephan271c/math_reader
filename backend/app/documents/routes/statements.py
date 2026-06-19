@@ -73,7 +73,7 @@ async def resume_document_statements(
             )
             await session.commit()
             raise DocumentStatementExtractionEnqueueError(document_id) from exc
-    project_ids = await DocumentsRepository(session).list_project_ids(document.id)
+    project_ids = await DocumentsRepository(session).list_project_ids(document_id)
     return serialize_document(document, project_ids)
 
 
