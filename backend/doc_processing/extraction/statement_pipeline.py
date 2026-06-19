@@ -4,7 +4,6 @@ import asyncio
 from time import perf_counter
 from typing import Any
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from app.observability.contracts import LlmUsageObserver
 
@@ -30,7 +29,6 @@ async def run_statement_pipeline_async(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
     layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
@@ -134,7 +132,6 @@ def run_statement_pipeline(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
     layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
@@ -148,7 +145,6 @@ def run_statement_pipeline(
         run_statement_pipeline_async(
             document_id=document_id,
             markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
             layout_context=layout_context,
             config=config,
             extraction_payloads=extraction_payloads,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -26,6 +27,7 @@ from doc_processing.extraction.region_enrichment import (
     attach_statement_location,
 )
 from doc_processing.extraction.statement_pipeline import (
+    run_statement_pipeline,
     run_statement_pipeline_async as _run_statement_pipeline_async,
 )
 from doc_processing.extraction.statement_spans import (
@@ -41,7 +43,7 @@ from doc_processing.layout.bbox_index import (
     OcrPageBlocks,
 )
 from doc_processing.layout.document_layout import (
-    DocumentLayoutContext,
+    PdfBackedDocumentLayoutContext,
     build_document_layout_context,
 )
 from doc_processing.layout.geometry_types import PdfRect
@@ -54,14 +56,12 @@ async def run_statement_pipeline_async(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
-    layout_context: DocumentLayoutContext,
+    layout_context: PdfBackedDocumentLayoutContext,
     **kwargs,
 ) -> dict:
     return await _run_statement_pipeline_async(
         document_id=document_id,
         markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
         layout_context=layout_context,
         **kwargs,
     )
@@ -69,6 +69,13 @@ async def run_statement_pipeline_async(
 
 def test_empty_span_counts_uses_shared_statement_span_match_kinds() -> None:
     assert tuple(_empty_span_counts()) == STATEMENT_SPAN_MATCH_KINDS
+
+
+def test_statement_pipeline_signatures_accept_only_canonical_layout_input() -> None:
+    assert (
+        "ocr_blocks" not in inspect.signature(_run_statement_pipeline_async).parameters
+    )
+    assert "ocr_blocks" not in inspect.signature(run_statement_pipeline).parameters
 
 
 def _statement_payload(
@@ -106,7 +113,7 @@ def _pdf_backed_layout_context(
     document_id: str,
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
-) -> DocumentLayoutContext:
+) -> PdfBackedDocumentLayoutContext:
     return build_document_layout_context(
         document_id=document_id,
         markdown_text=markdown_text,
@@ -320,7 +327,6 @@ async def test_statement_pipeline_rejects_fixture_payload_missing_response() -> 
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text="Theorem 1. Test.",
-            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text="Theorem 1. Test.",
@@ -343,7 +349,6 @@ async def test_statement_pipeline_rejects_non_object_response_item_with_part_con
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=statement_text,
-            ocr_blocks=[[_ocr_block(1, statement_text)]],
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=statement_text,
@@ -739,7 +744,6 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -828,7 +832,6 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -915,7 +918,6 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -948,7 +950,6 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -997,7 +998,6 @@ async def test_statement_pipeline_rejects_statement_text_from_another_chunk() ->
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -1029,7 +1029,6 @@ async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> Non
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -1073,7 +1072,6 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1112,7 +1110,6 @@ async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> N
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1144,7 +1141,6 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1192,7 +1188,6 @@ async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1304,7 +1299,6 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1360,7 +1354,6 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1420,7 +1413,6 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drif
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1482,7 +1474,6 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1555,7 +1546,6 @@ async def test_statement_pipeline_tries_later_suffix_candidate_after_validation_
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1613,7 +1603,6 @@ async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift(
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1662,7 +1651,6 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1735,7 +1723,6 @@ async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_a
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1784,7 +1771,6 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1855,7 +1841,6 @@ async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> N
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -1909,7 +1894,6 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -2032,7 +2016,6 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -2089,7 +2072,6 @@ async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -2146,7 +2128,6 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -2205,7 +2186,6 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -2266,7 +2246,6 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,
@@ -2335,7 +2314,6 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=ocr_blocks,
         layout_context=build_document_layout_context(
             document_id="doc",
             markdown_text=markdown,

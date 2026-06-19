@@ -111,6 +111,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
         assert kwargs["markdown_text"] == source_markdown
+        assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
         return {
@@ -203,6 +204,9 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
+        assert "ocr_blocks" not in kwargs
+        assert "source_pdf" not in kwargs
+        assert kwargs["layout_context"].bbox_index is not None
         return {
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},
@@ -286,6 +290,9 @@ async def test_document_pipeline_service_reports_and_clears_statement_progress(
             observed_progress.append(document.processing_progress_json)
 
     async def fake_run_statement_pipeline_async(**kwargs):
+        assert "ocr_blocks" not in kwargs
+        assert "source_pdf" not in kwargs
+        assert kwargs["layout_context"].bbox_index is not None
         progress_callback = kwargs["progress_callback"]
         await progress_callback(0, 3)
         await capture_progress()
@@ -609,6 +616,9 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         await session.commit()
 
     async def fake_run_statement_pipeline_async(**kwargs):
+        assert "ocr_blocks" not in kwargs
+        assert "source_pdf" not in kwargs
+        assert kwargs["layout_context"].bbox_index is not None
         return {
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},

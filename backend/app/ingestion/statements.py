@@ -27,10 +27,7 @@ from app.observability.stage_recorder import run_observed_stage
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
-from doc_processing.layout.bbox_index import (
-    OcrBlocksPayload,
-    parse_glm_ocr_blocks_payload,
-)
+from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
 from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     build_document_layout_context,
@@ -43,9 +40,10 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True, slots=True)
 class _SourceOcrLoadResult:
     ocr_markdown: str
-    ocr_blocks: OcrBlocksPayload
-    source_pdf: bytes
     layout_context: PdfBackedDocumentLayoutContext
+    page_count: int
+    block_count: int
+    source_pdf_byte_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +120,6 @@ class StatementExtractionService:
         result = await run_statement_pipeline_async(
             document_id=str(document_id),
             markdown_text=source_ocr.ocr_markdown,
-            ocr_blocks=source_ocr.ocr_blocks,
             layout_context=source_ocr.layout_context,
             config=config,
             extraction_payloads=extraction_payloads,
@@ -172,14 +169,15 @@ class StatementExtractionService:
         ocr_blocks = parse_glm_ocr_blocks_payload(ocr_blocks_json)
         return _SourceOcrLoadResult(
             ocr_markdown=ocr_markdown,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
             layout_context=build_document_layout_context(
                 document_id=str(document_id),
                 markdown_text=ocr_markdown,
                 ocr_blocks=ocr_blocks,
                 source_pdf=source_pdf,
             ),
+            page_count=len(ocr_blocks),
+            block_count=sum(len(page) for page in ocr_blocks),
+            source_pdf_byte_count=len(source_pdf),
         )
 
     async def _store_resolved_statements(
@@ -215,7 +213,7 @@ def _source_ocr_loaded_payload(
 ) -> dict[str, int | None]:
     return {
         "markdown_char_count": len(source_ocr.ocr_markdown),
-        "page_count": len(source_ocr.ocr_blocks),
-        "block_count": sum(len(page) for page in source_ocr.ocr_blocks),
-        "source_pdf_byte_count": len(source_ocr.source_pdf),
+        "page_count": source_ocr.page_count,
+        "block_count": source_ocr.block_count,
+        "source_pdf_byte_count": source_ocr.source_pdf_byte_count,
     }

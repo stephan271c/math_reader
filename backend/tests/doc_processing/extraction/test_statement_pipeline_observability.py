@@ -674,7 +674,6 @@ async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> 
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -711,7 +710,6 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=statement_text,
-        ocr_blocks=ocr_blocks,
         layout_context=_pdf_backed_layout_context(
             document_id="doc",
             markdown_text=statement_text,
@@ -746,7 +744,6 @@ async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -792,7 +789,6 @@ async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -818,7 +814,6 @@ async def test_statement_pipeline_records_extraction_pipeline_failed_after_plann
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -880,7 +875,6 @@ async def test_provider_success_then_normalization_failure_records_completed_ter
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -968,7 +962,6 @@ async def test_provider_success_then_cache_failure_records_completed_terminal(
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
@@ -1036,7 +1029,6 @@ async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
             layout_context=_pdf_backed_layout_context(
                 document_id="doc",
                 markdown_text=markdown,
