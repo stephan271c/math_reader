@@ -13,7 +13,10 @@ from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
 from app.ingestion.maintenance import best_effort_prune_expired_extraction_configs
-from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+from app.ingestion.schemas import (
+    ExtractionConfigSource,
+    ResolvedExtractionPipelineConfig,
+)
 
 
 ExtractionConfigReferenceKind = Literal["database", "environment"]
@@ -128,11 +131,14 @@ class ExtractionConfigResolver:
             if record is None:
                 raise ValueError("Extraction config was not found or has expired.")
 
+            source = _extraction_config_source(record.source)
             api_key = (
                 self.settings.app_extraction_llm_api_key
-                if record.source == "environment"
+                if source == "environment"
                 else record.api_key
             )
+            if api_key is None:
+                raise ValueError("Extraction config requires api_key.")
             config = ResolvedExtractionPipelineConfig(
                 api_key=api_key,
                 model=record.model,
@@ -140,7 +146,7 @@ class ExtractionConfigResolver:
                 base_url=record.base_url,
                 chunk_limit=record.chunk_limit,
                 reasoning_effort=record.reasoning_effort,
-                source=record.source,
+                source=source,
                 handoff="database",
             )
             await repository.mark_consumed(
@@ -151,13 +157,21 @@ class ExtractionConfigResolver:
         return config
 
     def _environment_extraction_config(self) -> ResolvedExtractionPipelineConfig:
-        return ResolvedExtractionPipelineConfig(
-            api_key=self.settings.app_extraction_llm_api_key,
-            model=self.settings.app_extraction_llm_model,
-            provider=self.settings.app_extraction_llm_provider or "openai",
-            base_url=self.settings.app_extraction_llm_base_url,
-            chunk_limit=self.settings.app_extraction_chunk_max_chars,
-            reasoning_effort=self.settings.app_extraction_llm_reasoning_effort,
-            source="environment",
-            handoff="environment",
+        return ResolvedExtractionPipelineConfig.model_validate(
+            {
+                "api_key": self.settings.app_extraction_llm_api_key,
+                "model": self.settings.app_extraction_llm_model,
+                "provider": self.settings.app_extraction_llm_provider or "openai",
+                "base_url": self.settings.app_extraction_llm_base_url,
+                "chunk_limit": self.settings.app_extraction_chunk_max_chars,
+                "reasoning_effort": self.settings.app_extraction_llm_reasoning_effort,
+                "source": "environment",
+                "handoff": "environment",
+            }
         )
+
+
+def _extraction_config_source(value: str) -> ExtractionConfigSource:
+    if value == "request" or value == "environment":
+        return value
+    raise ValueError("Extraction config source must be request or environment.")

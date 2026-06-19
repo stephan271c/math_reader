@@ -160,6 +160,18 @@ def test_resolve_extraction_config_uses_env_only() -> None:
     }
 
 
+def test_resolve_extraction_config_rejects_partial_env_config() -> None:
+    with pytest.raises(ValueError, match="base_url"):
+        resolve_extraction_pipeline_config(
+            None,
+            settings=Settings(
+                _env_file=None,
+                app_extraction_llm_api_key="env-key",
+                app_extraction_llm_model="env-model",
+            ),
+        )
+
+
 def test_resolve_extraction_config_does_not_merge_missing_model_from_env() -> None:
     settings = Settings(
         _env_file=None,

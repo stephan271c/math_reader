@@ -60,6 +60,22 @@ async def test_resolver_resolves_environment_reference_and_prunes(
     assert record is None
 
 
+async def test_resolver_rejects_incomplete_environment_reference_config(
+    session_factory,
+) -> None:
+    with pytest.raises(ValueError, match="model"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=Settings(
+                _env_file=None,
+                app_extraction_llm_api_key="env-worker-key",
+            ),
+        ).resolve_task_reference(
+            ExtractionConfigReference.environment().to_task_arg(),
+            document_id=uuid4(),
+        )
+
+
 async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     session_factory,
     app_factory,

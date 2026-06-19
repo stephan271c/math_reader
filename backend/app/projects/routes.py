@@ -204,18 +204,19 @@ async def upload_project_document(
         upload=file,
         title=title,
     )
+    document_id = _uuid_from_orm_value(document.id)
     await session.commit()
     if ingest.settings.ocr_auto_process_on_upload:
         try:
             await ingest.enqueue_ocr_task(
-                document.id,
+                document_id,
                 extraction_config=extraction_config,
                 parent_request_id=get_request_id(request),
             )
         except Exception:
-            document = await ingest.record_ocr_enqueue_failure(document.id)
+            await ingest.record_ocr_enqueue_failure(document_id)
             await session.commit()
-    return await _read_document_response(session, document.id)
+    return await _read_document_response(session, document_id)
 
 
 @router.post(
@@ -239,7 +240,9 @@ async def link_existing_documents(
 
     serialized: list[DocumentRead] = []
     for document in documents:
-        serialized.append(await _read_document_response(session, document.id))
+        serialized.append(
+            await _read_document_response(session, _uuid_from_orm_value(document.id))
+        )
     return serialized
 
 
@@ -260,3 +263,9 @@ async def remove_project_document(
         raise DocumentNotFoundError()
     await projects.remove_document(project_id, document_id)
     await session.commit()
+
+
+def _uuid_from_orm_value(value: object) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    return UUID(str(value))

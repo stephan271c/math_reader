@@ -96,10 +96,11 @@ class DocumentIngestService:
             checksum_sha256=checksum,
             status=initial_status,
         )
+        document_id = _uuid_from_orm_value(document.id)
         await self.artifacts.create_artifact(
-            document_id=document.id, source_pdf=payload
+            document_id=document_id, source_pdf=payload
         )
-        await self.projects.add_documents(project_id, [document.id])
+        await self.projects.add_documents(project_id, [document_id])
         return document
 
     async def enqueue_ocr_task(
@@ -258,3 +259,9 @@ def _dispatch_statements(
         force_refresh,
         parent_request_id=parent_request_id,
     )
+
+
+def _uuid_from_orm_value(value: object) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    return UUID(str(value))

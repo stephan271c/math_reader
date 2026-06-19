@@ -36,15 +36,11 @@ def extraction_config_from_upload_form(
         )
     ):
         return None
-    config_kwargs: dict[str, object] = {
-        "api_key": normalized_api_key,
-        "model": normalized_model,
-        "base_url": normalized_base_url,
-    }
-    if chunk_limit is not None:
-        config_kwargs["chunk_limit"] = chunk_limit
-    if normalized_provider is not None:
-        config_kwargs["provider"] = normalized_provider
-    if normalized_reasoning_effort is not None:
-        config_kwargs["reasoning_effort"] = normalized_reasoning_effort
-    return ExtractionPipelineConfig(**config_kwargs)
+    return ExtractionPipelineConfig(
+        api_key=normalized_api_key,
+        model=normalized_model,
+        provider=normalized_provider,
+        base_url=normalized_base_url,
+        chunk_limit=chunk_limit,
+        reasoning_effort=normalized_reasoning_effort,
+    )

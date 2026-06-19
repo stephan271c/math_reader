@@ -4,7 +4,7 @@ from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
-from litellm import LITELLM_CHAT_PROVIDERS
+from litellm.constants import LITELLM_CHAT_PROVIDERS
 
 from app.core.config import Settings
 
@@ -82,47 +82,51 @@ def resolve_extraction_pipeline_config(
     *,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
-    has_request_api_key = config is not None and config.api_key is not None
-    request_chunk_limit = (
-        config.chunk_limit
-        if config is not None and config.chunk_limit is not None
-        else None
-    )
-    request_reasoning_effort = (
-        config.reasoning_effort
-        if config is not None and config.reasoning_effort is not None
-        else None
-    )
-    has_request_overrides = config is not None and any(
+    request_model: str | None = None
+    request_provider: str | None = None
+    request_base_url: str | None = None
+    request_chunk_limit: int | None = None
+    request_reasoning_effort: str | None = None
+
+    if config is not None:
+        request_api_key = config.api_key
+        request_model = config.model
+        request_provider = config.provider
+        request_base_url = config.base_url
+        request_chunk_limit = config.chunk_limit
+        request_reasoning_effort = config.reasoning_effort
+        if request_api_key is not None:
+            return ResolvedExtractionPipelineConfig.model_validate(
+                {
+                    "api_key": request_api_key,
+                    "model": request_model,
+                    "provider": request_provider or "openai",
+                    "base_url": request_base_url,
+                    "chunk_limit": (
+                        request_chunk_limit
+                        if request_chunk_limit is not None
+                        else settings.app_extraction_chunk_max_chars
+                    ),
+                    "reasoning_effort": (
+                        request_reasoning_effort
+                        if request_reasoning_effort is not None
+                        else settings.app_extraction_llm_reasoning_effort
+                    ),
+                    "source": "request",
+                    "handoff": "database",
+                }
+            )
+
+    has_request_overrides = any(
         value is not None
         for value in (
-            config.model,
-            config.provider,
-            config.base_url,
+            request_model,
+            request_provider,
+            request_base_url,
             request_chunk_limit,
             request_reasoning_effort,
         )
     )
-
-    if has_request_api_key:
-        return ResolvedExtractionPipelineConfig(
-            api_key=config.api_key,
-            model=config.model,
-            provider=config.provider or "openai",
-            base_url=config.base_url,
-            chunk_limit=(
-                request_chunk_limit
-                if request_chunk_limit is not None
-                else settings.app_extraction_chunk_max_chars
-            ),
-            reasoning_effort=(
-                request_reasoning_effort
-                if request_reasoning_effort is not None
-                else settings.app_extraction_llm_reasoning_effort
-            ),
-            source="request",
-            handoff="database",
-        )
 
     has_env_config = any(
         value is not None
@@ -135,35 +139,37 @@ def resolve_extraction_pipeline_config(
     if not has_env_config:
         return None
 
-    return ResolvedExtractionPipelineConfig(
-        api_key=settings.app_extraction_llm_api_key,
-        model=(
-            config.model
-            if config is not None and config.model is not None
-            else settings.app_extraction_llm_model
-        ),
-        provider=(
-            config.provider
-            if config is not None and config.provider is not None
-            else settings.app_extraction_llm_provider or "openai"
-        ),
-        base_url=(
-            config.base_url
-            if config is not None and config.base_url is not None
-            else settings.app_extraction_llm_base_url
-        ),
-        chunk_limit=(
-            request_chunk_limit
-            if request_chunk_limit is not None
-            else settings.app_extraction_chunk_max_chars
-        ),
-        reasoning_effort=(
-            request_reasoning_effort
-            if request_reasoning_effort is not None
-            else settings.app_extraction_llm_reasoning_effort
-        ),
-        source="environment",
-        handoff="database" if has_request_overrides else "environment",
+    return ResolvedExtractionPipelineConfig.model_validate(
+        {
+            "api_key": settings.app_extraction_llm_api_key,
+            "model": (
+                request_model
+                if request_model is not None
+                else settings.app_extraction_llm_model
+            ),
+            "provider": (
+                request_provider
+                if request_provider is not None
+                else settings.app_extraction_llm_provider or "openai"
+            ),
+            "base_url": (
+                request_base_url
+                if request_base_url is not None
+                else settings.app_extraction_llm_base_url
+            ),
+            "chunk_limit": (
+                request_chunk_limit
+                if request_chunk_limit is not None
+                else settings.app_extraction_chunk_max_chars
+            ),
+            "reasoning_effort": (
+                request_reasoning_effort
+                if request_reasoning_effort is not None
+                else settings.app_extraction_llm_reasoning_effort
+            ),
+            "source": "environment",
+            "handoff": "database" if has_request_overrides else "environment",
+        }
     )
 
 
