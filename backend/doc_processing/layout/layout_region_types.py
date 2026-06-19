@@ -192,7 +192,7 @@ def line_to_region(
     inference_reason: InferenceReason | None = None,
     geometry_relation: str | None = None,
 ) -> LineRegion:
-    region = {
+    region: LineRegion = {
         "page_index": line.page_index,
         "block_index": line.block_index,
         "line_index": line.line_index,

@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, TypedDict
 
 import pymupdf
 
@@ -54,6 +54,7 @@ from doc_processing.selection.source_hashes import (
 from doc_processing.selection.shards import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
+    SelectionAlignmentFragmentJson,
     SelectionAlignmentLineJson,
     SelectionAlignmentPageShard,
     SelectionAlignmentPageShardJson,
@@ -65,6 +66,17 @@ logger = logging.getLogger(__name__)
 
 class SelectionAlignmentBuildInvariantError(ValueError):
     """Selection alignment build parts violated the serializer contract."""
+
+
+class _BuiltSelectionAlignmentLineJson(TypedDict):
+    page_index: int
+    bbox_2d: list[float]
+    global_line_index: int
+    block_index: int
+    line_index: int
+    text: str
+    markdown_fragments: list[SelectionAlignmentFragmentJson]
+    match_modes: list[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +98,7 @@ class _PageMarkdownWindow:
 @dataclass(frozen=True, slots=True)
 class _PdfLineRecordLookup:
     page_index: int
-    line_records_by_index: dict[int, SelectionAlignmentLineJson]
+    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson]
     pdf_lines_by_index: dict[int, PdfLine]
 
     def required_line_key(self, region: LineRegion) -> int:
@@ -484,7 +496,7 @@ def _split_multiline_fragment_by_pdf_lines(
     return slices
 
 
-def _line_record_from_pdf_line(line: PdfLine) -> SelectionAlignmentLineJson:
+def _line_record_from_pdf_line(line: PdfLine) -> _BuiltSelectionAlignmentLineJson:
     return {
         "global_line_index": line.global_line_index,
         "page_index": line.page_index,
@@ -501,7 +513,7 @@ def _attach_fragment_spans_to_pdf_line_records(
     *,
     markdown_text: str,
     fragment_spans: list[DocumentFragmentSpan],
-    line_records_by_index: dict[int, SelectionAlignmentLineJson],
+    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson],
     pdf_lines_by_index: dict[int, PdfLine],
     page_index: int,
 ) -> None:
@@ -562,9 +574,9 @@ def _attach_fragment_spans_to_pdf_line_records(
 
 
 def _finalize_line_records(
-    line_records_by_index: dict[int, SelectionAlignmentLineJson],
+    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson],
 ) -> list[SelectionAlignmentLineJson]:
-    lines = []
+    lines: list[SelectionAlignmentLineJson] = []
     for line_index in sorted(line_records_by_index):
         record = line_records_by_index[line_index]
         record["markdown_fragments"].sort(
@@ -573,8 +585,18 @@ def _finalize_line_records(
                 item.get("markdown_offsets", {}).get("end", 0),
             )
         )
-        record["match_modes"] = sorted(record.get("match_modes", []))
-        lines.append(record)
+        record["match_modes"] = sorted(record["match_modes"])
+        finalized_record: SelectionAlignmentLineJson = {
+            "global_line_index": record["global_line_index"],
+            "page_index": record["page_index"],
+            "block_index": record["block_index"],
+            "line_index": record["line_index"],
+            "bbox_2d": record["bbox_2d"],
+            "text": record["text"],
+            "markdown_fragments": record["markdown_fragments"],
+            "match_modes": record["match_modes"],
+        }
+        lines.append(finalized_record)
     return lines
 
 
@@ -902,7 +924,7 @@ def build_selection_alignment_page_shard_from_fragments(
     fragment_spans: list[DocumentFragmentSpan],
 ) -> SelectionAlignmentPageShard:
     """Serialize fragment spans into the stable selection page-shard contract."""
-    line_records_by_index: dict[int, SelectionAlignmentLineJson] = {}
+    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson] = {}
     pdf_lines_by_index: dict[int, PdfLine] = {}
     for line in pdf_line_index.lines:
         global_line_index = line.global_line_index

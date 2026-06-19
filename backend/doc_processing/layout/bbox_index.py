@@ -3,9 +3,9 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import Literal, TypeAlias, TypeGuard, TypedDict
+from typing import Literal, TypeAlias, TypeGuard, TypedDict, cast
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -105,12 +105,50 @@ class BboxIndex(TypedDict, total=False):
     mode: BboxIndexMode
 
 
+class StrictBboxIndex(TypedDict):
+    paper_id: str
+    bbox_file: str | None
+    blocks: list[IndexedOcrBlock]
+    page_to_blocks: dict[int, list[int]]
+    block_position_in_page: dict[int, int]
+    tag_to_blocks: dict[str, list[int]]
+    paren_eq_to_blocks: dict[str, list[int]]
+    mode: BboxIndexMode
+
+
+DocumentBboxIndex: TypeAlias = StrictBboxIndex
+PageLocalBboxIndex: TypeAlias = StrictBboxIndex
+
+
+_BBOX_INDEX_REQUIRED_KEYS = (
+    "paper_id",
+    "bbox_file",
+    "blocks",
+    "page_to_blocks",
+    "block_position_in_page",
+    "tag_to_blocks",
+    "paren_eq_to_blocks",
+    "mode",
+)
+
+
 def _type_name(value: object) -> str:
     return type(value).__name__
 
 
-def _sorted_keys(keys: set[object]) -> list[object]:
+def _sorted_keys(keys: Collection[object]) -> list[object]:
     return sorted(keys, key=repr)
+
+
+def is_strict_bbox_index(index: BboxIndex) -> TypeGuard[StrictBboxIndex]:
+    return all(key in index for key in _BBOX_INDEX_REQUIRED_KEYS)
+
+
+def require_strict_bbox_index(index: BboxIndex) -> StrictBboxIndex:
+    if is_strict_bbox_index(index):
+        return cast(StrictBboxIndex, index)
+    missing = [key for key in _BBOX_INDEX_REQUIRED_KEYS if key not in index]
+    raise ValueError(f"Bbox index missing required keys: {_sorted_keys(missing)}")
 
 
 def _require_int(value: object, path: str) -> int:
@@ -387,7 +425,8 @@ def _build_page_local_bbox_index(
     global_block_start: int | None = None,
 ) -> BboxIndex:
     index = _empty_index(document_id, mode="page_local")
-    index["page_to_blocks"] = {page_index: []}
+    page_to_blocks: dict[int, list[int]] = {page_index: []}
+    index["page_to_blocks"] = page_to_blocks
 
     if page_index < 0 or page_index >= len(payload):
         return index
@@ -413,12 +452,13 @@ def _build_page_local_bbox_index(
             global_block_index=global_block_index,
             norm=normalize_geometry_match_text(page_block.content),
         )
-        index["page_to_blocks"][page_index].append(local_position)
+        page_to_blocks[page_index].append(local_position)
         block_position_in_page[global_block_index] = local_position
         blocks.append(block)
         local_position += 1
 
     index["blocks"] = blocks
+    index["page_to_blocks"] = page_to_blocks
     index["block_position_in_page"] = block_position_in_page
     return index
 
@@ -445,6 +485,6 @@ def build_selection_page_geometry_bbox_index(
     )
 
 
-def block_positions_for_page(index: BboxIndex, page_index: int) -> list[int]:
+def block_positions_for_page(index: StrictBboxIndex, page_index: int) -> list[int]:
     """Return page positions valid for this index's current ``blocks`` domain."""
     return list(index["page_to_blocks"].get(page_index, []))

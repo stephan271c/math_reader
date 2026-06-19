@@ -142,12 +142,13 @@ class PdfPageMeta:
             height=float(height),
         )
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self) -> PdfPageMetaPayload:
+        payload: PdfPageMetaPayload = {
             "page_index": self.page_index,
             "width": self.width,
             "height": self.height,
         }
+        return payload
 
 
 class PdfPageMetaPayload(TypedDict):
@@ -290,7 +291,7 @@ class PdfLineIndex:
         )
 
     def to_payload(self) -> PdfLineIndexPayload:
-        return {
+        payload: PdfLineIndexPayload = {
             "pages": [page.to_dict() for page in self.pages],
             "lines": [line.to_payload() for line in self.lines],
             "page_to_lines": {
@@ -298,6 +299,7 @@ class PdfLineIndex:
                 for page_index, line_indices in self.page_to_lines.items()
             },
         }
+        return payload
 
 
 def normalize_geometry_match_text(text: Any) -> str:
@@ -411,6 +413,17 @@ def build_pdf_page_line_index(
     )
 
 
+def _iter_pdf_document_pages(document: Any) -> Iterator[tuple[int, Any]]:
+    try:
+        page_count = len(document)
+    except TypeError:
+        yield from enumerate(document)
+        return
+
+    for page_index in range(page_count):
+        yield page_index, document[page_index]
+
+
 def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[PdfLineIndex]:
     """Yield page-local line indexes while preserving global line ids."""
     if not source_pdf:
@@ -424,7 +437,7 @@ def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[PdfLineIndex
 
     global_line_index = 0
     try:
-        for page_index, page in enumerate(document):
+        for page_index, page in _iter_pdf_document_pages(document):
             page_index_payload, global_line_index = build_pdf_page_line_index(
                 page_index=page_index,
                 page=page,
@@ -450,7 +463,7 @@ def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
     page_to_lines: dict[int, list[int]] = {}
 
     try:
-        for page_index, page in enumerate(document):
+        for page_index, page in _iter_pdf_document_pages(document):
             page_index_payload, _next_global_line_index = build_pdf_page_line_index(
                 page_index=page_index,
                 page=page,

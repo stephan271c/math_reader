@@ -6,7 +6,7 @@ from typing import Any, Protocol, TypeVar
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-from .bbox_index import BboxIndex, block_positions_for_page
+from .bbox_index import BboxIndex, block_positions_for_page, require_strict_bbox_index
 from .candidate_lines import candidate_line_groups
 from .fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
@@ -50,8 +50,11 @@ class LayoutModeError(ValueError):
 
 
 class _MarkdownSpan(Protocol):
-    start: int
-    end: int
+    @property
+    def start(self) -> int: ...
+
+    @property
+    def end(self) -> int: ...
 
 
 _SpanT = TypeVar("_SpanT", bound=_MarkdownSpan)
@@ -546,16 +549,17 @@ def match_text_to_regions(
     if bbox_index is None or not page_meta:
         return []
 
+    strict_bbox_index = require_strict_bbox_index(bbox_index)
     query_norm = normalize_statement_text(text)
     if not query_norm:
         return []
 
-    blocks = bbox_index["blocks"]
+    blocks = strict_bbox_index["blocks"]
     candidates: list[dict[str, Any]] = []
 
-    page_to_blocks = bbox_index["page_to_blocks"]
+    page_to_blocks = strict_bbox_index["page_to_blocks"]
     for page_index in page_to_blocks:
-        block_indices = block_positions_for_page(bbox_index, page_index)
+        block_indices = block_positions_for_page(strict_bbox_index, page_index)
         size = len(block_indices)
         for start in range(size):
             for span_len in range(1, max_block_span + 1):

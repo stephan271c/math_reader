@@ -3,7 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from functools import partial
 
-from .bbox_index import BboxIndex, IndexedOcrBlock, block_positions_for_page
+from .bbox_index import (
+    BboxIndex,
+    IndexedOcrBlock,
+    StrictBboxIndex,
+    block_positions_for_page,
+    require_strict_bbox_index,
+)
 from .candidate_lines import candidate_line_groups
 from .fragment_interpolation import (
     fragment_owner_region,
@@ -143,13 +149,15 @@ def _align_block_line_fragments(
 
         left_boundary = 0
         right_boundary = token_window.end_token
-        if segment_start > 0 and monotonic_mapping[segment_start - 1] is not None:
-            left_boundary = monotonic_mapping[segment_start - 1].token_end
+        if segment_start > 0:
+            previous_candidate = monotonic_mapping[segment_start - 1]
+            if previous_candidate is not None:
+                left_boundary = previous_candidate.token_end
         if (
             segment_end < len(monotonic_mapping)
-            and monotonic_mapping[segment_end] is not None
+            and (next_candidate := monotonic_mapping[segment_end]) is not None
         ):
-            right_boundary = monotonic_mapping[segment_end].token_start
+            right_boundary = next_candidate.token_start
 
         # This is the block-window interpolation layer: unresolved lines are
         # retried only inside the token bounds supplied by neighboring anchors.
@@ -288,11 +296,12 @@ def build_pdf_backed_document_fragment_spans(
     if not document_markdown or bbox_index is None:
         return []
 
+    strict_bbox_index = require_strict_bbox_index(bbox_index)
     page_meta = required_page_meta_by_index(pdf_line_index)
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
 
-    for block in bbox_index["blocks"]:
+    for block in strict_bbox_index["blocks"]:
         content = block["content"]
         if not content.strip():
             continue
@@ -341,9 +350,10 @@ def build_text_document_fragment_spans(
     if not document_markdown or bbox_index is None:
         return []
 
+    strict_bbox_index = require_strict_bbox_index(bbox_index)
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
-    for block in bbox_index["blocks"]:
+    for block in strict_bbox_index["blocks"]:
         content = block["content"]
         if not content.strip():
             continue
@@ -367,7 +377,7 @@ def build_text_document_fragment_spans(
 def _block_spans_for_page(
     *,
     document_markdown: str,
-    bbox_index: BboxIndex,
+    bbox_index: StrictBboxIndex,
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
@@ -537,10 +547,11 @@ def build_pdf_backed_page_fragment_spans(
     if not document_markdown or bbox_index is None:
         return [], start_cursor
 
+    strict_bbox_index = require_strict_bbox_index(bbox_index)
     page_meta = required_page_meta_by_index(pdf_line_index)
     block_spans, next_cursor = _block_spans_for_page(
         document_markdown=document_markdown,
-        bbox_index=bbox_index,
+        bbox_index=strict_bbox_index,
         page_index=page_index,
         start_cursor=start_cursor,
         fallback_start=fallback_start,
@@ -571,9 +582,10 @@ def build_text_page_fragment_spans(
     if not document_markdown or bbox_index is None:
         return [], start_cursor
 
+    strict_bbox_index = require_strict_bbox_index(bbox_index)
     block_spans, next_cursor = _block_spans_for_page(
         document_markdown=document_markdown,
-        bbox_index=bbox_index,
+        bbox_index=strict_bbox_index,
         page_index=page_index,
         start_cursor=start_cursor,
         fallback_start=fallback_start,
