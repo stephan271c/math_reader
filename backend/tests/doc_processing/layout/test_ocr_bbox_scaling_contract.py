@@ -237,8 +237,8 @@ def test_text_layout_resolver_returns_ocr_regions_without_pdf_api() -> None:
     )
 
     assert resolver.document_fragment_spans
-    assert resolver.document_fragment_spans[0].pdf_block_region is None
-    assert resolver.document_fragment_spans[0].ocr_block_region is not None
+    assert not hasattr(resolver.document_fragment_spans[0], "pdf_block_region")
+    assert not hasattr(resolver.document_fragment_spans[0], "line_regions")
     assert resolver.document_fragment_spans[0].ocr_block_region["coordinate_space"] == (
         "ocr_1000"
     )

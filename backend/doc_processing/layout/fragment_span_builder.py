@@ -19,6 +19,7 @@ from .layout_region_types import (
     OcrBlockRegion,
     PdfBlockRegion,
     PdfRegion,
+    TextDocumentFragmentSpan,
     block_to_ocr_region,
 )
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
@@ -342,7 +343,7 @@ def build_pdf_backed_document_fragment_spans(
 def build_text_document_fragment_spans(
     document_markdown: str,
     bbox_index: BboxIndex | None,
-) -> list[DocumentFragmentSpan]:
+) -> list[TextDocumentFragmentSpan]:
     if not document_markdown or bbox_index is None:
         return []
 
@@ -515,16 +516,14 @@ def align_ordered_block_spans(
 def align_text_ordered_block_spans(
     *,
     block_spans: list[MarkdownBlockSpan],
-) -> list[DocumentFragmentSpan]:
-    fragments: list[DocumentFragmentSpan] = []
+) -> list[TextDocumentFragmentSpan]:
+    fragments: list[TextDocumentFragmentSpan] = []
     for block_span in block_spans:
         fragments.append(
-            DocumentFragmentSpan(
+            TextDocumentFragmentSpan(
                 start=block_span.start,
                 end=block_span.end,
-                pdf_block_region=None,
                 ocr_block_region=block_to_ocr_region(block_span.block),
-                line_regions=(),
             )
         )
     return fragments
@@ -574,7 +573,7 @@ def build_text_page_fragment_spans(
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
-) -> tuple[list[DocumentFragmentSpan], int]:
+) -> tuple[list[TextDocumentFragmentSpan], int]:
     if not document_markdown or bbox_index is None:
         return [], start_cursor
 

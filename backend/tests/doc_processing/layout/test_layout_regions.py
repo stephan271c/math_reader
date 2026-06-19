@@ -919,7 +919,7 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     assert next_cursor == len(markdown)
 
 
-def test_fragment_builder_does_not_call_line_region_matcher_for_ocr_fallback() -> None:
+def test_text_fragment_builder_returns_ocr_regions_without_pdf_fields() -> None:
     markdown = "Fallback theorem statement."
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -931,7 +931,6 @@ def test_fragment_builder_does_not_call_line_region_matcher_for_ocr_fallback() -
     )
 
     assert len(fragments) == 1
-    assert fragments[0].pdf_block_region is None
-    assert fragments[0].ocr_block_region is not None
+    assert not hasattr(fragments[0], "pdf_block_region")
+    assert not hasattr(fragments[0], "line_regions")
     assert fragments[0].ocr_block_region["bbox_2d"] == [10, 20, 100, 40]
-    assert fragments[0].line_regions == ()

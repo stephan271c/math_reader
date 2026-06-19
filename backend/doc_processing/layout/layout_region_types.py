@@ -87,6 +87,13 @@ class DocumentFragmentSpan:
 
 
 @dataclass(frozen=True, slots=True)
+class TextDocumentFragmentSpan:
+    start: int
+    end: int
+    ocr_block_region: OcrBlockRegion
+
+
+@dataclass(frozen=True, slots=True)
 class MarkdownBlockSpan:
     block: IndexedOcrBlock
     start: int

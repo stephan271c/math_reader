@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Any
+from typing import Any, Protocol, TypeVar
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
@@ -32,6 +32,7 @@ from .layout_region_types import (
     PdfBlockRegion,
     PdfRegion,
     QueryUnit,
+    TextDocumentFragmentSpan,
     line_to_region,
     merge_line_regions,
     merge_pdf_block_regions,
@@ -46,6 +47,14 @@ from .pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 
 class LayoutModeError(ValueError):
     """Requested PDF-backed layout behavior from a text-only layout context."""
+
+
+class _MarkdownSpan(Protocol):
+    start: int
+    end: int
+
+
+_SpanT = TypeVar("_SpanT", bound=_MarkdownSpan)
 
 
 def _build_layout_document_fragment_spans(
@@ -69,12 +78,12 @@ def _build_layout_document_fragment_spans(
 
 
 def _fragment_spans_for_markdown_span(
-    document_fragment_spans: Sequence[DocumentFragmentSpan],
+    document_fragment_spans: Sequence[_SpanT],
     *,
     document_markdown: str,
     start: int | None,
     end: int | None,
-) -> list[DocumentFragmentSpan]:
+) -> list[_SpanT]:
     if not (
         isinstance(start, int)
         and isinstance(end, int)
@@ -736,6 +745,7 @@ class TextLayoutRegionResolver:
     ) -> None:
         self.document_markdown = document_markdown
         self.bbox_index: BboxIndex | None = bbox_index
+        self.document_fragment_spans: list[TextDocumentFragmentSpan]
         self.document_fragment_spans = build_text_document_fragment_spans(
             document_markdown,
             self.bbox_index,
@@ -753,11 +763,5 @@ class TextLayoutRegionResolver:
             end=end,
         )
         return _merge_ocr_block_regions(
-            [
-                [
-                    fragment.ocr_block_region
-                    for fragment in overlapping_fragments
-                    if fragment.ocr_block_region is not None
-                ]
-            ]
+            [[fragment.ocr_block_region for fragment in overlapping_fragments]]
         )
