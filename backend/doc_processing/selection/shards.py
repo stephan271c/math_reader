@@ -3,9 +3,12 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 import math
-from typing import Any, TypeGuard
+from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
-from doc_processing.selection.source_hashes import AlignmentSourceHashes
+from doc_processing.selection.source_hashes import (
+    AlignmentSourceHashes,
+    AlignmentSourceHashesJson,
+)
 
 SELECTION_ALIGNMENT_VERSION = 7
 SELECTION_ALIGNMENT_SHARD_VERSION = 2
@@ -13,6 +16,44 @@ SELECTION_ALIGNMENT_SHARD_VERSION = 2
 
 class SelectionAlignmentShardInvariantError(ValueError):
     """Selection alignment shard data violated the stable shard contract."""
+
+
+class SelectionAlignmentMarkdownOffsetsJson(TypedDict):
+    start: int
+    end: int
+
+
+class SelectionAlignmentFragmentJson(TypedDict):
+    text: NotRequired[str]
+    markdown_offsets: NotRequired[SelectionAlignmentMarkdownOffsetsJson]
+    sentence_indices: NotRequired[list[int]]
+
+
+class SelectionAlignmentLineJson(TypedDict):
+    page_index: int
+    bbox_2d: list[float]
+    global_line_index: NotRequired[int]
+    block_index: NotRequired[int]
+    line_index: NotRequired[int]
+    text: NotRequired[str]
+    text_excerpt: NotRequired[str]
+    markdown_fragments: NotRequired[list[SelectionAlignmentFragmentJson]]
+    match_modes: NotRequired[list[str]]
+
+
+class SelectionAlignmentBuildSummaryJson(TypedDict):
+    line_count: int
+    mapped_line_count: int
+
+
+class SelectionAlignmentPageShardJson(TypedDict):
+    source_alignment_version: int
+    source_hashes: AlignmentSourceHashesJson
+    page_index: int
+    lines: list[SelectionAlignmentLineJson]
+    version: NotRequired[int]
+    document_id: NotRequired[str]
+    build_summary: NotRequired[SelectionAlignmentBuildSummaryJson]
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +115,7 @@ class MaterializedSelectionAlignmentPageSummary:
 @dataclass(frozen=True, slots=True)
 class SelectionAlignmentPageShard:
     page_index: int
-    alignment_json: dict[str, Any]
+    alignment_json: SelectionAlignmentPageShardJson
     source_hashes: AlignmentSourceHashes
     pdf_line_count: int
     mapped_line_count: int
@@ -185,7 +226,7 @@ class SelectionAlignmentPageShard:
             raise SelectionAlignmentShardInvariantError(str(exc)) from exc
         shard = cls(
             page_index=page_index,
-            alignment_json=alignment_json,
+            alignment_json=cast(SelectionAlignmentPageShardJson, alignment_json),
             source_hashes=source_hashes,
             pdf_line_count=pdf_line_count,
             mapped_line_count=mapped_line_count,

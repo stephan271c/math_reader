@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Any
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment.service import AlignmentIndexService
@@ -12,6 +10,10 @@ from app.documents.selection.statement_expansion import (
     add_statement_context_to_selection,
 )
 from doc_processing.selection.resolution import resolve_from_alignment_index
+from doc_processing.selection.shards import (
+    SelectionAlignmentLineJson,
+    SelectionAlignmentPageShardJson,
+)
 
 
 class SelectionResolutionService:
@@ -62,13 +64,6 @@ class SelectionResolutionService:
 
 
 def _alignment_index_from_page_shards(
-    alignment_pages: list[dict[str, Any]],
-) -> dict[str, list[dict[str, Any]]]:
-    return {
-        "lines": [
-            line
-            for page in alignment_pages
-            for line in page.get("lines", [])
-            if isinstance(line, dict)
-        ]
-    }
+    alignment_pages: list[SelectionAlignmentPageShardJson],
+) -> dict[str, list[SelectionAlignmentLineJson]]:
+    return {"lines": [line for page in alignment_pages for line in page["lines"]]}

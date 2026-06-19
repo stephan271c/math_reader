@@ -4,11 +4,17 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
 import json
-from typing import Any
+from typing import Any, TypedDict
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload, iter_ocr_page_blocks
 
 _SHA256_HEX_LENGTH = 64
+
+
+class AlignmentSourceHashesJson(TypedDict):
+    ocr_markdown_sha256: str
+    ocr_blocks_sha256: str
+    source_pdf_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +37,7 @@ class AlignmentSourceHashes:
             "AlignmentSourceHashes.source_pdf_sha256",
         )
 
-    def as_alignment_json(self) -> dict[str, str]:
+    def as_alignment_json(self) -> AlignmentSourceHashesJson:
         return {
             "ocr_markdown_sha256": self.ocr_markdown_sha256,
             "ocr_blocks_sha256": self.ocr_blocks_sha256,

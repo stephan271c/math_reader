@@ -55,7 +55,9 @@ from doc_processing.selection.source_hashes import (
 from doc_processing.selection.shards import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
+    SelectionAlignmentLineJson,
     SelectionAlignmentPageShard,
+    SelectionAlignmentPageShardJson,
 )
 from doc_processing.text_spans import trim_text_span
 
@@ -113,7 +115,7 @@ _MISSING_GLOBAL_LINE_INDEX = object()
 def _pdf_backed_line_key_from_region(
     *,
     region: LineRegion,
-    line_records_by_index: dict[int, dict[str, Any]],
+    line_records_by_index: dict[int, SelectionAlignmentLineJson],
     page_index: int,
 ) -> int:
     global_line_index = region.get("global_line_index", _MISSING_GLOBAL_LINE_INDEX)
@@ -471,7 +473,7 @@ def _split_multiline_fragment_by_pdf_lines(
     return slices
 
 
-def _line_record_from_pdf_line(line: PdfLine) -> dict[str, Any]:
+def _line_record_from_pdf_line(line: PdfLine) -> SelectionAlignmentLineJson:
     return {
         "global_line_index": line.global_line_index,
         "page_index": line.page_index,
@@ -488,7 +490,7 @@ def _attach_fragment_spans_to_pdf_line_records(
     *,
     markdown_text: str,
     fragment_spans: list[DocumentFragmentSpan],
-    line_records_by_index: dict[int, dict[str, Any]],
+    line_records_by_index: dict[int, SelectionAlignmentLineJson],
     pdf_lines_by_index: dict[int, PdfLine],
     page_index: int,
 ) -> None:
@@ -558,8 +560,8 @@ def _attach_fragment_spans_to_pdf_line_records(
 
 
 def _finalize_line_records(
-    line_records_by_index: dict[int, dict[str, Any]],
-) -> list[dict[str, Any]]:
+    line_records_by_index: dict[int, SelectionAlignmentLineJson],
+) -> list[SelectionAlignmentLineJson]:
     lines = []
     for line_index in sorted(line_records_by_index):
         record = line_records_by_index[line_index]
@@ -577,7 +579,7 @@ def _finalize_line_records(
 def _page_window_from_lines(
     *,
     markdown_text: str,
-    lines: list[dict[str, Any]],
+    lines: list[SelectionAlignmentLineJson],
 ) -> tuple[int | None, int | None, int | None, int | None, str | None, int]:
     starts: list[int] = []
     ends: list[int] = []
@@ -891,7 +893,7 @@ def build_selection_alignment_page_shard_from_fragments(
     fragment_spans: list[DocumentFragmentSpan],
 ) -> SelectionAlignmentPageShard:
     """Serialize fragment spans into the stable selection page-shard contract."""
-    line_records_by_index: dict[int, dict[str, Any]] = {}
+    line_records_by_index: dict[int, SelectionAlignmentLineJson] = {}
     pdf_lines_by_index: dict[int, PdfLine] = {}
     for line in pdf_line_index.lines:
         global_line_index = line.global_line_index
@@ -919,21 +921,22 @@ def build_selection_alignment_page_shard_from_fragments(
         confidence,
         mapped_line_count,
     ) = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
+    alignment_json: SelectionAlignmentPageShardJson = {
+        "version": SELECTION_ALIGNMENT_SHARD_VERSION,
+        "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+        "document_id": document_id,
+        "page_index": page_index,
+        "source_hashes": source_hashes.as_alignment_json(),
+        "lines": lines,
+        "build_summary": {
+            "line_count": len(lines),
+            "mapped_line_count": mapped_line_count,
+        },
+    }
 
     return SelectionAlignmentPageShard(
         page_index=page_index,
-        alignment_json={
-            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
-            "document_id": document_id,
-            "page_index": page_index,
-            "source_hashes": source_hashes.as_alignment_json(),
-            "lines": lines,
-            "build_summary": {
-                "line_count": len(lines),
-                "mapped_line_count": mapped_line_count,
-            },
-        },
+        alignment_json=alignment_json,
         source_hashes=source_hashes,
         pdf_line_count=len(lines),
         mapped_line_count=mapped_line_count,

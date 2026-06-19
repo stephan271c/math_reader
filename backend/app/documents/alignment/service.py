@@ -30,6 +30,7 @@ from doc_processing.selection.alignment import (
 )
 from doc_processing.selection.shards import (
     MaterializedSelectionAlignmentPageSummary,
+    SelectionAlignmentPageShardJson,
     SelectionAlignmentShardInvariantError,
 )
 from doc_processing.selection.source_hashes import (
@@ -244,7 +245,7 @@ class AlignmentIndexService:
         source: SelectionAlignmentReadSource,
         page_indices: set[int],
         session: AsyncSession,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SelectionAlignmentPageShardJson]:
         if not page_indices:
             return []
 
@@ -263,7 +264,7 @@ class AlignmentIndexService:
         source: SelectionAlignmentReadSource,
         page_indices: set[int],
         session: AsyncSession,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SelectionAlignmentPageShardJson]:
         if not page_indices:
             return []
 
