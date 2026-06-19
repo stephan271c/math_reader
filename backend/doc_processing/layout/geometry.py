@@ -230,10 +230,7 @@ def _line_region_bbox_2d(
     return values[0], values[1], values[2], values[3]
 
 
-def _page_heights_by_index(pdf_line_index: PdfLineIndex | None) -> dict[int, float]:
-    if pdf_line_index is None:
-        return {}
-
+def _page_heights_by_index(pdf_line_index: PdfLineIndex) -> dict[int, float]:
     heights: dict[int, float] = {}
     for page in pdf_line_index.pages:
         if page.height > 0:
@@ -301,7 +298,7 @@ def _line_region_extent(
 
 def line_regions_within_page_ratio(
     *,
-    pdf_line_index: PdfLineIndex | None,
+    pdf_line_index: PdfLineIndex,
     line_regions: list[dict[str, Any]],
     max_page_ratio: float,
 ) -> bool:
