@@ -19,7 +19,9 @@ from doc_processing.extraction.observability import (
     StatementTelemetryStatus,
     notify_statement_observer,
 )
-from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_pipeline import (
+    run_statement_pipeline_async,
+)
 from doc_processing.llm_io.jobs import LLMJobResult
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
@@ -40,6 +42,18 @@ def _statement_payload(
         "proof": proof,
         "references": [],
         "equations": [],
+    }
+
+
+def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
+    return {
+        "source_file": source_file,
+        "model": "fixture-model",
+        "usage": {},
+        "finish_reason": None,
+        "reasoning": [],
+        "raw_response_chars": 0,
+        "response": response,
     }
 
 
@@ -183,10 +197,10 @@ async def test_llm_extraction_observer_records_cache_and_chunk_events(
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
             return {
-                "chunk_001": {
-                    "source_file": "chunk_001.md",
-                    "response": [{"statement": "cached"}],
-                }
+                "chunk_001": _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement="cached")],
+                )
             }
 
         async def clear_parts(self, *, run_key, chunks):
@@ -213,7 +227,10 @@ async def test_llm_extraction_observer_records_cache_and_chunk_events(
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
     )
 
     chunks = [
@@ -308,7 +325,9 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": []},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
     )
 
     chunk = MarkdownChunk(
@@ -408,7 +427,9 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": []},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
     )
 
     chunks = [
@@ -471,7 +492,9 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": []},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
     )
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
@@ -533,12 +556,12 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
         assert required_on_result is not None
         first_result = LLMJobResult(
             item=items[0],
-            value={"response": []},
+            value=_normalized_payload(source_file="chunk_001.md", response=[]),
             error=None,
         )
         second_result = LLMJobResult(
             item=items[1],
-            value={"response": []},
+            value=_normalized_payload(source_file="chunk_002.md", response=[]),
             error=None,
         )
         first_callback = asyncio.create_task(required_on_result(first_result))
@@ -602,10 +625,10 @@ async def test_llm_extraction_cached_progress_failure_aborts_extraction(
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
             return {
-                "chunk_001": {
-                    "source_file": "chunk_001.md",
-                    "response": [{"statement": "cached"}],
-                }
+                "chunk_001": _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement="cached")],
+                )
             }
 
         async def clear_parts(self, *, run_key, chunks):
@@ -681,11 +704,12 @@ async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> 
             ),
             config=StatementPipelineConfig(),
             extraction_payloads=[
-                {
-                    "response": [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
                         _statement_payload(statement=statement_text),
-                    ]
-                }
+                    ],
+                )
             ],
             progress_callback=progress_callback,
             observer=observer,
@@ -717,11 +741,12 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(statement=statement_text),
-                ]
-            }
+                ],
+            )
         ],
         observer=observer,
     )
@@ -751,11 +776,12 @@ async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
             ),
             config=StatementPipelineConfig(),
             extraction_payloads=[
-                {
-                    "response": [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
                         _statement_payload(statement=statement_text),
-                    ]
-                }
+                    ],
+                )
             ],
             progress_callback=progress_callback,
             observer=observer,
@@ -795,7 +821,9 @@ async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(),
-            extraction_payloads=[{"response": []}],
+            extraction_payloads=[
+                _normalized_payload(source_file="chunk_001.md", response=[])
+            ],
             observer=observer,
         )
 
@@ -820,7 +848,9 @@ async def test_statement_pipeline_records_extraction_pipeline_failed_after_plann
                 ocr_blocks=ocr_blocks,
             ),
             config=StatementPipelineConfig(extraction_chunk_limit=20),
-            extraction_payloads=[{"response": []}],
+            extraction_payloads=[
+                _normalized_payload(source_file="chunk_001.md", response=[])
+            ],
             observer=observer,
         )
 

@@ -28,7 +28,7 @@ from doc_processing.extraction.region_enrichment import (
 )
 from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline,
-    run_statement_pipeline_async as _run_statement_pipeline_async,
+    run_statement_pipeline_async,
 )
 from doc_processing.extraction.statement_spans import (
     ExtractionSpanMismatchError,
@@ -52,28 +52,13 @@ from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_in
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
 
 
-async def run_statement_pipeline_async(
-    *,
-    document_id: str,
-    markdown_text: str,
-    layout_context: PdfBackedDocumentLayoutContext,
-    **kwargs,
-) -> dict:
-    return await _run_statement_pipeline_async(
-        document_id=document_id,
-        markdown_text=markdown_text,
-        layout_context=layout_context,
-        **kwargs,
-    )
-
-
 def test_empty_span_counts_uses_shared_statement_span_match_kinds() -> None:
     assert tuple(_empty_span_counts()) == STATEMENT_SPAN_MATCH_KINDS
 
 
 def test_statement_pipeline_signatures_accept_only_canonical_layout_input() -> None:
     assert (
-        "ocr_blocks" not in inspect.signature(_run_statement_pipeline_async).parameters
+        "ocr_blocks" not in inspect.signature(run_statement_pipeline_async).parameters
     )
     assert "ocr_blocks" not in inspect.signature(run_statement_pipeline).parameters
 
@@ -93,6 +78,18 @@ def _statement_payload(
         "proof": proof,
         "references": [],
         "equations": [],
+    }
+
+
+def _normalized_payload(*, source_file: str, response: list[object]) -> dict:
+    return {
+        "source_file": source_file,
+        "model": "fixture-model",
+        "usage": {},
+        "finish_reason": None,
+        "reasoning": [],
+        "raw_response_chars": 0,
+        "response": response,
     }
 
 
@@ -356,10 +353,10 @@ async def test_statement_pipeline_rejects_non_object_response_item_with_part_con
             ),
             config=StatementPipelineConfig(),
             extraction_payloads=[
-                {
-                    "source_file": "chunk_001.md",
-                    "response": [_statement_payload(statement=statement_text), "bad"],
-                }
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement=statement_text), "bad"],
+                )
             ],
         )
 
@@ -388,7 +385,9 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": []},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path), response=[]
+        ),
     )
 
     parts = await _run_llm_extraction(
@@ -460,7 +459,10 @@ async def test_llm_extraction_stores_successful_parts_before_later_failure(
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
     )
 
     chunks = [
@@ -497,10 +499,10 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
     class _FakeCache:
         async def load_parts(self, *, run_key, chunks):
             return {
-                "chunk_001": {
-                    "source_file": "chunk_001.md",
-                    "response": [{"statement": "cached"}],
-                }
+                "chunk_001": _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement="cached")],
+                )
             }
 
         async def clear_parts(self, *, run_key, chunks):
@@ -527,7 +529,10 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
     )
 
     chunks = [
@@ -588,7 +593,10 @@ async def test_llm_extraction_force_refresh_clears_cached_parts(monkeypatch) -> 
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.normalize_extraction_completion",
-        lambda path, completion: {"response": [{"statement": completion["raw"]}]},
+        lambda path, completion: _normalized_payload(
+            source_file=str(path),
+            response=[_statement_payload(statement=completion["raw"])],
+        ),
     )
 
     chunks = [
@@ -669,8 +677,9 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
         ]
     )
     extraction_payloads = [
-        {
-            "response": [
+        _normalized_payload(
+            source_file="chunk_001.md",
+            response=[
                 {
                     "type": "Lemma",
                     "author_label": "1",
@@ -736,8 +745,8 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
                     "references": [],
                     "equations": [],
                 },
-            ]
-        }
+            ],
+        )
     ]
 
     ocr_blocks = [[_ocr_block(1, markdown)]]
@@ -790,8 +799,9 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
     theorem_text = "Theorem 2. By Lemma 1, the result follows."
     markdown = "\n\n".join(["# Section", lemma_text, theorem_text])
     extraction_payloads = [
-        {
-            "response": [
+        _normalized_payload(
+            source_file="chunk_001.md",
+            response=[
                 {
                     "type": "Lemma",
                     "author_label": "1",
@@ -819,8 +829,8 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
                     ],
                     "equations": [],
                 },
-            ]
-        }
+            ],
+        )
     ]
 
     ocr_blocks = [
@@ -880,8 +890,9 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     theorem_text = "Theorem 2. By Lemma 1, the claim follows."
     markdown = "\n\n".join([lemma_text, theorem_text])
     extraction_payloads = [
-        {
-            "response": [
+        _normalized_payload(
+            source_file="chunk_001.md",
+            response=[
                 {
                     "type": "Lemma",
                     "author_label": "1",
@@ -909,8 +920,8 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
                     ],
                     "equations": [],
                 },
-            ]
-        }
+            ],
+        )
     ]
     original_payloads = deepcopy(extraction_payloads)
 
@@ -957,11 +968,12 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(statement=statement_text, proof=proof_text)
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1005,8 +1017,11 @@ async def test_statement_pipeline_rejects_statement_text_from_another_chunk() ->
             ),
             config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
             extraction_payloads=[
-                {"response": [_statement_payload(statement=second_statement)]},
-                {"response": []},
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[_statement_payload(statement=second_statement)],
+                ),
+                _normalized_payload(source_file="chunk_002.md", response=[]),
             ],
         )
 
@@ -1036,15 +1051,16 @@ async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> Non
             ),
             config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
             extraction_payloads=[
-                {
-                    "response": [
+                _normalized_payload(
+                    source_file="chunk_001.md",
+                    response=[
                         _statement_payload(
                             statement=statement_text,
                             proof=proof_text,
                         )
-                    ]
-                },
-                {"response": []},
+                    ],
+                ),
+                _normalized_payload(source_file="chunk_002.md", response=[]),
             ],
         )
 
@@ -1080,16 +1096,17 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
         ),
         config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=None,
                         statement_type="Lemma",
                     )
-                ]
-            },
-            {"response": []},
+                ],
+            ),
+            _normalized_payload(source_file="chunk_002.md", response=[]),
         ],
     )
 
@@ -1117,7 +1134,10 @@ async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> N
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {"response": [_statement_payload(statement=statement_text, proof=None)]}
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=statement_text, proof=None)],
+            )
         ],
     )
 
@@ -1148,15 +1168,16 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Proposition",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1197,15 +1218,16 @@ async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof
             enrichment=EnrichmentConfig(highlight_max_block_span=1)
         ),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Proposition",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1307,11 +1329,12 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(statement=statement_text, proof=proof_text)
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1362,15 +1385,16 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1421,15 +1445,16 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drif
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=extracted_line,
                         proof=proof_text,
                         statement_type="Definition",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1482,15 +1507,16 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1554,15 +1580,16 @@ async def test_statement_pipeline_tries_later_suffix_candidate_after_validation_
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1611,15 +1638,16 @@ async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift(
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1659,15 +1687,16 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1731,15 +1760,16 @@ async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_a
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1779,15 +1809,16 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1849,15 +1880,16 @@ async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> N
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=None,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -1902,15 +1934,16 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Definition",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -2024,15 +2057,16 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -2080,15 +2114,16 @@ async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> 
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -2136,8 +2171,9 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=None,
@@ -2148,8 +2184,8 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
                         proof=None,
                         statement_type="Theorem",
                     ),
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -2194,8 +2230,9 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=None,
@@ -2206,8 +2243,8 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
                         proof=None,
                         statement_type="Corollary",
                     ),
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -2254,8 +2291,9 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof="Proof. This proof text is not present.",
@@ -2266,8 +2304,8 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
                         proof=None,
                         statement_type="Theorem",
                     ),
-                ]
-            }
+                ],
+            )
         ],
     )
 
@@ -2322,15 +2360,16 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
-            {
-                "response": [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
                     _statement_payload(
                         statement=statement_text,
                         proof=proof_text,
                         statement_type="Lemma",
                     )
-                ]
-            }
+                ],
+            )
         ],
     )
 

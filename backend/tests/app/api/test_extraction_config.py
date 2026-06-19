@@ -74,3 +74,22 @@ def test_request_extraction_config_prefixes_missing_identity_paths() -> None:
         ["body", "model"],
         ["body", "base_url"],
     ]
+
+
+def test_upload_extraction_config_aliases_partial_override_without_env() -> None:
+    with pytest.raises(RequestValidationError) as exc_info:
+        resolve_upload_extraction_config(
+            api_key=None,
+            model=None,
+            provider=None,
+            base_url=None,
+            chunk_limit=12_000,
+            reasoning_effort=None,
+            settings=Settings(_env_file=None),
+        )
+
+    assert _issue_paths(exc_info.value) == [
+        ["body", "extraction_api_key"],
+        ["body", "extraction_model"],
+        ["body", "extraction_base_url"],
+    ]

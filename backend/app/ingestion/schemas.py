@@ -82,6 +82,7 @@ def resolve_extraction_pipeline_config(
     *,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
+    request_api_key: str | None = None
     request_model: str | None = None
     request_provider: str | None = None
     request_base_url: str | None = None
@@ -95,31 +96,11 @@ def resolve_extraction_pipeline_config(
         request_base_url = config.base_url
         request_chunk_limit = config.chunk_limit
         request_reasoning_effort = config.reasoning_effort
-        if request_api_key is not None:
-            return ResolvedExtractionPipelineConfig.model_validate(
-                {
-                    "api_key": request_api_key,
-                    "model": request_model,
-                    "provider": request_provider or "openai",
-                    "base_url": request_base_url,
-                    "chunk_limit": (
-                        request_chunk_limit
-                        if request_chunk_limit is not None
-                        else settings.app_extraction_chunk_max_chars
-                    ),
-                    "reasoning_effort": (
-                        request_reasoning_effort
-                        if request_reasoning_effort is not None
-                        else settings.app_extraction_llm_reasoning_effort
-                    ),
-                    "source": "request",
-                    "handoff": "database",
-                }
-            )
 
-    has_request_overrides = any(
+    has_request_fields = any(
         value is not None
         for value in (
+            request_api_key,
             request_model,
             request_provider,
             request_base_url,
@@ -136,8 +117,30 @@ def resolve_extraction_pipeline_config(
             settings.app_extraction_llm_base_url,
         )
     )
-    if not has_env_config:
+    if not has_request_fields and not has_env_config:
         return None
+
+    if request_api_key is not None:
+        return ResolvedExtractionPipelineConfig.model_validate(
+            {
+                "api_key": request_api_key,
+                "model": request_model,
+                "provider": request_provider or "openai",
+                "base_url": request_base_url,
+                "chunk_limit": (
+                    request_chunk_limit
+                    if request_chunk_limit is not None
+                    else settings.app_extraction_chunk_max_chars
+                ),
+                "reasoning_effort": (
+                    request_reasoning_effort
+                    if request_reasoning_effort is not None
+                    else settings.app_extraction_llm_reasoning_effort
+                ),
+                "source": "request",
+                "handoff": "database",
+            }
+        )
 
     return ResolvedExtractionPipelineConfig.model_validate(
         {
@@ -168,7 +171,7 @@ def resolve_extraction_pipeline_config(
                 else settings.app_extraction_llm_reasoning_effort
             ),
             "source": "environment",
-            "handoff": "database" if has_request_overrides else "environment",
+            "handoff": "database" if has_request_fields else "environment",
         }
     )
 

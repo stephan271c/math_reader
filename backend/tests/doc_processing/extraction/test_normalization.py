@@ -8,6 +8,7 @@ import pytest
 
 from doc_processing.extraction.normalization import (
     EXTRACTION_STATEMENT_TYPES,
+    as_normalized_extraction_payload,
     normalize_extraction_completion,
 )
 from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
@@ -71,6 +72,20 @@ def _statement(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
+def _normalized_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "source_file": "chunk_001.md",
+        "model": "glm-test",
+        "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+        "finish_reason": "stop",
+        "reasoning": [{"text": "checked"}],
+        "raw_response_chars": 128,
+        "response": [_statement()],
+    }
+    payload.update(overrides)
+    return payload
+
+
 def test_normalized_extraction_completion_preserves_artifact_shape() -> None:
     normalized = normalize_extraction_completion(
         Path("chunk_001.md"),
@@ -99,6 +114,42 @@ def test_normalized_extraction_completion_preserves_artifact_shape() -> None:
         "citation",
         "target",
     }
+
+
+def test_as_normalized_extraction_payload_accepts_canonical_payload() -> None:
+    payload = _normalized_payload()
+
+    normalized = as_normalized_extraction_payload(payload)
+
+    assert normalized == payload
+
+
+def test_as_normalized_extraction_payload_rejects_missing_top_level_field() -> None:
+    payload = _normalized_payload()
+    del payload["raw_response_chars"]
+
+    with pytest.raises(ValueError, match="keys mismatch"):
+        as_normalized_extraction_payload(payload)
+
+
+def test_as_normalized_extraction_payload_rejects_invalid_top_level_type() -> None:
+    with pytest.raises(ValueError, match="raw_response_chars"):
+        as_normalized_extraction_payload(_normalized_payload(raw_response_chars="128"))
+
+
+def test_as_normalized_extraction_payload_rejects_incomplete_statement() -> None:
+    statement = _statement()
+    del statement["references"]
+
+    with pytest.raises(ValueError, match="Statement 0 keys mismatch"):
+        as_normalized_extraction_payload(_normalized_payload(response=[statement]))
+
+
+def test_as_normalized_extraction_payload_rejects_raw_completion() -> None:
+    with pytest.raises(ValueError, match="Raw provider completions"):
+        as_normalized_extraction_payload(
+            {"source_file": "chunk_001.md", "raw_completion": _completion([])}
+        )
 
 
 @pytest.mark.parametrize(

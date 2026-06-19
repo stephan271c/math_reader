@@ -235,16 +235,12 @@ def test_resolve_extraction_config_uses_env_with_request_chunk_limit() -> None:
     }
 
 
-def test_resolve_extraction_config_returns_none_for_chunk_limit_without_credentials() -> (
-    None
-):
-    assert (
+def test_resolve_extraction_config_rejects_chunk_limit_without_credentials() -> None:
+    with pytest.raises(ValueError, match="api_key"):
         resolve_extraction_pipeline_config(
             ExtractionPipelineConfig(chunk_limit=12_000),
             settings=Settings(_env_file=None),
         )
-        is None
-    )
 
 
 def test_resolve_extraction_config_uses_frontend_only() -> None:

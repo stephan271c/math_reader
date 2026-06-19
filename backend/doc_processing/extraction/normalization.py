@@ -17,6 +17,15 @@ EXTRACTION_STATEMENT_TYPES = frozenset(
 )
 
 REFERENCE_KINDS = {"absolute", "relative", "semantic"}
+NORMALIZED_EXTRACTION_PAYLOAD_KEYS = {
+    "source_file",
+    "model",
+    "usage",
+    "finish_reason",
+    "reasoning",
+    "raw_response_chars",
+    "response",
+}
 
 
 def _is_optional_string(value: Any) -> bool:
@@ -181,14 +190,61 @@ def as_normalized_extraction_payload(
 ) -> NormalizedExtractionPayload:
     if "raw_completion" in payload or "choices" in payload:
         raise ValueError("Raw provider completions are not cached extraction payloads")
-    normalized = normalize_llm_payload(dict(payload))
-    raw_items = _normalize_response_data(normalized.get("response"))
+
+    actual_keys = set(payload)
+    if actual_keys != NORMALIZED_EXTRACTION_PAYLOAD_KEYS:
+        raise ValueError(
+            "Normalized extraction payload keys mismatch: "
+            f"expected {sorted(NORMALIZED_EXTRACTION_PAYLOAD_KEYS)}, "
+            f"got {sorted(actual_keys)}"
+        )
+
+    source_file = payload.get("source_file")
+    if not isinstance(source_file, str):
+        raise ValueError("Normalized extraction payload source_file is not a string")
+
+    model = payload.get("model")
+    if not isinstance(model, str):
+        raise ValueError("Normalized extraction payload model is not a string")
+
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        raise ValueError("Normalized extraction payload usage is not an object")
+
+    finish_reason = payload.get("finish_reason")
+    if finish_reason is not None and not isinstance(finish_reason, str):
+        raise ValueError(
+            "Normalized extraction payload finish_reason is not string|null"
+        )
+
+    reasoning = payload.get("reasoning")
+    if not isinstance(reasoning, list):
+        raise ValueError("Normalized extraction payload reasoning is not a list")
+
+    raw_response_chars = payload.get("raw_response_chars")
+    if type(raw_response_chars) is not int:
+        raise ValueError(
+            "Normalized extraction payload raw_response_chars is not an integer"
+        )
+
+    raw_items = _normalize_response_data(payload.get("response"))
     response = [
         as_extracted_statement_payload(item, statement_index=statement_index)
         for statement_index, item in enumerate(raw_items)
     ]
-    normalized["response"] = response
-    return cast(NormalizedExtractionPayload, normalized)
+
+    return cast(
+        NormalizedExtractionPayload,
+        {
+            "source_file": source_file,
+            "model": model,
+            "usage": usage,
+            "finish_reason": finish_reason,
+            "reasoning": reasoning,
+            "raw_response_chars": raw_response_chars,
+            "response": response,
+        },
+    )
 
 
 __all__ = [
