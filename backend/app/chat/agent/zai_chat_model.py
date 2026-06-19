@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
@@ -13,6 +13,8 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.messages.tool import ToolCall, ToolCallChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -89,8 +91,13 @@ class ZaiChatModel(BaseChatModel):
         run_manager: Any | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
-        stream = await acompletion(
-            **self._request_payload(messages, stop=stop, stream=True, **kwargs)
+        # LiteLLM stubs expose the non-streaming response type here, but
+        # stream=True returns an async iterator at runtime.
+        stream = cast(
+            AsyncIterator[Any],
+            await acompletion(
+                **self._request_payload(messages, stop=stop, stream=True, **kwargs)
+            ),
         )
         async for response_chunk in stream:
             for generation_chunk in _generation_chunks_from_zai_chunk(response_chunk):
@@ -291,7 +298,8 @@ def _json_arguments(args: object) -> str:
 
 
 def _message_from_zai_response(message: Any) -> AIMessage:
-    content = _attr(message, "content") or ""
+    raw_content = _attr(message, "content")
+    content = raw_content if isinstance(raw_content, str) else ""
     reasoning_content = _attr(message, "reasoning_content")
     tool_calls = [
         call
@@ -300,7 +308,7 @@ def _message_from_zai_response(message: Any) -> AIMessage:
         )
         if call is not None
     ]
-    content_blocks: list[dict[str, Any]] = []
+    content_blocks: list[str | dict[str, Any]] = []
     if isinstance(reasoning_content, str) and reasoning_content:
         content_blocks.append({"type": "reasoning", "reasoning": reasoning_content})
     if isinstance(content, str) and content:
@@ -334,9 +342,11 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
     chunks: list[ChatGenerationChunk] = []
     reasoning_content = _attr(delta, "reasoning_content")
     if isinstance(reasoning_content, str) and reasoning_content:
+        content_blocks: list[str | dict[str, Any]] = [
+            {"type": "reasoning", "reasoning": reasoning_content}
+        ]
         message = AIMessageChunk(
-            content="",
-            content_blocks=[{"type": "reasoning", "reasoning": reasoning_content}],
+            content=content_blocks,
             additional_kwargs={"reasoning_content": reasoning_content},
         )
         _attach_zai_chunk_usage(message, usage, usage_metadata)
@@ -348,7 +358,6 @@ def _generation_chunks_from_zai_chunk(chunk: Any) -> list[ChatGenerationChunk]:
     if isinstance(content, str) and content:
         message = AIMessageChunk(
             content=content,
-            content_blocks=[{"type": "text", "text": content}],
         )
         _attach_zai_chunk_usage(message, usage, usage_metadata)
         chunks.append(ChatGenerationChunk(message=message))
@@ -393,7 +402,7 @@ def _attach_zai_response_observability(message: AIMessage, response: Any) -> Non
 def _attach_zai_chunk_usage(
     message: AIMessageChunk,
     usage: Any,
-    usage_metadata: dict[str, Any] | None,
+    usage_metadata: UsageMetadata | None,
 ) -> None:
     if usage_metadata is not None:
         message.usage_metadata = usage_metadata
@@ -404,34 +413,34 @@ def _attach_zai_chunk_usage(
         message.response_metadata = metadata
 
 
-def _langchain_tool_call_from_response(tool_call: Any) -> dict[str, Any] | None:
+def _langchain_tool_call_from_response(tool_call: Any) -> ToolCall | None:
     call_id = _attr(tool_call, "id")
     function = _attr(tool_call, "function")
     name = _attr(function, "name")
     arguments = _attr(function, "arguments") or "{}"
     if not isinstance(name, str) or not name:
         return None
-    return {
-        "id": str(call_id) if call_id is not None else None,
-        "name": name,
-        "args": _parse_arguments(arguments),
-        "type": "tool_call",
-    }
+    return ToolCall(
+        id=str(call_id) if call_id is not None else None,
+        name=name,
+        args=_parse_arguments(arguments),
+        type="tool_call",
+    )
 
 
-def _langchain_tool_call_chunk_from_delta(tool_call: Any) -> dict[str, Any] | None:
+def _langchain_tool_call_chunk_from_delta(tool_call: Any) -> ToolCallChunk | None:
     function = _attr(tool_call, "function")
     call_id = _attr(tool_call, "id")
     name = _attr(function, "name")
     arguments = _attr(function, "arguments")
     index = _attr(tool_call, "index")
-    return {
-        "id": str(call_id) if call_id else None,
-        "name": name if isinstance(name, str) and name else None,
-        "args": arguments if isinstance(arguments, str) else "",
-        "index": index if isinstance(index, int) else None,
-        "type": "tool_call_chunk",
-    }
+    return ToolCallChunk(
+        id=str(call_id) if call_id else None,
+        name=name if isinstance(name, str) and name else None,
+        args=arguments if isinstance(arguments, str) else "",
+        index=index if isinstance(index, int) else None,
+        type="tool_call_chunk",
+    )
 
 
 def _tool_calls(message_or_delta: Any) -> list[Any]:

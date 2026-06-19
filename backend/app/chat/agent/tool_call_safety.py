@@ -9,6 +9,7 @@ from difflib import get_close_matches
 from typing import Any
 
 from langchain.agents.middleware import (
+    AgentState,
     AgentMiddleware,
     ModelCallLimitMiddleware,
     ModelRequest,
@@ -24,6 +25,8 @@ from langgraph.runtime import Runtime
 from langgraph.types import Overwrite
 
 logger = logging.getLogger(__name__)
+
+ChatAgentMiddleware = AgentMiddleware[Any, Any, Any]
 
 INVALID_TOOL_NAME = "invalid_tool"
 SAFETY_TOOL_NAMES: set[str] = {INVALID_TOOL_NAME}
@@ -57,8 +60,8 @@ def build_tool_call_safety_middleware(
     model_call_run_limit: int | None = PDF_CHAT_MODEL_CALL_RUN_LIMIT,
     tool_call_run_limit: int | None = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
     repeated_tool_call_threshold: int = REPEATED_TOOL_CALL_THRESHOLD,
-) -> list[AgentMiddleware]:
-    middleware: list[AgentMiddleware] = [HideSafetyToolsMiddleware()]
+) -> list[ChatAgentMiddleware]:
+    middleware: list[ChatAgentMiddleware] = [HideSafetyToolsMiddleware()]
 
     _validate_run_limit("model_call_run_limit", model_call_run_limit)
     _validate_run_limit("tool_call_run_limit", tool_call_run_limit)
@@ -98,7 +101,7 @@ def _validate_run_limit(name: str, value: int | None) -> None:
         raise ValueError(f"{name} must be at least 1, or None to disable.")
 
 
-class ToolCallNameRepairMiddleware(AgentMiddleware):
+class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     def __init__(
         self,
         *,
@@ -119,7 +122,7 @@ class ToolCallNameRepairMiddleware(AgentMiddleware):
 
     def after_model(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         del runtime
@@ -178,7 +181,7 @@ class ToolCallNameRepairMiddleware(AgentMiddleware):
 
     async def aafter_model(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         return self.after_model(state, runtime)
@@ -204,7 +207,7 @@ class ToolCallNameRepairMiddleware(AgentMiddleware):
         return None
 
 
-class HideSafetyToolsMiddleware(AgentMiddleware):
+class HideSafetyToolsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     def wrap_model_call(
         self,
         request: ModelRequest[Any],
@@ -222,10 +225,10 @@ class HideSafetyToolsMiddleware(AgentMiddleware):
         )
 
 
-class PatchToolCallsMiddleware(AgentMiddleware):
+class PatchToolCallsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     def before_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         del runtime
@@ -276,13 +279,13 @@ class PatchToolCallsMiddleware(AgentMiddleware):
 
     async def abefore_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         return self.before_agent(state, runtime)
 
 
-class RepeatedToolCallMiddleware(AgentMiddleware):
+class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     """Best-effort repeated tool-call guard with process-local run state.
 
     The sliding windows are intentionally not checkpointed. Normal HTTP chat
@@ -298,7 +301,7 @@ class RepeatedToolCallMiddleware(AgentMiddleware):
 
     def before_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         del state, runtime
@@ -307,14 +310,14 @@ class RepeatedToolCallMiddleware(AgentMiddleware):
 
     async def abefore_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         return self.before_agent(state, runtime)
 
     def after_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         del state, runtime
@@ -323,7 +326,7 @@ class RepeatedToolCallMiddleware(AgentMiddleware):
 
     async def aafter_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         return self.after_agent(state, runtime)
@@ -331,7 +334,7 @@ class RepeatedToolCallMiddleware(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     def after_model(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         del runtime
@@ -370,7 +373,7 @@ class RepeatedToolCallMiddleware(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     async def aafter_model(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Runtime[Any],
     ) -> dict[str, Any] | None:
         return self.after_model(state, runtime)
@@ -469,6 +472,7 @@ def _thread_id() -> str:
 
 
 __all__ = [
+    "ChatAgentMiddleware",
     "SAFETY_TOOL_NAMES",
     "HideSafetyToolsMiddleware",
     "PatchToolCallsMiddleware",

@@ -6,6 +6,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
+from langchain_core.messages.ai import UsageMetadata
+
 
 @dataclass(frozen=True, slots=True)
 class NormalizedLlmUsage:
@@ -246,7 +248,7 @@ def litellm_completion_cost(
     return calculated_cost, "litellm_calculated"
 
 
-def langchain_usage_metadata_from_raw_usage(usage: Any) -> dict[str, Any] | None:
+def langchain_usage_metadata_from_raw_usage(usage: Any) -> UsageMetadata | None:
     normalized = normalize_llm_usage(usage)
     if (
         normalized.input_tokens is None
@@ -255,7 +257,7 @@ def langchain_usage_metadata_from_raw_usage(usage: Any) -> dict[str, Any] | None
     ):
         return None
 
-    usage_metadata: dict[str, Any] = {
+    usage_metadata: UsageMetadata = {
         "input_tokens": normalized.input_tokens,
         "output_tokens": normalized.output_tokens,
         "total_tokens": normalized.total_tokens,

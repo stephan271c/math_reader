@@ -148,6 +148,7 @@ async def _seed_ready_document(
                         "confidence": None,
                     }
                 ],
+                line_regions_json=[],
                 embedding=embed_query(
                     "This theorem statement is stored for retrieval."
                 ),

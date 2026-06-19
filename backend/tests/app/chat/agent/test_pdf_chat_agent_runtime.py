@@ -521,6 +521,8 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
                     chunk_id="current-chunk",
                     text="Current PDF retrieval context.",
                     search_text="current pdf retrieval context",
+                    pdf_regions_json=[],
+                    line_regions_json=[],
                     embedding=[0.5, 0.0],
                 ),
                 DocumentChunk(
@@ -528,6 +530,8 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
                     chunk_id="other-chunk",
                     text="Other PDF retrieval context.",
                     search_text="other pdf retrieval context",
+                    pdf_regions_json=[],
+                    line_regions_json=[],
                     embedding=[2.0, 0.0],
                 ),
             ]

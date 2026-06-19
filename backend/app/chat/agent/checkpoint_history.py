@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from uuid import UUID
 
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -76,8 +77,15 @@ def _messages_from_checkpoint_tuple(
 
 
 def _checkpoint_id(checkpoint: CheckpointTuple) -> str | None:
-    checkpoint_id = checkpoint.config["configurable"].get("checkpoint_id")
+    checkpoint_id = _checkpoint_configurable(checkpoint).get("checkpoint_id")
     return str(checkpoint_id) if checkpoint_id else None
+
+
+def _checkpoint_configurable(checkpoint: CheckpointTuple) -> Mapping[str, object]:
+    configurable = checkpoint.config.get("configurable")
+    if not isinstance(configurable, Mapping):
+        raise KeyError("configurable")
+    return configurable
 
 
 def _checkpoint_turn_id(checkpoint: CheckpointTuple) -> str | None:

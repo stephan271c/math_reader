@@ -9,7 +9,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_litellm import ChatLiteLLM
-from litellm import LITELLM_CHAT_PROVIDERS
+from litellm.constants import LITELLM_CHAT_PROVIDERS
 
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.chat.context.types import PdfChatContext
