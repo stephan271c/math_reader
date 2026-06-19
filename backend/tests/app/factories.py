@@ -50,6 +50,11 @@ def partial_non_alignment_ocr_source_pdf() -> bytes:
     return _PARTIAL_NON_ALIGNMENT_OCR_SOURCE_PDF
 
 
+def default_ocr_source_pdf() -> bytes:
+    """Backward-compatible name for partial non-alignment OCR source PDF bytes."""
+    return partial_non_alignment_ocr_source_pdf()
+
+
 def partial_non_alignment_ocr_blocks_json() -> OcrBlocksPayload:
     """OCR blocks with no retained text; not valid selection-alignment input."""
     return [[]]
