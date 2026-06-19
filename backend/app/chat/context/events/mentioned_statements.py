@@ -38,10 +38,9 @@ def coerce_mentioned_statements_context_metadata(
     if not isinstance(raw_statements, list):
         return None
     return {
-        "mentioned_statements": [
-            dict(statement)
-            for statement in coerce_mentioned_statement_contexts(raw_statements)
-        ]
+        "mentioned_statements": list(
+            coerce_mentioned_statement_contexts(raw_statements)
+        )
     }
 
 

@@ -30,9 +30,9 @@ async def ensure_context_baseline(
 ) -> PdfChatContextBaseline:
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     existing = metadata.get("context_baseline")
-    baseline = pdf_chat_context_baseline_from_metadata(existing)
-    if baseline is not None:
-        return baseline
+    existing_baseline = pdf_chat_context_baseline_from_metadata(existing)
+    if existing_baseline is not None:
+        return existing_baseline
 
     documents = await document_loader.list()
     baseline: PdfChatContextBaseline = {

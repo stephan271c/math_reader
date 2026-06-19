@@ -7,6 +7,7 @@ from typing import Any, Literal, TypeGuard, cast
 from langchain_core.messages import ToolMessage
 
 from app.chat.context.message_metadata_types import (
+    PersistedDataPart,
     PersistedToolPart,
     PersistedUiPart,
 )
@@ -15,6 +16,8 @@ from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataStatementSearchSourceChunk,
+    RagCitationSource,
+    RagSourcesData,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
@@ -108,8 +111,8 @@ def stream_tool_input_chunk(
     title: str,
 ) -> ToolInputAvailableChunk:
     return ToolInputAvailableChunk(
-        tool_call_id=tool_call_id,
-        tool_name=tool_name,
+        toolCallId=tool_call_id,
+        toolName=tool_name,
         input=tool_input,
         title=title,
     )
@@ -137,11 +140,11 @@ def stream_tool_output_chunk(
 ) -> ToolOutputAvailableChunk | ToolOutputErrorChunk:
     if output_result.status == "error":
         return ToolOutputErrorChunk(
-            tool_call_id=tool_call_id,
-            error_text=output_result.error_text or "",
+            toolCallId=tool_call_id,
+            errorText=output_result.error_text or "",
         )
     return ToolOutputAvailableChunk(
-        tool_call_id=tool_call_id,
+        toolCallId=tool_call_id,
         output=output_result.output,
     )
 
@@ -169,7 +172,7 @@ def _statement_search_source_chunk(
         return None
     if not _is_statement_search_artifact(artifact):
         return None
-    data = dict(artifact)
+    data: dict[str, Any] = dict(artifact)
     data["toolCallId"] = tool_call_id
     return DataStatementSearchSourceChunk(
         id=tool_call_id,
@@ -186,11 +189,15 @@ def _rag_sources_chunk(
         return None
     if not _is_rag_sources_artifact(artifact):
         return None
-    data = dict(artifact)
-    data["toolCallId"] = tool_call_id
     return DataRagSourcesChunk(
         id=tool_call_id,
-        data=data,
+        data=RagSourcesData(
+            toolCallId=tool_call_id,
+            sources=[
+                RagCitationSource.model_validate(source)
+                for source in artifact["sources"]
+            ],
+        ),
     )
 
 
@@ -209,13 +216,18 @@ def _is_rag_sources_artifact(
 def _persisted_data_part(
     chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
 ) -> PersistedUiPart:
-    return {
+    data = (
+        chunk.data.model_dump(by_alias=True)
+        if isinstance(chunk, DataRagSourcesChunk)
+        else chunk.data
+    )
+    part: PersistedDataPart = {
         "type": chunk.type,
-        **({"id": chunk.id} if chunk.id is not None else {}),
-        "data": chunk.data.model_dump(by_alias=True)
-        if hasattr(chunk.data, "model_dump")
-        else chunk.data,
+        "data": data,
     }
+    if chunk.id is not None:
+        part["id"] = chunk.id
+    return part
 
 
 def _persisted_tool_output_part(

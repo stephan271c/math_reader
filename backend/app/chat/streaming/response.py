@@ -129,8 +129,8 @@ async def _stream_agent_chunks(
     )
 
     yield StartChunk(
-        message_id=str(state.assistant_message_id),
-        message_metadata=message_metadata,
+        messageId=str(state.assistant_message_id),
+        messageMetadata=message_metadata,
     )
 
     try:
@@ -166,14 +166,14 @@ async def _stream_agent_chunks(
             replacement_plan=prepared.replacement_plan,
         )
 
-        yield MessageMetadataChunk(message_metadata=message_metadata)
-        yield FinishChunk(finish_reason="stop")
+        yield MessageMetadataChunk(messageMetadata=message_metadata)
+        yield FinishChunk(finishReason="stop")
     except Exception as exc:
         logger.exception("PDF chat stream failed for thread %s", thread_id)
         for event_chunk in mapper.finish_uncompleted_tool_steps():
             yield event_chunk
-        yield ErrorChunk(error_text=str(exc))
-        yield FinishChunk(finish_reason="error")
+        yield ErrorChunk(errorText=str(exc))
+        yield FinishChunk(finishReason="error")
 
 
 def _stream_correlation(

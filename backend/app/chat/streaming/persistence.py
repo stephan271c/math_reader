@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import (
@@ -71,7 +71,7 @@ def _assistant_metadata(
 
 
 def citation_context_from_chat_context(
-    context: dict[str, Any],
+    context: Mapping[str, object],
 ) -> CitationContextMetadata | None:
     document_id = context.get("currentPdfDocumentId")
     if not isinstance(document_id, str) or not document_id.strip():

@@ -57,7 +57,7 @@ type GeneratedContextMetadata = (
 def active_selection_context_metadata(
     selection: SelectionInput,
 ) -> ActiveSelectionContextMetadata:
-    return {"selection": dict(selection)}
+    return {"selection": selection}
 
 
 def reading_position_context_metadata(
@@ -71,7 +71,7 @@ def reading_position_context_metadata(
             "current_pdf_name": current_pdf_name,
             "document_id": document_id,
         },
-        "current_pdf_page": dict(page) if page is not None else None,
+        "current_pdf_page": page,
     }
 
 
@@ -84,7 +84,7 @@ def project_document_events_context_metadata(
 def mentioned_statements_context_metadata(
     statements: Sequence[MentionedStatementContext],
 ) -> MentionedStatementsContextMetadata:
-    return {"mentioned_statements": [dict(statement) for statement in statements]}
+    return {"mentioned_statements": list(statements)}
 
 
 def generated_context_metadata_from_persisted(

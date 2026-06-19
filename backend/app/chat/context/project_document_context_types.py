@@ -41,7 +41,7 @@ class ProjectDocumentContextEvent:
 
     def to_metadata(self) -> ProjectDocumentContextEventMetadata:
         return {
-            "item": dict(self.item),
+            "item": _project_document_context_item_metadata(self.item),
             "snapshot": self.snapshot.to_metadata(),
         }
 
@@ -134,3 +134,14 @@ def project_document_context_event_from_metadata(
     if item is None or snapshot is None:
         return None
     return ProjectDocumentContextEvent(item=item, snapshot=snapshot)
+
+
+def _project_document_context_item_metadata(
+    item: ProjectDocumentContextItem,
+) -> ProjectDocumentContextItem:
+    return {
+        "id": item["id"],
+        "title": item["title"],
+        "status": item["status"],
+        "is_current": item["is_current"],
+    }

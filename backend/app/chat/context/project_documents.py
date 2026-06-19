@@ -61,7 +61,7 @@ def build_project_documents_context(
     rendered_items: list[ProjectDocumentContextItem] = []
     truncated = len(items) > MAX_PROJECT_DOCUMENT_ENTRIES
     for item in items[:MAX_PROJECT_DOCUMENT_ENTRIES]:
-        candidate = {
+        candidate: ProjectDocumentsContext = {
             "total_count": len(items),
             "rendered_count": len(rendered_items) + 1,
             "truncated": truncated or len(rendered_items) + 1 < len(items),

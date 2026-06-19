@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.chat.models import (
     ChatMessage,
@@ -18,6 +20,8 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated import (
     GeneratedContextMessageDraft,
 )
+from app.chat.context.generated_metadata import GeneratedContextMetadata
+from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.events.reading_position import (
     current_pdf_record_from_context_message,
@@ -33,6 +37,11 @@ VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # Chat ordering is intentionally timestamp-based for this local single-user app.
 # Random UUIDs are not causal tie-breakers; a per-thread message_index would be
 # the stricter model if multi-writer ordering matters.
+
+
+type ChatMetadataJson = (
+    ChatMessageMetadata | GeneratedContextMetadata | Mapping[str, object]
+)
 
 
 class ChatRepository:
@@ -284,7 +293,7 @@ class ChatRepository:
         role: ChatMessageRole,
         content: str,
         message_id: UUID | None = None,
-        metadata_json: dict[str, Any] | None = None,
+        metadata_json: ChatMetadataJson | None = None,
         turn_id: UUID | None = None,
     ) -> ChatMessage:
         now = datetime.now(UTC)
@@ -309,11 +318,11 @@ class ChatRepository:
         message: ChatMessage,
         *,
         content: str,
-        metadata_json: dict[str, Any] | None,
+        metadata_json: ChatMetadataJson | None,
         turn_id: UUID | None = None,
     ) -> ChatMessage:
         message.content = content
-        message.metadata_json = metadata_json
+        message.metadata_json = _metadata_json_to_dict(metadata_json)
         message.is_generated_context = False
         message.context_event = None
         message.context_human_message_id = None
@@ -357,7 +366,7 @@ class ChatRepository:
             .where(ChatMessage.context_human_message_id == human_message_id)
             .execution_options(synchronize_session=False)
         )
-        deleted_count = result.rowcount or 0
+        deleted_count = _rowcount(result)
         for draft in generated_context_drafts:
             self.session.add(
                 _new_generated_context_message(
@@ -381,10 +390,12 @@ class ChatRepository:
         )
 
 
-def _visible_message_filters(thread_id: UUID) -> tuple[object, object]:
+def _visible_message_filters(
+    thread_id: UUID,
+) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
     return (
-        ChatMessage.thread_id == thread_id,
-        ChatMessage.role.in_(VISIBLE_CHAT_ROLES),
+        _sql_bool(ChatMessage.thread_id == thread_id),
+        _sql_bool(ChatMessage.role.in_(VISIBLE_CHAT_ROLES)),
     )
 
 
@@ -394,11 +405,11 @@ def _visible_messages_select(thread_id: UUID):
 
 def _generated_context_message_filters(
     thread_id: UUID,
-) -> tuple[object, object, object]:
+) -> tuple[ColumnElement[bool], ColumnElement[bool], ColumnElement[bool]]:
     return (
-        ChatMessage.thread_id == thread_id,
-        ChatMessage.role == ChatMessageRole.context,
-        ChatMessage.is_generated_context.is_(True),
+        _sql_bool(ChatMessage.thread_id == thread_id),
+        _sql_bool(ChatMessage.role == ChatMessageRole.context),
+        _sql_bool(ChatMessage.is_generated_context.is_(True)),
     )
 
 
@@ -426,13 +437,15 @@ def _human_messages_select(thread_id: UUID):
     )
 
 
-def _visible_after_message_filter(message: ChatMessage) -> object:
+def _visible_after_message_filter(message: ChatMessage) -> ColumnElement[bool]:
     turn_id = getattr(message, "turn_id", None)
     if turn_id is None:
-        return ChatMessage.created_at > message.created_at
-    return or_(
-        ChatMessage.created_at > message.created_at,
-        (ChatMessage.turn_id == turn_id) & (ChatMessage.id != message.id),
+        return _sql_bool(ChatMessage.created_at > message.created_at)
+    return _sql_bool(
+        or_(
+            ChatMessage.created_at > message.created_at,
+            (ChatMessage.turn_id == turn_id) & (ChatMessage.id != message.id),
+        )
     )
 
 
@@ -442,7 +455,7 @@ def _new_chat_message(
     role: ChatMessageRole,
     content: str,
     message_id: UUID | None = None,
-    metadata_json: dict[str, Any] | None = None,
+    metadata_json: ChatMetadataJson | None = None,
     turn_id: UUID | None = None,
     created_at: datetime | None = None,
     updated_at: datetime | None = None,
@@ -453,7 +466,7 @@ def _new_chat_message(
         "thread_id": thread_id,
         "role": role,
         "content": content,
-        "metadata_json": metadata_json,
+        "metadata_json": _metadata_json_to_dict(metadata_json),
         "turn_id": turn_id,
         "created_at": created_at,
         "updated_at": updated_at,
@@ -472,7 +485,7 @@ def _new_generated_context_message(
     human_message_id: UUID,
     content: str,
     event: str,
-    metadata_json: dict[str, Any] | None = None,
+    metadata_json: ChatMetadataJson | None = None,
     turn_id: UUID | None = None,
 ) -> ChatMessage:
     message = _new_chat_message(
@@ -497,3 +510,19 @@ def _normalize_thread_title(text: str) -> str:
     if len(title) > 255:
         raise ValueError("Chat thread title must be 255 characters or fewer.")
     return title
+
+
+def _metadata_json_to_dict(
+    metadata_json: ChatMetadataJson | None,
+) -> dict[str, Any] | None:
+    if metadata_json is None:
+        return None
+    return {key: value for key, value in metadata_json.items()}
+
+
+def _sql_bool(expression: object) -> ColumnElement[bool]:
+    return cast(ColumnElement[bool], expression)
+
+
+def _rowcount(result: object) -> int:
+    return cast(CursorResult[Any], result).rowcount or 0
