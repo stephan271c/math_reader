@@ -4,7 +4,7 @@ import logging
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from typing import Iterable, Mapping, NamedTuple, Sequence
+from typing import Iterable, Mapping, NamedTuple, Protocol, Sequence
 
 from doc_processing.markdown.scanning import (
     ATX_HEADING_RE,
@@ -29,7 +29,7 @@ from doc_processing.markdown.structure import (
     parse_markdown_sections,
     parse_markdown_sections_from_scan,
 )
-from doc_processing.text_spans import TextSpan, trim_text_span
+from doc_processing.text_spans import trim_text_span
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,14 @@ class ChunkPlan:
 
 class ParagraphKeywordInfo(NamedTuple):
     keyword: str | None
+
+
+class SpanBounds(Protocol):
+    @property
+    def start(self) -> int: ...
+
+    @property
+    def end(self) -> int: ...
 
 
 def _is_escaped(text: str, position: int) -> bool:
@@ -301,7 +309,7 @@ def build_logical_block_spans(
         return []
 
     active_logger = log or logger
-    blocks: list[LogicalBlockSpan] = []
+    logical_blocks: list[LogicalBlockSpan] = []
     protected_buffer: list[LogicalBlockSpan] = []
     protected_start_keyword: str | None = None
     in_proof = False
@@ -322,7 +330,7 @@ def build_logical_block_spans(
                 len(protected_buffer),
                 end - start,
             )
-            blocks.append(
+            logical_blocks.append(
                 LogicalBlockSpan(
                     text[start:end],
                     start,
@@ -366,12 +374,12 @@ def build_logical_block_spans(
     for paragraph in paragraphs:
         if paragraph.kind in {"heading", "thematic_break", "front_matter"}:
             flush_protected()
-            blocks.append(paragraph)
+            logical_blocks.append(paragraph)
             continue
 
         if paragraph.kind == "fence":
             flush_protected()
-            blocks.append(
+            logical_blocks.append(
                 LogicalBlockSpan(
                     paragraph.text,
                     paragraph.start,
@@ -386,7 +394,7 @@ def build_logical_block_spans(
 
         if paragraph.kind != "paragraph":
             flush_protected()
-            blocks.append(paragraph)
+            logical_blocks.append(paragraph)
             continue
 
         info = classify_protected_paragraph(paragraph.text)
@@ -423,16 +431,16 @@ def build_logical_block_spans(
 
         if protected_buffer:
             if check_limits_and_flush(paragraph):
-                blocks.append(paragraph)
+                logical_blocks.append(paragraph)
             else:
                 protected_buffer.append(paragraph)
                 if ends_proof(paragraph.text):
                     flush_protected()
         else:
-            blocks.append(paragraph)
+            logical_blocks.append(paragraph)
 
     flush_protected()
-    return blocks
+    return logical_blocks
 
 
 def split_text_with_protected_block_spans(
@@ -453,7 +461,7 @@ def split_text_with_protected_block_spans(
         return []
 
     active_logger = log or logger
-    blocks = build_logical_block_spans(
+    logical_blocks = build_logical_block_spans(
         text,
         limit=limit,
         structure=structure,
@@ -462,7 +470,7 @@ def split_text_with_protected_block_spans(
         end=span_end,
         log=active_logger,
     )
-    for block in blocks:
+    for block in logical_blocks:
         block_len = block.end - block.start
         if block_len > limit:
             active_logger.warning(
@@ -472,9 +480,9 @@ def split_text_with_protected_block_spans(
                 limit,
             )
 
-    block_by_range = {(block.start, block.end): block for block in blocks}
+    block_by_range = {(block.start, block.end): block for block in logical_blocks}
     chunks: list[LogicalBlockSpan] = []
-    for span in plan_block_chunk_spans(blocks, max_chars=limit):
+    for span in plan_block_chunk_spans(logical_blocks, max_chars=limit):
         block = block_by_range.get((span.start, span.end))
         chunks.append(
             LogicalBlockSpan(
@@ -741,7 +749,7 @@ def build_chunk_plan(
 
 
 def plan_block_chunk_spans(
-    blocks: Sequence[TextSpan],
+    blocks: Sequence[SpanBounds],
     *,
     max_chars: int,
 ) -> list[ChunkSpan]:
