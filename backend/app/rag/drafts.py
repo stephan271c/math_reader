@@ -170,7 +170,13 @@ class RagIndexingDraft(BaseModel):
 def rag_pdf_regions_to_payload(
     regions: Iterable[RagPdfRegionDraft],
 ) -> list[AppPdfRegionPayload]:
-    return [region.model_dump(mode="json") for region in regions]
+    return [
+        {
+            "page_index": region.page_index,
+            "bbox_2d": region.bbox_2d,
+        }
+        for region in regions
+    ]
 
 
 def rag_line_regions_to_payload(

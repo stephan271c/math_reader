@@ -35,7 +35,7 @@ class RetrievalService:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-        self._is_pg = "postgresql" in str(session.bind.url) if session.bind else False
+        self._is_pg = _is_postgresql_session(session)
 
     async def retrieve(
         self,
@@ -278,6 +278,21 @@ class RetrievalService:
 
 def _rrf_candidate_limit(limit: int) -> int:
     return max(limit, 1) * RRF_CANDIDATE_MULTIPLIER + RRF_MIN_CANDIDATES
+
+
+def _is_postgresql_session(session: object) -> bool:
+    get_bind = getattr(session, "get_bind", None)
+    bind = get_bind() if callable(get_bind) else getattr(session, "bind", None)
+    if bind is None:
+        return False
+
+    dialect = getattr(bind, "dialect", None)
+    dialect_name = getattr(dialect, "name", None)
+    if isinstance(dialect_name, str):
+        return dialect_name == "postgresql"
+
+    url = getattr(bind, "url", None)
+    return "postgresql" in str(url) if url is not None else False
 
 
 def _rrf_score(semantic_rank: int | None, keyword_rank: int | None) -> float:

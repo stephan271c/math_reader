@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from collections.abc import Sequence
 from typing import Any
 
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
@@ -61,7 +63,7 @@ def normalize_region(
 
 
 def normalize_regions(
-    regions: list[NormalizableRegion],
+    regions: Sequence[NormalizableRegion],
     *,
     source: str,
 ) -> list[dict[str, Any]]:
@@ -73,7 +75,7 @@ def normalize_regions(
 
 
 def page_indices_from_regions(
-    *region_groups: list[dict[str, Any]],
+    *region_groups: Sequence[Mapping[str, Any]],
 ) -> list[int]:
     page_indices: set[int] = set()
     for regions in region_groups:

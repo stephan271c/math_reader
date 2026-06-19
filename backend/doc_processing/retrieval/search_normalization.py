@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 import unicodedata
 
@@ -286,7 +287,7 @@ def normalize_websearch_query(query: object) -> str:
 def _normalize_search_value(
     value: object,
     *,
-    rendered_char_translations: dict[int, str | int | None],
+    rendered_char_translations: Mapping[int, str | int | None],
     mathbb_expansions: dict[str, str],
 ) -> str:
     normalized = str(value or "").translate(rendered_char_translations)

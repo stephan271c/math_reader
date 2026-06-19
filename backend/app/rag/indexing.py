@@ -309,7 +309,7 @@ class RAGIndexingService:
             await session.commit()
 
 
-def _chunk_payload(result: RagIndexingDraft) -> dict[str, int]:
+def _chunk_payload(result: RagIndexingDraft) -> dict[str, int | None]:
     return {
         "chunk_count": result.chunk_count,
         "oversized_chunk_count": result.oversized_chunk_count,
