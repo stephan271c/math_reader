@@ -9,6 +9,7 @@ from app.observability.models import LlmUsageEvent
 
 ZERO_COST = Decimal("0.00000000")
 COST_QUANT = Decimal("0.00000001")
+UsageNumeric = int | float | str | Decimal
 
 USAGE_AGGREGATE_LABELS = (
     "llm_call_count",
@@ -69,14 +70,25 @@ def optional_cost_string(value: object | None) -> str | None:
 
 
 def cost_string(value: object) -> str:
-    if isinstance(value, Decimal):
-        decimal_value = value
+    numeric_value = _usage_numeric(value)
+    if isinstance(numeric_value, Decimal):
+        decimal_value = numeric_value
     else:
-        decimal_value = Decimal(str(value))
+        decimal_value = Decimal(str(numeric_value))
     return format(decimal_value.quantize(COST_QUANT), "f")
 
 
 def rounded_average(value: object | None) -> int | None:
     if value is None:
         return None
-    return round(float(value))
+    return round(float(_usage_numeric(value)))
+
+
+def _usage_numeric(value: object) -> UsageNumeric:
+    if isinstance(value, bool):
+        raise TypeError("Usage aggregate numeric values must not be bool.")
+    if isinstance(value, int | float | str | Decimal):
+        return value
+    raise TypeError(
+        "Usage aggregate numeric values must be int, float, str, or Decimal."
+    )

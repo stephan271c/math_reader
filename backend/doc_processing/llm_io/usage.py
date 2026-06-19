@@ -3,10 +3,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypedDict
 from uuid import UUID
 
 from langchain_core.messages.ai import UsageMetadata
+
+
+class LlmUsageTokenRecordKwargs(TypedDict):
+    input_tokens: int | None
+    cached_input_tokens: int | None
+    output_tokens: int | None
+    reasoning_tokens: int | None
+    total_tokens: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,7 +25,7 @@ class NormalizedLlmUsage:
     reasoning_tokens: int | None
     total_tokens: int | None
 
-    def as_record_kwargs(self) -> dict[str, int | None]:
+    def as_record_kwargs(self) -> LlmUsageTokenRecordKwargs:
         return {
             "input_tokens": self.input_tokens,
             "cached_input_tokens": self.cached_input_tokens,

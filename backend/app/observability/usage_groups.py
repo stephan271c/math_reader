@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast as type_cast
 
 from sqlalchemy import ColumnElement, Date, Select, cast, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -110,19 +110,21 @@ def _day_columns(session: AsyncSession) -> UsageGroupColumns:
 
 def _model_columns(session: AsyncSession) -> UsageGroupColumns:
     del session
+    provider = _column_expression(LlmUsageEvent.provider)
+    model = _column_expression(LlmUsageEvent.model)
     return UsageGroupColumns(
         select_columns=(
-            LlmUsageEvent.provider.label("provider"),
-            LlmUsageEvent.model.label("model"),
+            provider.label("provider"),
+            model.label("model"),
         ),
-        group_by_columns=(LlmUsageEvent.provider, LlmUsageEvent.model),
+        group_by_columns=(provider, model),
     )
 
 
 def _dimension_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupColumns]:
     def build_columns(session: AsyncSession) -> UsageGroupColumns:
         del session
-        column = getattr(LlmUsageEvent, field_name)
+        column = _column_expression(getattr(LlmUsageEvent, field_name))
         return UsageGroupColumns(
             select_columns=(column.label(field_name),),
             group_by_columns=(column,),
@@ -134,7 +136,7 @@ def _dimension_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupCo
 def _context_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupColumns]:
     def build_columns(session: AsyncSession) -> UsageGroupColumns:
         del session
-        column = getattr(LlmUsageEvent, field_name)
+        column = _column_expression(getattr(LlmUsageEvent, field_name))
         return UsageGroupColumns(
             select_columns=(column.label(field_name),),
             group_by_columns=(column,),
@@ -142,6 +144,10 @@ def _context_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupColu
         )
 
     return build_columns
+
+
+def _column_expression(column: Any) -> ColumnElement[Any]:
+    return type_cast(ColumnElement[Any], column)
 
 
 def _map_day(row: Any) -> dict[str, Any]:
