@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -14,10 +14,11 @@ from doc_processing.layout.bbox_index import (
     BboxIndex,
     DocumentBboxIndex,
     IndexedOcrBlock,
+    StrictBboxIndex,
     build_document_statement_bbox_index,
     is_equation_like_bbox_block,
     parse_glm_ocr_blocks_payload,
-    require_strict_bbox_index,
+    require_document_bbox_index,
 )
 from doc_processing.matching.scoring import score_statements
 
@@ -66,20 +67,7 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     return None, None
 
 
-def require_document_bbox_index(
-    bbox_index: BboxIndex | DocumentBboxIndex,
-) -> DocumentBboxIndex:
-    strict_bbox_index = require_strict_bbox_index(bbox_index)
-    mode = strict_bbox_index["mode"]
-    if mode == "document":
-        return cast(DocumentBboxIndex, strict_bbox_index)
-    raise ValueError(
-        "Reference equation matching requires a document bbox index; "
-        f"got mode={mode!r}."
-    )
-
-
-def load_bbox_index(source_files: list[str]) -> BboxIndex | None:
+def load_bbox_index(source_files: list[str]) -> DocumentBboxIndex | None:
     paper_id, bbox_file = derive_bbox_file(source_files)
     if not paper_id or not bbox_file:
         return None
@@ -121,7 +109,7 @@ def _bbox_snapshot(
 
 def _build_anchor_candidates(
     statement_text: str,
-    bbox_index: BboxIndex,
+    bbox_index: BboxIndex | StrictBboxIndex,
     topk: int,
 ) -> list[dict[str, Any]]:
     document_bbox_index = require_document_bbox_index(bbox_index)
@@ -206,7 +194,7 @@ def _build_anchor_candidates(
 
 def _match_equation_label_to_bboxes(
     label: str,
-    bbox_index: BboxIndex,
+    bbox_index: BboxIndex | StrictBboxIndex,
     anchor_global_index: int | None,
     near_window: int,
     global_fallback: bool,
@@ -296,7 +284,7 @@ def _associate_bbox_to_statement(
     referring_statement_index: int,
     statements: Sequence[InternalReferenceResolverStatementPayload],
     statement_norms: dict[int, str],
-    bbox_index: BboxIndex | DocumentBboxIndex,
+    bbox_index: BboxIndex | StrictBboxIndex,
 ) -> tuple[int | None, dict[str, float] | None]:
     document_bbox_index = require_document_bbox_index(bbox_index)
     blocks = document_bbox_index["blocks"]

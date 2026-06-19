@@ -15,7 +15,7 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.references.parsing import parse_sub_locator
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-from doc_processing.layout.bbox_index import BboxIndex
+from doc_processing.layout.bbox_index import DocumentBboxIndex
 
 from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
 from .classification import assign_analysis_status
@@ -412,7 +412,7 @@ def _resolve_statement_references(
 def resolve_references(
     statements: Sequence[Mapping[str, Any]],
     *,
-    bbox_index: BboxIndex | None,
+    bbox_index: DocumentBboxIndex | None,
     link_equation_bboxes: bool,
     bbox_near_window: int,
     bbox_global_fallback: bool,

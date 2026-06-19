@@ -159,6 +159,26 @@ def require_strict_bbox_index(index: BboxIndex | StrictBboxIndex) -> StrictBboxI
     raise ValueError(f"Bbox index missing required keys: {_sorted_keys(missing)}")
 
 
+def require_document_bbox_index(
+    index: BboxIndex | StrictBboxIndex,
+) -> DocumentBboxIndex:
+    strict_bbox_index = require_strict_bbox_index(index)
+    mode = strict_bbox_index["mode"]
+    if mode == "document":
+        return cast(DocumentBboxIndex, strict_bbox_index)
+    raise ValueError(f"Consumer requires a document bbox index; got mode={mode!r}.")
+
+
+def require_page_local_bbox_index(
+    index: BboxIndex | StrictBboxIndex,
+) -> PageLocalBboxIndex:
+    strict_bbox_index = require_strict_bbox_index(index)
+    mode = strict_bbox_index["mode"]
+    if mode == "page_local":
+        return cast(PageLocalBboxIndex, strict_bbox_index)
+    raise ValueError(f"Consumer requires a page-local bbox index; got mode={mode!r}.")
+
+
 def _require_int(value: object, path: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"OCR block {path} must be an integer")
@@ -368,7 +388,7 @@ def _indexed_block(
     }
 
 
-def _empty_index(document_id: str, *, mode: BboxIndexMode) -> BboxIndex:
+def _empty_document_index(document_id: str) -> DocumentBboxIndex:
     return {
         "paper_id": document_id,
         "bbox_file": None,
@@ -377,15 +397,28 @@ def _empty_index(document_id: str, *, mode: BboxIndexMode) -> BboxIndex:
         "paren_eq_to_blocks": {},
         "page_to_blocks": {},
         "block_position_in_page": {},
-        "mode": mode,
+        "mode": "document",
+    }
+
+
+def _empty_page_local_index(document_id: str) -> PageLocalBboxIndex:
+    return {
+        "paper_id": document_id,
+        "bbox_file": None,
+        "blocks": [],
+        "tag_to_blocks": {},
+        "paren_eq_to_blocks": {},
+        "page_to_blocks": {},
+        "block_position_in_page": {},
+        "mode": "page_local",
     }
 
 
 def _build_document_bbox_index(
     document_id: str,
     payload: OcrBlocksPayload,
-) -> BboxIndex:
-    index = _empty_index(document_id, mode="document")
+) -> DocumentBboxIndex:
+    index = _empty_document_index(document_id)
     tag_to_blocks: dict[str, list[int]] = defaultdict(list)
     paren_eq_to_blocks: dict[str, list[int]] = defaultdict(list)
     page_to_blocks: dict[int, list[int]] = defaultdict(list)
@@ -431,8 +464,8 @@ def _build_page_local_bbox_index(
     *,
     page_index: int,
     global_block_start: int | None = None,
-) -> BboxIndex:
-    index = _empty_index(document_id, mode="page_local")
+) -> PageLocalBboxIndex:
+    index = _empty_page_local_index(document_id)
     page_to_blocks: dict[int, list[int]] = {page_index: []}
     index["page_to_blocks"] = page_to_blocks
 
@@ -474,7 +507,7 @@ def _build_page_local_bbox_index(
 def build_document_statement_bbox_index(
     document_id: str,
     payload: OcrBlocksPayload,
-) -> BboxIndex:
+) -> DocumentBboxIndex:
     return _build_document_bbox_index(document_id, payload)
 
 
@@ -484,7 +517,7 @@ def build_selection_page_geometry_bbox_index(
     *,
     page_index: int,
     global_block_start: int | None = None,
-) -> BboxIndex:
+) -> PageLocalBboxIndex:
     return _build_page_local_bbox_index(
         document_id,
         payload,

@@ -8,6 +8,7 @@ import pytest
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     build_document_statement_bbox_index,
+    build_selection_page_geometry_bbox_index,
 )
 from doc_processing.layout.fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
@@ -294,7 +295,7 @@ def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
     line_index = _build_pdf(["First line.", "Second line."])
     markdown = "First line."
     canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [
             [
@@ -306,6 +307,7 @@ def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
                 ),
             ]
         ],
+        page_index=0,
     )
 
     fragments, next_cursor = build_pdf_backed_page_fragment_spans(

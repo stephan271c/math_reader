@@ -6,7 +6,7 @@ from typing import Any, Protocol, TypeVar
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-from .bbox_index import BboxIndex, block_positions_for_page, require_strict_bbox_index
+from .bbox_index import DocumentBboxIndex, block_positions_for_page
 from .candidate_lines import candidate_line_groups
 from .fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
@@ -62,7 +62,7 @@ _SpanT = TypeVar("_SpanT", bound=_MarkdownSpan)
 
 def _build_layout_document_fragment_spans(
     document_markdown: str,
-    bbox_index: BboxIndex | None,
+    bbox_index: DocumentBboxIndex | None,
     pdf_line_index: PdfLineIndex,
 ) -> list[DocumentFragmentSpan]:
     return build_pdf_backed_document_fragment_spans(
@@ -540,7 +540,7 @@ def match_text_to_line_regions(
 
 def match_text_to_regions(
     text: str,
-    bbox_index: BboxIndex | None,
+    bbox_index: DocumentBboxIndex | None,
     *,
     max_block_span: int,
     topk: int,
@@ -549,17 +549,16 @@ def match_text_to_regions(
     if bbox_index is None or not page_meta:
         return []
 
-    strict_bbox_index = require_strict_bbox_index(bbox_index)
     query_norm = normalize_statement_text(text)
     if not query_norm:
         return []
 
-    blocks = strict_bbox_index["blocks"]
+    blocks = bbox_index["blocks"]
     candidates: list[dict[str, Any]] = []
 
-    page_to_blocks = strict_bbox_index["page_to_blocks"]
+    page_to_blocks = bbox_index["page_to_blocks"]
     for page_index in page_to_blocks:
-        block_indices = block_positions_for_page(strict_bbox_index, page_index)
+        block_indices = block_positions_for_page(bbox_index, page_index)
         size = len(block_indices)
         for start in range(size):
             for span_len in range(1, max_block_span + 1):
@@ -618,14 +617,14 @@ class LayoutRegionResolver:
         self,
         *,
         document_markdown: str,
-        bbox_index: BboxIndex | None,
+        bbox_index: DocumentBboxIndex | None,
         pdf_line_index: PdfLineIndex,
     ) -> None:
         if pdf_line_index is None:
             raise LayoutModeError("PDF-backed layout requires a PDF line index.")
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
-        self.bbox_index: BboxIndex | None = bbox_index
+        self.bbox_index: DocumentBboxIndex | None = bbox_index
         self.pdf_page_meta = required_page_meta_by_index(pdf_line_index)
         self.document_fragment_spans = _build_layout_document_fragment_spans(
             document_markdown,
@@ -745,10 +744,10 @@ class TextLayoutRegionResolver:
         self,
         *,
         document_markdown: str,
-        bbox_index: BboxIndex | None,
+        bbox_index: DocumentBboxIndex | None,
     ) -> None:
         self.document_markdown = document_markdown
-        self.bbox_index: BboxIndex | None = bbox_index
+        self.bbox_index: DocumentBboxIndex | None = bbox_index
         self.document_fragment_spans: list[TextDocumentFragmentSpan]
         self.document_fragment_spans = build_text_document_fragment_spans(
             document_markdown,

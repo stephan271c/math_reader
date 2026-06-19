@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import TypeAlias
 
 from doc_processing.layout.bbox_index import (
-    BboxIndex,
+    DocumentBboxIndex,
     OcrBlocksPayload,
     build_document_statement_bbox_index,
 )
@@ -17,13 +17,13 @@ from .pdf_line_index import PdfLineIndexBuildError, build_required_pdf_line_inde
 
 @dataclass(frozen=True, slots=True)
 class PdfBackedDocumentLayoutContext:
-    bbox_index: BboxIndex | None
+    bbox_index: DocumentBboxIndex | None
     region_resolver: LayoutRegionResolver
 
 
 @dataclass(frozen=True, slots=True)
 class TextDocumentLayoutContext:
-    bbox_index: BboxIndex | None
+    bbox_index: DocumentBboxIndex | None
     region_resolver: TextLayoutRegionResolver
 
 
@@ -79,7 +79,7 @@ def _build_bbox_index(
     *,
     document_id: str,
     ocr_blocks: OcrBlocksPayload | None,
-) -> BboxIndex | None:
+) -> DocumentBboxIndex | None:
     return (
         build_document_statement_bbox_index(document_id, ocr_blocks)
         if ocr_blocks is not None

@@ -7,12 +7,15 @@ from typing import Any
 import pytest
 
 from doc_processing.layout.bbox_index import (
+    BboxIndex,
     build_document_statement_bbox_index,
     build_selection_page_geometry_bbox_index,
     is_equation_like_bbox_block,
     iter_ocr_page_blocks,
     iter_ocr_page_blocks_for_page,
     parse_glm_ocr_blocks_payload,
+    require_document_bbox_index,
+    require_page_local_bbox_index,
     retained_ocr_block_starts_by_page,
 )
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
@@ -195,6 +198,51 @@ def test_document_and_selection_builders_expose_distinct_index_domains() -> None
     assert selection_index["mode"] == "page_local"
     assert selection_index["page_to_blocks"] == {1: [0]}
     assert [block["global_block_index"] for block in selection_index["blocks"]] == [1]
+
+
+def test_mode_specific_refiners_accept_matching_builder_outputs() -> None:
+    payload = [[_block(index=0, content="page zero")]]
+    document_index = build_document_statement_bbox_index("doc-1", payload)
+    page_local_index = build_selection_page_geometry_bbox_index(
+        "doc-1",
+        payload,
+        page_index=0,
+    )
+
+    assert require_document_bbox_index(document_index) is document_index
+    assert require_page_local_bbox_index(page_local_index) is page_local_index
+
+
+def test_mode_specific_refiners_reject_wrong_mode_builder_outputs() -> None:
+    payload = [[_block(index=0, content="page zero")]]
+    document_index = build_document_statement_bbox_index("doc-1", payload)
+    page_local_index = build_selection_page_geometry_bbox_index(
+        "doc-1",
+        payload,
+        page_index=0,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"requires a document bbox index; got mode='page_local'",
+    ):
+        require_document_bbox_index(page_local_index)
+
+    with pytest.raises(
+        ValueError,
+        match=r"requires a page-local bbox index; got mode='document'",
+    ):
+        require_page_local_bbox_index(document_index)
+
+
+def test_mode_specific_refiners_reject_missing_required_keys() -> None:
+    incomplete_index: BboxIndex = {"paper_id": "doc-1"}
+
+    with pytest.raises(
+        ValueError,
+        match=r"Bbox index missing required keys: \[",
+    ):
+        require_document_bbox_index(incomplete_index)
 
 
 def test_is_equation_like_bbox_block_uses_label_native_label_and_content() -> None:

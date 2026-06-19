@@ -5,6 +5,7 @@ import inspect
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     build_document_statement_bbox_index,
+    build_selection_page_geometry_bbox_index,
 )
 from doc_processing.layout.fragment_span_builder import (
     build_text_document_fragment_spans,
@@ -33,23 +34,26 @@ def test_page_fragment_builder_matches_forward_from_cursor() -> None:
     page_one = "Page one theorem."
     page_two = "Page two corollary."
     markdown = f"{page_one}\n{page_two}"
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [
-            [_ocr_block(index=0, content=page_one)],
-            [_ocr_block(index=1, content=page_two)],
-        ],
+    ocr_blocks = [
+        [_ocr_block(index=0, content=page_one)],
+        [_ocr_block(index=1, content=page_two)],
+    ]
+    page_one_bbox_index = build_selection_page_geometry_bbox_index(
+        "doc-1", ocr_blocks, page_index=0
+    )
+    page_two_bbox_index = build_selection_page_geometry_bbox_index(
+        "doc-1", ocr_blocks, page_index=1
     )
 
     page_one_fragments, page_one_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
-        bbox_index=bbox_index,
+        bbox_index=page_one_bbox_index,
         page_index=0,
         start_cursor=0,
     )
     page_two_fragments, page_two_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
-        bbox_index=bbox_index,
+        bbox_index=page_two_bbox_index,
         page_index=1,
         start_cursor=page_one_cursor,
         fallback_start=0,
@@ -74,12 +78,13 @@ def test_page_fragment_builder_bounded_fallback_recovers_without_rewinding_curso
     later = "Later page two block."
     markdown = f"{previous_page}\n{recoverable}\n{later}"
     start_cursor = markdown.index(later)
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [
             [_ocr_block(index=0, content=previous_page)],
             [_ocr_block(index=1, content=recoverable)],
         ],
+        page_index=1,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -103,9 +108,10 @@ def test_page_fragment_builder_matches_case_insensitive_whitespace_normalized_co
     ocr_content = "If f is smooth, then f vanishes."
     markdown_match = "IF f is smooth,\nthen f vanishes."
     markdown = f"Header\n{markdown_match}\nFooter"
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [[_ocr_block(index=0, content=ocr_content)]],
+        page_index=0,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -125,9 +131,10 @@ def test_page_fragment_builder_matches_case_insensitive_whitespace_normalized_co
 
 def test_page_fragment_builder_rejects_embedded_token_normalized_content() -> None:
     markdown = "Header\nalpha\nbetamax\nFooter"
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [[_ocr_block(index=0, content="alpha beta")]],
+        page_index=0,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -147,13 +154,14 @@ def test_page_fragment_builder_does_not_fall_back_before_floor() -> None:
     markdown = f"{repeated}\n{previous_page}\nCurrent page tail."
     start_cursor = len(markdown)
     fallback_start = markdown.index(previous_page)
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [
             [_ocr_block(index=0, content=repeated)],
             [_ocr_block(index=1, content=previous_page)],
             [_ocr_block(index=2, content=repeated)],
         ],
+        page_index=2,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -174,12 +182,13 @@ def test_page_fragment_builder_fallback_does_not_cross_cursor() -> None:
     crossing = f"{before_cursor} nine ten eleven twelve after cursor tail."
     markdown = f"{previous_page}\n{crossing}\nCurrent page tail."
     start_cursor = markdown.index(crossing) + len(before_cursor)
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [
             [_ocr_block(index=0, content=previous_page)],
             [_ocr_block(index=1, content=crossing)],
         ],
+        page_index=1,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -208,12 +217,13 @@ def test_page_fragment_builder_bounded_fallback_rejects_word_prefix_before_curso
     later = "Later page two block."
     markdown = f"{previous_page}\n{recoverable_markdown}\n{later}"
     start_cursor = markdown.index(later)
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [
             [_ocr_block(index=0, content=previous_page)],
             [_ocr_block(index=1, content=" ".join(ocr_words))],
         ],
+        page_index=1,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -231,9 +241,10 @@ def test_page_fragment_builder_bounded_fallback_rejects_word_prefix_before_curso
 def test_page_fragment_builder_rejects_character_prefix_match() -> None:
     markdown = f"{'a' * 60} different\nLater page block."
     start_cursor = markdown.index("Later")
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [[_ocr_block(index=0, content=f"{'a' * 70} suffix")]],
+        page_index=0,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -251,9 +262,10 @@ def test_page_fragment_builder_rejects_character_prefix_match() -> None:
 def test_page_fragment_builder_skips_missing_block_without_moving_cursor() -> None:
     markdown = "Only markdown content."
     start_cursor = len(markdown)
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [[_ocr_block(index=0, content="Missing OCR content.")]],
+        page_index=0,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(
@@ -270,9 +282,10 @@ def test_page_fragment_builder_skips_missing_block_without_moving_cursor() -> No
 
 def test_page_fragment_builder_first_page_matches_without_fallback_floor() -> None:
     markdown = "First page statement."
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [[_ocr_block(index=0, content=markdown)]],
+        page_index=0,
     )
 
     fragments, next_cursor = build_text_page_fragment_spans(

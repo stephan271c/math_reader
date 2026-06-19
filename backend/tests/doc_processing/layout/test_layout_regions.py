@@ -23,6 +23,7 @@ from doc_processing.layout.fragment_span_builder import (
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     build_document_statement_bbox_index,
+    build_selection_page_geometry_bbox_index,
 )
 from doc_processing.layout.line_span_candidates import (
     gapped_edge_line_span_candidates,
@@ -865,7 +866,7 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     left_bbox = [line.bbox_2d.x0, line.bbox_2d.y0, midpoint, line.bbox_2d.y1]
     right_bbox = [midpoint, line.bbox_2d.y0, line.bbox_2d.x1, line.bbox_2d.y1]
 
-    bbox_index = build_document_statement_bbox_index(
+    bbox_index = build_selection_page_geometry_bbox_index(
         "doc-1",
         [
             [
@@ -881,6 +882,7 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
                 ),
             ]
         ],
+        page_index=0,
     )
 
     fragments, next_cursor = build_pdf_backed_page_fragment_spans(
