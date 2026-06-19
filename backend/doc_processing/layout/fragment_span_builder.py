@@ -282,22 +282,6 @@ def _find_strict_ocr_block_span_near_cursor(
 # ---------------------------------------------------------------------------
 
 
-def build_document_fragment_spans(
-    document_markdown: str,
-    bbox_index: BboxIndex | None,
-    pdf_line_index: PdfLineIndex,
-    *,
-    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
-    | None = None,
-) -> list[DocumentFragmentSpan]:
-    return build_pdf_backed_document_fragment_spans(
-        document_markdown,
-        bbox_index,
-        pdf_line_index,
-        line_region_matcher=line_region_matcher,
-    )
-
-
 def build_pdf_backed_document_fragment_spans(
     document_markdown: str,
     bbox_index: BboxIndex | None,
@@ -544,28 +528,6 @@ def align_text_ordered_block_spans(
             )
         )
     return fragments
-
-
-def build_page_fragment_spans(
-    *,
-    document_markdown: str,
-    bbox_index: BboxIndex | None,
-    pdf_line_index: PdfLineIndex,
-    page_index: int,
-    start_cursor: int,
-    fallback_start: int | None = None,
-    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
-    | None = None,
-) -> tuple[list[DocumentFragmentSpan], int]:
-    return build_pdf_backed_page_fragment_spans(
-        document_markdown=document_markdown,
-        bbox_index=bbox_index,
-        pdf_line_index=pdf_line_index,
-        page_index=page_index,
-        start_cursor=start_cursor,
-        fallback_start=fallback_start,
-        line_region_matcher=line_region_matcher,
-    )
 
 
 def build_pdf_backed_page_fragment_spans(

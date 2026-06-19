@@ -16,8 +16,8 @@ import pytest
 
 from doc_processing.layout.fragment_interpolation import line_region_from_candidate
 from doc_processing.layout.fragment_span_builder import (
-    build_document_fragment_spans,
-    build_page_fragment_spans,
+    build_pdf_backed_document_fragment_spans,
+    build_pdf_backed_page_fragment_spans,
     build_text_document_fragment_spans,
 )
 from doc_processing.layout.bbox_index import (
@@ -853,7 +853,9 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
         ],
     )
 
-    fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
+    fragments = build_pdf_backed_document_fragment_spans(
+        markdown, bbox_index, line_index
+    )
 
     boundary = len(block_one)
     spanning = [
@@ -896,7 +898,7 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
         ],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_pdf_backed_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
         pdf_line_index=line_index,

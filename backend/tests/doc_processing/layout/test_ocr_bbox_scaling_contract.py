@@ -10,8 +10,8 @@ from doc_processing.layout.bbox_index import (
     build_document_statement_bbox_index,
 )
 from doc_processing.layout.fragment_span_builder import (
-    build_document_fragment_spans,
-    build_page_fragment_spans,
+    build_pdf_backed_document_fragment_spans,
+    build_pdf_backed_page_fragment_spans,
 )
 from doc_processing.layout.geometry import (
     bbox_to_tuple,
@@ -210,7 +210,7 @@ def test_pdf_backed_fragment_builder_without_page_meta_does_not_use_ocr_bbox_as_
         [[_ocr_block(index=31, content=markdown, bbox_2d=canonical_bbox)]],
     )
 
-    fragments = build_document_fragment_spans(
+    fragments = build_pdf_backed_document_fragment_spans(
         markdown,
         bbox_index,
         PdfLineIndex(pages=[], lines=[], page_to_lines={}),
@@ -272,7 +272,9 @@ def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
         ],
     )
 
-    fragments = build_document_fragment_spans(markdown, bbox_index, line_index)
+    fragments = build_pdf_backed_document_fragment_spans(
+        markdown, bbox_index, line_index
+    )
 
     assert fragments
     assert fragments[0].ocr_block_region is None
@@ -306,7 +308,7 @@ def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
         ],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_pdf_backed_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
         pdf_line_index=line_index,

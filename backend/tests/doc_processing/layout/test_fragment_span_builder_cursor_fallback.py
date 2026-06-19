@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     build_document_statement_bbox_index,
@@ -287,14 +289,42 @@ def test_page_fragment_builder_first_page_matches_without_fallback_floor() -> No
 
 
 def test_layout_fragment_builder_does_not_import_statement_recovery_apis() -> None:
-    import inspect
-
     import doc_processing.layout.fragment_span_builder as fragment_span_builder
 
     source = inspect.getsource(fragment_span_builder)
 
     assert "find_statement_recovery_" not in source
     assert "find_text_span" not in source
+
+
+def test_fragment_builder_public_api_uses_mode_specific_names() -> None:
+    import doc_processing.layout.fragment_span_builder as fragment_span_builder
+
+    generic_names = [
+        "build_" + scope + "_fragment_spans" for scope in ("document", "page")
+    ]
+    for name in generic_names:
+        assert not hasattr(fragment_span_builder, name)
+
+    text_document_params = inspect.signature(
+        fragment_span_builder.build_text_document_fragment_spans
+    ).parameters
+    text_page_params = inspect.signature(
+        fragment_span_builder.build_text_page_fragment_spans
+    ).parameters
+    for params in (text_document_params, text_page_params):
+        assert "pdf_line_index" not in params
+        assert "line_region_matcher" not in params
+
+    pdf_document_params = inspect.signature(
+        fragment_span_builder.build_pdf_backed_document_fragment_spans
+    ).parameters
+    pdf_page_params = inspect.signature(
+        fragment_span_builder.build_pdf_backed_page_fragment_spans
+    ).parameters
+    for params in (pdf_document_params, pdf_page_params):
+        assert "pdf_line_index" in params
+        assert params["pdf_line_index"].default is inspect.Parameter.empty
 
 
 def test_document_fragment_builder_rejects_prefix_block_match() -> None:
