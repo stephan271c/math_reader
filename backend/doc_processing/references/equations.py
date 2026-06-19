@@ -11,14 +11,11 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.layout.bbox_index import (
-    BboxIndex,
     DocumentBboxIndex,
     IndexedOcrBlock,
-    StrictBboxIndex,
     build_document_statement_bbox_index,
     is_equation_like_bbox_block,
     parse_glm_ocr_blocks_payload,
-    require_document_bbox_index,
 )
 from doc_processing.matching.scoring import score_statements
 
@@ -109,16 +106,15 @@ def _bbox_snapshot(
 
 def _build_anchor_candidates(
     statement_text: str,
-    bbox_index: BboxIndex | StrictBboxIndex,
+    bbox_index: DocumentBboxIndex,
     topk: int,
 ) -> list[dict[str, Any]]:
-    document_bbox_index = require_document_bbox_index(bbox_index)
     statement_norm = normalize_statement_text(statement_text)
     if not statement_norm:
         return []
 
-    blocks = document_bbox_index["blocks"]
-    page_to_blocks = document_bbox_index["page_to_blocks"]
+    blocks = bbox_index["blocks"]
+    page_to_blocks = bbox_index["page_to_blocks"]
 
     accepted: list[dict[str, Any]] = []
     best_fallback: dict[str, Any] | None = None
@@ -194,14 +190,13 @@ def _build_anchor_candidates(
 
 def _match_equation_label_to_bboxes(
     label: str,
-    bbox_index: BboxIndex | StrictBboxIndex,
+    bbox_index: DocumentBboxIndex,
     anchor_global_index: int | None,
     near_window: int,
     global_fallback: bool,
     excluded_positions: set[int] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    document_bbox_index = require_document_bbox_index(bbox_index)
-    blocks = document_bbox_index["blocks"]
+    blocks = bbox_index["blocks"]
     excluded = excluded_positions or set()
 
     def _select_positions(
@@ -233,7 +228,7 @@ def _match_equation_label_to_bboxes(
 
         return source, selected_positions
 
-    tag_positions = list(document_bbox_index["tag_to_blocks"].get(label, []))
+    tag_positions = list(bbox_index["tag_to_blocks"].get(label, []))
     source, selected_positions = _select_positions(
         tag_positions,
         near_source="near_bbox_tag",
@@ -241,7 +236,7 @@ def _match_equation_label_to_bboxes(
     )
 
     if not selected_positions:
-        paren_positions = list(document_bbox_index["paren_eq_to_blocks"].get(label, []))
+        paren_positions = list(bbox_index["paren_eq_to_blocks"].get(label, []))
         source, selected_positions = _select_positions(
             paren_positions,
             near_source="near_bbox_paren",
@@ -284,12 +279,11 @@ def _associate_bbox_to_statement(
     referring_statement_index: int,
     statements: Sequence[InternalReferenceResolverStatementPayload],
     statement_norms: dict[int, str],
-    bbox_index: BboxIndex | StrictBboxIndex,
+    bbox_index: DocumentBboxIndex,
 ) -> tuple[int | None, dict[str, float] | None]:
-    document_bbox_index = require_document_bbox_index(bbox_index)
-    blocks = document_bbox_index["blocks"]
-    page_to_blocks = document_bbox_index["page_to_blocks"]
-    block_position_in_page = document_bbox_index["block_position_in_page"]
+    blocks = bbox_index["blocks"]
+    page_to_blocks = bbox_index["page_to_blocks"]
+    block_position_in_page = bbox_index["block_position_in_page"]
 
     global_idx = bbox_ref["global_block_index"]
     block = blocks[global_idx]
@@ -393,12 +387,13 @@ def _link_equation_reference(
     stats.record_equation_labels(len(normalized_labels))
 
     statement_index = statement["index"]
+    document_bbox_index = context.bbox_index
     anchors: list[dict[str, Any]] = []
-    if context.bbox_index is not None:
+    if document_bbox_index is not None:
         if statement_index not in context.anchor_cache:
             context.anchor_cache[statement_index] = _build_anchor_candidates(
                 statement.get("statement", ""),
-                context.bbox_index,
+                document_bbox_index,
                 topk=bbox_anchor_topk,
             )
         anchors = context.anchor_cache.get(statement_index, [])
@@ -406,8 +401,7 @@ def _link_equation_reference(
 
     primary_anchor_index = anchors[0]["anchor_global_block_index"] if anchors else None
     excluded_positions: set[int] = set()
-    if context.bbox_index is not None and anchors:
-        document_bbox_index = require_document_bbox_index(context.bbox_index)
+    if document_bbox_index is not None and anchors:
         max_index = len(document_bbox_index["blocks"]) - 1
         for anchor in anchors:
             start = int(
@@ -445,10 +439,10 @@ def _link_equation_reference(
 
         bbox_refs: list[dict[str, Any]] = []
         source = "unmatched"
-        if context.bbox_index is not None:
+        if document_bbox_index is not None:
             source, bbox_refs = _match_equation_label_to_bboxes(
                 label,
-                context.bbox_index,
+                document_bbox_index,
                 anchor_global_index=primary_anchor_index,
                 near_window=bbox_near_window,
                 global_fallback=bbox_global_fallback,
@@ -462,8 +456,7 @@ def _link_equation_reference(
             elif source.startswith("global_bbox"):
                 stats.record_equation_label_global_bbox()
 
-            if allow_statement_links and context.bbox_index is not None:
-                document_bbox_index = require_document_bbox_index(context.bbox_index)
+            if allow_statement_links and document_bbox_index is not None:
                 association_candidates: list[tuple[int, dict[str, float]]] = []
                 for bbox_ref in bbox_refs:
                     match_idx, match_score = _associate_bbox_to_statement(

@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import Literal, TypeAlias, TypeGuard, TypedDict, cast
+from typing import Literal, TypeAlias, TypeGuard, TypedDict
 
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
@@ -51,7 +51,6 @@ class GlmOcrImageBlock(TypedDict):
 GlmOcrBlock: TypeAlias = GlmOcrTextBlock | GlmOcrImageBlock
 OcrPageBlocks: TypeAlias = list[GlmOcrBlock]
 OcrBlocksPayload: TypeAlias = list[OcrPageBlocks]
-BboxIndexMode = Literal["document", "page_local"]
 
 _GLM_OCR_BLOCK_KEYS = {
     "index",
@@ -86,7 +85,7 @@ class IndexedOcrBlock(TypedDict):
     norm: str
 
 
-class BboxIndex(TypedDict, total=False):
+class _BboxIndexBase(TypedDict):
     """OCR block lookup with mode-specific page position domains.
 
     In document mode, ``page_to_blocks`` positions index the document-level
@@ -102,40 +101,14 @@ class BboxIndex(TypedDict, total=False):
     block_position_in_page: dict[int, int]
     tag_to_blocks: dict[str, list[int]]
     paren_eq_to_blocks: dict[str, list[int]]
-    mode: BboxIndexMode
 
 
-class _StrictBboxIndexBase(TypedDict):
-    paper_id: str
-    bbox_file: str | None
-    blocks: list[IndexedOcrBlock]
-    page_to_blocks: dict[int, list[int]]
-    block_position_in_page: dict[int, int]
-    tag_to_blocks: dict[str, list[int]]
-    paren_eq_to_blocks: dict[str, list[int]]
-
-
-class DocumentBboxIndex(_StrictBboxIndexBase):
+class DocumentBboxIndex(_BboxIndexBase):
     mode: Literal["document"]
 
 
-class PageLocalBboxIndex(_StrictBboxIndexBase):
+class PageLocalBboxIndex(_BboxIndexBase):
     mode: Literal["page_local"]
-
-
-StrictBboxIndex: TypeAlias = DocumentBboxIndex | PageLocalBboxIndex
-
-
-_BBOX_INDEX_REQUIRED_KEYS = (
-    "paper_id",
-    "bbox_file",
-    "blocks",
-    "page_to_blocks",
-    "block_position_in_page",
-    "tag_to_blocks",
-    "paren_eq_to_blocks",
-    "mode",
-)
 
 
 def _type_name(value: object) -> str:
@@ -144,39 +117,6 @@ def _type_name(value: object) -> str:
 
 def _sorted_keys(keys: Collection[object]) -> list[object]:
     return sorted(keys, key=repr)
-
-
-def is_strict_bbox_index(
-    index: BboxIndex | StrictBboxIndex,
-) -> TypeGuard[StrictBboxIndex]:
-    return all(key in index for key in _BBOX_INDEX_REQUIRED_KEYS)
-
-
-def require_strict_bbox_index(index: BboxIndex | StrictBboxIndex) -> StrictBboxIndex:
-    if is_strict_bbox_index(index):
-        return cast(StrictBboxIndex, index)
-    missing = [key for key in _BBOX_INDEX_REQUIRED_KEYS if key not in index]
-    raise ValueError(f"Bbox index missing required keys: {_sorted_keys(missing)}")
-
-
-def require_document_bbox_index(
-    index: BboxIndex | StrictBboxIndex,
-) -> DocumentBboxIndex:
-    strict_bbox_index = require_strict_bbox_index(index)
-    mode = strict_bbox_index["mode"]
-    if mode == "document":
-        return cast(DocumentBboxIndex, strict_bbox_index)
-    raise ValueError(f"Consumer requires a document bbox index; got mode={mode!r}.")
-
-
-def require_page_local_bbox_index(
-    index: BboxIndex | StrictBboxIndex,
-) -> PageLocalBboxIndex:
-    strict_bbox_index = require_strict_bbox_index(index)
-    mode = strict_bbox_index["mode"]
-    if mode == "page_local":
-        return cast(PageLocalBboxIndex, strict_bbox_index)
-    raise ValueError(f"Consumer requires a page-local bbox index; got mode={mode!r}.")
 
 
 def _require_int(value: object, path: str) -> int:
@@ -526,6 +466,9 @@ def build_selection_page_geometry_bbox_index(
     )
 
 
-def block_positions_for_page(index: StrictBboxIndex, page_index: int) -> list[int]:
+def block_positions_for_page(
+    index: DocumentBboxIndex | PageLocalBboxIndex,
+    page_index: int,
+) -> list[int]:
     """Return page positions valid for this index's current ``blocks`` domain."""
     return list(index["page_to_blocks"].get(page_index, []))
