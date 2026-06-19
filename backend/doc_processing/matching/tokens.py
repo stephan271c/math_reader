@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -13,6 +13,133 @@ class NormalizedToken:
     value: str
     raw_start: int
     raw_end: int
+
+
+@dataclass(frozen=True, slots=True)
+class TokenRange:
+    start: int
+    end: int
+
+    @property
+    def is_empty(self) -> bool:
+        return self.start >= self.end
+
+    def clamped(self, token_count: int) -> TokenRange:
+        start = max(0, min(self.start, token_count))
+        end = max(start, min(self.end, token_count))
+        return TokenRange(start, end)
+
+
+@dataclass(frozen=True, slots=True)
+class TokenizedText:
+    text: str
+    tokens: tuple[NormalizedToken, ...]
+    values: tuple[str, ...]
+
+    @classmethod
+    def from_text(
+        cls,
+        text: str,
+        normalizer: Callable[[str], str],
+    ) -> TokenizedText:
+        tokens = tuple(normalize_tokens_with_spans(text, normalizer))
+        return cls(
+            text=text,
+            tokens=tokens,
+            values=tuple(token_values(tokens)),
+        )
+
+    @property
+    def full_window(self) -> TokenWindow:
+        return TokenWindow(
+            source=self,
+            token_range=TokenRange(0, len(self.tokens)),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TokenWindow:
+    source: TokenizedText
+    token_range: TokenRange
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "token_range",
+            self.token_range.clamped(len(self.source.tokens)),
+        )
+
+    @property
+    def start_token(self) -> int:
+        return self.token_range.start
+
+    @property
+    def end_token(self) -> int:
+        return self.token_range.end
+
+    @property
+    def has_tokens(self) -> bool:
+        return not self.token_range.is_empty
+
+    @property
+    def token_count(self) -> int:
+        return self.end_token - self.start_token
+
+    @property
+    def absolute_token_range(self) -> TokenRange:
+        return self.token_range
+
+    def slice_absolute(self, token_start: int, token_end: int) -> TokenWindow:
+        start = max(self.start_token, min(token_start, self.end_token))
+        end = max(start, min(self.end_token, token_end))
+        return TokenWindow(
+            source=self.source,
+            token_range=TokenRange(start, end),
+        )
+
+    def iter_indexed_values(self) -> Iterator[tuple[int, str]]:
+        for token_index in range(self.start_token, self.end_token):
+            yield token_index, self.source.values[token_index]
+
+    def values_for(self, token_start: int, token_end: int) -> tuple[str, ...] | None:
+        if (
+            token_start < self.start_token
+            or token_end > self.end_token
+            or token_start > token_end
+        ):
+            return None
+        return self.source.values[token_start:token_end]
+
+    def find_sequence_matches(
+        self,
+        needle: Sequence[str],
+    ) -> list[tuple[int, int]]:
+        return find_token_sequence_matches(
+            self.source.values,
+            needle,
+            start_token=self.start_token,
+            end_token=self.end_token,
+        )
+
+    def raw_span_for(self) -> tuple[int, int] | None:
+        return self.raw_span_for_absolute_strict(self.start_token, self.end_token)
+
+    def raw_span_for_absolute_strict(
+        self,
+        token_start: int,
+        token_end: int,
+    ) -> tuple[int, int] | None:
+        if (
+            token_start < self.start_token
+            or token_end > self.end_token
+            or token_start >= token_end
+        ):
+            return None
+        return _raw_span_for_clamped_token_bounds(
+            self.source.tokens,
+            token_start=token_start,
+            token_end=token_end,
+        )
 
 
 def normalize_tokens_with_spans(
@@ -41,7 +168,7 @@ def token_values(tokens: Sequence[NormalizedToken]) -> list[str]:
     return [token.value for token in tokens]
 
 
-def raw_span_for_token_range(
+def _raw_span_for_clamped_token_bounds(
     tokens: Sequence[NormalizedToken],
     *,
     token_start: int,

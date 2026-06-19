@@ -9,6 +9,20 @@ class TextSpan:
     end: int
 
 
+@dataclass(frozen=True, slots=True)
+class TextSlice:
+    span: TextSpan
+    text: str
+
+    @property
+    def start(self) -> int:
+        return self.span.start
+
+    @property
+    def end(self) -> int:
+        return self.span.end
+
+
 def clamp_span(start: int, end: int, text_len: int) -> TextSpan:
     clamped_start = max(0, min(start, text_len))
     clamped_end = max(clamped_start, min(end, text_len))

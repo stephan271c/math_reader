@@ -27,7 +27,7 @@ from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
 from .pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 from doc_processing.matching.text_spans import find_strict_full_text_span
-from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
+from doc_processing.matching.tokens import TokenizedText
 
 
 # ---------------------------------------------------------------------------
@@ -114,21 +114,16 @@ def _align_block_line_fragments(
         return []
     pdf_region_for_block = partial(_required_pdf_region_for_block, page_meta=page_meta)
 
-    block_tokens = normalize_tokens_with_spans(
-        block_text, normalize_geometry_match_text
-    )
-    block_values = token_values(block_tokens)
-    if not block_tokens:
+    tokenized_block = TokenizedText.from_text(block_text, normalize_geometry_match_text)
+    token_window = tokenized_block.full_window
+    if not token_window.has_tokens:
         return []
 
     candidates_by_line = [
         line_span_candidates_for_window(
             line,
             line_offset=line_index,
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=0,
-            end_token=len(block_tokens),
+            token_window=token_window,
         )
         for line_index, line in enumerate(lines)
     ]
@@ -147,7 +142,7 @@ def _align_block_line_fragments(
             segment_end += 1
 
         left_boundary = 0
-        right_boundary = len(block_tokens)
+        right_boundary = token_window.end_token
         if segment_start > 0 and monotonic_mapping[segment_start - 1] is not None:
             left_boundary = monotonic_mapping[segment_start - 1].token_end
         if (
@@ -161,8 +156,7 @@ def _align_block_line_fragments(
         resolved_segment = resolve_unanchored_segment(
             lines=lines,
             segment_indices=list(range(segment_start, segment_end)),
-            block_tokens=block_tokens,
-            block_values=block_values,
+            token_window=token_window,
             left_boundary=left_boundary,
             right_boundary=right_boundary,
         )
@@ -190,7 +184,7 @@ def _align_block_line_fragments(
                     lines=lines,
                     unresolved_line_indices=unresolved,
                     selected=monotonic_mapping,
-                    block_tokens=block_tokens,
+                    token_window=token_window,
                     pdf_region_for_block=pdf_region_for_block,
                 )
             )
@@ -220,7 +214,7 @@ def _align_block_line_fragments(
                 lines=lines,
                 unresolved_line_indices=unresolved,
                 selected=monotonic_mapping,
-                block_tokens=block_tokens,
+                token_window=token_window,
                 pdf_region_for_block=pdf_region_for_block,
             )
         )

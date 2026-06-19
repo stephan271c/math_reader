@@ -38,7 +38,7 @@ from doc_processing.layout.pdf_line_index import (
     normalize_geometry_match_text,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
+from doc_processing.matching.tokens import TokenizedText
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
     SELECTION_ALIGNMENT_VERSION,
@@ -868,8 +868,9 @@ class TestIterSelectionAlignmentPageShards:
             "... every violet glim should make sure it reaches the zero shimmer error. "
             "While more polishing is usually needed"
         )
-        block_tokens = normalize_tokens_with_spans(md, normalize_geometry_match_text)
-        block_values = token_values(block_tokens)
+        token_window = TokenizedText.from_text(
+            md, normalize_geometry_match_text
+        ).full_window
         line = CandidateLine(
             line=_pdf_line(
                 text=". . .everyvioletglimshouldmakesureitreachesthezeroshimmererror.Whilemore",
@@ -884,10 +885,7 @@ class TestIterSelectionAlignmentPageShards:
         candidates = line_span_candidates_for_window(
             line,
             line_offset=0,
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=0,
-            end_token=len(block_tokens),
+            token_window=token_window,
         )
         compact = next(
             candidate for candidate in candidates if candidate.mode == "compact_full"

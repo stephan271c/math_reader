@@ -16,7 +16,7 @@ from .layout_region_types import (
 from .line_match_modes import line_match_kind_from_region_source_mode
 from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
-from doc_processing.matching.tokens import NormalizedToken, raw_span_for_token_range
+from doc_processing.matching.tokens import TokenWindow
 
 
 def fragment_owner_region(
@@ -59,15 +59,15 @@ def interpolated_fragment_spans(
     lines: list[CandidateLine],
     unresolved_line_indices: list[int],
     selected: list[LineSpanCandidate | None],
-    block_tokens: list[NormalizedToken],
+    token_window: TokenWindow,
     pdf_region_for_block: Callable[[IndexedOcrBlock], PdfBlockRegion],
 ) -> list[DocumentFragmentSpan]:
     if not unresolved_line_indices:
         return []
 
     fragments: list[DocumentFragmentSpan] = []
-    left_boundary = 0
-    right_boundary = len(block_tokens)
+    left_boundary = token_window.start_token
+    right_boundary = token_window.end_token
 
     if unresolved_line_indices[0] > 0:
         previous = selected[unresolved_line_indices[0] - 1]
@@ -78,9 +78,12 @@ def interpolated_fragment_spans(
         if following is not None:
             right_boundary = following.token_start
 
-    if left_boundary >= right_boundary and block_tokens:
-        left_boundary = max(0, min(left_boundary, len(block_tokens) - 1))
-        right_boundary = max(left_boundary + 1, min(len(block_tokens), right_boundary))
+    if left_boundary >= right_boundary and token_window.has_tokens:
+        left_boundary = max(0, min(left_boundary, token_window.end_token - 1))
+        right_boundary = max(
+            left_boundary + 1,
+            min(token_window.end_token, right_boundary),
+        )
 
     available_tokens = max(0, right_boundary - left_boundary)
     weights = [
@@ -90,7 +93,7 @@ def interpolated_fragment_spans(
     consumed_weight = 0
 
     for unresolved_index, weight in zip(unresolved_line_indices, weights, strict=True):
-        if block_tokens and available_tokens > 0:
+        if token_window.has_tokens and available_tokens > 0:
             token_start = left_boundary + round(
                 available_tokens * consumed_weight / total_weight
             )
@@ -101,11 +104,7 @@ def interpolated_fragment_spans(
             token_end = max(token_start + 1, token_end)
             token_end = min(right_boundary, token_end)
             token_start = min(token_start, token_end - 1)
-            raw_span = raw_span_for_token_range(
-                block_tokens,
-                token_start=token_start,
-                token_end=token_end,
-            )
+            raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
             if raw_span is None:
                 raw_start = block_start
                 raw_end = block_end
@@ -142,8 +141,7 @@ def resolve_unanchored_segment(
     *,
     lines: list[CandidateLine],
     segment_indices: list[int],
-    block_tokens: list[NormalizedToken],
-    block_values: list[str],
+    token_window: TokenWindow,
     left_boundary: int,
     right_boundary: int,
 ) -> list[LineSpanCandidate | None]:
@@ -154,10 +152,7 @@ def resolve_unanchored_segment(
         line_span_candidates_for_window(
             lines[line_index],
             line_offset=line_index,
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=left_boundary,
-            end_token=right_boundary,
+            token_window=token_window.slice_absolute(left_boundary, right_boundary),
             include_gapped_edge=True,
         )
         for line_index in segment_indices

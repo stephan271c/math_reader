@@ -3,11 +3,12 @@ from __future__ import annotations
 from typing import get_args
 
 from doc_processing.matching.tokens import (
+    TokenRange,
+    TokenizedText,
     TokenVariantMode,
     find_token_sequence_matches,
     normalize_tokens_with_spans,
     prefix_suffix_token_variants,
-    raw_span_for_token_range,
     token_values,
 )
 
@@ -26,12 +27,35 @@ def test_normalize_tokens_with_spans_preserves_raw_offsets_for_split_tokens() ->
     ]
 
 
-def test_raw_span_for_token_range_clamps_to_available_tokens() -> None:
-    tokens = normalize_tokens_with_spans("one two three", str.lower)
+def test_token_window_clamps_bounds_and_owns_bounded_operations() -> None:
+    tokenized = TokenizedText.from_text("one two three four", str.lower)
+    window = tokenized.full_window.slice_absolute(1, 3)
 
-    assert raw_span_for_token_range(tokens, token_start=-5, token_end=2) == (0, 7)
-    assert raw_span_for_token_range(tokens, token_start=1, token_end=99) == (4, 13)
-    assert raw_span_for_token_range(tokens, token_start=2, token_end=2) is None
+    assert window.token_range == TokenRange(1, 3)
+    assert window.absolute_token_range == TokenRange(1, 3)
+    assert window.token_count == 2
+    assert list(window.iter_indexed_values()) == [(1, "two"), (2, "three")]
+    assert window.values_for(1, 3) == ("two", "three")
+    assert window.values_for(0, 3) is None
+    assert window.values_for(1, 4) is None
+    assert window.find_sequence_matches(["two", "three"]) == [(1, 3)]
+    assert window.find_sequence_matches(["one", "two"]) == []
+    assert window.raw_span_for() == (4, 13)
+    assert window.raw_span_for_absolute_strict(1, 3) == (4, 13)
+    assert window.raw_span_for_absolute_strict(0, 3) is None
+    assert window.raw_span_for_absolute_strict(1, 99) is None
+    assert tokenized.full_window.slice_absolute(-10, 99).token_range == TokenRange(0, 4)
+
+    nested_window = tokenized.full_window.slice_absolute(1, 4)
+    assert nested_window.slice_absolute(0, 2).token_range == TokenRange(1, 2)
+    assert nested_window.slice_absolute(3, 99).token_range == TokenRange(3, 4)
+    assert nested_window.slice_absolute(0, 99).token_range == TokenRange(1, 4)
+    assert nested_window.slice_absolute(0, 1).token_range == TokenRange(1, 1)
+    assert nested_window.slice_absolute(4, 3).token_range == TokenRange(4, 4)
+
+    middle_window = tokenized.full_window.slice_absolute(1, 3)
+    assert middle_window.slice_absolute(99, 100).token_range == TokenRange(3, 3)
+    assert middle_window.slice_absolute(0, -1).token_range == TokenRange(1, 1)
 
 
 def test_find_token_sequence_matches_respects_search_bounds() -> None:

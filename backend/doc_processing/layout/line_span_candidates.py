@@ -13,11 +13,9 @@ from .line_match_modes import (
     LineFuzzyCandidateMode,
 )
 from doc_processing.matching.tokens import (
-    NormalizedToken,
+    TokenWindow,
     TokenVariantMode,
-    find_token_sequence_matches,
     prefix_suffix_token_variants,
-    raw_span_for_token_range,
 )
 
 # ---------------------------------------------------------------------------
@@ -84,22 +82,22 @@ def _fuzzy_line_span_candidates(
     line_offset: int,
     variant_tokens: list[str],
     mode: TokenVariantMode,
-    block_tokens: list[NormalizedToken],
-    block_values: list[str],
-    start_token: int,
-    end_token: int,
+    token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
-    available_len = max(0, end_token - start_token)
+    available_len = token_window.token_count
     if not variant_tokens or available_len <= 0:
         return []
 
     query_norm = " ".join(variant_tokens)
     candidates: list[LineSpanCandidate] = []
     for span_len in _window_length_bounds(len(variant_tokens), available_len):
-        max_start = end_token - span_len
-        for token_start in range(start_token, max_start + 1):
+        max_start = token_window.end_token - span_len
+        for token_start in range(token_window.start_token, max_start + 1):
             token_end = token_start + span_len
-            candidate_norm = " ".join(block_values[token_start:token_end])
+            candidate_values = token_window.values_for(token_start, token_end)
+            if candidate_values is None:
+                continue
+            candidate_norm = " ".join(candidate_values)
             accepted = accepted_score_match(
                 query_norm,
                 candidate_norm,
@@ -108,11 +106,7 @@ def _fuzzy_line_span_candidates(
             if accepted is None:
                 continue
             scores, composite = accepted
-            raw_span = raw_span_for_token_range(
-                block_tokens,
-                token_start=token_start,
-                token_end=token_end,
-            )
+            raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
             if raw_span is None:
                 continue
             span_penalty = abs(span_len - len(variant_tokens))
@@ -142,10 +136,7 @@ def gapped_edge_line_span_candidates(
     *,
     line: CandidateLine,
     line_offset: int,
-    block_tokens: list[NormalizedToken],
-    block_values: list[str],
-    start_token: int,
-    end_token: int,
+    token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
     """Match a line by reliable prefix and suffix anchors around a noisy middle."""
     full_tokens = list(line.line_tokens)
@@ -166,10 +157,7 @@ def gapped_edge_line_span_candidates(
             line_offset=line_offset,
             variant_tokens=prefix_tokens,
             mode="prefix",
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=start_token,
-            end_token=end_token,
+            token_window=token_window,
         )
         if not prefix_candidates:
             continue
@@ -183,10 +171,7 @@ def gapped_edge_line_span_candidates(
                 line_offset=line_offset,
                 variant_tokens=suffix_tokens,
                 mode="suffix",
-                block_tokens=block_tokens,
-                block_values=block_values,
-                start_token=start_token,
-                end_token=end_token,
+                token_window=token_window,
             )
             if not suffix_candidates:
                 continue
@@ -195,7 +180,10 @@ def gapped_edge_line_span_candidates(
                 for suffix in suffix_candidates[:_GAPPED_EDGE_TOP_ANCHOR_LIMIT]:
                     if suffix.token_start < prefix.token_end:
                         continue
-                    if suffix.token_end > end_token or prefix.token_start < start_token:
+                    if (
+                        suffix.token_end > token_window.end_token
+                        or prefix.token_start < token_window.start_token
+                    ):
                         continue
 
                     expected_middle = len(full_tokens) - prefix_count - suffix_count
@@ -227,13 +215,10 @@ def compact_line_span_candidates(
     *,
     line: CandidateLine,
     line_offset: int,
-    block_tokens: list[NormalizedToken],
-    block_values: list[str],
-    start_token: int,
-    end_token: int,
+    token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
     """Match rendered PDF lines that lost all inter-word spacing."""
-    if not line.line_tokens or not block_tokens or start_token >= end_token:
+    if not line.line_tokens or not token_window.has_tokens:
         return []
 
     line_text = line.line.text
@@ -251,9 +236,7 @@ def compact_line_span_candidates(
     compact_block_parts: list[str] = []
     compact_char_to_token: list[int] = []
     compact_token_starts: dict[int, int] = {}
-    for token_index, value in enumerate(block_values):
-        if token_index < start_token or token_index >= end_token:
-            continue
+    for token_index, value in token_window.iter_indexed_values():
         compact_value = value.replace("-", "")
         if not compact_value:
             continue
@@ -279,11 +262,7 @@ def compact_line_span_candidates(
         if token_start >= token_end:
             cursor = compact_start + 1
             continue
-        raw_span = raw_span_for_token_range(
-            block_tokens,
-            token_start=token_start,
-            token_end=token_end,
-        )
+        raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
         if raw_span is not None:
             coverage_ratio = len(compact_line) / max(1, len(compact_block))
             candidates.append(
@@ -313,10 +292,7 @@ def _variant_span_candidates(
     line_offset: int,
     variant_tokens: list[str],
     mode: TokenVariantMode,
-    block_tokens: list[NormalizedToken],
-    block_values: list[str],
-    start_token: int,
-    end_token: int,
+    token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
     """Generate exact and fuzzy candidates for one full/prefix/suffix variant."""
     if not variant_tokens:
@@ -325,17 +301,8 @@ def _variant_span_candidates(
     token_count = len(variant_tokens)
     by_span: dict[tuple[int, int], LineSpanCandidate] = {}
 
-    for token_start, token_end in find_token_sequence_matches(
-        block_values,
-        variant_tokens,
-        start_token=start_token,
-        end_token=end_token,
-    ):
-        raw_span = raw_span_for_token_range(
-            block_tokens,
-            token_start=token_start,
-            token_end=token_end,
-        )
+    for token_start, token_end in token_window.find_sequence_matches(variant_tokens):
+        raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
         if raw_span is None:
             continue
 
@@ -363,10 +330,7 @@ def _variant_span_candidates(
         line_offset=line_offset,
         variant_tokens=variant_tokens,
         mode=mode,
-        block_tokens=block_tokens,
-        block_values=block_values,
-        start_token=start_token,
-        end_token=end_token,
+        token_window=token_window,
     ):
         upsert_best_line_span_candidate(by_span, candidate)
 
@@ -377,10 +341,7 @@ def line_span_candidates_for_window(
     line: CandidateLine,
     *,
     line_offset: int,
-    block_tokens: list[NormalizedToken],
-    block_values: list[str],
-    start_token: int,
-    end_token: int,
+    token_window: TokenWindow,
     include_gapped_edge: bool = False,
 ) -> list[LineSpanCandidate]:
     """Generate line-to-markdown token candidates for a bounded OCR window.
@@ -389,7 +350,7 @@ def line_span_candidates_for_window(
     Later fragment-splitting passes may opt into gapped-edge candidates because
     geometry and earlier anchors have already narrowed the search window.
     """
-    if not block_tokens or start_token >= end_token:
+    if not token_window.has_tokens:
         return []
 
     variants = prefix_suffix_token_variants(line.line_tokens)
@@ -404,20 +365,14 @@ def line_span_candidates_for_window(
             line_offset=line_offset,
             variant_tokens=variant_tokens,
             mode=mode,
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=start_token,
-            end_token=end_token,
+            token_window=token_window,
         ):
             upsert_best_line_span_candidate(by_span, candidate)
 
     for candidate in compact_line_span_candidates(
         line=line,
         line_offset=line_offset,
-        block_tokens=block_tokens,
-        block_values=block_values,
-        start_token=start_token,
-        end_token=end_token,
+        token_window=token_window,
     ):
         upsert_best_line_span_candidate(by_span, candidate)
 
@@ -425,10 +380,7 @@ def line_span_candidates_for_window(
         for candidate in gapped_edge_line_span_candidates(
             line=line,
             line_offset=line_offset,
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=start_token,
-            end_token=end_token,
+            token_window=token_window,
         ):
             upsert_best_line_span_candidate(by_span, candidate)
 

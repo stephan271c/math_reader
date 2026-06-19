@@ -48,7 +48,7 @@ from doc_processing.layout.pdf_line_index import (
     build_pdf_line_index,
     normalize_geometry_match_text,
 )
-from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
+from doc_processing.matching.tokens import TokenizedText
 
 
 def _bbox_values(bbox: list[float] | PdfRect) -> list[float]:
@@ -147,16 +147,14 @@ def test_candidate_line_matches_markdown_using_normalized_pdf_text() -> None:
         spatial_score=1.0,
         geometry_relation="contained",
     )
-    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
-    block_values = token_values(block_tokens)
+    token_window = TokenizedText.from_text(
+        markdown, normalize_geometry_match_text
+    ).full_window
 
     candidates = line_span_candidates_for_window(
         candidate_line,
         line_offset=0,
-        block_tokens=block_tokens,
-        block_values=block_values,
-        start_token=0,
-        end_token=len(block_tokens),
+        token_window=token_window,
     )
 
     assert candidates[0].mode == "full"
@@ -228,20 +226,16 @@ def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
             spatial_score=spatial_score,
             geometry_relation="contained",
         )
-        block_tokens = normalize_tokens_with_spans(
+        token_window = TokenizedText.from_text(
             markdown, normalize_geometry_match_text
-        )
-        block_values = token_values(block_tokens)
+        ).full_window
 
         observed_modes.update(
             candidate.mode
             for candidate in line_span_candidates_for_window(
                 candidate_line,
                 line_offset=0,
-                block_tokens=block_tokens,
-                block_values=block_values,
-                start_token=0,
-                end_token=len(block_tokens),
+                token_window=token_window,
                 include_gapped_edge=include_gapped_edge,
             )
         )
@@ -283,16 +277,14 @@ def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
         spatial_score=1.0,
         geometry_relation="contained",
     )
-    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
-    block_values = token_values(block_tokens)
+    token_window = TokenizedText.from_text(
+        markdown, normalize_geometry_match_text
+    ).full_window
 
     candidates = line_span_candidates_for_window(
         candidate_line,
         line_offset=0,
-        block_tokens=block_tokens,
-        block_values=block_values,
-        start_token=0,
-        end_token=len(block_tokens),
+        token_window=token_window,
     )
     modes = {candidate.mode for candidate in candidates}
 
@@ -761,18 +753,16 @@ def test_fuzzy_line_span_candidate_records_fuzzy_anchor_reason() -> None:
         spatial_score=1.0,
         geometry_relation="contained",
     )
-    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
-    block_values = token_values(block_tokens)
+    token_window = TokenizedText.from_text(
+        markdown, normalize_geometry_match_text
+    ).full_window
 
     fuzzy_candidate = next(
         candidate
         for candidate in line_span_candidates_for_window(
             candidate_line,
             line_offset=0,
-            block_tokens=block_tokens,
-            block_values=block_values,
-            start_token=0,
-            end_token=len(block_tokens),
+            token_window=token_window,
         )
         if candidate.mode == "fuzzy_full"
         and markdown[candidate.raw_start : candidate.raw_end] == markdown
@@ -796,16 +786,14 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
         spatial_score=1.0,
         geometry_relation="contained",
     )
-    block_tokens = normalize_tokens_with_spans(markdown, normalize_geometry_match_text)
-    block_values = token_values(block_tokens)
+    token_window = TokenizedText.from_text(
+        markdown, normalize_geometry_match_text
+    ).full_window
 
     first_pass_candidates = line_span_candidates_for_window(
         candidate_line,
         line_offset=0,
-        block_tokens=block_tokens,
-        block_values=block_values,
-        start_token=0,
-        end_token=len(block_tokens),
+        token_window=token_window,
         include_gapped_edge=False,
     )
     assert all(candidate.mode != "gapped_edge" for candidate in first_pass_candidates)
@@ -813,10 +801,7 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
     second_pass_candidates = gapped_edge_line_span_candidates(
         line=candidate_line,
         line_offset=0,
-        block_tokens=block_tokens,
-        block_values=block_values,
-        start_token=0,
-        end_token=len(block_tokens),
+        token_window=token_window,
     )
     assert second_pass_candidates
     assert second_pass_candidates[0].mode == "gapped_edge"
