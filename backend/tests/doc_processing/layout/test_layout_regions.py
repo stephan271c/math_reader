@@ -18,6 +18,7 @@ from doc_processing.layout.fragment_interpolation import line_region_from_candid
 from doc_processing.layout.fragment_span_builder import (
     build_document_fragment_spans,
     build_page_fragment_spans,
+    build_text_document_fragment_spans,
 )
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
@@ -40,32 +41,41 @@ from doc_processing.layout.layout_regions import (
     _split_query_units,
     match_text_to_line_regions,
 )
+from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import (
     PdfLine,
+    PdfLineIndex,
     build_pdf_line_index,
     normalize_geometry_match_text,
 )
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 
 
-def _union_bbox(*bboxes: list[float] | None) -> list[float]:
+def _bbox_values(bbox: list[float] | PdfRect) -> list[float]:
+    return bbox.to_list() if isinstance(bbox, PdfRect) else bbox
+
+
+def _union_bbox(*bboxes: list[float] | PdfRect | None) -> list[float]:
     filtered = [bbox for bbox in bboxes if bbox is not None]
     assert filtered
     return [
-        min(bbox[0] for bbox in filtered),
-        min(bbox[1] for bbox in filtered),
-        max(bbox[2] for bbox in filtered),
-        max(bbox[3] for bbox in filtered),
+        min(_bbox_values(bbox)[0] for bbox in filtered),
+        min(_bbox_values(bbox)[1] for bbox in filtered),
+        max(_bbox_values(bbox)[2] for bbox in filtered),
+        max(_bbox_values(bbox)[3] for bbox in filtered),
     ]
 
 
-def _ocr_1000_bbox_from_pdf_bbox(line_index: dict, bbox: list[float]) -> list[int]:
-    page = line_index["pages"][0]
+def _ocr_1000_bbox_from_pdf_bbox(
+    line_index: PdfLineIndex, bbox: list[float] | PdfRect
+) -> list[int]:
+    page = line_index.pages[0]
+    values = _bbox_values(bbox)
     return [
-        math.floor(bbox[0] / page["width"] * 1000.0),
-        math.floor(bbox[1] / page["height"] * 1000.0),
-        math.ceil(bbox[2] / page["width"] * 1000.0),
-        math.ceil(bbox[3] / page["height"] * 1000.0),
+        math.floor(values[0] / page.width * 1000.0),
+        math.floor(values[1] / page.height * 1000.0),
+        math.ceil(values[2] / page.width * 1000.0),
+        math.ceil(values[3] / page.height * 1000.0),
     ]
 
 
@@ -92,7 +102,7 @@ def _ocr_block(
     }
 
 
-def _build_pdf(lines: list[str]) -> dict:
+def _build_pdf(lines: list[str]) -> PdfLineIndex:
     document = pymupdf.open()
     page = document.new_page(width=360, height=400)
     y = 72.0
@@ -107,17 +117,31 @@ def _build_pdf(lines: list[str]) -> dict:
     return line_index
 
 
+def _pdf_line(
+    *,
+    text: str,
+    bbox_2d: list[float] | None = None,
+    page_index: int = 0,
+    block_index: int = 0,
+    line_index: int = 0,
+    global_line_index: int = 0,
+) -> PdfLine:
+    return PdfLine(
+        page_index=page_index,
+        block_index=block_index,
+        line_index=line_index,
+        global_line_index=global_line_index,
+        bbox_2d=PdfRect.from_bbox(bbox_2d or [0, 0, 100, 20]),
+        text=text,
+        norm=normalize_geometry_match_text(text),
+    )
+
+
 def test_candidate_line_matches_markdown_using_normalized_pdf_text() -> None:
     raw_text = "α-\nBeta ≤ gamma"
     markdown = "\\alpha Beta <= \\gamma"
     candidate_line = CandidateLine(
-        line={
-            "page_index": 0,
-            "block_index": 0,
-            "line_index": 0,
-            "global_line_index": 0,
-            "text": raw_text,
-        },
+        line=_pdf_line(text=raw_text),
         group_index=0,
         line_index_in_group=0,
         spatial_score=1.0,
@@ -198,13 +222,7 @@ def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
         include_gapped_edge: bool = False,
     ) -> None:
         candidate_line = CandidateLine(
-            line={
-                "page_index": 0,
-                "block_index": 0,
-                "line_index": 0,
-                "global_line_index": 0,
-                "text": line_text,
-            },
+            line=_pdf_line(text=line_text),
             group_index=0,
             line_index_in_group=0,
             spatial_score=spatial_score,
@@ -259,13 +277,7 @@ def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
 def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
     markdown = "alpha beta gamma delta epsilon zeta eta theta iota"
     candidate_line = CandidateLine(
-        line={
-            "page_index": 0,
-            "block_index": 0,
-            "line_index": 0,
-            "global_line_index": 0,
-            "text": "alpha beta gamma delta epsilon zeta eta theta kappa",
-        },
+        line=_pdf_line(text="alpha beta gamma delta epsilon zeta eta theta kappa"),
         group_index=0,
         line_index_in_group=0,
         spatial_score=1.0,
@@ -306,7 +318,7 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
             repeated,
         ]
     )
-    target_line = line_index["lines"][2]
+    target_line = line_index.lines[2]
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
         [
@@ -315,7 +327,7 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
                     index=5,
                     content=repeated,
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
-                        line_index, target_line["bbox_2d"]
+                        line_index, target_line.bbox_2d
                     ),
                 )
             ]
@@ -340,10 +352,10 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
 def test_line_matching_accepts_minimal_pdf_regions() -> None:
     text = "Theorem statement with a PDF-only fallback region"
     line_index = _build_pdf(["Opening line", text, "Closing line"])
-    target_line = line_index["lines"][1]
+    target_line = line_index.lines[1]
     pdf_region = {
-        "page_index": target_line["page_index"],
-        "bbox_2d": list(target_line["bbox_2d"]),
+        "page_index": target_line.page_index,
+        "bbox_2d": target_line.bbox_2d.to_list(),
         "coordinate_space": "pdf_page",
     }
 
@@ -355,7 +367,7 @@ def test_line_matching_accepts_minimal_pdf_regions() -> None:
     )
 
     assert [region["global_line_index"] for region in line_regions] == [
-        target_line["global_line_index"]
+        target_line.global_line_index
     ]
 
 
@@ -365,48 +377,46 @@ def test_geometry_normalization_aligns_unicode_and_latex_tokens() -> None:
     )
 
 
-def test_pdf_line_round_trips_current_json_shape() -> None:
+def test_pdf_line_round_trips_native_json_shape_without_polygon() -> None:
     payload = {
         "page_index": 0,
         "block_index": 1,
         "line_index": 2,
         "global_line_index": 3,
         "bbox_2d": [1, 2, 3, 4],
-        "polygon": [[1, 2], [3, 2], [3, 4], [1, 4]],
         "text": "α + β ≤ γ",
         "norm": normalize_geometry_match_text("α + β ≤ γ"),
     }
 
-    assert PdfLine.from_mapping(payload).to_dict() == {
+    assert PdfLine.from_mapping(payload).to_payload() == {
         "page_index": 0,
         "block_index": 1,
         "line_index": 2,
         "global_line_index": 3,
         "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-        "polygon": [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]],
         "text": "α + β ≤ γ",
         "norm": normalize_geometry_match_text("α + β ≤ γ"),
     }
 
 
-def test_pdf_line_defaults_norm_and_optional_geometry() -> None:
+def test_pdf_line_defaults_norm_with_required_geometry() -> None:
     payload = {
-        "page_index": "0",
-        "block_index": "1",
-        "line_index": "2",
-        "global_line_index": "3",
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1, 2, 3, 4],
         "text": "α + β ≤ γ",
     }
 
     line = PdfLine.from_mapping(payload)
 
-    assert line.to_dict() == {
+    assert line.to_payload() == {
         "page_index": 0,
         "block_index": 1,
         "line_index": 2,
         "global_line_index": 3,
-        "bbox_2d": None,
-        "polygon": None,
+        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
         "text": "α + β ≤ γ",
         "norm": normalize_geometry_match_text("α + β ≤ γ"),
     }
@@ -420,6 +430,13 @@ def test_pdf_line_defaults_norm_and_optional_geometry() -> None:
             "line_index": 2,
             "global_line_index": 3,
             "text": "missing page index",
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "text": "missing bbox",
         },
         {
             "page_index": "not-int",
@@ -476,8 +493,8 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
         "Last anchor sentence.",
     ]
     line_index = _build_pdf(pdf_lines)
-    first_line = line_index["lines"][0]
-    last_line = line_index["lines"][2]
+    first_line = line_index.lines[0]
+    last_line = line_index.lines[2]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -488,7 +505,7 @@ def test_line_regions_force_anchor_closure_for_weak_middle_line() -> None:
                     content="\n".join(query_lines),
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         line_index,
-                        _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                        _union_bbox(first_line.bbox_2d, last_line.bbox_2d),
                     ),
                 )
             ]
@@ -525,8 +542,8 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
         "Another unrelated line.",
     ]
     line_index = _build_pdf(pdf_lines)
-    first_line = line_index["lines"][0]
-    last_line = line_index["lines"][2]
+    first_line = line_index.lines[0]
+    last_line = line_index.lines[2]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -537,7 +554,7 @@ def test_line_regions_do_not_expand_from_single_anchor() -> None:
                     content="Only matching line.",
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         line_index,
-                        _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                        _union_bbox(first_line.bbox_2d, last_line.bbox_2d),
                     ),
                 )
             ]
@@ -570,8 +587,8 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
     ]
     markdown = "\n".join(pdf_lines)
     line_index = _build_pdf(pdf_lines)
-    first_line = line_index["lines"][0]
-    second_line = line_index["lines"][1]
+    first_line = line_index.lines[0]
+    second_line = line_index.lines[1]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -582,7 +599,7 @@ def test_line_regions_for_partial_span_use_aligned_markdown_fragments() -> None:
                     content=markdown,
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         line_index,
-                        _union_bbox(first_line["bbox_2d"], second_line["bbox_2d"]),
+                        _union_bbox(first_line.bbox_2d, second_line.bbox_2d),
                     ),
                 )
             ]
@@ -618,8 +635,8 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
     ]
     markdown = "\n".join(markdown_lines)
     line_index = _build_pdf(pdf_lines)
-    first_line = line_index["lines"][0]
-    last_line = line_index["lines"][2]
+    first_line = line_index.lines[0]
+    last_line = line_index.lines[2]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -630,7 +647,7 @@ def test_line_regions_for_weak_middle_line_use_anchor_interpolation() -> None:
                     content=markdown,
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         line_index,
-                        _union_bbox(first_line["bbox_2d"], last_line["bbox_2d"]),
+                        _union_bbox(first_line.bbox_2d, last_line.bbox_2d),
                     ),
                 )
             ]
@@ -659,7 +676,7 @@ def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -
     pdf_line = "For every n the sequence converges."
     markdown = "For every $n > 0$ the sequence converges."
     line_index = _build_pdf([pdf_line])
-    line = line_index["lines"][0]
+    line = line_index.lines[0]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -668,7 +685,7 @@ def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -
                 _ocr_block(
                     index=13,
                     content=markdown,
-                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, line["bbox_2d"]),
+                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(line_index, line.bbox_2d),
                 )
             ]
         ],
@@ -693,13 +710,7 @@ def test_line_regions_allow_normalized_anchor_when_ocr_has_extra_math_tokens() -
 def test_fuzzy_line_span_candidate_records_fuzzy_anchor_reason() -> None:
     markdown = "For every $n > 0$ the sequence converges."
     candidate_line = CandidateLine(
-        line={
-            "page_index": 0,
-            "block_index": 0,
-            "line_index": 0,
-            "global_line_index": 0,
-            "text": "For evry n the seqence converges.",
-        },
+        line=_pdf_line(text="For evry n the seqence converges."),
         group_index=0,
         line_index_in_group=0,
         spatial_score=1.0,
@@ -732,7 +743,7 @@ def test_gapped_edge_candidates_are_only_added_in_second_pass_windows() -> None:
     pdf_line = "For every n the sequence converges rapidly."
     markdown = "For every $n > 0$ with $n^2 + 1 > 0$ the sequence converges rapidly."
     line_index = _build_pdf([pdf_line])
-    line = line_index["lines"][0]
+    line = line_index.lines[0]
     candidate_line = CandidateLine(
         line=line,
         group_index=0,
@@ -774,10 +785,10 @@ def test_fragment_builder_expands_to_adjacent_same_page_blocks_when_single_block
     markdown = f"{block_one}\n{block_two}"
     pdf_line = "For every n the sequence converges rapidly."
     line_index = _build_pdf([pdf_line])
-    line = line_index["lines"][0]
-    midpoint = (line["bbox_2d"][0] + line["bbox_2d"][2]) / 2.0
-    left_bbox = [line["bbox_2d"][0], line["bbox_2d"][1], midpoint, line["bbox_2d"][3]]
-    right_bbox = [midpoint, line["bbox_2d"][1], line["bbox_2d"][2], line["bbox_2d"][3]]
+    line = line_index.lines[0]
+    midpoint = (line.bbox_2d.x0 + line.bbox_2d.x1) / 2.0
+    left_bbox = [line.bbox_2d.x0, line.bbox_2d.y0, midpoint, line.bbox_2d.y1]
+    right_bbox = [midpoint, line.bbox_2d.y0, line.bbox_2d.x1, line.bbox_2d.y1]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -817,10 +828,10 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     markdown = f"{block_one}\n{block_two}"
     pdf_line = "For every n the sequence converges rapidly."
     line_index = _build_pdf([pdf_line])
-    line = line_index["lines"][0]
-    midpoint = (line["bbox_2d"][0] + line["bbox_2d"][2]) / 2.0
-    left_bbox = [line["bbox_2d"][0], line["bbox_2d"][1], midpoint, line["bbox_2d"][3]]
-    right_bbox = [midpoint, line["bbox_2d"][1], line["bbox_2d"][2], line["bbox_2d"][3]]
+    line = line_index.lines[0]
+    midpoint = (line.bbox_2d.x0 + line.bbox_2d.x1) / 2.0
+    left_bbox = [line.bbox_2d.x0, line.bbox_2d.y0, midpoint, line.bbox_2d.y1]
+    right_bbox = [midpoint, line.bbox_2d.y0, line.bbox_2d.x1, line.bbox_2d.y1]
 
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -867,21 +878,12 @@ def test_fragment_builder_does_not_call_line_region_matcher_for_ocr_fallback() -
         "doc-1",
         [[_ocr_block(index=30, content=markdown, bbox_2d=[10, 20, 100, 40])]],
     )
-    calls = []
-
-    def matcher(content, regions):
-        calls.append((content, regions))
-        return [{"match_mode": "fallback", "text_excerpt": content}]
-
-    fragments = build_document_fragment_spans(
+    fragments = build_text_document_fragment_spans(
         markdown,
         bbox_index,
-        None,
-        line_region_matcher=matcher,
     )
 
     assert len(fragments) == 1
-    assert calls == []
     assert fragments[0].pdf_block_region is None
     assert fragments[0].ocr_block_region is not None
     assert fragments[0].ocr_block_region["bbox_2d"] == [10, 20, 100, 40]

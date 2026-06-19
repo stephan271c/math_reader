@@ -236,7 +236,7 @@ def compact_line_span_candidates(
     if not line.line_tokens or not block_tokens or start_token >= end_token:
         return []
 
-    line_text = str(line.line.get("text") or "")
+    line_text = line.line.text
     line_has_rendered_spaces = bool(re.search(r"\s", line_text.strip()))
     has_long_compact_token = any(
         len(token) >= _COMPACT_LONG_TOKEN_MIN_CHARS for token in line.line_tokens

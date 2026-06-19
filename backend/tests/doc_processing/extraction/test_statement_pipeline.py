@@ -25,7 +25,9 @@ from doc_processing.extraction.region_enrichment import (
     attach_proof_location,
     attach_statement_location,
 )
-from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
+from doc_processing.extraction.statement_pipeline import (
+    run_statement_pipeline_async as _run_statement_pipeline_async,
+)
 from doc_processing.extraction.statement_spans import (
     ExtractionSpanMismatchError,
     LocatedSpan,
@@ -38,10 +40,31 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     OcrPageBlocks,
 )
-from doc_processing.layout.document_layout import build_document_layout_context
+from doc_processing.layout.document_layout import (
+    DocumentLayoutContext,
+    build_document_layout_context,
+)
+from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
+
+
+async def run_statement_pipeline_async(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: OcrBlocksPayload,
+    layout_context: DocumentLayoutContext,
+    **kwargs,
+) -> dict:
+    return await _run_statement_pipeline_async(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        layout_context=layout_context,
+        **kwargs,
+    )
 
 
 def test_empty_span_counts_uses_shared_statement_span_match_kinds() -> None:
@@ -76,6 +99,20 @@ def _build_pdf(lines: list[str]) -> bytes:
     pdf_bytes = document.tobytes()
     document.close()
     return pdf_bytes
+
+
+def _pdf_backed_layout_context(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: OcrBlocksPayload,
+) -> DocumentLayoutContext:
+    return build_document_layout_context(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=_build_pdf([markdown_text]),
+    )
 
 
 def _build_pdf_pages(
@@ -124,19 +161,18 @@ def _ocr_block(
 
 
 def _ocr_1000_bbox_from_pdf_bbox(
-    line_index: dict,
-    bbox: list[float],
+    line_index: PdfLineIndex,
+    bbox: list[float] | PdfRect,
     *,
     page_index: int,
 ) -> list[int]:
-    page = next(
-        page for page in line_index["pages"] if page["page_index"] == page_index
-    )
+    page = next(page for page in line_index.pages if page.page_index == page_index)
+    values = bbox.to_list() if isinstance(bbox, PdfRect) else bbox
     return [
-        math.floor(bbox[0] / page["width"] * 1000.0),
-        math.floor(bbox[1] / page["height"] * 1000.0),
-        math.ceil(bbox[2] / page["width"] * 1000.0),
-        math.ceil(bbox[3] / page["height"] * 1000.0),
+        math.floor(values[0] / page.width * 1000.0),
+        math.floor(values[1] / page.height * 1000.0),
+        math.ceil(values[2] / page.width * 1000.0),
+        math.ceil(values[3] / page.height * 1000.0),
     ]
 
 
@@ -150,7 +186,7 @@ def _ocr_blocks_from_lines(
 
     pages: OcrBlocksPayload = []
     for page_index, lines in enumerate(page_lines):
-        page_line_ids = line_index["page_to_lines"][page_index]
+        page_line_ids = line_index.page_to_lines[page_index]
         page_blocks: OcrPageBlocks = []
         for local_index, (line_text, line_id) in enumerate(
             zip(lines, page_line_ids, strict=True),
@@ -162,7 +198,7 @@ def _ocr_blocks_from_lines(
                     line_text,
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         line_index,
-                        line_index["lines"][line_id]["bbox_2d"],
+                        line_index.lines[line_id].bbox_2d,
                         page_index=page_index,
                     ),
                 )
@@ -285,6 +321,11 @@ async def test_statement_pipeline_rejects_fixture_payload_missing_response() -> 
             document_id="doc",
             markdown_text="Theorem 1. Test.",
             ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text="Theorem 1. Test.",
+                ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            ),
             config=StatementPipelineConfig(),
             extraction_payloads=[{"source_file": "chunk_001.md"}],
         )
@@ -303,6 +344,11 @@ async def test_statement_pipeline_rejects_non_object_response_item_with_part_con
             document_id="doc",
             markdown_text=statement_text,
             ocr_blocks=[[_ocr_block(1, statement_text)]],
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=statement_text,
+                ocr_blocks=[[_ocr_block(1, statement_text)]],
+            ),
             config=StatementPipelineConfig(),
             extraction_payloads=[
                 {
@@ -689,10 +735,16 @@ async def test_statement_pipeline_attaches_used_by_links_from_resolved_reference
         }
     ]
 
+    ocr_blocks = [[_ocr_block(1, markdown)]]
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, markdown)]],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=extraction_payloads,
     )
@@ -767,15 +819,21 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
         }
     ]
 
+    ocr_blocks = [
+        [
+            _ocr_block(1, lemma_text, bbox_2d=[10, 10, 200, 30]),
+            _ocr_block(2, theorem_text, bbox_2d=[10, 40, 200, 60]),
+        ]
+    ]
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[
-            [
-                _ocr_block(1, lemma_text, bbox_2d=[10, 10, 200, 30]),
-                _ocr_block(2, theorem_text, bbox_2d=[10, 40, 200, 60]),
-            ]
-        ],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=extraction_payloads,
     )
@@ -800,7 +858,7 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
             ],
         }
     ]
-    assert theorem["pdf_regions"] == []
+    assert theorem["pdf_regions"]
     assert theorem["line_regions"] == []
     assert theorem["markdown_start_offset"] == markdown.index(theorem_text)
     assert theorem["markdown_end_offset"] == markdown.index(theorem_text) + len(
@@ -853,10 +911,16 @@ async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -
     ]
     original_payloads = deepcopy(extraction_payloads)
 
+    ocr_blocks = [[_ocr_block(1, markdown)]]
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, markdown)]],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=extraction_payloads,
     )
@@ -874,16 +938,22 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     proof_text = "Proof. Choose any compatible metric and take its diameter."
     markdown = "\n\n".join(["# Section", proof_text, statement_text, proof_text])
 
+    ocr_blocks = [
+        [
+            _ocr_block(0, proof_text, bbox_2d=[10, 0, 200, 8]),
+            _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
+            _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
+        ]
+    ]
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[
-            [
-                _ocr_block(0, proof_text, bbox_2d=[10, 0, 200, 8]),
-                _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
-                _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
-            ]
-        ],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -902,8 +972,8 @@ async def test_statement_pipeline_attaches_proof_offsets_from_same_part() -> Non
     assert statement["markdown_end_offset"] == statement_start + len(statement_text)
     assert statement["proof_markdown_start_offset"] == proof_start
     assert statement["proof_markdown_end_offset"] == proof_start + len(proof_text)
-    assert statement["pdf_regions"] == []
-    assert statement["proof_pdf_regions"] == []
+    assert statement["pdf_regions"]
+    assert statement["proof_pdf_regions"]
     assert "source_chunk" not in statement
     assert "source_offsets" not in statement
     assert "proof_source_offsets" not in statement
@@ -923,10 +993,16 @@ async def test_statement_pipeline_rejects_statement_text_from_another_chunk() ->
         ExtractionSpanMismatchError,
         match=r"chunk_001\.json.*chunk_001.*statement.*appears in the document",
     ):
+        ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(1, markdown)]],
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
             extraction_payloads=[
                 {"response": [_statement_payload(statement=second_statement)]},
@@ -949,10 +1025,16 @@ async def test_statement_pipeline_rejects_proof_text_from_another_chunk() -> Non
         ExtractionSpanMismatchError,
         match=r"chunk_001\.json.*chunk_001.*proof.*appears in the document",
     ):
+        ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(1, markdown)]],
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
             extraction_payloads=[
                 {
@@ -983,15 +1065,21 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
     assert suffix_text not in chunks[0].source_text
     assert suffix_text in chunks[1].source_text
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
         extraction_payloads=[
             {
@@ -1019,11 +1107,17 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
 async def test_statement_pipeline_sets_empty_proof_metadata_without_proof() -> None:
     statement_text = "Lemma 1. Every finite group has an identity."
     markdown = "\n\n".join(["# Section", statement_text])
+    ocr_blocks = [[_ocr_block(1, statement_text)]]
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, statement_text)]],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {"response": [_statement_payload(statement=statement_text, proof=None)]}
@@ -1045,11 +1139,17 @@ async def test_statement_pipeline_leaves_unalignable_proof_metadata_empty() -> N
     statement_text = "Proposition 1. Every idempotent map fixes its image."
     proof_text = "Proof. This proof was summarized and cannot be aligned."
     markdown = "\n\n".join(["# Section", statement_text, "A different proof is here."])
+    ocr_blocks = [[_ocr_block(1, statement_text)]]
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, statement_text)]],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1082,16 +1182,22 @@ async def test_statement_pipeline_does_not_fallback_to_ocr_for_part_scoped_proof
     statement_text = "Proposition 2. Every projection is idempotent."
     proof_text = "Proof. Applying the projection twice gives the same result."
     markdown = "\n\n".join(["# Section", statement_text])
+    ocr_blocks = [
+        [
+            _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
+            _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
+        ]
+    ]
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[
-            [
-                _ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30]),
-                _ocr_block(2, proof_text, bbox_2d=[10, 40, 200, 60]),
-            ]
-        ],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(
             enrichment=EnrichmentConfig(highlight_max_block_span=1)
         ),
@@ -1132,7 +1238,7 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
             statement_type="Proposition",
         )
     ]
-    layout_context = build_document_layout_context(
+    layout_context = _pdf_backed_layout_context(
         document_id="doc",
         markdown_text=markdown,
         ocr_blocks=[
@@ -1141,7 +1247,6 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
                 _ocr_block(2, statement_text, bbox_2d=[10, 40, 200, 60]),
             ]
         ],
-        source_pdf=None,
     )
 
     _attach_statement_regions(
@@ -1158,7 +1263,7 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
     assert statement["markdown_end_offset"] == markdown.index(statement_text) + len(
         statement_text
     )
-    assert statement["pdf_regions"] == []
+    assert statement["pdf_regions"]
     assert statement["proof_markdown_start_offset"] is None
     assert statement["proof_markdown_end_offset"] is None
     assert statement["proof_pdf_regions"] == []
@@ -1172,34 +1277,40 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     pdf_bytes = _build_pdf([statement_text, proof_text])
     line_index = build_pdf_line_index(pdf_bytes)
     assert line_index is not None
-    statement_line, proof_line = line_index["lines"]
+    statement_line, proof_line = line_index.lines
+    ocr_blocks = [
+        [
+            _ocr_block(
+                1,
+                statement_text,
+                bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                    line_index,
+                    statement_line.bbox_2d,
+                    page_index=statement_line.page_index,
+                ),
+            ),
+            _ocr_block(
+                2,
+                proof_text,
+                bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
+                    line_index,
+                    proof_line.bbox_2d,
+                    page_index=proof_line.page_index,
+                ),
+            ),
+        ]
+    ]
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=[
-            [
-                _ocr_block(
-                    1,
-                    statement_text,
-                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
-                        line_index,
-                        statement_line["bbox_2d"],
-                        page_index=statement_line["page_index"],
-                    ),
-                ),
-                _ocr_block(
-                    2,
-                    proof_text,
-                    bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
-                        line_index,
-                        proof_line["bbox_2d"],
-                        page_index=proof_line["page_index"],
-                    ),
-                ),
-            ]
-        ],
-        source_pdf=pdf_bytes,
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+            source_pdf=pdf_bytes,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1241,15 +1352,21 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
     proof_text = markdown_lines[5]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1295,15 +1412,21 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drif
     markdown_lines = [markdown_line, proof_text]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1351,15 +1474,21 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_
     markdown_lines = [prefix_line, middle_line, markdown_suffix, proof_text]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1418,15 +1547,21 @@ async def test_statement_pipeline_tries_later_suffix_candidate_after_validation_
     ]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1470,15 +1605,21 @@ async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift(
     proof_text = markdown_lines[-1]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1513,15 +1654,21 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
     markdown_lines = [statement_line, proof_text]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1571,6 +1718,10 @@ async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_a
     markdown_lines = [prefix_line, markdown_middle, suffix_line, proof_text]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     def fail_tolerant_generation(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("tolerant suffix generation should be lazy")
@@ -1584,11 +1735,13 @@ async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_a
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1623,15 +1776,21 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
     proof_text = markdown_lines[1]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1688,15 +1847,21 @@ async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> N
     markdown_lines = [prefix_line, *far_filler, markdown_suffix]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines], page_height=900.0)
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1736,15 +1901,21 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
     proof_text = markdown_lines[1]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1853,15 +2024,21 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
     proof_text = markdown_lines[-1]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines], y_starts=[36.0])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1904,15 +2081,21 @@ async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> 
     proof_text = second_page_lines[2]
     markdown = "\n".join([*first_page_lines, *second_page_lines])
     source_pdf = _build_pdf_pages(page_lines, y_starts=[330.0, 36.0])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=page_lines,
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=page_lines,
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -1955,15 +2138,21 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
     next_statement_text = markdown_lines[1]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -2008,15 +2197,21 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
     next_statement_text = "Corollary 2. Every compact space has a finite subcover."
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -2063,15 +2258,21 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
     next_statement_text = markdown_lines[3]
     markdown = "\n".join(markdown_lines)
     source_pdf = _build_pdf_pages([markdown_lines])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=[markdown_lines],
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=[markdown_lines],
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -2126,15 +2327,21 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
     proof_text = third_page_lines[1]
     markdown = "\n".join([*first_page_lines, *blank_page_lines, *third_page_lines])
     source_pdf = _build_pdf_pages(page_lines, y_starts=[330.0, 36.0, 36.0])
+    ocr_blocks = _ocr_blocks_from_lines(
+        page_lines=page_lines,
+        source_pdf=source_pdf,
+    )
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=markdown,
-        ocr_blocks=_ocr_blocks_from_lines(
-            page_lines=page_lines,
+        ocr_blocks=ocr_blocks,
+        layout_context=build_document_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
             source_pdf=source_pdf,
         ),
-        source_pdf=source_pdf,
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {

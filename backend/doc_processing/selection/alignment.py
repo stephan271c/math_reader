@@ -21,7 +21,9 @@ from doc_processing.layout.bbox_index import (
     build_selection_page_geometry_bbox_index,
     retained_ocr_block_starts_by_page,
 )
-from doc_processing.layout.fragment_span_builder import build_page_fragment_spans
+from doc_processing.layout.fragment_span_builder import (
+    build_pdf_backed_page_fragment_spans,
+)
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
     DocumentFragmentSpan,
@@ -34,6 +36,8 @@ from doc_processing.layout.line_candidate_selection import (
 )
 from doc_processing.layout.line_span_candidates import line_span_candidates_for_window
 from doc_processing.layout.pdf_line_index import (
+    PdfLine,
+    PdfLineIndex,
     build_pdf_page_line_index,
     normalize_geometry_match_text,
 )
@@ -142,13 +146,13 @@ def _line_region_sort_key(region: LineRegion) -> tuple[int, int, int, int]:
 
 def _line_region_text(
     region: LineRegion,
-    pdf_lines_by_index: dict[int, dict[str, Any]],
+    pdf_lines_by_index: dict[int, PdfLine],
 ) -> str:
     global_line_index = _line_key_from_region(region)
     if global_line_index is not None:
         line = pdf_lines_by_index.get(global_line_index)
-        if isinstance(line, dict):
-            text = str(line.get("text") or "")
+        if line is not None:
+            text = line.text
             if text.strip():
                 return text
     return str(region.get("text_excerpt") or "")
@@ -170,41 +174,43 @@ def _ordered_unique_line_regions(
     return ordered_regions
 
 
-def _line_dict_for_region(
+def _line_for_region(
     region: LineRegion,
-    pdf_lines_by_index: dict[int, dict[str, Any]],
-) -> dict[str, Any]:
+    pdf_lines_by_index: dict[int, PdfLine],
+) -> PdfLine:
     global_line_index = _line_key_from_region(region)
     line = (
         pdf_lines_by_index.get(global_line_index)
         if global_line_index is not None
         else None
     )
-    text = _line_region_text(region, pdf_lines_by_index)
-    if isinstance(line, dict):
-        merged = dict(line)
-        merged["text"] = text
-        return merged
+    if line is None:
+        raise SelectionAlignmentBuildInvariantError(
+            "PDF-backed selection alignment line region referenced a missing PDF line."
+        )
 
-    return {
-        "global_line_index": global_line_index,
-        "page_index": region.get("page_index"),
-        "block_index": region.get("block_index"),
-        "line_index": region.get("line_index"),
-        "bbox_2d": region.get("bbox_2d"),
-        "polygon": region.get("polygon"),
-        "text": text,
-    }
+    text = _line_region_text(region, pdf_lines_by_index)
+    if text == line.text:
+        return line
+    return PdfLine(
+        page_index=line.page_index,
+        block_index=line.block_index,
+        line_index=line.line_index,
+        global_line_index=line.global_line_index,
+        bbox_2d=line.bbox_2d,
+        text=text,
+        norm=normalize_geometry_match_text(text),
+    )
 
 
 def _candidate_line_for_region(
     region: LineRegion,
     *,
     line_offset: int,
-    pdf_lines_by_index: dict[int, dict[str, Any]],
+    pdf_lines_by_index: dict[int, PdfLine],
 ) -> CandidateLine:
     return CandidateLine(
-        line=_line_dict_for_region(region, pdf_lines_by_index),
+        line=_line_for_region(region, pdf_lines_by_index),
         group_index=0,
         line_index_in_group=line_offset,
         spatial_score=1.0,
@@ -385,7 +391,7 @@ def _split_multiline_fragment_by_pdf_lines(
     fragment_start: int,
     fragment_text: str,
     line_regions: Sequence[LineRegion],
-    pdf_lines_by_index: dict[int, dict[str, Any]],
+    pdf_lines_by_index: dict[int, PdfLine],
 ) -> list[tuple[LineRegion, int, int, str]]:
     """Split a multiline markdown fragment using raw PDF line text as anchors."""
     if len(line_regions) <= 1:
@@ -465,14 +471,14 @@ def _split_multiline_fragment_by_pdf_lines(
     return slices
 
 
-def _line_record_from_pdf_line(line: dict[str, Any]) -> dict[str, Any]:
+def _line_record_from_pdf_line(line: PdfLine) -> dict[str, Any]:
     return {
-        "global_line_index": line.get("global_line_index"),
-        "page_index": line.get("page_index"),
-        "block_index": line.get("block_index"),
-        "line_index": line.get("line_index"),
-        "bbox_2d": line.get("bbox_2d"),
-        "text": line.get("text", ""),
+        "global_line_index": line.global_line_index,
+        "page_index": line.page_index,
+        "block_index": line.block_index,
+        "line_index": line.line_index,
+        "bbox_2d": line.bbox_2d.to_list(),
+        "text": line.text,
         "markdown_fragments": [],
         "match_modes": [],
     }
@@ -483,6 +489,7 @@ def _attach_fragment_spans_to_pdf_line_records(
     markdown_text: str,
     fragment_spans: list[DocumentFragmentSpan],
     line_records_by_index: dict[int, dict[str, Any]],
+    pdf_lines_by_index: dict[int, PdfLine],
     page_index: int,
 ) -> None:
     """Attach markdown offsets to page line records without changing shard shape."""
@@ -508,7 +515,7 @@ def _attach_fragment_spans_to_pdf_line_records(
             fragment_start=fragment_start,
             fragment_text=fragment_text,
             line_regions=line_regions,
-            pdf_lines_by_index=line_records_by_index,
+            pdf_lines_by_index=pdf_lines_by_index,
         )
         for (
             lr,
@@ -630,7 +637,7 @@ def _page_window_from_lines(
 
 
 def _line_region_matcher(
-    pdf_line_index: dict[str, Any],
+    pdf_line_index: PdfLineIndex,
 ):
     return lambda text, bbox_regions: line_span_matcher(
         text,
@@ -641,7 +648,7 @@ def _line_region_matcher(
 
 def line_span_matcher(
     text: str,
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
     *,
     bbox_regions: Sequence[PdfRegion],
 ) -> list[LineRegion]:
@@ -689,12 +696,12 @@ def _open_required_pdf_document(
 
 
 def _required_pdf_page_index(
-    page_meta: dict[str, Any],
+    page_meta: Any,
     *,
     expected_page_index: int,
     document_id: str,
 ) -> int:
-    page_index = page_meta["page_index"]
+    page_index = page_meta.page_index
     if not _is_non_bool_int(page_index) or page_index != expected_page_index:
         raise SelectionAlignmentBuildInvariantError(
             "Selection alignment PDF page payload has mismatched page_index "
@@ -708,7 +715,7 @@ def _iter_required_pdf_line_index_pages(
     *,
     document_id: str,
     document: Any,
-) -> Iterator[dict[str, Any]]:
+) -> Iterator[PdfLineIndex]:
     global_line_index = 0
     for page_index, page in enumerate(document):
         page_line_index, global_line_index = build_pdf_page_line_index(
@@ -730,44 +737,28 @@ def _iter_required_pdf_line_index_pages(
 
 
 def _required_pdf_page_meta(
-    pdf_line_index: dict[str, Any],
+    pdf_line_index: PdfLineIndex,
     *,
     expected_page_index: int,
     document_id: str,
-) -> dict[str, Any]:
-    pages = pdf_line_index.get("pages")
-    if not isinstance(pages, list) or len(pages) != 1:
+) -> Any:
+    pages = pdf_line_index.pages
+    if len(pages) != 1:
         raise SelectionAlignmentBuildInvariantError(
             "Selection alignment PDF page payload must contain exactly one page "
             f"for document_id={document_id!r}, page_index={expected_page_index}."
         )
-    page_meta = pages[0]
-    if not isinstance(page_meta, dict):
-        raise SelectionAlignmentBuildInvariantError(
-            "Selection alignment PDF page payload page metadata must be a mapping "
-            f"for document_id={document_id!r}, page_index={expected_page_index}."
-        )
-    if "page_index" not in page_meta:
-        raise SelectionAlignmentBuildInvariantError(
-            "Selection alignment PDF page payload is missing page_index "
-            f"for document_id={document_id!r}, page_index={expected_page_index}."
-        )
-    return page_meta
+    return pages[0]
 
 
 def _raise_if_blank_pdf_page_has_ocr_blocks(
     *,
     document_id: str,
     page_index: int,
-    pdf_line_index: dict[str, Any],
+    pdf_line_index: PdfLineIndex,
     ocr_blocks: OcrBlocksPayload,
 ) -> None:
-    pdf_lines = pdf_line_index.get("lines")
-    if not isinstance(pdf_lines, list):
-        raise SelectionAlignmentBuildInvariantError(
-            "Selection alignment PDF page payload lines must be a list "
-            f"for document_id={document_id!r}, page_index={page_index}."
-        )
+    pdf_lines = pdf_line_index.lines
     if pdf_lines or ocr_blocks[page_index] == []:
         return
 
@@ -785,7 +776,7 @@ def _build_alignment_shard_for_page(
     page_index: int,
     global_block_start: int,
     source_hashes: AlignmentSourceHashes,
-    pdf_line_index: dict[str, Any],
+    pdf_line_index: PdfLineIndex,
     markdown_cursor: int,
     markdown_fallback_start: int | None,
 ) -> tuple[SelectionAlignmentPageShard, int]:
@@ -798,7 +789,7 @@ def _build_alignment_shard_for_page(
     )
     # Fragment-span construction owns the OCR-block/window line-alignment
     # policy; this layer attaches those spans to stable page-shard records.
-    fragment_spans, next_markdown_cursor = build_page_fragment_spans(
+    fragment_spans, next_markdown_cursor = build_pdf_backed_page_fragment_spans(
         document_markdown=markdown_text,
         bbox_index=bbox_index,
         pdf_line_index=pdf_line_index,
@@ -896,23 +887,27 @@ def build_selection_alignment_page_shard_from_fragments(
     page_index: int,
     source_hashes: AlignmentSourceHashes,
     markdown_text: str,
-    pdf_line_index: dict[str, Any],
+    pdf_line_index: PdfLineIndex,
     fragment_spans: list[DocumentFragmentSpan],
 ) -> SelectionAlignmentPageShard:
     """Serialize fragment spans into the stable selection page-shard contract."""
     line_records_by_index: dict[int, dict[str, Any]] = {}
-    for line in pdf_line_index.get("lines", []):
-        if not isinstance(line, dict):
-            continue
-        global_line_index = line.get("global_line_index")
+    pdf_lines_by_index: dict[int, PdfLine] = {}
+    for line in pdf_line_index.lines:
+        global_line_index = line.global_line_index
         if not _is_non_bool_int(global_line_index):
-            continue
+            raise SelectionAlignmentBuildInvariantError(
+                "Selection alignment PDF line record has malformed global_line_index "
+                f"{global_line_index!r} for page {page_index}."
+            )
+        pdf_lines_by_index[global_line_index] = line
         line_records_by_index[global_line_index] = _line_record_from_pdf_line(line)
 
     _attach_fragment_spans_to_pdf_line_records(
         markdown_text=markdown_text,
         fragment_spans=fragment_spans,
         line_records_by_index=line_records_by_index,
+        pdf_lines_by_index=pdf_lines_by_index,
         page_index=page_index,
     )
     lines = _finalize_line_records(line_records_by_index)

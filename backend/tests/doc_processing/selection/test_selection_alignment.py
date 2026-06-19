@@ -31,9 +31,13 @@ from doc_processing.layout.layout_region_types import (
     LineRegion,
 )
 from doc_processing.layout.pdf_line_index import (
+    PdfLine,
+    PdfLineIndex,
+    PdfPageMeta,
     build_pdf_line_index,
     normalize_geometry_match_text,
 )
+from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 from doc_processing.selection.alignment import (
     SELECTION_ALIGNMENT_SHARD_VERSION,
@@ -56,14 +60,18 @@ _SYNTHETIC_SOURCE_HASHES = AlignmentSourceHashes(
 )
 
 
-def _union_bbox(*bboxes: list[float] | None) -> list[float]:
+def _bbox_values(bbox: list[float] | PdfRect) -> list[float]:
+    return bbox.to_list() if isinstance(bbox, PdfRect) else bbox
+
+
+def _union_bbox(*bboxes: list[float] | PdfRect | None) -> list[float]:
     filtered = [bbox for bbox in bboxes if bbox is not None]
     assert filtered
     return [
-        min(bbox[0] for bbox in filtered),
-        min(bbox[1] for bbox in filtered),
-        max(bbox[2] for bbox in filtered),
-        max(bbox[3] for bbox in filtered),
+        min(_bbox_values(bbox)[0] for bbox in filtered),
+        min(_bbox_values(bbox)[1] for bbox in filtered),
+        max(_bbox_values(bbox)[2] for bbox in filtered),
+        max(_bbox_values(bbox)[3] for bbox in filtered),
     ]
 
 
@@ -77,16 +85,18 @@ def _polygon_from_bbox(bbox: list[int]) -> list[list[int]]:
 
 
 def _ocr_1000_bbox_from_pdf_bbox(
-    pdf_line_index: dict[str, Any], bbox: list[float], *, page_index: int = 0
+    pdf_line_index: PdfLineIndex,
+    bbox: list[float] | PdfRect,
+    *,
+    page_index: int = 0,
 ) -> list[int]:
-    page = next(
-        page for page in pdf_line_index["pages"] if page["page_index"] == page_index
-    )
+    page = next(page for page in pdf_line_index.pages if page.page_index == page_index)
+    values = _bbox_values(bbox)
     return [
-        math.floor(bbox[0] / page["width"] * 1000.0),
-        math.floor(bbox[1] / page["height"] * 1000.0),
-        math.ceil(bbox[2] / page["width"] * 1000.0),
-        math.ceil(bbox[3] / page["height"] * 1000.0),
+        math.floor(values[0] / page.width * 1000.0),
+        math.floor(values[1] / page.height * 1000.0),
+        math.ceil(values[2] / page.width * 1000.0),
+        math.ceil(values[3] / page.height * 1000.0),
     ]
 
 
@@ -175,16 +185,29 @@ def test_alignment_source_hashes_allow_blank_page_with_retained_ocr_elsewhere() 
     assert snapshot.source_hashes == source_hashes
 
 
+def _pdf_line(
+    *,
+    text: str,
+    bbox_2d: list[float],
+    page_index: int = 0,
+    block_index: int = 0,
+    line_index: int = 0,
+    global_line_index: int = 0,
+) -> PdfLine:
+    return PdfLine(
+        page_index=page_index,
+        block_index=block_index,
+        line_index=line_index,
+        global_line_index=global_line_index,
+        bbox_2d=PdfRect.from_bbox(bbox_2d),
+        text=text,
+        norm=normalize_geometry_match_text(text),
+    )
+
+
 def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
     markdown_text = "abcdef"
-    line = {
-        "global_line_index": 0,
-        "page_index": 0,
-        "block_index": 0,
-        "line_index": 0,
-        "bbox_2d": [0, 0, 100, 20],
-        "text": "abcdef",
-    }
+    line = _pdf_line(text="abcdef", bbox_2d=[0, 0, 100, 20])
     fragment = DocumentFragmentSpan(
         start=2,
         end=2,
@@ -211,7 +234,11 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         page_index=0,
         source_hashes=_SYNTHETIC_SOURCE_HASHES,
         markdown_text=markdown_text,
-        pdf_line_index={"lines": [line]},
+        pdf_line_index=PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=100.0, height=20.0)],
+            lines=[line],
+            page_to_lines={0: [0]},
+        ),
         fragment_spans=[fragment],
     )
 
@@ -236,7 +263,7 @@ def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload
             content=content,
             bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                 line_index,
-                _union_bbox(*(line.get("bbox_2d") for line in line_index["lines"])),
+                _union_bbox(*(line.bbox_2d for line in line_index.lines)),
             ),
         )
     ]
@@ -246,13 +273,14 @@ def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload
 def _bbox_as_ocr_1000_units(pdf_bytes: bytes, line_index: int) -> list[int]:
     pdf_line_index = build_pdf_line_index(pdf_bytes)
     assert pdf_line_index is not None
-    page = pdf_line_index["pages"][0]
-    bbox = pdf_line_index["lines"][line_index]["bbox_2d"]
+    page = pdf_line_index.pages[0]
+    bbox = pdf_line_index.lines[line_index].bbox_2d
+    values = bbox.to_list()
     return [
-        math.floor(bbox[0] / page["width"] * 1000.0),
-        math.floor(bbox[1] / page["height"] * 1000.0),
-        math.ceil(bbox[2] / page["width"] * 1000.0),
-        math.ceil(bbox[3] / page["height"] * 1000.0),
+        math.floor(values[0] / page.width * 1000.0),
+        math.floor(values[1] / page.height * 1000.0),
+        math.ceil(values[2] / page.width * 1000.0),
+        math.ceil(values[3] / page.height * 1000.0),
     ]
 
 
@@ -283,26 +311,24 @@ def _build_page_alignment_for_fragment_lines(
     line_texts: list[str],
 ) -> dict[str, Any]:
     lines = [
-        {
-            "global_line_index": index,
-            "page_index": 0,
-            "block_index": 0,
-            "line_index": index,
-            "bbox_2d": [0, index * 20, 100, (index + 1) * 20],
-            "text": text,
-        }
+        _pdf_line(
+            text=text,
+            bbox_2d=[0, index * 20, 100, (index + 1) * 20],
+            line_index=index,
+            global_line_index=index,
+        )
         for index, text in enumerate(line_texts)
     ]
     line_regions = tuple(
         cast(
             LineRegion,
             {
-                "global_line_index": line["global_line_index"],
-                "page_index": line["page_index"],
-                "block_index": line["block_index"],
-                "line_index": line["line_index"],
-                "bbox_2d": line["bbox_2d"],
-                "text_excerpt": line["text"],
+                "global_line_index": line.global_line_index,
+                "page_index": line.page_index,
+                "block_index": line.block_index,
+                "line_index": line.line_index,
+                "bbox_2d": line.bbox_2d.to_list(),
+                "text_excerpt": line.text,
                 "match_mode": "inferred",
             },
         )
@@ -320,7 +346,11 @@ def _build_page_alignment_for_fragment_lines(
         page_index=0,
         source_hashes=_SYNTHETIC_SOURCE_HASHES,
         markdown_text=markdown_text,
-        pdf_line_index={"lines": lines},
+        pdf_line_index=PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=100.0, height=100.0)],
+            lines=lines,
+            page_to_lines={0: list(range(len(lines)))},
+        ),
         fragment_spans=[fragment],
     )
     return shard.alignment_json
@@ -374,8 +404,8 @@ def test_build_pdf_line_index_preserves_whitespace_spans(
     line_index = build_pdf_line_index(b"fake-pdf")
 
     assert line_index is not None
-    assert line_index["lines"][0]["text"] == "violet glims shimmer"
-    assert line_index["lines"][0]["bbox_2d"] == [10.0, 20.0, 96.0, 30.0]
+    assert line_index.lines[0].text == "violet glims shimmer"
+    assert line_index.lines[0].bbox_2d.to_list() == [10.0, 20.0, 96.0, 30.0]
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +683,7 @@ class TestIterSelectionAlignmentPageShards:
                     content="Earlier retained block.",
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         pdf_line_index,
-                        pdf_line_index["lines"][0]["bbox_2d"],
+                        pdf_line_index.lines[0].bbox_2d,
                         page_index=0,
                     ),
                 ),
@@ -665,7 +695,7 @@ class TestIterSelectionAlignmentPageShards:
                     content="Target page line.",
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         pdf_line_index,
-                        pdf_line_index["lines"][1]["bbox_2d"],
+                        pdf_line_index.lines[1].bbox_2d,
                         page_index=1,
                     ),
                 ),
@@ -841,14 +871,10 @@ class TestIterSelectionAlignmentPageShards:
         block_tokens = normalize_tokens_with_spans(md, normalize_geometry_match_text)
         block_values = token_values(block_tokens)
         line = CandidateLine(
-            line={
-                "global_line_index": 0,
-                "page_index": 0,
-                "block_index": 0,
-                "line_index": 0,
-                "bbox_2d": [0, 0, 100, 20],
-                "text": ". . .everyvioletglimshouldmakesureitreachesthezeroshimmererror.Whilemore",
-            },
+            line=_pdf_line(
+                text=". . .everyvioletglimshouldmakesureitreachesthezeroshimmererror.Whilemore",
+                bbox_2d=[0, 0, 100, 20],
+            ),
             group_index=0,
             line_index_in_group=0,
             spatial_score=1.0,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 
+import pymupdf
 import pytest
 
 import doc_processing.extraction.observability as statement_observability
@@ -21,6 +22,7 @@ from doc_processing.extraction.observability import (
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
 from doc_processing.llm_io.jobs import LLMJobResult
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
+from doc_processing.layout.document_layout import build_document_layout_context
 
 
 def _statement_payload(
@@ -66,6 +68,33 @@ def _ocr_block(
         "polygon": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
         "content": content,
     }
+
+
+def _build_pdf(lines: list[str]) -> bytes:
+    document = pymupdf.open()
+    try:
+        page = document.new_page(width=360, height=400)
+        y = 72.0
+        for line in lines:
+            page.insert_text((48, y), line, fontsize=12)
+            y += 18.0
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+def _pdf_backed_layout_context(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks,
+):
+    return build_document_layout_context(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        source_pdf=_build_pdf([markdown_text]),
+    )
 
 
 class _RecordingObserver:
@@ -641,10 +670,16 @@ async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> 
         raise RuntimeError("progress backend unavailable")
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        ocr_blocks = [[_ocr_block(1, statement_text)]]
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(1, statement_text)]],
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(),
             extraction_payloads=[
                 {
@@ -671,11 +706,17 @@ async def test_statement_pipeline_has_no_skipped_telemetry_status_for_fixture_pa
 ):
     statement_text = "Theorem 1. Every compact group is bounded."
     observer = _RecordingObserver()
+    ocr_blocks = [[_ocr_block(1, statement_text)]]
 
     result = await run_statement_pipeline_async(
         document_id="doc",
         markdown_text=statement_text,
-        ocr_blocks=[[_ocr_block(1, statement_text)]],
+        ocr_blocks=ocr_blocks,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=statement_text,
+            ocr_blocks=ocr_blocks,
+        ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
             {
@@ -701,10 +742,16 @@ async def test_statement_pipeline_fixture_progress_failure_aborts() -> None:
             raise RuntimeError("progress backend unavailable")
 
     with pytest.raises(RuntimeError, match="progress backend unavailable"):
+        ocr_blocks = [[_ocr_block(1, statement_text)]]
         await run_statement_pipeline_async(
             document_id="doc",
             markdown_text=markdown,
-            ocr_blocks=[[_ocr_block(1, statement_text)]],
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(),
             extraction_payloads=[
                 {
@@ -740,10 +787,17 @@ async def test_statement_pipeline_records_chunks_planned_failed_without_pipeline
     )
 
     with pytest.raises(RuntimeError, match="chunk planner failed"):
+        markdown = "Theorem 1. Test."
+        ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
             document_id="doc",
-            markdown_text="Theorem 1. Test.",
-            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(),
             extraction_payloads=[{"response": []}],
             observer=observer,
@@ -759,10 +813,17 @@ async def test_statement_pipeline_records_extraction_pipeline_failed_after_plann
     observer = _RecordingObserver()
 
     with pytest.raises(ValueError, match="Fixture extraction payload count"):
+        markdown = "\n\n".join(["Theorem 1. Test.", "Theorem 2. Test."])
+        ocr_blocks = [[_ocr_block(1, "Theorem 1. Test.")]]
         await run_statement_pipeline_async(
             document_id="doc",
-            markdown_text="\n\n".join(["Theorem 1. Test.", "Theorem 2. Test."]),
-            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(extraction_chunk_limit=20),
             extraction_payloads=[{"response": []}],
             observer=observer,
@@ -814,10 +875,17 @@ async def test_provider_success_then_normalization_failure_records_completed_ter
     )
 
     with pytest.raises(ValueError, match="normalization failed"):
+        markdown = "Theorem 1. Test."
+        ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
             document_id="doc",
-            markdown_text="Theorem 1. Test.",
-            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(
                 extraction=ExtractionConfig(
                     api_key="key",
@@ -895,10 +963,17 @@ async def test_provider_success_then_cache_failure_records_completed_terminal(
     )
 
     with pytest.raises(RuntimeError, match="cache store failed"):
+        markdown = "Theorem 1. Test."
+        ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
             document_id="doc",
-            markdown_text="Theorem 1. Test.",
-            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(
                 extraction=ExtractionConfig(
                     api_key="key",
@@ -956,10 +1031,17 @@ async def test_statement_pipeline_does_not_duplicate_chunk_request_failure(
     )
 
     with pytest.raises(RuntimeError, match="provider failed") as exc_info:
+        markdown = "Theorem 1. Test."
+        ocr_blocks = [[_ocr_block(1, markdown)]]
         await run_statement_pipeline_async(
             document_id="doc",
-            markdown_text="Theorem 1. Test.",
-            ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+            layout_context=_pdf_backed_layout_context(
+                document_id="doc",
+                markdown_text=markdown,
+                ocr_blocks=ocr_blocks,
+            ),
             config=StatementPipelineConfig(
                 extraction=ExtractionConfig(
                     api_key="key",

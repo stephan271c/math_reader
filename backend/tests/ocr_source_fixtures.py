@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from typing import Any
 
 import pymupdf
 
@@ -9,6 +8,8 @@ from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
     OcrTextBlockLabel,
 )
+from doc_processing.layout.geometry_types import PdfRect
+from doc_processing.layout.pdf_line_index import PdfLineIndex
 
 
 def polygon_from_ocr_bbox(bbox: list[int]) -> list[list[int]]:
@@ -21,19 +22,18 @@ def polygon_from_ocr_bbox(bbox: list[int]) -> list[list[int]]:
 
 
 def ocr_1000_bbox_from_pdf_bbox(
-    pdf_line_index: dict[str, Any],
-    bbox: list[float],
+    pdf_line_index: PdfLineIndex,
+    bbox: list[float] | PdfRect,
     *,
     page_index: int = 0,
 ) -> list[int]:
-    page = next(
-        page for page in pdf_line_index["pages"] if page["page_index"] == page_index
-    )
+    page = next(page for page in pdf_line_index.pages if page.page_index == page_index)
+    values = bbox.to_list() if isinstance(bbox, PdfRect) else bbox
     return [
-        math.floor(bbox[0] / page["width"] * 1000.0),
-        math.floor(bbox[1] / page["height"] * 1000.0),
-        math.ceil(bbox[2] / page["width"] * 1000.0),
-        math.ceil(bbox[3] / page["height"] * 1000.0),
+        math.floor(values[0] / page.width * 1000.0),
+        math.floor(values[1] / page.height * 1000.0),
+        math.ceil(values[2] / page.width * 1000.0),
+        math.ceil(values[3] / page.height * 1000.0),
     ]
 
 

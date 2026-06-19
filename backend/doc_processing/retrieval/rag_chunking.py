@@ -7,11 +7,9 @@ from typing import Any
 
 from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
-    DocumentLayoutContext,
-    build_document_layout_context,
+    PdfBackedDocumentLayoutContext,
     resolve_span_regions,
 )
-from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.layout_region_types import (
     LineRegion,
     PdfRegion,
@@ -398,9 +396,7 @@ def _build_rag_chunks_with_diagnostics(
     resolved_payload: dict[str, Any],
     *,
     document_id: str | None = None,
-    ocr_blocks: OcrBlocksPayload | None = None,
-    source_pdf: bytes | None = None,
-    layout_context: DocumentLayoutContext | None = None,
+    layout_context: PdfBackedDocumentLayoutContext,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,
     source_pdf_sha256: str | None = None,
@@ -451,14 +447,6 @@ def _build_rag_chunks_with_diagnostics(
         if interval.kind in {"inline_math", "display_math"}
     ]
     line_starts = _line_starts(text)
-
-    if layout_context is None:
-        layout_context = build_document_layout_context(
-            document_id=document_id or "document",
-            markdown_text=text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
-        )
 
     chunks: list[dict[str, Any]] = []
     statement_regions_by_index: dict[int, list[PdfRegion]] = {}
@@ -584,9 +572,7 @@ def build_rag_chunks(
     resolved_payload: dict[str, Any],
     *,
     document_id: str | None = None,
-    ocr_blocks: OcrBlocksPayload | None = None,
-    source_pdf: bytes | None = None,
-    layout_context: DocumentLayoutContext | None = None,
+    layout_context: PdfBackedDocumentLayoutContext,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,
     source_pdf_sha256: str | None = None,
@@ -599,8 +585,6 @@ def build_rag_chunks(
         text,
         resolved_payload,
         document_id=document_id,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
         layout_context=layout_context,
         source_ocr_markdown_sha256=source_ocr_markdown_sha256,
         source_ocr_blocks_sha256=source_ocr_blocks_sha256,
@@ -617,25 +601,16 @@ def run_rag_chunking(
     document_id: str,
     markdown_text: str,
     resolved_payload: dict[str, Any],
-    ocr_blocks: OcrBlocksPayload | None = None,
-    source_pdf: bytes | None = None,
+    layout_context: PdfBackedDocumentLayoutContext,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,
     source_pdf_sha256: str | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
-    layout_context = build_document_layout_context(
-        document_id=document_id,
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
-    )
     chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,
         resolved_payload,
         document_id=document_id,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
         layout_context=layout_context,
         source_ocr_markdown_sha256=source_ocr_markdown_sha256,
         source_ocr_blocks_sha256=source_ocr_blocks_sha256,

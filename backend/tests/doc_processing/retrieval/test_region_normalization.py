@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.layout_region_types import line_to_region
 from doc_processing.layout.line_match_modes import line_match_kind_from_candidate_mode
+from doc_processing.layout.pdf_line_index import PdfLine, normalize_geometry_match_text
 from doc_processing.retrieval.region_normalization import normalize_region
 
 
@@ -59,14 +61,15 @@ def test_region_serialization_rejects_invalid_page_and_handles_missing_bbox() ->
 def test_candidate_match_kind_values_normalize_for_retrieval() -> None:
     match_kind = line_match_kind_from_candidate_mode("fuzzy_full")
     region = line_to_region(
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [0, 1, 2, 3],
-            "text": "line text",
-        },
+        PdfLine(
+            page_index=0,
+            block_index=1,
+            line_index=2,
+            global_line_index=3,
+            bbox_2d=PdfRect.from_bbox([0, 1, 2, 3]),
+            text="line text",
+            norm=normalize_geometry_match_text("line text"),
+        ),
         match_mode=match_kind.match_mode,
         inference_reason=match_kind.inference_reason,
         geometry_relation="contained",

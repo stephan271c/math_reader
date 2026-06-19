@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any
 
 from .bbox_index import BboxIndex, IndexedOcrBlock, block_positions_for_page
 from .candidate_lines import candidate_line_groups
@@ -12,7 +11,7 @@ from .fragment_interpolation import (
     line_region_from_candidate,
     resolve_unanchored_segment,
 )
-from .geometry import block_to_pdf_region, page_meta_by_index
+from .geometry import block_to_pdf_region, required_page_meta_by_index
 from .layout_region_types import (
     DocumentFragmentSpan,
     LineRegion,
@@ -25,7 +24,7 @@ from .layout_region_types import (
 from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import line_span_candidates_for_window
-from .pdf_line_index import normalize_geometry_match_text
+from .pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 from doc_processing.matching.text_spans import find_strict_full_text_span
 from doc_processing.matching.tokens import normalize_tokens_with_spans, token_values
 
@@ -97,12 +96,9 @@ def _align_block_line_fragments(
     *,
     document_markdown: str,
     block_spans: list[MarkdownBlockSpan],
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
     page_meta: dict[int, dict[str, float]],
 ) -> list[DocumentFragmentSpan]:
-    if not pdf_line_index:
-        return []
-
     if not block_spans:
         return []
 
@@ -289,7 +285,23 @@ def _find_strict_ocr_block_span_near_cursor(
 def build_document_fragment_spans(
     document_markdown: str,
     bbox_index: BboxIndex | None,
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
+    *,
+    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
+    | None = None,
+) -> list[DocumentFragmentSpan]:
+    return build_pdf_backed_document_fragment_spans(
+        document_markdown,
+        bbox_index,
+        pdf_line_index,
+        line_region_matcher=line_region_matcher,
+    )
+
+
+def build_pdf_backed_document_fragment_spans(
+    document_markdown: str,
+    bbox_index: BboxIndex | None,
+    pdf_line_index: PdfLineIndex,
     *,
     line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
@@ -297,7 +309,7 @@ def build_document_fragment_spans(
     if not document_markdown or bbox_index is None:
         return []
 
-    page_meta = page_meta_by_index(pdf_line_index)
+    page_meta = required_page_meta_by_index(pdf_line_index)
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
 
@@ -343,6 +355,36 @@ def build_document_fragment_spans(
     return fragments
 
 
+def build_text_document_fragment_spans(
+    document_markdown: str,
+    bbox_index: BboxIndex | None,
+) -> list[DocumentFragmentSpan]:
+    if not document_markdown or bbox_index is None:
+        return []
+
+    block_spans: list[MarkdownBlockSpan] = []
+    cursor = 0
+    for block in bbox_index["blocks"]:
+        content = block["content"]
+        if not content.strip():
+            continue
+
+        block_span = _find_strict_ocr_block_span_near_cursor(
+            document_markdown,
+            content,
+            cursor=cursor,
+            fallback_start=None,
+        )
+        if block_span is None:
+            continue
+
+        start, end = block_span
+        cursor = max(cursor, end)
+        block_spans.append(MarkdownBlockSpan(block=block, start=start, end=end))
+
+    return align_text_ordered_block_spans(block_spans=block_spans)
+
+
 def _block_spans_for_page(
     *,
     document_markdown: str,
@@ -381,7 +423,7 @@ def align_ordered_block_spans(
     *,
     document_markdown: str,
     block_spans: list[MarkdownBlockSpan],
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
     page_meta: dict[int, dict[str, float]],
     line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
@@ -486,11 +528,51 @@ def align_ordered_block_spans(
     return fragments
 
 
+def align_text_ordered_block_spans(
+    *,
+    block_spans: list[MarkdownBlockSpan],
+) -> list[DocumentFragmentSpan]:
+    fragments: list[DocumentFragmentSpan] = []
+    for block_span in block_spans:
+        fragments.append(
+            DocumentFragmentSpan(
+                start=block_span.start,
+                end=block_span.end,
+                pdf_block_region=None,
+                ocr_block_region=block_to_ocr_region(block_span.block),
+                line_regions=(),
+            )
+        )
+    return fragments
+
+
 def build_page_fragment_spans(
     *,
     document_markdown: str,
     bbox_index: BboxIndex | None,
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
+    page_index: int,
+    start_cursor: int,
+    fallback_start: int | None = None,
+    line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
+    | None = None,
+) -> tuple[list[DocumentFragmentSpan], int]:
+    return build_pdf_backed_page_fragment_spans(
+        document_markdown=document_markdown,
+        bbox_index=bbox_index,
+        pdf_line_index=pdf_line_index,
+        page_index=page_index,
+        start_cursor=start_cursor,
+        fallback_start=fallback_start,
+        line_region_matcher=line_region_matcher,
+    )
+
+
+def build_pdf_backed_page_fragment_spans(
+    *,
+    document_markdown: str,
+    bbox_index: BboxIndex | None,
+    pdf_line_index: PdfLineIndex,
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
@@ -500,7 +582,7 @@ def build_page_fragment_spans(
     if not document_markdown or bbox_index is None:
         return [], start_cursor
 
-    page_meta = page_meta_by_index(pdf_line_index)
+    page_meta = required_page_meta_by_index(pdf_line_index)
     block_spans, next_cursor = _block_spans_for_page(
         document_markdown=document_markdown,
         bbox_index=bbox_index,
@@ -521,3 +603,24 @@ def build_page_fragment_spans(
         ),
         next_cursor,
     )
+
+
+def build_text_page_fragment_spans(
+    *,
+    document_markdown: str,
+    bbox_index: BboxIndex | None,
+    page_index: int,
+    start_cursor: int,
+    fallback_start: int | None = None,
+) -> tuple[list[DocumentFragmentSpan], int]:
+    if not document_markdown or bbox_index is None:
+        return [], start_cursor
+
+    block_spans, next_cursor = _block_spans_for_page(
+        document_markdown=document_markdown,
+        bbox_index=bbox_index,
+        page_index=page_index,
+        start_cursor=start_cursor,
+        fallback_start=fallback_start,
+    )
+    return align_text_ordered_block_spans(block_spans=block_spans), next_cursor

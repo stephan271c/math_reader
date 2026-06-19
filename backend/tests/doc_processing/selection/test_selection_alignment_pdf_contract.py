@@ -152,7 +152,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
                 content=page_zero,
                 bbox_2d=ocr_1000_bbox_from_pdf_bbox(
                     pdf_line_index,
-                    pdf_line_index["lines"][0]["bbox_2d"],
+                    pdf_line_index.lines[0].bbox_2d,
                     page_index=0,
                 ),
             )
@@ -164,7 +164,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
                 content=page_two,
                 bbox_2d=ocr_1000_bbox_from_pdf_bbox(
                     pdf_line_index,
-                    pdf_line_index["lines"][1]["bbox_2d"],
+                    pdf_line_index.lines[1].bbox_2d,
                     page_index=2,
                 ),
             )

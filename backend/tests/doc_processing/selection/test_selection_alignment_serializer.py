@@ -6,7 +6,14 @@ from typing import Any, cast
 
 import pytest
 
+from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.layout_region_types import DocumentFragmentSpan, LineRegion
+from doc_processing.layout.pdf_line_index import (
+    PdfLine,
+    PdfLineIndex,
+    PdfPageMeta,
+    normalize_geometry_match_text,
+)
 from doc_processing.selection.alignment import (
     SelectionAlignmentBuildInvariantError,
     build_selection_alignment_page_shard_from_fragments,
@@ -45,24 +52,31 @@ def _fragment_for_line(global_line_index: Any, text: str) -> DocumentFragmentSpa
     )
 
 
-def _pdf_line(
-    global_line_index: int | bool, text: str = "Known line."
-) -> dict[str, Any]:
-    return {
-        "global_line_index": global_line_index,
-        "page_index": 0,
-        "block_index": 0,
-        "line_index": 0,
-        "bbox_2d": [0, 20, 100, 40],
-        "text": text,
-    }
+def _pdf_line(global_line_index: Any, text: str = "Known line.") -> PdfLine:
+    return PdfLine(
+        global_line_index=global_line_index,
+        page_index=0,
+        block_index=0,
+        line_index=0,
+        bbox_2d=PdfRect.from_bbox([0, 20, 100, 40]),
+        text=text,
+        norm=normalize_geometry_match_text(text),
+    )
+
+
+def _pdf_line_index(*lines: PdfLine) -> PdfLineIndex:
+    return PdfLineIndex(
+        pages=[PdfPageMeta(page_index=0, width=100.0, height=100.0)],
+        lines=list(lines),
+        page_to_lines={0: list(range(len(lines)))},
+    )
 
 
 def _serialize(
     *,
     markdown_text: str,
     fragment_global_line_index: Any,
-    pdf_line_index: dict[str, Any],
+    pdf_line_index: PdfLineIndex,
 ):
     return build_selection_alignment_page_shard_from_fragments(
         document_id="test-doc",
@@ -82,7 +96,7 @@ def test_pdf_backed_serializer_rejects_missing_pdf_line_record() -> None:
         _serialize(
             markdown_text="Missing line.",
             fragment_global_line_index=99,
-            pdf_line_index={"lines": [_pdf_line(0)]},
+            pdf_line_index=_pdf_line_index(_pdf_line(0)),
         )
 
 
@@ -104,19 +118,7 @@ def test_pdf_backed_serializer_rejects_malformed_fragment_line_indices(
         _serialize(
             markdown_text="Malformed line.",
             fragment_global_line_index=global_line_index,
-            pdf_line_index={"lines": [_pdf_line(0)]},
-        )
-
-
-def test_pdf_backed_serializer_treats_empty_pdf_line_index_as_pdf_backed() -> None:
-    with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
-        match=r"page 0 referenced missing PDF line 0",
-    ):
-        _serialize(
-            markdown_text="Falsy PDF line index.",
-            fragment_global_line_index=0,
-            pdf_line_index={},
+            pdf_line_index=_pdf_line_index(_pdf_line(0)),
         )
 
 
@@ -144,7 +146,7 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
             page_index=0,
             source_hashes=_SYNTHETIC_SOURCE_HASHES,
             markdown_text=md,
-            pdf_line_index={"lines": [_pdf_line(0, "Known line.")]},
+            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
             fragment_spans=[fragment],
         )
 
@@ -157,10 +159,10 @@ def test_pdf_backed_serializer_rejects_integer_fragment_for_boolean_pdf_line_ind
 
     with pytest.raises(
         SelectionAlignmentBuildInvariantError,
-        match=(f"page 0 referenced missing PDF line {fragment_global_line_index}"),
+        match=rf"PDF line record has malformed global_line_index {pdf_line_index!r}",
     ):
         _serialize(
             markdown_text="Boolean PDF line.",
             fragment_global_line_index=fragment_global_line_index,
-            pdf_line_index={"lines": [_pdf_line(pdf_line_index)]},
+            pdf_line_index=_pdf_line_index(_pdf_line(pdf_line_index)),
         )

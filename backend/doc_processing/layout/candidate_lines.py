@@ -1,24 +1,25 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
 
 from .geometry import (
-    bbox_to_tuple,
+    bbox_to_rect,
     containment_tolerance,
     expand_rect,
     line_spatial_score,
-    page_meta_by_index,
+    required_page_meta_by_index,
     rect_contains,
 )
+from .geometry_types import PdfRect
 from .layout_region_config import LINE_REGION_MIN_OVERLAP
 from .layout_region_types import CandidateLine, PdfRegion
+from .pdf_line_index import PdfLineIndex
 
 
 def _best_geometry_relation(
-    line_bbox: tuple[float, float, float, float],
-    region_boxes: list[tuple[float, float, float, float]],
-    expanded_region_boxes: list[tuple[float, float, float, float]],
+    line_bbox: PdfRect,
+    region_boxes: list[PdfRect],
+    expanded_region_boxes: list[PdfRect],
     *,
     page_width: float,
     page_height: float,
@@ -43,32 +44,32 @@ def _best_geometry_relation(
 
 
 def candidate_line_groups(
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
     bbox_regions: Sequence[PdfRegion],
 ) -> list[list[CandidateLine]]:
-    if not pdf_line_index or not bbox_regions:
+    if not bbox_regions:
         return []
 
-    lines: list[dict[str, Any]] = pdf_line_index.get("lines", [])
-    page_to_lines: dict[int, list[int]] = pdf_line_index.get("page_to_lines", {})
-    page_meta = page_meta_by_index(pdf_line_index)
+    lines = pdf_line_index.lines
+    page_to_lines = pdf_line_index.page_to_lines
+    page_meta = required_page_meta_by_index(pdf_line_index)
 
-    region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
-    expanded_region_boxes_by_page: dict[
-        int, list[tuple[float, float, float, float]]
-    ] = {}
+    region_boxes_by_page: dict[int, list[PdfRect]] = {}
+    expanded_region_boxes_by_page: dict[int, list[PdfRect]] = {}
     for region in bbox_regions:
         page_index = region["page_index"]
-        page = page_meta.get(page_index)
-        if page is None:
-            continue
-        raw_bbox = bbox_to_tuple(
+        try:
+            page = page_meta[page_index]
+        except KeyError as exc:
+            raise ValueError(
+                f"PDF region references page {page_index}, "
+                "but the PDF line index has no matching page metadata."
+            ) from exc
+        raw_bbox = bbox_to_rect(
             region["bbox_2d"],
             page_width=page["width"],
             page_height=page["height"],
         )
-        if raw_bbox is None:
-            continue
         region_boxes_by_page.setdefault(page_index, []).append(raw_bbox)
         expanded_region_boxes_by_page.setdefault(page_index, []).append(
             expand_rect(raw_bbox, page_width=page["width"], page_height=page["height"])
@@ -80,22 +81,14 @@ def candidate_line_groups(
     accepted_groups: list[list[CandidateLine]] = []
 
     for page_index in sorted(region_boxes_by_page):
-        page_line_ids = page_to_lines.get(page_index, [])
+        page_line_ids = page_to_lines[page_index]
         current_group: list[CandidateLine] = []
         previous_line_id: int | None = None
-        page = page_meta.get(page_index)
-        if page is None:
-            continue
+        page = page_meta[page_index]
 
         for line_id in page_line_ids:
             line = lines[line_id]
-            line_bbox = bbox_to_tuple(line.get("bbox_2d"))
-            if line_bbox is None:
-                if current_group:
-                    accepted_groups.append(current_group)
-                    current_group = []
-                previous_line_id = None
-                continue
+            line_bbox = line.bbox_2d
 
             geometry_relation, best_spatial = _best_geometry_relation(
                 line_bbox,

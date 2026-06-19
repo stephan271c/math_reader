@@ -32,9 +32,10 @@ from app.observability.stage_recorder import (
 from app.rag.observability import rag_stage_recorder
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
-from doc_processing.layout.bbox_index import (
-    OcrBlocksPayload,
-    parse_glm_ocr_blocks_payload,
+from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
+from doc_processing.layout.document_layout import (
+    PdfBackedDocumentLayoutContext,
+    build_document_layout_context,
 )
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
@@ -48,8 +49,7 @@ class RAGIndexingInput:
     document_id: UUID
     markdown_text: str
     resolved_payload: dict[str, Any]
-    ocr_blocks: OcrBlocksPayload
-    source_pdf: bytes | None
+    layout_context: PdfBackedDocumentLayoutContext
     source_ocr_markdown_sha256: str | None
     source_ocr_blocks_sha256: str | None
     source_pdf_sha256: str | None
@@ -232,17 +232,32 @@ class RAGIndexingService:
                 raise ValueError(
                     f"Document {document_id} does not have resolved statements available."
                 )
+            resolved_payload = deepcopy(resolved_payload)
 
-            return RAGIndexingInput(
-                document_id=document_id,
-                markdown_text=artifact.ocr_markdown,
-                resolved_payload=deepcopy(resolved_payload),
-                ocr_blocks=parse_glm_ocr_blocks_payload(artifact.ocr_blocks_json),
-                source_pdf=artifact.source_pdf,
-                source_ocr_markdown_sha256=artifact.ocr_markdown_sha256,
-                source_ocr_blocks_sha256=artifact.ocr_blocks_sha256,
-                source_pdf_sha256=artifact.source_pdf_sha256,
-            )
+            source_pdf = artifact.source_pdf
+            assert isinstance(source_pdf, bytes)
+            ocr_markdown = artifact.ocr_markdown
+            assert isinstance(ocr_markdown, str)
+            ocr_blocks_json = deepcopy(artifact.ocr_blocks_json)
+            source_ocr_markdown_sha256 = artifact.ocr_markdown_sha256
+            source_ocr_blocks_sha256 = artifact.ocr_blocks_sha256
+            source_pdf_sha256 = artifact.source_pdf_sha256
+
+        ocr_blocks = parse_glm_ocr_blocks_payload(ocr_blocks_json)
+        return RAGIndexingInput(
+            document_id=document_id,
+            markdown_text=ocr_markdown,
+            resolved_payload=resolved_payload,
+            layout_context=build_document_layout_context(
+                document_id=str(document_id),
+                markdown_text=ocr_markdown,
+                ocr_blocks=ocr_blocks,
+                source_pdf=source_pdf,
+            ),
+            source_ocr_markdown_sha256=source_ocr_markdown_sha256,
+            source_ocr_blocks_sha256=source_ocr_blocks_sha256,
+            source_pdf_sha256=source_pdf_sha256,
+        )
 
     def _build_rag_result(
         self,
@@ -254,8 +269,7 @@ class RAGIndexingService:
                 document_id=str(indexing_input.document_id),
                 markdown_text=indexing_input.markdown_text,
                 resolved_payload=indexing_input.resolved_payload,
-                ocr_blocks=indexing_input.ocr_blocks,
-                source_pdf=indexing_input.source_pdf,
+                layout_context=indexing_input.layout_context,
                 source_ocr_markdown_sha256=indexing_input.source_ocr_markdown_sha256,
                 source_ocr_blocks_sha256=indexing_input.source_ocr_blocks_sha256,
                 source_pdf_sha256=indexing_input.source_pdf_sha256,

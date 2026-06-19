@@ -8,8 +8,11 @@ from doc_processing.latex_utils.statements.normalization import normalize_statem
 
 from .bbox_index import BboxIndex, block_positions_for_page
 from .candidate_lines import candidate_line_groups
-from .fragment_span_builder import build_document_fragment_spans
-from .geometry import block_to_pdf_region, page_meta_by_index
+from .fragment_span_builder import (
+    build_pdf_backed_document_fragment_spans,
+    build_text_document_fragment_spans,
+)
+from .geometry import block_to_pdf_region, required_page_meta_by_index
 from .layout_region_config import (
     HIGHLIGHT_THRESHOLDS,
     LINE_ANCHOR_CONTAINED_BONUS,
@@ -37,23 +40,29 @@ from doc_processing.markdown.parsing import (
     is_display_math_start,
     split_sentence_text,
 )
-from .pdf_line_index import normalize_geometry_match_text
+from .pdf_line_index import PdfLineIndex, normalize_geometry_match_text
+
+
+class LayoutModeError(ValueError):
+    """Requested PDF-backed layout behavior from a text-only layout context."""
 
 
 def _build_layout_document_fragment_spans(
     document_markdown: str,
     bbox_index: BboxIndex | None,
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
 ) -> list[DocumentFragmentSpan]:
-    return build_document_fragment_spans(
+    return build_pdf_backed_document_fragment_spans(
         document_markdown,
         bbox_index,
         pdf_line_index,
-        line_region_matcher=lambda text, bbox_regions: match_text_to_line_regions(
-            text,
-            pdf_line_index,
-            bbox_regions=bbox_regions,
-            topk=1,
+        line_region_matcher=(
+            lambda text, bbox_regions: match_text_to_line_regions(
+                text,
+                pdf_line_index,
+                bbox_regions=bbox_regions,
+                topk=1,
+            )
         ),
     )
 
@@ -332,12 +341,12 @@ def _regions_for_anchor_sequence(
 
 def _match_text_to_line_regions_direct(
     text: str,
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
     *,
     bbox_regions: Sequence[PdfRegion],
     topk: int,
 ) -> list[LineRegion]:
-    if not pdf_line_index or not bbox_regions:
+    if not bbox_regions:
         return []
 
     query_norm = normalize_geometry_match_text(text)
@@ -403,12 +412,12 @@ def _match_text_to_line_regions_direct(
 
 def match_text_to_line_regions(
     text: str,
-    pdf_line_index: dict[str, Any] | None,
+    pdf_line_index: PdfLineIndex,
     *,
     bbox_regions: Sequence[PdfRegion],
     topk: int,
 ) -> list[LineRegion]:
-    if not pdf_line_index or not bbox_regions:
+    if not bbox_regions:
         return []
 
     query_units = _split_query_units(text)
@@ -548,12 +557,14 @@ class LayoutRegionResolver:
         *,
         document_markdown: str,
         bbox_index: BboxIndex | None,
-        pdf_line_index: dict[str, Any] | None = None,
+        pdf_line_index: PdfLineIndex,
     ) -> None:
+        if pdf_line_index is None:
+            raise LayoutModeError("PDF-backed layout requires a PDF line index.")
         self.document_markdown = document_markdown
         self.pdf_line_index = pdf_line_index
         self.bbox_index: BboxIndex | None = bbox_index
-        self.pdf_page_meta = page_meta_by_index(pdf_line_index)
+        self.pdf_page_meta = required_page_meta_by_index(pdf_line_index)
         self.document_fragment_spans = _build_layout_document_fragment_spans(
             document_markdown,
             self.bbox_index,
@@ -659,4 +670,85 @@ class LayoutRegionResolver:
             self.pdf_line_index,
             bbox_regions=bbox_regions,
             topk=topk,
+        )
+
+
+class TextLayoutRegionResolver:
+    def __init__(
+        self,
+        *,
+        document_markdown: str,
+        bbox_index: BboxIndex | None,
+    ) -> None:
+        self.document_markdown = document_markdown
+        self.pdf_line_index = None
+        self.bbox_index: BboxIndex | None = bbox_index
+        self.pdf_page_meta: dict[int, dict[str, float]] = {}
+        self.document_fragment_spans = build_text_document_fragment_spans(
+            document_markdown,
+            self.bbox_index,
+        )
+
+    def regions_for_text(
+        self,
+        text: str,
+        *,
+        max_block_span: int,
+        topk: int,
+    ) -> list[PdfBlockRegion]:
+        return match_text_to_regions(
+            text,
+            self.bbox_index,
+            max_block_span=max_block_span,
+            topk=topk,
+            page_meta=self.pdf_page_meta,
+        )
+
+    def regions_for_span(
+        self,
+        start: int | None,
+        end: int | None,
+        *,
+        fallback_text: str = "",
+        max_block_span: int,
+        topk: int,
+    ) -> list[PdfBlockRegion]:
+        if (
+            isinstance(start, int)
+            and isinstance(end, int)
+            and 0 <= start < end <= len(self.document_markdown)
+        ):
+            overlapping = [
+                item.pdf_block_region
+                for item in self.document_fragment_spans
+                if item.start < end
+                and item.end > start
+                and item.pdf_block_region is not None
+            ]
+            if overlapping:
+                return merge_pdf_block_regions([overlapping])
+
+            if not fallback_text:
+                fallback_text = self.document_markdown[start:end]
+
+        if not fallback_text:
+            return []
+
+        return self.regions_for_text(
+            fallback_text,
+            max_block_span=max_block_span,
+            topk=topk,
+        )
+
+    def line_regions_for_span(
+        self,
+        start: int | None,
+        end: int | None,
+        *,
+        fallback_text: str = "",
+        bbox_regions: Sequence[PdfRegion] | None = None,
+        topk: int = 1,
+    ) -> list[LineRegion]:
+        raise LayoutModeError(
+            "PDF line regions require a PDF-backed document layout context."
         )

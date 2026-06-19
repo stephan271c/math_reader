@@ -5,8 +5,8 @@ from doc_processing.layout.bbox_index import (
     build_document_statement_bbox_index,
 )
 from doc_processing.layout.fragment_span_builder import (
-    build_document_fragment_spans,
-    build_page_fragment_spans,
+    build_text_document_fragment_spans,
+    build_text_page_fragment_spans,
 )
 
 
@@ -39,17 +39,15 @@ def test_page_fragment_builder_matches_forward_from_cursor() -> None:
         ],
     )
 
-    page_one_fragments, page_one_cursor = build_page_fragment_spans(
+    page_one_fragments, page_one_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=0,
         start_cursor=0,
     )
-    page_two_fragments, page_two_cursor = build_page_fragment_spans(
+    page_two_fragments, page_two_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=1,
         start_cursor=page_one_cursor,
         fallback_start=0,
@@ -82,10 +80,9 @@ def test_page_fragment_builder_bounded_fallback_recovers_without_rewinding_curso
         ],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=1,
         start_cursor=start_cursor,
         fallback_start=0,
@@ -109,10 +106,9 @@ def test_page_fragment_builder_matches_case_insensitive_whitespace_normalized_co
         [[_ocr_block(index=0, content=ocr_content)]],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=0,
         start_cursor=0,
     )
@@ -132,10 +128,9 @@ def test_page_fragment_builder_rejects_embedded_token_normalized_content() -> No
         [[_ocr_block(index=0, content="alpha beta")]],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=0,
         start_cursor=0,
     )
@@ -159,10 +154,9 @@ def test_page_fragment_builder_does_not_fall_back_before_floor() -> None:
         ],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=2,
         start_cursor=start_cursor,
         fallback_start=fallback_start,
@@ -186,10 +180,9 @@ def test_page_fragment_builder_fallback_does_not_cross_cursor() -> None:
         ],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=1,
         start_cursor=start_cursor,
         fallback_start=0,
@@ -221,10 +214,9 @@ def test_page_fragment_builder_bounded_fallback_rejects_word_prefix_before_curso
         ],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=1,
         start_cursor=start_cursor,
         fallback_start=0,
@@ -242,10 +234,9 @@ def test_page_fragment_builder_rejects_character_prefix_match() -> None:
         [[_ocr_block(index=0, content=f"{'a' * 70} suffix")]],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=0,
         start_cursor=start_cursor,
         fallback_start=0,
@@ -263,10 +254,9 @@ def test_page_fragment_builder_skips_missing_block_without_moving_cursor() -> No
         [[_ocr_block(index=0, content="Missing OCR content.")]],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=0,
         start_cursor=start_cursor,
         fallback_start=0,
@@ -283,10 +273,9 @@ def test_page_fragment_builder_first_page_matches_without_fallback_floor() -> No
         [[_ocr_block(index=0, content=markdown)]],
     )
 
-    fragments, next_cursor = build_page_fragment_spans(
+    fragments, next_cursor = build_text_page_fragment_spans(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
         page_index=0,
         start_cursor=0,
     )
@@ -321,10 +310,9 @@ def test_document_fragment_builder_rejects_prefix_block_match() -> None:
         [[_ocr_block(index=0, content=" ".join(ocr_words))]],
     )
 
-    fragments = build_document_fragment_spans(
+    fragments = build_text_document_fragment_spans(
         markdown,
         bbox_index,
-        None,
     )
 
     assert fragments == []

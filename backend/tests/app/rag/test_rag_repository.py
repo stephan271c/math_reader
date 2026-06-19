@@ -82,6 +82,7 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
         session.add(
             DocumentArtifact(
                 document_id=document_id,
+                source_pdf=b"%PDF-1.4 source",
                 ocr_markdown="OCR markdown",
                 ocr_blocks_json=[],
             )
@@ -169,6 +170,7 @@ async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
         session.add(
             DocumentArtifact(
                 document_id=document_id,
+                source_pdf=b"%PDF-1.4 source",
                 ocr_markdown="OCR markdown",
                 ocr_blocks_json=[],
             )

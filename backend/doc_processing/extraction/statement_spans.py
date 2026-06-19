@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from doc_processing.layout.document_layout import DocumentLayoutContext
+from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from doc_processing.layout.geometry import line_regions_within_page_ratio
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.matching.tokens import (
@@ -594,7 +594,7 @@ def recover_partial_statement_span(
     statement_span: LocatedSpan,
     proof_span: LocatedSpan,
     next_statement_boundary: _NextStatementBoundary,
-    layout_context: DocumentLayoutContext,
+    layout_context: PdfBackedDocumentLayoutContext,
 ) -> LocatedSpan:
     document_span = statement_span.document_span
     if not _is_partial_statement_span(
@@ -682,7 +682,7 @@ def _accepted_recovered_statement_span(
     anchor_end: int,
     proof_start: int | None,
     next_statement_boundary: _NextStatementBoundary,
-    layout_context: DocumentLayoutContext,
+    layout_context: PdfBackedDocumentLayoutContext,
 ) -> LocatedSpan | None:
     if proof_start is not None and anchor_end > proof_start:
         return None

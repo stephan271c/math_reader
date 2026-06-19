@@ -60,8 +60,7 @@ class LineRegion(TypedDict, total=False):
     block_index: int
     line_index: int
     global_line_index: int
-    bbox_2d: list[float] | None
-    polygon: list[list[float]]
+    bbox_2d: list[float]
     text_excerpt: str
     match_mode: LineMatchMode
     inference_reason: InferenceReason | None
@@ -96,7 +95,7 @@ class MarkdownBlockSpan:
 
 @dataclass(frozen=True, slots=True)
 class CandidateLine:
-    line: PdfLine | dict[str, Any]
+    line: PdfLine
     group_index: int
     line_index_in_group: int
     spatial_score: float
@@ -106,10 +105,6 @@ class CandidateLine:
 
     def __post_init__(self) -> None:
         line = self.line
-        if not isinstance(line, PdfLine):
-            line = PdfLine.from_mapping(line)
-            object.__setattr__(self, "line", line)
-
         line_norm = self.line_norm or str(
             line.norm or normalize_geometry_match_text(line.text)
         )
@@ -184,22 +179,19 @@ def block_to_ocr_region(block: IndexedOcrBlock) -> OcrBlockRegion:
 
 
 def line_to_region(
-    line: PdfLine | dict[str, Any],
+    line: PdfLine,
     *,
     match_mode: LineMatchMode | None = None,
     inference_reason: InferenceReason | None = None,
     geometry_relation: str | None = None,
 ) -> LineRegion:
-    if isinstance(line, PdfLine):
-        line = line.to_dict()
     region = {
-        "page_index": line["page_index"],
-        "block_index": line["block_index"],
-        "line_index": line["line_index"],
-        "global_line_index": line["global_line_index"],
-        "bbox_2d": line.get("bbox_2d"),
-        "polygon": line.get("polygon"),
-        "text_excerpt": line.get("text", "")[:220],
+        "page_index": line.page_index,
+        "block_index": line.block_index,
+        "line_index": line.line_index,
+        "global_line_index": line.global_line_index,
+        "bbox_2d": line.bbox_2d.to_list(),
+        "text_excerpt": line.text[:220],
     }
     if match_mode:
         region["match_mode"] = match_mode

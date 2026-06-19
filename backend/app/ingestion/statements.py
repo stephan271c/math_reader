@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -30,6 +31,10 @@ from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     parse_glm_ocr_blocks_payload,
 )
+from doc_processing.layout.document_layout import (
+    PdfBackedDocumentLayoutContext,
+    build_document_layout_context,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -39,7 +44,8 @@ logger = logging.getLogger(__name__)
 class _SourceOcrLoadResult:
     ocr_markdown: str
     ocr_blocks: OcrBlocksPayload
-    source_pdf: bytes | None
+    source_pdf: bytes
+    layout_context: PdfBackedDocumentLayoutContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +123,7 @@ class StatementExtractionService:
             document_id=str(document_id),
             markdown_text=source_ocr.ocr_markdown,
             ocr_blocks=source_ocr.ocr_blocks,
-            source_pdf=source_ocr.source_pdf,
+            layout_context=source_ocr.layout_context,
             config=config,
             extraction_payloads=extraction_payloads,
             extraction_cache=DocumentStatementExtractionCache(
@@ -157,11 +163,24 @@ class StatementExtractionService:
                 document.artifact,
                 document_id=document_id,
             )
-            return _SourceOcrLoadResult(
-                ocr_markdown=artifact.ocr_markdown,
-                ocr_blocks=parse_glm_ocr_blocks_payload(artifact.ocr_blocks_json),
-                source_pdf=artifact.source_pdf,
-            )
+            source_pdf = artifact.source_pdf
+            assert isinstance(source_pdf, bytes)
+            ocr_markdown = artifact.ocr_markdown
+            assert isinstance(ocr_markdown, str)
+            ocr_blocks_json = deepcopy(artifact.ocr_blocks_json)
+
+        ocr_blocks = parse_glm_ocr_blocks_payload(ocr_blocks_json)
+        return _SourceOcrLoadResult(
+            ocr_markdown=ocr_markdown,
+            ocr_blocks=ocr_blocks,
+            source_pdf=source_pdf,
+            layout_context=build_document_layout_context(
+                document_id=str(document_id),
+                markdown_text=ocr_markdown,
+                ocr_blocks=ocr_blocks,
+                source_pdf=source_pdf,
+            ),
+        )
 
     async def _store_resolved_statements(
         self,
@@ -198,7 +217,5 @@ def _source_ocr_loaded_payload(
         "markdown_char_count": len(source_ocr.ocr_markdown),
         "page_count": len(source_ocr.ocr_blocks),
         "block_count": sum(len(page) for page in source_ocr.ocr_blocks),
-        "source_pdf_byte_count": (
-            len(source_ocr.source_pdf) if source_ocr.source_pdf else None
-        ),
+        "source_pdf_byte_count": len(source_ocr.source_pdf),
     }

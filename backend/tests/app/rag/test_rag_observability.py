@@ -14,7 +14,9 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
 from doc_processing.retrieval.contracts import RAGChunkingConfig
+from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -228,6 +230,43 @@ async def test_rag_input_load_rejects_malformed_ocr_blocks_before_chunking(
     assert chunk is None
 
 
+async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        source_pdf=b"not a readable PDF",
+    )
+
+    service = RAGIndexingService(
+        session_factory,
+        Settings(_env_file=None, embedding_model_name="test-embedding-model"),
+    )
+
+    with pytest.raises(DocumentLayoutSourcePdfError, match="opened as a PDF"):
+        await service.run_rag_chunking(
+            document_id=document_id,
+            config=RAGChunkingConfig(max_chars=120),
+        )
+
+    events = await _events_for_document(session_factory, document_id)
+    event_by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.rag.input_load.started" in event_by_type
+    failed = event_by_type["document_pipeline.rag.input_load.failed"]
+    assert failed.error_type == "DocumentLayoutSourcePdfError"
+    assert failed.payload_json["error_type"] == "DocumentLayoutSourcePdfError"
+    assert "opened as a PDF" in failed.payload_json["error_message"]
+    assert "document_pipeline.rag.chunking.started" not in event_by_type
+
+    async with session_factory() as session:
+        chunk = await session.scalar(
+            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        )
+    assert chunk is None
+
+
 async def test_rag_input_load_missing_document_records_skipped_not_failed(
     session_factory,
 ) -> None:
@@ -410,9 +449,11 @@ async def _seed_document(
     markdown: str | None = "Theorem 1. A compact statement.",
     blocks: object = _DEFAULT_BLOCKS,
     index_statements: bool = True,
+    source_pdf: bytes | None = None,
 ) -> None:
     if blocks is _DEFAULT_BLOCKS:
         blocks = canonical_ocr_payload(markdown or "Theorem 1.")
+    source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
     async with session_factory() as session:
         session.add(
             Document(
@@ -428,7 +469,7 @@ async def _seed_document(
         session.add(
             DocumentArtifact(
                 document_id=document_id,
-                source_pdf=b"%PDF-1.4 fake",
+                source_pdf=source_pdf,
                 ocr_markdown=markdown,
                 ocr_blocks_json=blocks,
             )

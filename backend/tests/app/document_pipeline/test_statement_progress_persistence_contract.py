@@ -15,6 +15,7 @@ from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.ingestion.statements import StatementExtractionService
 from app.statement_index.models import DocumentStatement
 from doc_processing.extraction.contracts import StatementPipelineConfig
+from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -34,7 +35,7 @@ async def _seed_ocr_ready_document(session_factory, document_id) -> None:
         session.add(
             DocumentArtifact(
                 document_id=document_id,
-                source_pdf=b"%PDF-1.4 fake",
+                source_pdf=default_ocr_source_pdf(),
                 ocr_markdown="# Doc\n\nStatement text.",
                 ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
             )

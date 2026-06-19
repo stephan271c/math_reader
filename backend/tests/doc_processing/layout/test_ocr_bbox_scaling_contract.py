@@ -19,23 +19,32 @@ from doc_processing.layout.geometry import (
     scale_ocr_1000_bbox_to_page,
 )
 from doc_processing.layout.layout_regions import LayoutRegionResolver
+from doc_processing.layout.layout_regions import TextLayoutRegionResolver
 from doc_processing.layout.layout_region_types import block_to_ocr_region
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.geometry_types import PdfRect
+from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 
 
-def _ocr_1000_bbox_from_pdf_bbox(line_index: dict, bbox: list[float]) -> list[int]:
-    page = line_index["pages"][0]
+def _bbox_values(bbox: list[float] | PdfRect) -> list[float]:
+    return bbox.to_list() if isinstance(bbox, PdfRect) else bbox
+
+
+def _ocr_1000_bbox_from_pdf_bbox(
+    line_index: PdfLineIndex, bbox: list[float] | PdfRect
+) -> list[int]:
+    page = line_index.pages[0]
+    values = _bbox_values(bbox)
     return [
-        math.floor(bbox[0] / page["width"] * 1000.0),
-        math.floor(bbox[1] / page["height"] * 1000.0),
-        math.ceil(bbox[2] / page["width"] * 1000.0),
-        math.ceil(bbox[3] / page["height"] * 1000.0),
+        math.floor(values[0] / page.width * 1000.0),
+        math.floor(values[1] / page.height * 1000.0),
+        math.ceil(values[2] / page.width * 1000.0),
+        math.ceil(values[3] / page.height * 1000.0),
     ]
 
 
-def _bbox_as_ocr_1000_units(line_index: dict, line_position: int) -> list[int]:
+def _bbox_as_ocr_1000_units(line_index: PdfLineIndex, line_position: int) -> list[int]:
     return _ocr_1000_bbox_from_pdf_bbox(
-        line_index, line_index["lines"][line_position]["bbox_2d"]
+        line_index, line_index.lines[line_position].bbox_2d
     )
 
 
@@ -62,7 +71,7 @@ def _ocr_block(
     }
 
 
-def _build_pdf(lines: list[str]) -> dict:
+def _build_pdf(lines: list[str]) -> PdfLineIndex:
     document = pymupdf.open()
     page = document.new_page(width=360, height=400)
     y = 72.0
@@ -86,11 +95,13 @@ def test_bbox_to_tuple_does_not_infer_ocr_1000_coordinates() -> None:
 
 
 def test_scale_ocr_1000_bbox_to_page_accepts_1001_artifact() -> None:
-    assert scale_ocr_1000_bbox_to_page(
+    rect = scale_ocr_1000_bbox_to_page(
         [0, 10, 1001, 1000],
         page_width=360,
         page_height=400,
-    ) == pytest.approx((0.0, 4.0, 360.36, 400.0))
+    )
+    assert rect is not None
+    assert rect.to_list() == pytest.approx([0.0, 4.0, 360.36, 400.0])
 
 
 def test_block_to_pdf_region_scales_polygon_without_mutating_bbox_index() -> None:
@@ -202,7 +213,7 @@ def test_pdf_backed_fragment_builder_without_page_meta_does_not_use_ocr_bbox_as_
     fragments = build_document_fragment_spans(
         markdown,
         bbox_index,
-        {"pages": [], "lines": [], "page_to_lines": {}},
+        PdfLineIndex(pages=[], lines=[], page_to_lines={}),
     )
 
     assert len(fragments) == 1
@@ -220,10 +231,9 @@ def test_layout_resolver_without_pdf_metadata_returns_no_pdf_regions() -> None:
         "doc-1",
         [[_ocr_block(index=32, content=markdown, bbox_2d=[10, 20, 100, 40])]],
     )
-    resolver = LayoutRegionResolver(
+    resolver = TextLayoutRegionResolver(
         document_markdown=markdown,
         bbox_index=bbox_index,
-        pdf_line_index=None,
     )
 
     assert resolver.document_fragment_spans
@@ -269,7 +279,7 @@ def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
     assert fragments[0].pdf_block_region is not None
     assert fragments[0].pdf_block_region["coordinate_space"] == "pdf_page"
     assert fragments[0].pdf_block_region["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
+        line_index.lines[0].bbox_2d.to_list(),
         abs=0.5,
     )
     assert fragments[0].line_regions
@@ -310,7 +320,7 @@ def test_page_fragment_builder_scales_ocr_1000_regions_directly() -> None:
     assert fragments[0].pdf_block_region is not None
     assert fragments[0].pdf_block_region["coordinate_space"] == "pdf_page"
     assert fragments[0].pdf_block_region["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
+        line_index.lines[0].bbox_2d.to_list(),
         abs=0.5,
     )
     assert fragments[0].line_regions
@@ -356,7 +366,7 @@ def test_layout_resolver_keeps_canonical_index_while_scaling_ocr_1000_regions() 
     assert direct_line_regions[0]["match_mode"] == "direct"
     assert direct_line_regions[0]["geometry_relation"] == "contained"
     assert direct_line_regions[0]["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
+        line_index.lines[0].bbox_2d.to_list(),
         abs=0.5,
     )
 
@@ -371,7 +381,7 @@ def test_layout_resolver_keeps_canonical_index_while_scaling_ocr_1000_regions() 
     assert regions
     assert regions[0]["coordinate_space"] == "pdf_page"
     assert regions[0]["bbox_2d"] == pytest.approx(
-        line_index["lines"][0]["bbox_2d"],
+        line_index.lines[0].bbox_2d.to_list(),
         abs=0.5,
     )
     assert regions[0]["bbox_2d"] != canonical_bbox

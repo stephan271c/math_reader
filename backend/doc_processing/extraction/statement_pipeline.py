@@ -5,6 +5,7 @@ from time import perf_counter
 from typing import Any
 
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.document_layout import PdfBackedDocumentLayoutContext
 from app.observability.contracts import LlmUsageObserver
 
 from .chunks import build_markdown_chunks
@@ -30,7 +31,7 @@ async def run_statement_pipeline_async(
     document_id: str,
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
-    source_pdf: bytes | None = None,
+    layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
     extraction_cache: StatementExtractionCache | None = None,
@@ -107,8 +108,7 @@ async def run_statement_pipeline_async(
         resolved_statements, enrichment = run_enrichment(
             document_id=document_id,
             markdown_text=markdown_text,
-            ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            layout_context=layout_context,
             parts=parts,
             config=config.enrichment,
         )
@@ -135,7 +135,7 @@ def run_statement_pipeline(
     document_id: str,
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload,
-    source_pdf: bytes | None = None,
+    layout_context: PdfBackedDocumentLayoutContext,
     config: StatementPipelineConfig,
     extraction_payloads: list[dict[str, Any]] | None = None,
     extraction_cache: StatementExtractionCache | None = None,
@@ -149,7 +149,7 @@ def run_statement_pipeline(
             document_id=document_id,
             markdown_text=markdown_text,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            layout_context=layout_context,
             config=config,
             extraction_payloads=extraction_payloads,
             extraction_cache=extraction_cache,

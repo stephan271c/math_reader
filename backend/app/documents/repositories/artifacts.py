@@ -59,6 +59,19 @@ def require_ocr_source_artifact(
     *,
     document_id: UUID,
 ) -> DocumentArtifact:
+    artifact = require_ocr_text_artifact(artifact, document_id=document_id)
+    if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
+        raise ValueError(
+            f"Document {document_id} does not have source PDF bytes available."
+        )
+    return artifact
+
+
+def require_ocr_text_artifact(
+    artifact: DocumentArtifact | None,
+    *,
+    document_id: UUID,
+) -> DocumentArtifact:
     artifact = require_ocr_markdown_artifact(artifact, document_id=document_id)
     if artifact.ocr_blocks_json is None:
         raise ValueError(f"Document {document_id} does not have OCR blocks available.")
@@ -107,6 +120,13 @@ class DocumentArtifactRepository:
     ) -> DocumentArtifact:
         artifact = await self.get_artifact(document_id)
         return require_ocr_source_artifact(artifact, document_id=document_id)
+
+    async def get_required_ocr_text_artifact(
+        self,
+        document_id: UUID,
+    ) -> DocumentArtifact:
+        artifact = await self.get_artifact(document_id)
+        return require_ocr_text_artifact(artifact, document_id=document_id)
 
     async def get_or_create_artifact(self, document_id: UUID) -> DocumentArtifact:
         artifact = await self.get_artifact(document_id)

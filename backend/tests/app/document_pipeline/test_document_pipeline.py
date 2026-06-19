@@ -29,6 +29,7 @@ from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
+from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.rag_fixtures import rag_chunking_source_fixture
 
@@ -45,9 +46,10 @@ async def _seed_document(
     markdown: str,
     blocks: object,
     resolved_statements: dict | None = None,
-    source_pdf: bytes = b"%PDF-1.4 fake",
+    source_pdf: bytes | None = None,
     index_resolved_statements: bool = True,
 ) -> None:
+    source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
     async with session_factory() as session:
         document = Document(
             id=document_id,
@@ -90,7 +92,6 @@ async def test_document_pipeline_service_stores_statement_outputs(
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         assert artifact.source_pdf is not None
-        expected_source_pdf = artifact.source_pdf
 
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
@@ -110,7 +111,8 @@ async def test_document_pipeline_service_stores_statement_outputs(
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
         assert kwargs["markdown_text"] == source_markdown
-        assert kwargs["source_pdf"] == expected_source_pdf
+        assert "source_pdf" not in kwargs
+        assert kwargs["layout_context"].bbox_index is not None
         return {
             "chunking": {"chunk_count": 1},
             "extraction": {"processed": 1},
@@ -468,7 +470,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         source = AlignmentSourceSnapshot(
             markdown_text="new markdown",
             ocr_blocks=canonical_ocr_payload("new", index=1),
-            source_pdf=b"%PDF-1.4 fake",
+            source_pdf=default_ocr_source_pdf(),
         )
         document = await DocumentPipelineStateService(session).store_ocr_success(
             document_id=document_id,
@@ -526,7 +528,7 @@ async def test_pipeline_state_store_ocr_success_inserts_missing_artifact_with_pd
     session_factory,
 ) -> None:
     document_id = uuid4()
-    source_pdf = b"%PDF-1.4 inserted artifact"
+    source_pdf = default_ocr_source_pdf()
     source = AlignmentSourceSnapshot(
         markdown_text="inserted markdown",
         ocr_blocks=canonical_ocr_payload("inserted", index=1),
@@ -840,7 +842,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         markdown=statement,
         blocks=ocr_blocks,
         resolved_statements=resolved,
-        source_pdf=b"%PDF-1.4 indexed input",
+        source_pdf=default_ocr_source_pdf(),
     )
 
     class _TrackedSessionContext:
@@ -877,8 +879,9 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         payload_statement = kwargs["resolved_payload"]["statements"][0]
         assert payload_statement["index"] == 0
         assert payload_statement["statement"] == statement
-        assert kwargs["ocr_blocks"] == ocr_blocks
-        assert kwargs["source_pdf"] == b"%PDF-1.4 indexed input"
+        assert "ocr_blocks" not in kwargs
+        assert "source_pdf" not in kwargs
+        assert kwargs["layout_context"].bbox_index is not None
         return {
             "chunk_count": 1,
             "rag_manifest": {

@@ -3,10 +3,8 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 from typing import Any
 
-from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.document_layout import (
-    DocumentLayoutContext,
-    build_document_layout_context,
+    PdfBackedDocumentLayoutContext,
     resolve_span_regions,
 )
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
@@ -103,7 +101,7 @@ def attach_proof_location(
 
 def _span_regions(
     *,
-    layout_context: DocumentLayoutContext,
+    layout_context: PdfBackedDocumentLayoutContext,
     span: tuple[int, int] | None,
     fallback_text: str,
     config: EnrichmentConfig,
@@ -122,7 +120,7 @@ def _span_regions(
 
 def _text_regions(
     *,
-    layout_context: DocumentLayoutContext,
+    layout_context: PdfBackedDocumentLayoutContext,
     span: tuple[int, int] | None,
     text: str,
     config: EnrichmentConfig,
@@ -145,7 +143,7 @@ def _attach_statement_regions(
     *,
     document_markdown: str,
     statement_part_contexts: dict[int, ExtractionPart],
-    layout_context: DocumentLayoutContext,
+    layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
 ) -> tuple[int, StatementSpanCounts]:
     highlighted_count = 0
@@ -279,19 +277,12 @@ def run_enrichment(
     *,
     document_id: str,
     markdown_text: str,
-    ocr_blocks: OcrBlocksPayload,
-    source_pdf: bytes | None,
+    layout_context: PdfBackedDocumentLayoutContext,
     parts: list[ExtractionPart],
     config: EnrichmentConfig,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
-    )
-    layout_context = build_document_layout_context(
-        document_id=document_id,
-        markdown_text=markdown_text,
-        ocr_blocks=ocr_blocks,
-        source_pdf=source_pdf,
     )
 
     resolution_result = resolve_references(

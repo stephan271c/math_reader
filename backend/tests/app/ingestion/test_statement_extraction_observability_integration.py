@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
@@ -12,6 +13,8 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
+from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
+from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_payload
 
 
@@ -21,8 +24,9 @@ async def _seed_document(
     document_id,
     markdown: str,
     blocks: object,
-    source_pdf: bytes = b"%PDF-1.4 fake",
+    source_pdf: bytes | None = None,
 ) -> None:
+    source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
     async with session_factory() as session:
         document = Document(
             id=document_id,
@@ -223,3 +227,35 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert source_text not in persisted_json
     assert "api-key-should-not-persist" not in persisted_json
     assert '{"response": []}' not in persisted_json
+
+
+async def test_statement_extraction_rejects_unopenable_source_pdf_at_input_boundary(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=canonical_ocr_payload(source_text, index=1),
+        source_pdf=b"not a readable PDF",
+    )
+
+    with pytest.raises(DocumentLayoutSourcePdfError, match="opened as a PDF"):
+        await StatementExtractionService(session_factory).run_statement_extraction(
+            document_id=document_id,
+            config=StatementPipelineConfig(),
+            extraction_payloads=[{"response": []}],
+        )
+
+    events = await _statement_observability_events(session_factory, document_id)
+    event_by_type = {event.event_type: event for event in events}
+    failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
+    assert failed.error_type == "DocumentLayoutSourcePdfError"
+    assert failed.error_message is not None
+    assert "opened as a PDF" in failed.error_message
+    assert (
+        "document_pipeline.statement_extraction.extraction_pipeline.started"
+        not in event_by_type
+    )

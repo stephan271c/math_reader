@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 import pymupdf
+import pytest
 
-from doc_processing.layout.pdf_line_index import build_pdf_page_line_index
+from doc_processing.layout.geometry_types import PdfRect
+from doc_processing.layout.pdf_line_index import (
+    PdfLine,
+    PdfLineIndex,
+    build_pdf_page_line_index,
+)
 
 
 def _build_document(pages: list[list[str]]) -> pymupdf.Document:
@@ -16,6 +22,24 @@ def _build_document(pages: list[list[str]]) -> pymupdf.Document:
     return document
 
 
+def _line_index_payload() -> dict[str, object]:
+    return {
+        "pages": [{"page_index": 0, "width": 360.0, "height": 400.0}],
+        "lines": [
+            {
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "global_line_index": 0,
+                "bbox_2d": [48.0, 60.0, 180.0, 75.0],
+                "text": "Payload line.",
+                "norm": "payload line.",
+            }
+        ],
+        "page_to_lines": {"0": [0]},
+    }
+
+
 def test_build_pdf_page_line_index_returns_page_local_payload_for_text_page() -> None:
     document = _build_document([["First rendered line.", "Second rendered line."]])
     try:
@@ -27,13 +51,19 @@ def test_build_pdf_page_line_index_returns_page_local_payload_for_text_page() ->
     finally:
         document.close()
 
-    assert payload["pages"] == [{"page_index": 0, "width": 360.0, "height": 400.0}]
-    assert payload["page_to_lines"] == {0: [0, 1]}
-    assert [line["text"] for line in payload["lines"]] == [
+    assert payload.to_payload()["pages"] == [
+        {"page_index": 0, "width": 360.0, "height": 400.0}
+    ]
+    assert payload.page_to_lines == {0: [0, 1]}
+    assert [line.text for line in payload.lines] == [
         "First rendered line.",
         "Second rendered line.",
     ]
-    assert [line["global_line_index"] for line in payload["lines"]] == [7, 8]
+    assert [line.global_line_index for line in payload.lines] == [7, 8]
+    assert all(isinstance(line, PdfLine) for line in payload.lines)
+    assert all(isinstance(line.bbox_2d, PdfRect) for line in payload.lines)
+    assert all("polygon" not in line.to_payload() for line in payload.lines)
+    assert not hasattr(payload.lines[0].bbox_2d, "__getitem__")
     assert next_global_line_index == 9
 
 
@@ -53,10 +83,10 @@ def test_build_pdf_page_line_index_preserves_global_line_continuity() -> None:
     finally:
         document.close()
 
-    assert first_payload["page_to_lines"] == {0: [0]}
-    assert second_payload["page_to_lines"] == {1: [0]}
-    assert first_payload["lines"][0]["global_line_index"] == 4
-    assert second_payload["lines"][0]["global_line_index"] == 5
+    assert first_payload.page_to_lines == {0: [0]}
+    assert second_payload.page_to_lines == {1: [0]}
+    assert first_payload.lines[0].global_line_index == 4
+    assert second_payload.lines[0].global_line_index == 5
     assert final_global_line_index == 6
 
 
@@ -71,7 +101,138 @@ def test_build_pdf_page_line_index_returns_valid_payload_for_blank_page() -> Non
     finally:
         document.close()
 
-    assert payload["pages"] == [{"page_index": 0, "width": 360.0, "height": 400.0}]
-    assert payload["lines"] == []
-    assert payload["page_to_lines"] == {0: []}
+    assert payload.to_payload()["pages"] == [
+        {"page_index": 0, "width": 360.0, "height": 400.0}
+    ]
+    assert payload.lines == []
+    assert payload.page_to_lines == {0: []}
     assert next_global_line_index == 11
+
+
+def test_pdf_line_index_payload_boundary_parses_to_canonical_lines() -> None:
+    document = _build_document([["Payload boundary line."]])
+    try:
+        payload, _next_global_line_index = build_pdf_page_line_index(
+            page_index=0,
+            page=document[0],
+            global_line_start=0,
+        )
+    finally:
+        document.close()
+
+    parsed = PdfLineIndex.from_payload(payload.to_payload())
+
+    assert isinstance(parsed.lines[0], PdfLine)
+    assert isinstance(parsed.lines[0].bbox_2d, PdfRect)
+    assert parsed.lines[0].text == "Payload boundary line."
+
+
+def test_pdf_line_index_payload_boundary_accepts_json_string_page_keys() -> None:
+    parsed = PdfLineIndex.from_payload(_line_index_payload())
+
+    assert parsed.page_to_lines == {0: [0]}
+
+
+@pytest.mark.parametrize("page_key", [True, 0.0, "0.0", "page-0"])
+def test_pdf_line_index_payload_boundary_rejects_non_integral_page_keys(
+    page_key: object,
+) -> None:
+    payload = _line_index_payload()
+    payload["page_to_lines"] = {page_key: [0]}
+
+    with pytest.raises(ValueError, match="page_to_lines page index"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_unknown_page_keys() -> None:
+    payload = _line_index_payload()
+    payload["page_to_lines"] = {"1": []}
+
+    with pytest.raises(ValueError, match="unknown page"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_duplicate_page_mappings() -> None:
+    payload = _line_index_payload()
+    payload["page_to_lines"] = {"0": [0], 0: [0]}
+
+    with pytest.raises(ValueError, match="duplicate page mappings"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_missing_page_mappings() -> None:
+    payload = _line_index_payload()
+    payload["page_to_lines"] = {}
+
+    with pytest.raises(ValueError, match="must match pages"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_omitted_line_ids() -> None:
+    payload = _line_index_payload()
+    payload["lines"] = [
+        payload["lines"][0],
+        {
+            "page_index": 0,
+            "block_index": 0,
+            "line_index": 1,
+            "global_line_index": 1,
+            "bbox_2d": [48.0, 80.0, 180.0, 95.0],
+            "text": "Omitted line.",
+            "norm": "omitted line.",
+        },
+    ]
+    payload["page_to_lines"] = {"0": [0]}
+
+    with pytest.raises(ValueError, match="must match lines"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_duplicate_line_ids() -> None:
+    payload = _line_index_payload()
+    payload["page_to_lines"] = {"0": [0, 0]}
+
+    with pytest.raises(ValueError, match="must match lines"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_line_with_unknown_page() -> None:
+    payload = _line_index_payload()
+    payload["lines"] = [
+        {
+            "page_index": 1,
+            "block_index": 0,
+            "line_index": 0,
+            "global_line_index": 0,
+            "bbox_2d": [48.0, 60.0, 180.0, 75.0],
+            "text": "Unknown page line.",
+            "norm": "unknown page line.",
+        }
+    ]
+    payload["page_to_lines"] = {"0": []}
+
+    with pytest.raises(ValueError, match="line references an unknown page"):
+        PdfLineIndex.from_payload(payload)
+
+
+@pytest.mark.parametrize("line_id", [-1, 1])
+def test_pdf_line_index_payload_boundary_rejects_out_of_range_line_ids(
+    line_id: int,
+) -> None:
+    payload = _line_index_payload()
+    payload["page_to_lines"] = {"0": [line_id]}
+
+    with pytest.raises(ValueError, match="unknown line"):
+        PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_index_payload_boundary_rejects_cross_page_line_mappings() -> None:
+    payload = _line_index_payload()
+    payload["pages"] = [
+        {"page_index": 0, "width": 360.0, "height": 400.0},
+        {"page_index": 1, "width": 360.0, "height": 400.0},
+    ]
+    payload["page_to_lines"] = {"0": [], "1": [0]}
+
+    with pytest.raises(ValueError, match="another page"):
+        PdfLineIndex.from_payload(payload)
