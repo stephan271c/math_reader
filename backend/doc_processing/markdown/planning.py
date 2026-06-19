@@ -4,7 +4,7 @@ import logging
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from typing import Iterable, Mapping, NamedTuple, Protocol, Sequence
+from typing import Iterable, Mapping, NamedTuple, Sequence
 
 from doc_processing.markdown.scanning import (
     ATX_HEADING_RE,
@@ -29,7 +29,7 @@ from doc_processing.markdown.structure import (
     parse_markdown_sections,
     parse_markdown_sections_from_scan,
 )
-from doc_processing.text_spans import trim_text_span
+from doc_processing.text_spans import SupportsSpanBounds, trim_text_span
 
 logger = logging.getLogger(__name__)
 
@@ -106,14 +106,6 @@ class ChunkPlan:
 
 class ParagraphKeywordInfo(NamedTuple):
     keyword: str | None
-
-
-class SpanBounds(Protocol):
-    @property
-    def start(self) -> int: ...
-
-    @property
-    def end(self) -> int: ...
 
 
 def _is_escaped(text: str, position: int) -> bool:
@@ -749,7 +741,7 @@ def build_chunk_plan(
 
 
 def plan_block_chunk_spans(
-    blocks: Sequence[SpanBounds],
+    blocks: Sequence[SupportsSpanBounds],
     *,
     max_chars: int,
 ) -> list[ChunkSpan]:

@@ -1,6 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
+
+
+class SupportsSpanBounds(Protocol):
+    @property
+    def start(self) -> int: ...
+
+    @property
+    def end(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,5 +52,5 @@ def trim_text_span(text: str, start: int, end: int) -> tuple[TextSpan, str] | No
     return trimmed, text[start:end]
 
 
-def spans_overlap(left: TextSpan, right: TextSpan) -> bool:
+def spans_overlap(left: SupportsSpanBounds, right: SupportsSpanBounds) -> bool:
     return left.start < right.end and left.end > right.start

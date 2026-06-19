@@ -4,7 +4,6 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any
-from typing import Protocol
 
 from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
@@ -35,19 +34,11 @@ from doc_processing.statement_span_validation import (
     StatementSpanValidation,
     classify_statement_span_offsets,
 )
-from doc_processing.text_spans import TextSpan
+from doc_processing.text_spans import SupportsSpanBounds, TextSpan, spans_overlap
 
 CHUNKER_VERSION = "1"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
 _SKIPPED_EXAMPLE_LIMIT = 10
-
-
-class _SpanLike(Protocol):
-    @property
-    def start(self) -> int: ...
-
-    @property
-    def end(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,14 +271,12 @@ def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
     return bisect_right(line_starts, max(0, offset)) or 1
 
 
-def _span_line_numbers(line_starts: list[int], span: _SpanLike) -> tuple[int, int]:
+def _span_line_numbers(
+    line_starts: list[int], span: SupportsSpanBounds
+) -> tuple[int, int]:
     start_line = _line_number_for_offset(line_starts, span.start)
     end_line = _line_number_for_offset(line_starts, max(span.start, span.end - 1))
     return start_line, end_line
-
-
-def _spans_overlap(left: _SpanLike, right: _SpanLike) -> bool:
-    return left.start < right.end and left.end > right.start
 
 
 def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
@@ -489,17 +478,17 @@ def _build_rag_chunks_with_diagnostics(
         overlapping_statement_intervals = [
             interval
             for interval in statement_intervals
-            if _spans_overlap(interval.protected_span, span)
-            or _spans_overlap(interval.statement_span, span)
+            if spans_overlap(interval.protected_span, span)
+            or spans_overlap(interval.statement_span, span)
             or (
                 interval.proof_span is not None
-                and _spans_overlap(interval.proof_span, span)
+                and spans_overlap(interval.proof_span, span)
             )
         ]
         overlapping_math = [
             interval.kind
             for interval in math_intervals
-            if _spans_overlap(interval, span)
+            if spans_overlap(interval, span)
         ]
         statement_indices = sorted(
             {interval.statement_index for interval in overlapping_statement_intervals}
@@ -515,11 +504,11 @@ def _build_rag_chunks_with_diagnostics(
         if not bbox_regions:
             fallback_region_groups: list[list[PdfRegion]] = []
             for interval in overlapping_statement_intervals:
-                if _spans_overlap(interval.statement_span, span):
+                if spans_overlap(interval.statement_span, span):
                     fallback_region_groups.append(
                         statement_regions_by_index.get(interval.statement_index, [])
                     )
-                if interval.proof_span is not None and _spans_overlap(
+                if interval.proof_span is not None and spans_overlap(
                     interval.proof_span, span
                 ):
                     fallback_region_groups.append(

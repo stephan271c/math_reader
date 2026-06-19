@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Any, Protocol, TypeVar
+from typing import Any, TypeVar
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+from doc_processing.text_spans import SupportsSpanBounds, TextSpan, spans_overlap
 
 from .bbox_index import DocumentBboxIndex, block_positions_for_page
 from .candidate_lines import candidate_line_groups
@@ -49,15 +50,7 @@ class LayoutModeError(ValueError):
     """Requested PDF-backed layout behavior from a text-only layout context."""
 
 
-class _MarkdownSpan(Protocol):
-    @property
-    def start(self) -> int: ...
-
-    @property
-    def end(self) -> int: ...
-
-
-_SpanT = TypeVar("_SpanT", bound=_MarkdownSpan)
+_SpanT = TypeVar("_SpanT", bound=SupportsSpanBounds)
 
 
 def _build_layout_document_fragment_spans(
@@ -93,10 +86,11 @@ def _fragment_spans_for_markdown_span(
         and 0 <= start < end <= len(document_markdown)
     ):
         return []
+    markdown_span = TextSpan(start, end)
     return [
         fragment
         for fragment in document_fragment_spans
-        if fragment.start < end and fragment.end > start
+        if spans_overlap(fragment, markdown_span)
     ]
 
 
