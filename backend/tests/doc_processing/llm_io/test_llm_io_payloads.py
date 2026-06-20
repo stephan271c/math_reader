@@ -107,6 +107,47 @@ class PayloadNormalizationTests(unittest.TestCase):
         )
         self.assertTrue(normalized["reasoning"])
 
+    def test_normalize_raw_completion_accepts_integer_raw_response_chars(
+        self,
+    ) -> None:
+        statement = self._minimal_statement("Lemma")
+        payload = {
+            "source_file": "dummy.md",
+            "raw_response_chars": 123,
+            "raw_completion": {
+                "choices": [
+                    {
+                        "message": {"content": json.dumps([statement])},
+                    }
+                ],
+            },
+        }
+
+        normalized = normalize_llm_payload(payload)
+
+        self.assertEqual(normalized["raw_response_chars"], 123)
+
+    def test_normalize_raw_completion_rejects_malformed_raw_response_chars(
+        self,
+    ) -> None:
+        statement = self._minimal_statement("Lemma")
+        for value in (True, False, "12", None):
+            with self.subTest(value=value):
+                payload = {
+                    "source_file": "dummy.md",
+                    "raw_response_chars": value,
+                    "raw_completion": {
+                        "choices": [
+                            {
+                                "message": {"content": json.dumps([statement])},
+                            }
+                        ],
+                    },
+                }
+
+                with self.assertRaisesRegex(ValueError, "raw_response_chars"):
+                    normalize_llm_payload(payload)
+
     def test_normalize_raw_completion_tolerates_malformed_provider_metadata(
         self,
     ) -> None:

@@ -8,6 +8,10 @@ from doc_processing.layout.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )
+from doc_processing.references.structured_payloads import (
+    has_meaningful_structured_reference_field,
+    validate_structured_reference_fields,
+)
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -23,7 +27,78 @@ class UsedByStatementPayload(TypedDict):
     references: list[UsedByReferencePayload]
 
 
-ResolverReferencePayload = dict[str, Any]
+class ResolverCandidateResolutionPayload(TypedDict, total=False):
+    index: int
+    type: str | None
+    labels: list[str]
+    index_distance: int
+    locality_field: str
+    locality_distance: int
+    locality_distance_units: float
+    self_link: bool
+    label_match_target: bool
+    label_match_raw: bool
+    typed_suffix_match: bool
+    score: float
+    requested_label: str
+
+
+class ResolverEquationLinkPayload(TypedDict, total=False):
+    status: str
+    equation_labels: list[str]
+    search_mode: str
+    statement_anchor_bboxes: list[dict[str, Any]]
+    equation_bbox_matches: list[dict[str, Any]]
+    linked_statement_indices: list[int]
+    linked_bbox_refs: list[dict[str, Any]]
+
+
+class ResolverReferencePayload(TypedDict, total=False):
+    """Structured reference fields accepted by the shared resolver boundary."""
+
+    raw: str
+    kind: str
+    citation: str | None
+    target: str | None
+    source_field: str
+    group_member_raw: str
+    grouped_atomic: bool
+    derived_from_raw: bool
+    derived_citation_item: str
+    _command: str
+    _confidence_tier: str
+    _parsed_label: str
+    _parsed_type: str
+    _ref_label: str
+    _textual_absolute: bool
+    _citation_item: str
+    _citation_items: list[str]
+    _equation_labels: list[str]
+    parsed_statement_number: str
+    parsed_statement_type: str
+    citation_items: list[str]
+    citation_locator: str
+    citation_reference: bool
+    citation_statement_name: str
+    citation_statement_number: str
+    citation_statement_type: str
+    equation_labels: list[str]
+    equation_reference: bool
+    resolved_index: int | None
+    resolved_indices: list[int]
+    resolved_type: str | None
+    resolution_method: str
+    resolution_confidence: str
+    resolution_status: str
+    analysis_status: str
+    candidate_resolutions: list[ResolverCandidateResolutionPayload]
+    sub_locator: str
+    equation_link: ResolverEquationLinkPayload
+    target_collection: str | None
+    target_index: int | None
+    orphaned: bool
+    orphan_reason: str
+    comparison_identities: list[dict[str, Any]]
 
 
 class ReferenceResolverStatementPayload(TypedDict, total=False):
@@ -212,6 +287,28 @@ def _required_str_list(
     return value
 
 
+def _reference_context(position: int, reference_index: int) -> str:
+    return f"resolver statement at position {position} reference {reference_index}"
+
+
+def _validate_resolver_reference_payload(
+    reference: Mapping[str, Any],
+    *,
+    position: int,
+    reference_index: int,
+) -> ResolverReferencePayload:
+    context = _reference_context(position, reference_index)
+    if not has_meaningful_structured_reference_field(reference):
+        raise ValueError(f"{context} must contain a supported reference identity field")
+
+    return cast(
+        ResolverReferencePayload,
+        validate_structured_reference_fields(
+            reference, context=context, mode="resolver"
+        ),
+    )
+
+
 def required_resolver_reference_list(
     statement: Mapping[str, Any],
     *,
@@ -232,7 +329,13 @@ def required_resolver_reference_list(
                 f"resolver statement at position {position} reference "
                 f"{reference_index} is not an object"
             )
-        references.append(dict(reference))
+        references.append(
+            _validate_resolver_reference_payload(
+                reference,
+                position=position,
+                reference_index=reference_index,
+            )
+        )
     return references
 
 

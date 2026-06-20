@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
 from doc_processing.extraction.parts import flatten_statement_payloads_strict
@@ -23,6 +23,7 @@ from .context import ResolutionContext
 from .contracts import (
     InternalReferenceResolverStatementPayload,
     ReferenceResolverStatementPayload,
+    ResolverReferencePayload,
     UsedByReferencePayload,
     UsedByStatementPayload,
     build_internal_reference_resolver_statements,
@@ -184,7 +185,7 @@ def _resolve_semantic_reference(
     )
 
 
-def _compact_used_by_reference(ref: dict[str, Any]) -> UsedByReferencePayload:
+def _compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
     compact: UsedByReferencePayload = {}
     for field_name in (
         "raw",
@@ -357,8 +358,8 @@ def _resolve_statement_references(
     bbox_near_window: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
-) -> list[dict[str, Any]]:
-    updated_references: list[dict[str, Any]] = []
+) -> list[ResolverReferencePayload]:
+    updated_references: list[ResolverReferencePayload] = []
     references = statement["references"]
 
     for ref in references:
@@ -380,7 +381,7 @@ def _resolve_statement_references(
                 )
                 status = assign_analysis_status(ref_copy)
                 stats.record_analysis_status(status, kind_key=kind_key)
-                updated_references.append(ref_copy)
+                updated_references.append(cast(ResolverReferencePayload, ref_copy))
                 continue
 
             _resolve_absolute_reference_and_record(
@@ -396,7 +397,7 @@ def _resolve_statement_references(
             )
             status = assign_analysis_status(ref_copy)
             stats.record_analysis_status(status, kind_key="absolute")
-            updated_references.append(ref_copy)
+            updated_references.append(cast(ResolverReferencePayload, ref_copy))
 
     return updated_references
 

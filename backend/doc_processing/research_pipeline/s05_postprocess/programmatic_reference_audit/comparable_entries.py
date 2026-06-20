@@ -16,11 +16,22 @@ from doc_processing.references.identity import (
     reference_identity_to_dict,
     semantic_locator_identity,
 )
+from doc_processing.references.structured_payloads import (
+    validate_structured_reference_fields,
+)
 
 
 ReferenceOrigin = Literal["structured", "programmatic"]
 ProgrammaticReferenceKind = Literal["absolute", "relative", "semantic"]
 ProgrammaticReferenceSourceField = Literal["statement", "proof"]
+StructuredReferenceValidationState = Literal[
+    "comparable",
+    "unlinked",
+    "out_of_scope",
+    "analysis_failure",
+    "citation",
+    "linked_ref_object",
+]
 
 REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
     "statement",
@@ -105,6 +116,12 @@ class ReferenceMismatchRecordPayload(TypedDict, total=False):
     structured_identities: list[str]
     programmatic_identities: list[str]
     candidate_pairs: list[dict[str, object]]
+
+
+class StructuredReferenceValidationPayload(TypedDict):
+    reference: dict[str, Any]
+    comparable_entries: list[ComparableReferenceEntryPayload]
+    state: StructuredReferenceValidationState
 
 
 def annotate_programmatic_reference_identity(ref_copy: dict[str, Any]) -> None:
@@ -573,6 +590,21 @@ def _structured_comparable_identities(
     return []
 
 
+def _sorted_comparable_entries(
+    entries: list[ComparableReferenceEntryPayload],
+) -> list[ComparableReferenceEntryPayload]:
+    return sorted(
+        entries,
+        key=lambda item: (
+            str(item.get("category") or ""),
+            str(item.get("statement_type") or ""),
+            str(item.get("locator") or ""),
+            str(item.get("raw") or ""),
+            str(item.get("source_field") or ""),
+        ),
+    )
+
+
 def _comparison_entry(
     *,
     ref: Mapping[str, Any],
@@ -608,16 +640,7 @@ def to_identity_comparable_entries(
         )
         for identity in identities:
             entries.append(_comparison_entry(ref=ref, identity=identity, origin=origin))
-    entries.sort(
-        key=lambda item: (
-            str(item.get("category") or ""),
-            str(item.get("statement_type") or ""),
-            str(item.get("locator") or ""),
-            str(item.get("raw") or ""),
-            str(item.get("source_field") or ""),
-        )
-    )
-    return entries
+    return _sorted_comparable_entries(entries)
 
 
 def to_structured_comparable_entries(
@@ -629,16 +652,119 @@ def to_structured_comparable_entries(
             entries.append(
                 _comparison_entry(ref=ref, identity=identity, origin="structured")
             )
-    entries.sort(
-        key=lambda item: (
-            str(item.get("category") or ""),
-            str(item.get("statement_type") or ""),
-            str(item.get("locator") or ""),
-            str(item.get("raw") or ""),
-            str(item.get("source_field") or ""),
-        )
+    return _sorted_comparable_entries(entries)
+
+
+def _has_non_empty_string(payload: Mapping[str, Any], field_name: str) -> bool:
+    value = payload.get(field_name)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_reference_target_index(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _structured_non_comparable_state(
+    ref: Mapping[str, Any],
+) -> StructuredReferenceValidationState | None:
+    if not _has_non_empty_string(ref, "raw"):
+        return None
+
+    status = ref.get("resolution_status")
+    analysis_status = ref.get("analysis_status")
+    has_no_target = (
+        ref.get("target_collection") is None and ref.get("target_index") is None
     )
-    return entries
+    if status == "unlinked" and has_no_target:
+        return "unlinked"
+    if status == "out_of_scope" and has_no_target:
+        return "out_of_scope"
+
+    if analysis_status == "failure" and has_no_target:
+        return "analysis_failure"
+
+    if status == "citation" or analysis_status == "citation":
+        citation_items = ref.get("citation_items")
+        if (
+            has_no_target
+            and ref.get("citation_reference") is True
+            and isinstance(citation_items, list)
+            and any(isinstance(item, str) and item.strip() for item in citation_items)
+        ):
+            return "citation"
+        return None
+
+    if (
+        status == "linked"
+        and ref.get("target_collection") == "ref_objects"
+        and _valid_reference_target_index(ref.get("target_index"))
+    ):
+        return "linked_ref_object"
+
+    return None
+
+
+def validate_structured_reference_for_audit(
+    ref: Mapping[str, Any],
+    *,
+    context: str,
+) -> StructuredReferenceValidationPayload:
+    ref_copy = dict(
+        validate_structured_reference_fields(ref, context=context, mode="audit")
+    )
+    if "comparison_identities" in ref_copy:
+        identities = validate_reference_identity_payloads(
+            ref_copy["comparison_identities"],
+            context=context,
+        )
+    else:
+        identities = _structured_comparable_identities(ref_copy)
+    entries = [
+        _comparison_entry(ref=ref_copy, identity=identity, origin="structured")
+        for identity in identities
+    ]
+    if entries:
+        return {
+            "reference": ref_copy,
+            "comparable_entries": _sorted_comparable_entries(entries),
+            "state": "comparable",
+        }
+
+    state = _structured_non_comparable_state(ref_copy)
+    if state is not None:
+        return {
+            "reference": ref_copy,
+            "comparable_entries": [],
+            "state": state,
+        }
+
+    raise ValueError(
+        f"{context} must carry a valid structured reference identity or an "
+        "explicit non-comparable resolution state"
+    )
+
+
+def validate_structured_references_for_audit(
+    refs: list[Mapping[str, Any]],
+    *,
+    context: str,
+) -> list[StructuredReferenceValidationPayload]:
+    return [
+        validate_structured_reference_for_audit(
+            ref,
+            context=f"{context}[{ref_index}]",
+        )
+        for ref_index, ref in enumerate(refs)
+    ]
+
+
+def structured_comparable_entries_from_validations(
+    validations: list[StructuredReferenceValidationPayload],
+) -> list[ComparableReferenceEntryPayload]:
+    entries: list[ComparableReferenceEntryPayload] = []
+    for validation in validations:
+        entries.extend(validation["comparable_entries"])
+    return _sorted_comparable_entries(entries)
 
 
 def to_programmatic_comparable_entries(
@@ -727,9 +853,12 @@ __all__ = [
     "ReferenceIdentityPayload",
     "ReferenceMismatchRecordPayload",
     "ReferenceOrigin",
+    "StructuredReferenceValidationPayload",
+    "StructuredReferenceValidationState",
     "annotate_programmatic_reference_identity",
     "build_mismatch_record",
     "expand_comparable_entries",
+    "structured_comparable_entries_from_validations",
     "to_identity_comparable_entries",
     "to_programmatic_comparable_entries",
     "to_programmatic_reference_identities",
@@ -737,4 +866,6 @@ __all__ = [
     "validate_programmatic_reference_payload",
     "validate_reference_identity_payload",
     "validate_reference_identity_payloads",
+    "validate_structured_reference_for_audit",
+    "validate_structured_references_for_audit",
 ]

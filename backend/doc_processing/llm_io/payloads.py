@@ -286,7 +286,7 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
         usage = payload.get("usage")
         finish_reason = payload.get("finish_reason")
         reasoning = payload.get("reasoning")
-        raw_response_chars = payload.get("raw_response_chars")
+        raw_response_chars = payload.get("raw_response_chars", _MISSING)
 
         if not isinstance(raw_completion, dict):
             raise ValueError("'raw_completion' must be a provider completion object")
@@ -330,10 +330,14 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
             finish_reason = None
         reasoning_list = _coerce_reasoning(reasoning)
 
-        if isinstance(raw_response_chars, int):
+        if raw_response_chars is _MISSING:
+            normalized_raw_chars = len(raw_response_text)
+        elif type(raw_response_chars) is int:
             normalized_raw_chars = raw_response_chars
         else:
-            normalized_raw_chars = len(raw_response_text)
+            raise ValueError(
+                "Raw completion payload field 'raw_response_chars' must be an integer"
+            )
     else:
         legacy_keys = sorted({"output", "statements", "results"} & set(payload))
         if legacy_keys:

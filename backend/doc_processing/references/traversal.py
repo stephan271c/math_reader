@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Iterator
 
@@ -16,7 +17,7 @@ class MaterializedReference:
     kind_key: str
 
 
-def _reference_kind_key(ref_copy: dict[str, Any]) -> str:
+def _reference_kind_key(ref_copy: Mapping[str, Any]) -> str:
     kind = ref_copy.get("kind")
     if isinstance(kind, str):
         return kind.lower().strip()
@@ -24,7 +25,7 @@ def _reference_kind_key(ref_copy: dict[str, Any]) -> str:
 
 
 def iter_materialized_references(
-    ref: dict[str, Any],
+    ref: Mapping[str, Any],
 ) -> Iterator[MaterializedReference]:
     if not isinstance(ref, dict):
         return

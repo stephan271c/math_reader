@@ -454,6 +454,104 @@ def test_resolve_references_rejects_non_object_reference_items() -> None:
         )
 
 
+def test_resolve_references_rejects_empty_reference_payload() -> None:
+    statement = _resolver_statement(references=[{}])
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 must contain "
+            "a supported reference identity field"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_malformed_reference_kind() -> None:
+    statement = _resolver_statement(references=[{"raw": "Lemma 1", "kind": 3}])
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 field 'kind' "
+            "must be a string"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_unsupported_reference_root_key() -> None:
+    statement = _resolver_statement(
+        references=[{"raw": "Lemma 1", "unexpected": object()}]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 reference 0 "
+        r"has unsupported reference key\(s\): \['unexpected'\]",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_malformed_candidate_resolution_field() -> None:
+    statement = _resolver_statement(
+        references=[{"raw": "Lemma 1", "candidate_resolutions": [{"index": True}]}]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"candidate_resolutions\[0\] field 'index' must be an integer",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_malformed_equation_link_field() -> None:
+    statement = _resolver_statement(
+        references=[{"raw": "Lemma 1", "equation_link": {"status": 3}}]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"equation_link field 'status' must be a string",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
 def test_resolve_references_accepts_mapping_like_reference_items() -> None:
     statements = [
         _resolver_statement(index=10, author_label="1", system_number="1"),
@@ -577,6 +675,42 @@ def test_attach_used_by_links_rejects_non_object_reference_items() -> None:
         attach_used_by_links([statement])
 
 
+def test_attach_used_by_links_rejects_malformed_reference_items() -> None:
+    statement = _resolver_statement(references=[{"raw": "Lemma 1", "kind": 3}])
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 field 'kind' "
+            "must be a string"
+        ),
+    ):
+        attach_used_by_links([statement])
+
+
+def test_attach_used_by_links_skips_unresolved_structured_reference() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "Lemma 99",
+                    "kind": "absolute",
+                    "target": "99",
+                    "citation": None,
+                    "resolved_index": None,
+                }
+            ],
+        ),
+    ]
+
+    attach_used_by_links(statements)
+
+    assert statements[0]["used_by"] == []
+    assert statements[1]["used_by"] == []
+
+
 def test_attach_used_by_links_accepts_mapping_like_reference_items() -> None:
     statements = [
         _resolver_statement(index=10),
@@ -646,7 +780,10 @@ def test_attach_used_by_links_rejects_bool_resolved_target() -> None:
 
     with pytest.raises(
         ValueError,
-        match="resolved reference from statement 20 has boolean resolved_index True",
+        match=(
+            r"resolver statement at position 1 reference 0 field "
+            r"'resolved_index' must be integer\|null"
+        ),
     ):
         attach_used_by_links(statements)
 
@@ -760,7 +897,10 @@ def test_resolve_references_rejects_bool_resolved_index_before_status() -> None:
 
     with pytest.raises(
         ValueError,
-        match="resolved_index must be an integer statement index, not bool: True",
+        match=(
+            r"resolver statement at position 1 reference 0 field "
+            r"'resolved_index' must be integer\|null"
+        ),
     ):
         resolve_references(
             statements,

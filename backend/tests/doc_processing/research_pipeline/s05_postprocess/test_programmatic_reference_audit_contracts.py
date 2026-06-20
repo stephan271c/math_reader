@@ -4,6 +4,9 @@ from typing import Any
 
 import pytest
 
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit import (
+    audit as audit_module,
+)
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     attach_reference_audits_to_statements,
     audit_references_for_statement,
@@ -11,11 +14,13 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
     ProgrammaticReferencePayload,
     build_mismatch_record,
+    structured_comparable_entries_from_validations,
     to_identity_comparable_entries,
     to_programmatic_comparable_entries,
     to_programmatic_reference_identities,
     to_structured_comparable_entries,
     validate_programmatic_reference_payload,
+    validate_structured_reference_for_audit,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
     locator_similarity,
@@ -559,6 +564,127 @@ def test_attach_reference_audits_accepts_explicit_unlinked_non_comparable_ref() 
     assert (
         statements[0]["reference_audit"]["structured_comparable_reference_total"] == 0
     )
+
+
+def test_attach_reference_audits_rejects_malformed_present_structured_field() -> None:
+    statements = [
+        _statement(
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": 3,
+                    "target": "1",
+                }
+            ]
+        )
+    ]
+
+    with pytest.raises(ValueError, match="kind must be a string"):
+        attach_reference_audits_to_statements(statements)
+
+
+def test_structured_reference_audit_rejects_unsupported_reference_root_key() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"structured_refs\[0\] has unsupported reference key\(s\): "
+        r"\['unexpected'\]",
+    ):
+        audit_references_for_statement(
+            _statement(),
+            [{"raw": "Lemma 1", "unexpected": object()}],
+        )
+
+
+def test_structured_reference_audit_rejects_malformed_nested_resolver_fields() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"structured_refs\[0\] candidate_resolutions\[0\] "
+        "index must be an integer",
+    ):
+        audit_references_for_statement(
+            _statement(),
+            [{"raw": "Lemma 1", "candidate_resolutions": [{"index": True}]}],
+        )
+
+    with pytest.raises(
+        ValueError,
+        match=r"structured_refs\[0\] equation_link status must be a string",
+    ):
+        audit_references_for_statement(
+            _statement(),
+            [{"raw": "Lemma 1", "equation_link": {"status": 3}}],
+        )
+
+
+def test_structured_reference_audit_validator_returns_comparable_entries() -> None:
+    validation = validate_structured_reference_for_audit(
+        {"raw": "Lemma 2.1", "kind": "absolute", "target": "2.1"},
+        context="structured_refs[0]",
+    )
+
+    assert validation["state"] == "comparable"
+    assert structured_comparable_entries_from_validations([validation]) == [
+        {
+            "origin": "structured",
+            "raw": "Lemma 2.1",
+            "category": "statement",
+            "signature": "statement:lemma|2.1",
+            "normalized_identity": "lemma|2.1",
+            "statement_type": "lemma",
+            "locator": "2.1",
+        }
+    ]
+
+
+def test_attach_reference_audits_uses_validated_structured_entries_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statements = [
+        _statement(
+            proof="By Lemma 9, the claim follows.",
+            references=[{"raw": "not projectable"}],
+        )
+    ]
+    calls = 0
+
+    def fake_validate(
+        refs: list[dict[str, Any]],
+        *,
+        context: str,
+    ) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        assert context == "statement[0].references"
+        assert refs == statements[0]["references"]
+        return [
+            {
+                "reference": dict(refs[0]),
+                "state": "comparable",
+                "comparable_entries": [
+                    {
+                        "origin": "structured",
+                        "raw": "Lemma 9",
+                        "category": "statement",
+                        "signature": "statement:lemma|9",
+                        "normalized_identity": "lemma|9",
+                        "statement_type": "lemma",
+                        "locator": "9",
+                    }
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(
+        audit_module,
+        "validate_structured_references_for_audit",
+        fake_validate,
+    )
+
+    totals = audit_module.attach_reference_audits_to_statements(statements)
+
+    assert calls == 1
+    assert totals["structured_comparable_reference_total"] == 1
+    assert totals["exact_match_total"] == 1
 
 
 def test_reference_audit_rejects_direct_structured_refs_without_identity() -> None:
