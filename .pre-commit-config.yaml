@@ -15,7 +15,7 @@ repos:
         files: ^backend/
       - id: pyright
         name: pyright
-        entry: bash -c 'cd backend && uv run pyright'
+        entry: uv run --project backend pyright --project backend/pyproject.toml
         language: system
         types_or: [python, pyi]
         files: ^backend/
