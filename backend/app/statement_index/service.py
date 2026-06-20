@@ -259,13 +259,6 @@ class StatementIndexService:
             matched_fields=["label"],
         )
 
-    async def get_resolved_payload(self, *, document_id: UUID) -> dict[str, Any]:
-        return {
-            "statements": await self.repository.list_payload_statements(
-                document_id=document_id
-            )
-        }
-
 
 def _parse_statement_name_query(query: str) -> tuple[str, tuple[str, ...]] | None:
     match = _STATEMENT_NAME_RE.match(query)

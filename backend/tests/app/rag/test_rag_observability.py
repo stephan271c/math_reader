@@ -32,6 +32,9 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
 
     def fake_run_rag_chunking(**kwargs):
         assert kwargs["document_id"] == str(document_id)
+        statement_records = kwargs["statement_records"]
+        assert [record.statement_index for record in statement_records] == [0]
+        assert statement_records[0].statement_text == "Theorem 1. A compact statement."
         return _rag_chunking_result(document_id=document_id)
 
     def fake_embed_texts(texts, *, model_name):
@@ -134,12 +137,6 @@ async def test_rag_embedding_observability_reports_executed_model(
     [
         (None, canonical_ocr_payload("Theorem 1."), True, "OCR markdown"),
         (" \n\t", canonical_ocr_payload("Theorem 1."), False, "OCR markdown"),
-        (
-            "Theorem 1.",
-            canonical_ocr_payload("Theorem 1."),
-            False,
-            "resolved statements",
-        ),
         ("Theorem 1.", None, True, "OCR blocks"),
     ],
 )

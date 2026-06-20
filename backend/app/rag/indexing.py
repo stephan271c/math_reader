@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from copy import deepcopy
 from dataclasses import dataclass
 import logging
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -35,6 +33,7 @@ from app.observability.stage_recorder import (
 from app.rag.observability import rag_stage_recorder
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
+from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
@@ -45,7 +44,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True, slots=True)
 class RAGIndexingInput:
     ocr_layout_source: PdfBackedOcrLayoutSource
-    resolved_payload: dict[str, Any]
+    statement_records: list[StatementIndexRecord]
 
 
 class RAGIndexingService:
@@ -211,18 +210,13 @@ class RAGIndexingService:
                 session,
                 document_id=document_id,
             )
-            resolved_payload = await StatementIndexService(
-                session
-            ).get_resolved_payload(document_id=document_id)
-            if not resolved_payload["statements"]:
-                raise ValueError(
-                    f"Document {document_id} does not have resolved statements available."
-                )
-            resolved_payload = deepcopy(resolved_payload)
+            statement_records = await StatementIndexService(session).list_by_document(
+                document_id=document_id
+            )
 
         return RAGIndexingInput(
             ocr_layout_source=build_pdf_backed_ocr_layout_source(ocr_source),
-            resolved_payload=resolved_payload,
+            statement_records=statement_records,
         )
 
     def _build_rag_result(
@@ -235,7 +229,7 @@ class RAGIndexingService:
             run_rag_chunking(
                 document_id=str(ocr_source.document_id),
                 markdown_text=ocr_source.ocr_markdown,
-                resolved_payload=indexing_input.resolved_payload,
+                statement_records=indexing_input.statement_records,
                 layout_context=indexing_input.ocr_layout_source.layout_context,
                 source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
                 source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,

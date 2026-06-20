@@ -1434,34 +1434,34 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert not hasattr(catalog[0], "page_indices")
         assert not hasattr(catalog[0], "snippet")
 
-        resolved_payload = await service.get_resolved_payload(document_id=document_id)
-        payload_statement = resolved_payload["statements"][0]
+        listed_statements = await service.list_by_document(document_id=document_id)
+        payload_statement = listed_statements[0]
         assert not hasattr(DocumentStatement, "equations_json")
         assert not hasattr(DocumentStatement, "references_json")
         assert not hasattr(DocumentStatement, "used_by_json")
-        assert payload_statement["markdown_start_offset"] == 0
-        assert payload_statement["markdown_start_line"] == 1
-        assert payload_statement["page_indices"] == [0]
-        assert payload_statement["pdf_regions"] == [
+        assert payload_statement.markdown_start_offset == 0
+        assert payload_statement.markdown_start_line == 1
+        assert payload_statement.page_indices == [0]
+        assert [region.to_payload() for region in payload_statement.pdf_regions] == [
             {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
         ]
-        assert payload_statement["proof_markdown_start_offset"] == 12
-        assert payload_statement["proof_page_indices"] == [0]
-        assert "source_chunk" not in payload_statement
-        assert "source_offsets" not in payload_statement
-        assert "document_offsets" not in payload_statement
-        assert "highlight_regions" not in payload_statement
-        assert "part_file" not in payload_statement
-        assert "part_statement_index" not in payload_statement
-        assert "proof_source_offsets" not in payload_statement
-        assert "proof_document_offsets" not in payload_statement
-        assert "proof_highlight_regions" not in payload_statement
-        assert payload_statement["equations"] == ["1.1"]
-        assert payload_statement["references"] == []
-        assert payload_statement["used_by"] == [1]
-        assert resolved_payload["statements"][1]["proof"] is None
-        assert "proof_markdown_start_offset" not in resolved_payload["statements"][1]
-        assert resolved_payload["statements"][1]["references"] == [0]
+        assert payload_statement.proof_markdown_start_offset == 12
+        assert payload_statement.proof_page_indices == [0]
+        assert not hasattr(payload_statement, "source_chunk")
+        assert not hasattr(payload_statement, "source_offsets")
+        assert not hasattr(payload_statement, "document_offsets")
+        assert not hasattr(payload_statement, "highlight_regions")
+        assert not hasattr(payload_statement, "part_file")
+        assert not hasattr(payload_statement, "part_statement_index")
+        assert not hasattr(payload_statement, "proof_source_offsets")
+        assert not hasattr(payload_statement, "proof_document_offsets")
+        assert not hasattr(payload_statement, "proof_highlight_regions")
+        assert payload_statement.equations == ["1.1"]
+        assert payload_statement.references == []
+        assert payload_statement.used_by == [1]
+        assert listed_statements[1].proof_text is None
+        assert listed_statements[1].proof_markdown_start_offset is None
+        assert listed_statements[1].references == [0]
 
 
 async def test_statement_index_serialization_raises_for_malformed_pdf_regions_json(
@@ -1615,30 +1615,27 @@ async def test_statement_index_round_trips_valid_pointer_payload(
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
-        first_export = await StatementIndexService(session).get_resolved_payload(
+        first_export = await StatementIndexService(session).list_by_document(
             document_id=document_id
-        )
-        round_tripped_app_payload = AppResolvedStatements.from_pipeline_payload(
-            first_export
         )
         await repository.replace_for_document(
             document_id=document_id,
-            app_resolved_statements=round_tripped_app_payload,
+            app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
-        second_export = await StatementIndexService(session).get_resolved_payload(
+        second_export = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )
         await session.commit()
 
-    assert first_export["statements"][0]["references"] == [1]
-    assert first_export["statements"][0]["used_by"] == [1]
-    assert first_export["statements"][1]["references"] == [0]
-    assert first_export["statements"][1]["used_by"] == [0]
-    assert second_export["statements"][0]["references"] == [1]
-    assert second_export["statements"][0]["used_by"] == [1]
-    assert second_export["statements"][1]["references"] == [0]
-    assert second_export["statements"][1]["used_by"] == [0]
+    assert first_export[0].references == [1]
+    assert first_export[0].used_by == [1]
+    assert first_export[1].references == [0]
+    assert first_export[1].used_by == [0]
+    assert second_export[0].references == [1]
+    assert second_export[0].used_by == [1]
+    assert second_export[1].references == [0]
+    assert second_export[1].used_by == [0]
 
 
 def test_statement_index_rejects_malformed_pointer_payloads() -> None:

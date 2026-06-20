@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from app.statement_index.schemas import StatementIndexRecord
 from .contracts import RAGChunkingConfig
 from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
@@ -21,7 +23,7 @@ from doc_processing.markdown.planning import (
 )
 from doc_processing.retrieval.parsed_statement_metadata import (
     ParsedStatementMetadata,
-    parse_statement_metadata_from_payload,
+    parse_statement_metadata_from_records,
 )
 from doc_processing.retrieval.region_normalization import (
     normalize_regions,
@@ -45,7 +47,6 @@ class StatementInterval:
     statement_span: TextSpan
     proof_span: TextSpan | None
     protected_span: TextSpan
-    part_file: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +224,6 @@ def _statement_intervals(
                 statement_span=statement_span,
                 proof_span=proof_span,
                 protected_span=protected_span,
-                part_file=metadata.part_file,
             )
         )
 
@@ -232,7 +232,7 @@ def _statement_intervals(
 
 def _build_rag_chunks_with_diagnostics(
     text: str,
-    resolved_payload: dict[str, Any],
+    statement_records: Sequence[StatementIndexRecord],
     *,
     document_id: str | None = None,
     layout_context: PdfBackedDocumentLayoutContext,
@@ -248,8 +248,8 @@ def _build_rag_chunks_with_diagnostics(
         raise ValueError("max_chars must be positive")
     if min_chunk_chars < 0:
         raise ValueError("min_chunk_chars must be non-negative")
-    statement_metadata = parse_statement_metadata_from_payload(
-        resolved_payload,
+    statement_metadata = parse_statement_metadata_from_records(
+        statement_records,
         document_markdown=text,
     )
     interval_result = _statement_intervals(text, statement_metadata)
@@ -270,7 +270,6 @@ def _build_rag_chunks_with_diagnostics(
             "statement_proof" if interval.proof_span is not None else "statement",
             {
                 "statement_index": interval.statement_index,
-                "part_file": interval.part_file,
             },
         )
         for interval in statement_intervals
@@ -402,7 +401,7 @@ def _build_rag_chunks_with_diagnostics(
 
 def build_rag_chunks(
     text: str,
-    resolved_payload: dict[str, Any],
+    statement_records: Sequence[StatementIndexRecord],
     *,
     document_id: str | None = None,
     layout_context: PdfBackedDocumentLayoutContext,
@@ -416,7 +415,7 @@ def build_rag_chunks(
 ) -> list[dict[str, Any]]:
     return _build_rag_chunks_with_diagnostics(
         text,
-        resolved_payload,
+        statement_records,
         document_id=document_id,
         layout_context=layout_context,
         source_ocr_markdown_sha256=source_ocr_markdown_sha256,
@@ -433,7 +432,7 @@ def run_rag_chunking(
     *,
     document_id: str,
     markdown_text: str,
-    resolved_payload: dict[str, Any],
+    statement_records: Sequence[StatementIndexRecord],
     layout_context: PdfBackedDocumentLayoutContext,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,
@@ -442,7 +441,7 @@ def run_rag_chunking(
 ) -> dict[str, Any]:
     chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,
-        resolved_payload,
+        statement_records,
         document_id=document_id,
         layout_context=layout_context,
         source_ocr_markdown_sha256=source_ocr_markdown_sha256,

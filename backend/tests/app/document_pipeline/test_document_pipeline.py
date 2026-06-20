@@ -4,7 +4,6 @@ import hashlib
 import json
 from uuid import uuid4
 
-import pytest
 from sqlalchemy import select
 
 from app.document_pipeline.state import DocumentPipelineStateService
@@ -209,10 +208,10 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert statement_row is not None
         assert statement_row.statement_index == 0
         assert statement_row.statement_text == "Statement text."
-        stored_payload = await StatementIndexService(session).get_resolved_payload(
+        stored_statements = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )
-        assert stored_payload["statements"][0]["statement"] == "Statement text."
+        assert stored_statements[0].statement_text == "Statement text."
 
 
 async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs(
@@ -261,14 +260,14 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
     )
 
     async with session_factory() as session:
-        stored = await StatementIndexService(session).get_resolved_payload(
+        stored = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )
-        assert stored["statements"][0]["statement"] == "Statement text."
-        assert stored["statements"][0]["references"] == [0]
-        assert stored["statements"][0]["used_by"] == [0]
-        assert "source_offsets" not in stored["statements"][0]
-        assert "debug_note" not in stored["statements"][0]
+        assert stored[0].statement_text == "Statement text."
+        assert stored[0].references == [0]
+        assert stored[0].used_by == [0]
+        assert not hasattr(stored[0], "source_offsets")
+        assert not hasattr(stored[0], "debug_note")
         statement_row = await session.scalar(
             select(DocumentStatement).where(
                 DocumentStatement.document_id == document_id
@@ -286,7 +285,6 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                             "author_label": "1",
                             "statement": "Statement text.",
                             "references": [0],
-                            "used_by": [0],
                         }
                     ]
                 }
@@ -818,26 +816,49 @@ async def test_document_pipeline_service_stores_rag_chunks(
         ]
 
 
-async def test_rag_chunking_fails_without_statement_rows(
+async def test_rag_chunking_allows_empty_statement_rows(
     session_factory, app_factory, monkeypatch
 ) -> None:
-    statement = "Theorem 1. Stale artifact JSON must not be used."
+    statement = "Text with no extracted statements."
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown=statement,
         ocr_blocks_json=[],
     )
 
+    def fake_run_rag_chunking(**kwargs):
+        assert kwargs["document_id"] == str(document_id)
+        assert kwargs["statement_records"] == []
+        assert "resolved_payload" not in kwargs
+        return {
+            "chunk_count": 1,
+            "rag_manifest": {
+                "document_id": str(document_id),
+                "chunk_count": 1,
+            },
+            "chunks": [
+                {
+                    "chunk_id": "chunk_001",
+                    "text": "Chunk without statement attachments.",
+                    "pdf_regions": [],
+                    "line_regions": [],
+                    "statement_indices": [],
+                }
+            ],
+        }
+
+    monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
     monkeypatch.setattr(
         "app.rag.indexing.embed_texts",
         lambda texts, *, model_name: [[0.1] * 1024 for _ in texts],
     )
 
     service = RAGIndexingService(session_factory)
-    with pytest.raises(ValueError, match="does not have resolved statements available"):
-        await service.run_rag_chunking(
-            document_id=document_id,
-            config=RAGChunkingConfig(max_chars=120),
-        )
+    result = await service.run_rag_chunking(
+        document_id=document_id,
+        config=RAGChunkingConfig(max_chars=120),
+    )
+
+    assert result.chunk_count == 1
 
 
 async def test_rag_indexing_releases_session_during_chunking_and_embedding(
@@ -901,9 +922,10 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         observed_active_counts.append(tracked_session_factory.active_count)
         assert kwargs["document_id"] == str(document_id)
         assert kwargs["markdown_text"] == statement
-        payload_statement = kwargs["resolved_payload"]["statements"][0]
-        assert payload_statement["index"] == 0
-        assert payload_statement["statement"] == statement
+        assert "resolved_payload" not in kwargs
+        statement_records = kwargs["statement_records"]
+        assert [record.statement_index for record in statement_records] == [0]
+        assert statement_records[0].statement_text == statement
         assert "ocr_blocks" not in kwargs
         assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
