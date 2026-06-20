@@ -137,28 +137,16 @@ def link_statement_graph(
     draft_by_index = {draft.statement_index: draft for draft in drafts}
     known_indices = set(draft_by_index)
 
-    linked_drafts = [
-        replace(
-            draft,
-            references=_stored_pointer_indices(
-                draft.references,
-                field_name="references",
-                source_statement_index=draft.statement_index,
-            ),
-            used_by=[],
-        )
-        for draft in drafts
-    ]
+    for draft in drafts:
+        _assert_trusted_reference_indices(draft)
+
+    linked_drafts = [replace(draft, used_by=[]) for draft in drafts]
     used_by_by_index: dict[int, list[int]] = {
         draft.statement_index: [] for draft in linked_drafts
     }
 
     for source in linked_drafts:
-        for target_index in _stored_pointer_indices(
-            source.references,
-            field_name="references",
-            source_statement_index=source.statement_index,
-        ):
+        for target_index in source.references:
             if target_index not in known_indices:
                 raise StatementIndexContractError(
                     "Statement reference points to an unknown statement index "
@@ -251,11 +239,7 @@ def _build_statement_row_draft(
         equations=list(statement.equations)
         if statement.equations is not None
         else None,
-        references=_stored_pointer_indices(
-            statement.references,
-            field_name="references",
-            source_statement_index=statement.statement_index,
-        ),
+        references=list(statement.references),
         used_by=[],
         source_resolved_statements_sha256=source_payload_hash,
     )
@@ -334,19 +318,11 @@ def _page_bounds(page_indices: list[int]) -> tuple[int | None, int | None]:
     )
 
 
-def _stored_pointer_indices(
-    value: Sequence[int],
-    *,
-    field_name: str,
-    source_statement_index: int,
-) -> list[int]:
-    indices: list[int] = []
-    for member_index, item in enumerate(value):
+def _assert_trusted_reference_indices(draft: StatementRowDraft) -> None:
+    for member_index, item in enumerate(draft.references):
         if not isinstance(item, int) or isinstance(item, bool):
             raise StatementIndexContractError(
-                f"Statement row draft {field_name}[{member_index}] for "
-                f"statement_index={source_statement_index} must be a strict "
+                f"Statement row draft references[{member_index}] for "
+                f"statement_index={draft.statement_index} must be a strict "
                 f"integer; got {type(item).__name__}."
             )
-        indices.append(item)
-    return ordered_unique_ints(indices)

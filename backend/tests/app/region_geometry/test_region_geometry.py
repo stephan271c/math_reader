@@ -54,7 +54,7 @@ def test_app_region_normalizers_accept_explicit_empty_lists() -> None:
 @pytest.mark.parametrize("value", [None, {}, "bad", ({"page_index": 0},)])
 def test_pdf_region_normalizer_rejects_non_list_inputs(value: object) -> None:
     with pytest.raises(RegionGeometryContractError, match="pdf_regions must be a list"):
-        normalize_pdf_regions_for_app(value)  # type: ignore[arg-type]
+        normalize_pdf_regions_for_app(value)
 
 
 @pytest.mark.parametrize("value", [None, {}, "bad", ({"page_index": 0},)])
@@ -62,19 +62,19 @@ def test_line_region_normalizer_rejects_non_list_inputs(value: object) -> None:
     with pytest.raises(
         RegionGeometryContractError, match="line_regions must be a list"
     ):
-        normalize_line_regions_for_app(value)  # type: ignore[arg-type]
+        normalize_line_regions_for_app(value)
 
 
 @pytest.mark.parametrize("item", ["bad", 1, None])
 def test_pdf_region_normalizer_rejects_non_mapping_members(item: object) -> None:
     with pytest.raises(RegionGeometryContractError, match=r"pdf_regions\[0\]"):
-        normalize_pdf_regions_for_app([item])  # type: ignore[list-item]
+        normalize_pdf_regions_for_app([item])
 
 
 @pytest.mark.parametrize("item", ["bad", 1, None])
 def test_line_region_normalizer_rejects_non_mapping_members(item: object) -> None:
     with pytest.raises(RegionGeometryContractError, match=r"line_regions\[0\]"):
-        normalize_line_regions_for_app([item])  # type: ignore[list-item]
+        normalize_line_regions_for_app([item])
 
 
 @pytest.mark.parametrize(

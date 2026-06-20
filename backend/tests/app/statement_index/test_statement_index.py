@@ -169,6 +169,9 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
                 "equations": ["1.1"],
                 "markdown_start_offset": 10,
                 "markdown_end_offset": 20,
+                "page_start_index": 0,
+                "page_end_index": 0,
+                "page_indices": [0],
                 "pdf_regions": [
                     {
                         "page_index": 0,
@@ -197,6 +200,9 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
                         "text_excerpt": "drop me",
                     }
                 ],
+                "proof_page_start_index": 1,
+                "proof_page_end_index": 1,
+                "proof_page_indices": [1],
                 "proof_line_regions": [
                     {
                         "page_index": 1,
@@ -227,6 +233,12 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
     assert statement["equations"] == ["1.1"]
     assert statement["markdown_start_offset"] == 10
     assert statement["markdown_end_offset"] == 20
+    assert "page_start_index" not in statement
+    assert "page_end_index" not in statement
+    assert "page_indices" not in statement
+    assert "proof_page_start_index" not in statement
+    assert "proof_page_end_index" not in statement
+    assert "proof_page_indices" not in statement
     assert statement["pdf_regions"] == [
         {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
     ]
@@ -818,6 +830,49 @@ def test_app_resolved_statements_rejects_null_offsets_instead_of_line_fallback()
         match="non-null markdown_start_offset",
     ):
         AppResolvedStatements.from_pipeline_payload(payload)
+
+
+def test_app_resolved_statements_strips_page_hint_fields_from_hash_payload() -> None:
+    base_payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+            }
+        ]
+    }
+    hinted_payload = {
+        "statements": [
+            {
+                **base_payload["statements"][0],
+                "page_start_index": "bad",
+                "page_end_index": -2,
+                "page_indices": [99, True, "bad"],
+                "proof_page_start_index": 4,
+                "proof_page_end_index": 3,
+                "proof_page_indices": {"bad": 1},
+            }
+        ]
+    }
+
+    base_sanitized = AppResolvedStatements.from_pipeline_payload(base_payload).as_dict()
+    hinted_sanitized = AppResolvedStatements.from_pipeline_payload(
+        hinted_payload
+    ).as_dict()
+    statement = hinted_sanitized["statements"][0]
+
+    assert hinted_sanitized == base_sanitized
+    assert _canonical_json_sha256(hinted_sanitized) == _canonical_json_sha256(
+        base_sanitized
+    )
+    assert "page_start_index" not in statement
+    assert "page_end_index" not in statement
+    assert "page_indices" not in statement
+    assert "proof_page_start_index" not in statement
+    assert "proof_page_end_index" not in statement
+    assert "proof_page_indices" not in statement
 
 
 def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent() -> (

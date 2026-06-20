@@ -193,6 +193,7 @@ def test_builder_consumes_typed_regions_without_region_re_normalizers() -> None:
 
     assert not hasattr(builder_module, "normalize_pdf_regions_for_app")
     assert not hasattr(builder_module, "normalize_line_regions_for_app")
+    assert not hasattr(builder_module, "_stored_pointer_indices")
     assert row.pdf_regions == (
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
     )
@@ -204,6 +205,46 @@ def test_builder_consumes_typed_regions_without_region_re_normalizers() -> None:
 
     assert draft.pdf_regions == list(row.pdf_regions)
     assert draft.line_regions == list(row.line_regions)
+
+
+def test_app_statement_row_omits_payload_page_fields_builder_derives_from_regions() -> (
+    None
+):
+    statement_input = _statement_input(
+        {
+            "statements": [
+                _valid_statement(
+                    page_start_index=99,
+                    page_end_index=100,
+                    page_indices=[99, 100],
+                    pdf_regions=[{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
+                    proof_page_start_index=77,
+                    proof_page_end_index=78,
+                    proof_page_indices=[77, 78],
+                    proof_line_regions=[
+                        {"page_index": 3, "block_index": 0, "line_index": 1}
+                    ],
+                )
+            ]
+        }
+    )
+    row = statement_input.app_resolved_statements.statement_rows()[0]
+
+    assert not hasattr(row, "page_start_index")
+    assert not hasattr(row, "page_end_index")
+    assert not hasattr(row, "page_indices")
+    assert not hasattr(row, "proof_page_start_index")
+    assert not hasattr(row, "proof_page_end_index")
+    assert not hasattr(row, "proof_page_indices")
+
+    draft = build_statement_row_drafts(statement_input)[0]
+
+    assert draft.page_start_index == 2
+    assert draft.page_end_index == 2
+    assert draft.page_indices == [2]
+    assert draft.proof_page_start_index == 3
+    assert draft.proof_page_end_index == 3
+    assert draft.proof_page_indices == [3]
 
 
 def test_build_statement_row_drafts_accepts_line_only_locations_when_offsets_absent() -> (

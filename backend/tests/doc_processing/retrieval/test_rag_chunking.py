@@ -505,7 +505,11 @@ class RagChunkingTests(unittest.TestCase):
                 "proof_markdown_end_offset": proof_start + len(proof),
                 "references": [1, 2],
                 "used_by": [5],
+                "page_start_index": 0,
+                "page_end_index": 1,
                 "page_indices": [0, 1],
+                "proof_page_start_index": 1,
+                "proof_page_end_index": 1,
                 "proof_page_indices": [1],
             },
             markdown,
@@ -519,6 +523,10 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(context["used_by"], [5])
         self.assertEqual(context["page_indices"], [0, 1])
         self.assertEqual(context["proof_page_indices"], [1])
+        self.assertNotIn("page_start_index", context)
+        self.assertNotIn("page_end_index", context)
+        self.assertNotIn("proof_page_start_index", context)
+        self.assertNotIn("proof_page_end_index", context)
 
     def test_build_rag_chunks_defaults_missing_or_null_statement_metadata_lists(
         self,
@@ -596,6 +604,12 @@ class RagChunkingTests(unittest.TestCase):
                 [{}],
                 r"proof_page_indices\[0\] must be an integer",
             ),
+            ("page_indices", [-1], r"page_indices\[0\] must be non-negative"),
+            (
+                "proof_page_indices",
+                [-1],
+                r"proof_page_indices\[0\] must be non-negative",
+            ),
         ]
         for field_name, value, expected_message in cases:
             with self.subTest(field_name=field_name, value=value):
@@ -611,6 +625,246 @@ class RagChunkingTests(unittest.TestCase):
                         },
                         statement,
                     )
+
+    def test_build_rag_chunks_rejects_invalid_statement_page_bound_hints(
+        self,
+    ) -> None:
+        cases = [
+            ({"page_start_index": "bad"}, r"RAG statement 9 page_start_index"),
+            (
+                {"page_end_index": -2},
+                r"RAG statement 9 page_end_index must be non-negative",
+            ),
+            (
+                {"proof_page_start_index": True},
+                r"RAG statement 9 proof_page_start_index must be an integer",
+            ),
+            (
+                {"page_start_index": 3, "page_end_index": 2},
+                r"RAG statement 9 page hints must satisfy "
+                r"page_start_index <= page_end_index",
+            ),
+            (
+                {"proof_page_start_index": 4, "proof_page_end_index": 3},
+                r"RAG statement 9 page hints must satisfy "
+                r"proof_page_start_index <= proof_page_end_index",
+            ),
+        ]
+        for extra_fields, expected_message in cases:
+            with self.subTest(extra_fields=extra_fields):
+                statement = "Lemma 9. Page boundary metadata must be strict."
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    self._build_single_statement_chunks(
+                        {
+                            "index": 9,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            **extra_fields,
+                        },
+                        statement,
+                    )
+
+    def test_build_rag_chunks_rejects_malformed_statement_boundary_fields(
+        self,
+    ) -> None:
+        statement = "Lemma 8. Boundary fields should be typed once."
+        cases = [
+            ("markdown_start_line", True, r"markdown_start_line must be an integer"),
+            (
+                "proof_markdown_end_line",
+                "7",
+                r"proof_markdown_end_line must be an integer",
+            ),
+            ("part_file", 123, r"part_file must be a string"),
+            (
+                "line_regions",
+                [{"page_index": True, "global_line_index": 1}],
+                r"line_regions\[0\].page_index must be a strict non-negative integer",
+            ),
+        ]
+        for field_name, value, expected_message in cases:
+            with self.subTest(field_name=field_name):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    self._build_single_statement_chunks(
+                        {
+                            "index": 8,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            field_name: value,
+                        },
+                        statement,
+                    )
+
+    def test_build_rag_chunks_rejects_invalid_statement_line_hints(self) -> None:
+        statement = "Lemma 81. Line hints are one-based and ordered."
+        cases = [
+            (
+                {"markdown_start_line": 0},
+                r"markdown_start_line must be a one-based line",
+            ),
+            (
+                {"markdown_end_line": -1},
+                r"markdown_end_line must be a one-based line",
+            ),
+            (
+                {"markdown_start_line": 3, "markdown_end_line": 2},
+                r"line hints must satisfy markdown_start_line <= markdown_end_line",
+            ),
+            (
+                {"proof_markdown_start_line": 0},
+                r"proof_markdown_start_line must be a one-based line",
+            ),
+            (
+                {"proof_markdown_start_line": 5, "proof_markdown_end_line": 4},
+                (
+                    r"line hints must satisfy proof_markdown_start_line "
+                    r"<= proof_markdown_end_line"
+                ),
+            ),
+        ]
+        for extra_fields, expected_message in cases:
+            with self.subTest(extra_fields=extra_fields):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    self._build_single_statement_chunks(
+                        {
+                            "index": 81,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            **extra_fields,
+                        },
+                        statement,
+                    )
+
+    def test_build_rag_chunks_rejects_malformed_region_values(self) -> None:
+        statement = "Lemma 82. Region geometry is validated at parse time."
+        cases = [
+            (
+                "pdf_regions",
+                [
+                    {
+                        "page_index": -1,
+                        "bbox_2d": [1, 2, 3, 4],
+                        "coordinate_space": "pdf_page",
+                    }
+                ],
+                r"pdf_regions\[0\].page_index must be a non-negative integer",
+            ),
+            (
+                "proof_pdf_regions",
+                [
+                    {
+                        "page_index": 0,
+                        "bbox_2d": [3, 2, 1, 4],
+                        "coordinate_space": "pdf_page",
+                    }
+                ],
+                r"proof_pdf_regions\[0\].bbox_2d is invalid",
+            ),
+            (
+                "pdf_regions",
+                [
+                    {
+                        "page_index": 0,
+                        "bbox_2d": [1, 2, math.inf, 4],
+                        "coordinate_space": "pdf_page",
+                    }
+                ],
+                r"pdf_regions\[0\].bbox_2d is invalid",
+            ),
+            (
+                "line_regions",
+                [{"page_index": -1, "global_line_index": 7}],
+                r"line_regions\[0\].page_index must be a strict non-negative integer",
+            ),
+            (
+                "proof_line_regions",
+                [{"page_index": 0, "bbox_2d": [1, 5, 3, 4]}],
+                r"proof_line_regions\[0\].bbox_2d is invalid",
+            ),
+        ]
+        for field_name, value, expected_message in cases:
+            with self.subTest(field_name=field_name, value=value):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    self._build_single_statement_chunks(
+                        {
+                            "index": 82,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            field_name: value,
+                        },
+                        statement,
+                    )
+
+    def test_build_rag_chunks_rejects_malformed_line_region_locators(self) -> None:
+        statement = "Lemma 83. Line region locators follow the app contract."
+        cases = [
+            (
+                {"global_line_index": 7},
+                r"RAG statement 83 .*line_regions\[0\].page_index is required",
+            ),
+            (
+                {"page_index": 0},
+                (
+                    r"RAG statement 83 .*line_regions\[0\] must include bbox_2d, "
+                    r"global_line_index, or both block_index and line_index"
+                ),
+            ),
+            (
+                {"page_index": 0, "global_line_index": -1},
+                (
+                    r"RAG statement 83 .*line_regions\[0\].global_line_index "
+                    r"must be a strict non-negative integer"
+                ),
+            ),
+            (
+                {"page_index": 0, "block_index": 1},
+                (
+                    r"RAG statement 83 .*line_regions\[0\] must include both "
+                    r"block_index and line_index or neither"
+                ),
+            ),
+            (
+                {"page_index": 0, "block_index": -1, "line_index": 0},
+                (
+                    r"RAG statement 83 .*line_regions\[0\].block_index "
+                    r"must be a strict non-negative integer"
+                ),
+            ),
+        ]
+        for field_name in ("line_regions", "proof_line_regions"):
+            for region, expected_message in cases:
+                field_message = expected_message.replace("line_regions", field_name)
+                with self.subTest(field_name=field_name, region=region):
+                    with self.assertRaisesRegex(ValueError, field_message):
+                        self._build_single_statement_chunks(
+                            {
+                                "index": 83,
+                                "statement": statement,
+                                "markdown_start_offset": 0,
+                                "markdown_end_offset": len(statement),
+                                field_name: [region],
+                            },
+                            statement,
+                        )
+
+    def test_build_rag_chunks_validates_regions_before_blank_markdown_return(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(ValueError, r"RAG statement 80 pdf_regions"):
+            self._build_single_statement_chunks(
+                {
+                    "index": 80,
+                    "statement": "Lemma 80. Blank markdown still validates regions.",
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": 1,
+                    "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                },
+                "   ",
+            )
 
     def test_build_rag_chunks_rejects_duplicate_statement_metadata_list_items(
         self,

@@ -123,7 +123,7 @@ def _required_bbox_2d(region: Mapping[str, Any], *, field_path: str) -> BBox2D:
 
 
 def _region_payload_list(
-    value: list[Mapping[str, Any]],
+    value: object,
     *,
     field_name: str,
 ) -> list[Mapping[str, Any]]:
@@ -131,12 +131,14 @@ def _region_payload_list(
         raise RegionGeometryContractError(
             f"{field_name} must be a list; got {type(value).__name__}."
         )
+    regions: list[Mapping[str, Any]] = []
     for index, item in enumerate(value):
         if not isinstance(item, Mapping):
             raise RegionGeometryContractError(
                 f"{field_name}[{index}] must be a mapping; got {type(item).__name__}."
             )
-    return value
+        regions.append(item)
+    return regions
 
 
 def _page_index(region: Mapping[str, Any], *, field_path: str) -> int:
@@ -149,7 +151,7 @@ def _page_index(region: Mapping[str, Any], *, field_path: str) -> int:
 
 
 def normalize_pdf_regions_for_app(
-    value: list[Mapping[str, Any]],
+    value: object,
     *,
     field_name: str = "pdf_regions",
 ) -> list[AppPdfRegion]:
@@ -167,7 +169,7 @@ def normalize_pdf_regions_for_app(
 
 
 def normalize_line_regions_for_app(
-    value: list[Mapping[str, Any]],
+    value: object,
     *,
     field_name: str = "line_regions",
 ) -> list[AppLineRegion]:

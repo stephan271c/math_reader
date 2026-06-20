@@ -145,7 +145,7 @@ def _pdf_regions_for_chunk(
 ) -> list[AppPdfRegion]:
     try:
         return normalize_pdf_regions_for_app(
-            value,  # type: ignore[arg-type]
+            value,
             field_name=field_name,
         )
     except RegionGeometryContractError as exc:
@@ -163,7 +163,7 @@ def _line_regions_for_chunk(
 ) -> list[AppLineRegion]:
     try:
         return normalize_line_regions_for_app(
-            value,  # type: ignore[arg-type]
+            value,
             field_name=field_name,
         )
     except RegionGeometryContractError as exc:

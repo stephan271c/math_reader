@@ -151,7 +151,7 @@ def _pdf_regions_for_statement(
     try:
         value = getattr(statement, field_name)
         return normalize_pdf_regions_for_app(
-            value,  # type: ignore[arg-type]
+            value,
             field_name=field_name,
         )
     except RegionGeometryContractError as exc:
@@ -169,7 +169,7 @@ def _line_regions_for_statement(
     try:
         value = getattr(statement, field_name)
         return normalize_line_regions_for_app(
-            value,  # type: ignore[arg-type]
+            value,
             field_name=field_name,
         )
     except RegionGeometryContractError as exc:

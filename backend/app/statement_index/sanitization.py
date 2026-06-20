@@ -32,18 +32,12 @@ APP_STATEMENT_FIELDS = frozenset(
         "markdown_end_offset",
         "markdown_start_line",
         "markdown_end_line",
-        "page_start_index",
-        "page_end_index",
-        "page_indices",
         "pdf_regions",
         "line_regions",
         "proof_markdown_start_offset",
         "proof_markdown_end_offset",
         "proof_markdown_start_line",
         "proof_markdown_end_line",
-        "proof_page_start_index",
-        "proof_page_end_index",
-        "proof_page_indices",
         "proof_pdf_regions",
         "proof_line_regions",
         "equations",
@@ -64,18 +58,12 @@ class AppStatementRow:
     markdown_end_offset: int | None
     markdown_start_line: int | None
     markdown_end_line: int | None
-    page_start_index: int | None
-    page_end_index: int | None
-    page_indices: tuple[int, ...]
     pdf_regions: tuple[AppPdfRegion, ...]
     line_regions: tuple[AppLineRegion, ...]
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
     proof_markdown_end_line: int | None
-    proof_page_start_index: int | None
-    proof_page_end_index: int | None
-    proof_page_indices: tuple[int, ...]
     proof_pdf_regions: tuple[AppPdfRegion, ...]
     proof_line_regions: tuple[AppLineRegion, ...]
     equations: tuple[str, ...] | None
@@ -295,37 +283,6 @@ def _optional_int_field(
     return value
 
 
-def _optional_int_list_field(
-    statement: dict[str, Any],
-    field_name: str,
-    *,
-    statement_index: int,
-) -> list[int]:
-    if field_name not in statement or statement[field_name] is None:
-        return []
-    value = statement[field_name]
-    if not isinstance(value, list):
-        raise StatementIndexContractError(
-            f"Statement payload field {field_name} must be a list when present "
-            f"for statement_index={statement_index}; got {type(value).__name__}."
-        )
-    output: list[int] = []
-    for member_index, item in enumerate(value):
-        if strict_int_or_none(item) is None:
-            raise StatementIndexContractError(
-                f"Statement payload field {field_name}[{member_index}] must be "
-                f"a strict integer for statement_index={statement_index}; "
-                f"got {type(item).__name__}."
-            )
-        if item < 0:
-            raise StatementIndexContractError(
-                f"Statement payload field {field_name}[{member_index}] must be "
-                f"non-negative for statement_index={statement_index}; got {item}."
-            )
-        output.append(item)
-    return ordered_unique_ints(output)
-
-
 def _validate_offset_span(
     statement: dict[str, Any],
     *,
@@ -379,12 +336,8 @@ def _validate_location_fields(
     for field_name in (
         "markdown_start_line",
         "markdown_end_line",
-        "page_start_index",
-        "page_end_index",
         "proof_markdown_start_line",
         "proof_markdown_end_line",
-        "proof_page_start_index",
-        "proof_page_end_index",
     ):
         _optional_int_field(
             statement,
@@ -420,13 +373,6 @@ def _validate_preserved_fields(
         "equations",
         statement_index=statement_index,
     )
-    for field_name in ("page_indices", "proof_page_indices"):
-        if field_name in statement:
-            statement[field_name] = _optional_int_list_field(
-                statement,
-                field_name,
-                statement_index=statement_index,
-            )
 
 
 def _sanitize_statement(
@@ -568,9 +514,6 @@ def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRo
         markdown_end_offset=cast(int | None, statement.get("markdown_end_offset")),
         markdown_start_line=cast(int | None, statement.get("markdown_start_line")),
         markdown_end_line=cast(int | None, statement.get("markdown_end_line")),
-        page_start_index=cast(int | None, statement.get("page_start_index")),
-        page_end_index=cast(int | None, statement.get("page_end_index")),
-        page_indices=tuple(cast(list[int], statement.get("page_indices", []))),
         pdf_regions=_pdf_region_rows_from_projected_payload(
             cast(list[dict[str, Any]], statement.get("pdf_regions", []))
         ),
@@ -588,13 +531,6 @@ def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRo
         ),
         proof_markdown_end_line=cast(
             int | None, statement.get("proof_markdown_end_line")
-        ),
-        proof_page_start_index=cast(
-            int | None, statement.get("proof_page_start_index")
-        ),
-        proof_page_end_index=cast(int | None, statement.get("proof_page_end_index")),
-        proof_page_indices=tuple(
-            cast(list[int], statement.get("proof_page_indices", []))
         ),
         proof_pdf_regions=_pdf_region_rows_from_projected_payload(
             cast(list[dict[str, Any]], statement.get("proof_pdf_regions", []))

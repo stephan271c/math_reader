@@ -11,18 +11,17 @@ from doc_processing.layout.document_layout import (
     resolve_span_regions,
 )
 from doc_processing.layout.layout_region_types import (
-    LineRegion,
     PdfRegion,
     merge_pdf_regions,
-)
-from doc_processing.layout.region_payloads import (
-    line_region_list_from_payload,
-    pdf_region_list_from_payload,
 )
 from doc_processing.markdown.planning import (
     DEFAULT_BOUNDARY_PRIORITY,
     ProtectedSpan,
     build_chunk_plan,
+)
+from doc_processing.retrieval.parsed_statement_metadata import (
+    ParsedStatementMetadata,
+    parse_statement_metadata_from_payload,
 )
 from doc_processing.retrieval.region_normalization import (
     normalize_regions,
@@ -32,7 +31,6 @@ from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.statement_span_validation import (
     STATEMENT_SPAN_MATCH_KINDS,
     StatementSpanValidation,
-    classify_statement_span_offsets,
 )
 from doc_processing.text_spans import SupportsSpanBounds, TextSpan, spans_overlap
 
@@ -48,23 +46,6 @@ class StatementInterval:
     proof_span: TextSpan | None
     protected_span: TextSpan
     part_file: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class StatementPayloadItem:
-    position: int
-    index: int
-    statement: dict[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
-class ParsedStatementMetadata:
-    item: StatementPayloadItem
-    references: list[int]
-    used_by: list[int]
-    page_indices: list[int]
-    proof_page_indices: list[int]
-    proof_span: TextSpan | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,199 +67,17 @@ class RAGChunkBuildResult:
     statement_span_validation: dict[str, Any]
 
 
-def _required_statement_index(
-    statement: dict[str, Any],
-    *,
-    position: int,
-    context: str,
-) -> int:
-    index = statement.get("index")
-    if isinstance(index, bool):
-        raise ValueError(
-            f"{context} statement at position {position} has invalid bool index"
-        )
-    if not isinstance(index, int):
-        raise ValueError(
-            f"{context} statement at position {position} is missing integer index"
-        )
-    return index
-
-
-def _validated_statement_items(
-    resolved_payload: dict[str, Any],
-) -> list[StatementPayloadItem]:
-    if "statements" not in resolved_payload:
-        return []
-    raw_statements = resolved_payload["statements"]
-    if not isinstance(raw_statements, list):
-        raise ValueError("RAG statements payload must be a list")
-
-    items: list[StatementPayloadItem] = []
-    seen: set[int] = set()
-    for position, statement in enumerate(raw_statements):
-        if not isinstance(statement, dict):
-            raise ValueError(f"RAG statement at position {position} is not an object")
-        index = _required_statement_index(statement, position=position, context="RAG")
-        if index in seen:
-            raise ValueError(f"RAG statement index {index} appears more than once")
-        seen.add(index)
-        items.append(
-            StatementPayloadItem(position=position, index=index, statement=statement)
-        )
-    return items
-
-
-def _optional_strict_int_list(
-    value: Any, *, field_name: str, statement_index: int
-) -> list[int]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise ValueError(f"RAG statement {statement_index} {field_name} must be a list")
-    output: list[int] = []
-    seen: set[int] = set()
-    for item_index, item in enumerate(value):
-        if not isinstance(item, int) or isinstance(item, bool):
-            raise ValueError(
-                f"RAG statement {statement_index} "
-                f"{field_name}[{item_index}] must be an integer"
-            )
-        if item in seen:
-            raise ValueError(
-                f"RAG statement {statement_index} {field_name} contains "
-                f"duplicate value {item}"
-            )
-        seen.add(item)
-        output.append(item)
-    return output
-
-
-def _list_field(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
-def _pdf_region_list(value: Any, *, field_name: str) -> list[PdfRegion]:
-    return pdf_region_list_from_payload(
-        value,
-        field_name=field_name,
-        context="RAG statement",
-    )
-
-
-def _line_region_list(value: Any, *, field_name: str) -> list[LineRegion]:
-    return line_region_list_from_payload(
-        value,
-        field_name=field_name,
-        context="RAG statement",
-    )
-
-
-def _strict_int_or_none(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _valid_span_from_offsets(
-    text: str,
-    start_value: Any,
-    end_value: Any,
-) -> TextSpan | None:
-    start = _strict_int_or_none(start_value)
-    end = _strict_int_or_none(end_value)
-    if start is None or end is None or not (0 <= start < end <= len(text)):
-        return None
-    return TextSpan(start, end)
-
-
-def _bounded_span_or_none(
-    start: int | None,
-    end: int | None,
-    text_length: int | None,
-) -> TextSpan | None:
-    if start is None or end is None or start >= end:
-        return None
-    if text_length is not None and not (0 <= start < end <= text_length):
-        return None
-    return TextSpan(start, end)
-
-
-def _optional_proof_span_from_payload(
-    statement: dict[str, Any],
-    *,
-    statement_index: int,
-    text_length: int | None,
-) -> TextSpan | None:
-    start_field = "proof_markdown_start_offset"
-    end_field = "proof_markdown_end_offset"
-    start_present = start_field in statement
-    end_present = end_field in statement
-    if not start_present and not end_present:
-        return None
-    if start_present != end_present:
-        raise ValueError(
-            f"RAG statement {statement_index} proof offsets must include both "
-            f"{start_field} and {end_field}"
-        )
-    start_value = statement.get(start_field)
-    end_value = statement.get(end_field)
-    if start_value is None and end_value is None:
-        return None
-    if start_value is None or end_value is None:
-        raise ValueError(
-            f"RAG statement {statement_index} proof offsets must include both "
-            f"{start_field} and {end_field}"
-        )
-    if not isinstance(start_value, int) or isinstance(start_value, bool):
-        raise ValueError(
-            f"RAG statement {statement_index} {start_field} must be an integer"
-        )
-    if not isinstance(end_value, int) or isinstance(end_value, bool):
-        raise ValueError(
-            f"RAG statement {statement_index} {end_field} must be an integer"
-        )
-    if start_value < 0:
-        raise ValueError(
-            f"RAG statement {statement_index} {start_field} must be non-negative"
-        )
-    if end_value < 0:
-        raise ValueError(
-            f"RAG statement {statement_index} {end_field} must be non-negative"
-        )
-    if start_value >= end_value:
-        raise ValueError(
-            f"RAG statement {statement_index} proof offsets must satisfy "
-            f"{start_field} < {end_field}"
-        )
-    if text_length is not None and end_value > text_length:
-        raise ValueError(f"RAG statement {statement_index} {end_field} is out of range")
-    return TextSpan(start_value, end_value)
-
-
-def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> str:
-    statement_type = statement.get("type")
-    label = statement.get("author_label") or statement.get("system_number")
-    if isinstance(statement_type, str) and statement_type and isinstance(label, str):
-        return f"{statement_type} {label}"
-    if isinstance(statement_type, str) and statement_type:
-        return f"{statement_type} {fallback_index}"
-    return f"Statement {fallback_index}"
-
-
 def _statement_context_from_payload(
     metadata: ParsedStatementMetadata,
     *,
     line_starts: list[int] | None = None,
-    text_length: int | None = None,
 ) -> dict[str, Any]:
-    statement = metadata.item.statement
-    statement_index = metadata.item.index
-    statement_start = _strict_int_or_none(statement.get("markdown_start_offset"))
-    statement_end = _strict_int_or_none(statement.get("markdown_end_offset"))
-    statement_span = _bounded_span_or_none(statement_start, statement_end, text_length)
+    statement_span = metadata.statement_span
     proof_span = metadata.proof_span
-    statement_start_line = _strict_int_or_none(statement.get("markdown_start_line"))
-    statement_end_line = _strict_int_or_none(statement.get("markdown_end_line"))
-    proof_start_line = _strict_int_or_none(statement.get("proof_markdown_start_line"))
-    proof_end_line = _strict_int_or_none(statement.get("proof_markdown_end_line"))
+    statement_start_line = metadata.markdown_start_line
+    statement_end_line = metadata.markdown_end_line
+    proof_start_line = metadata.proof_markdown_start_line
+    proof_end_line = metadata.proof_markdown_end_line
     if line_starts is not None and statement_span is not None:
         if statement_start_line is None:
             statement_start_line = _line_number_for_offset(
@@ -296,84 +95,31 @@ def _statement_context_from_payload(
                 line_starts, max(proof_span.start, proof_span.end - 1)
             )
     return {
-        "statement_index": statement_index,
-        "name": _statement_display_name(statement, statement_index),
-        "statement_type": statement.get("type"),
-        "author_label": statement.get("author_label"),
-        "system_number": statement.get("system_number"),
-        "labels": _list_field(statement.get("labels")),
+        "statement_index": metadata.index,
+        "name": metadata.name,
+        "statement_type": metadata.statement_type,
+        "author_label": metadata.author_label,
+        "system_number": metadata.system_number,
+        "labels": metadata.labels,
         "references": metadata.references,
         "used_by": metadata.used_by,
-        "statement": statement.get("statement"),
+        "statement": metadata.statement_text,
         "markdown_start_offset": statement_span.start if statement_span else None,
         "markdown_end_offset": statement_span.end if statement_span else None,
         "markdown_start_line": statement_start_line,
         "markdown_end_line": statement_end_line,
         "page_indices": metadata.page_indices,
-        "pdf_regions": _pdf_region_list(
-            statement.get("pdf_regions"),
-            field_name="pdf_regions",
-        ),
-        "line_regions": _line_region_list(
-            statement.get("line_regions"),
-            field_name="line_regions",
-        ),
-        "proof": statement.get("proof"),
+        "pdf_regions": metadata.pdf_regions,
+        "line_regions": metadata.line_regions,
+        "proof": metadata.proof_text,
         "proof_markdown_start_offset": proof_span.start if proof_span else None,
         "proof_markdown_end_offset": proof_span.end if proof_span else None,
         "proof_markdown_start_line": proof_start_line,
         "proof_markdown_end_line": proof_end_line,
         "proof_page_indices": metadata.proof_page_indices,
-        "proof_pdf_regions": _pdf_region_list(
-            statement.get("proof_pdf_regions"),
-            field_name="proof_pdf_regions",
-        ),
-        "proof_line_regions": _line_region_list(
-            statement.get("proof_line_regions"),
-            field_name="proof_line_regions",
-        ),
+        "proof_pdf_regions": metadata.proof_pdf_regions,
+        "proof_line_regions": metadata.proof_line_regions,
     }
-
-
-def _parse_statement_metadata(
-    statement_items: list[StatementPayloadItem],
-    *,
-    text_length: int,
-) -> list[ParsedStatementMetadata]:
-    parsed: list[ParsedStatementMetadata] = []
-    for item in statement_items:
-        statement = item.statement
-        parsed.append(
-            ParsedStatementMetadata(
-                item=item,
-                references=_optional_strict_int_list(
-                    statement.get("references"),
-                    field_name="references",
-                    statement_index=item.index,
-                ),
-                used_by=_optional_strict_int_list(
-                    statement.get("used_by"),
-                    field_name="used_by",
-                    statement_index=item.index,
-                ),
-                page_indices=_optional_strict_int_list(
-                    statement.get("page_indices"),
-                    field_name="page_indices",
-                    statement_index=item.index,
-                ),
-                proof_page_indices=_optional_strict_int_list(
-                    statement.get("proof_page_indices"),
-                    field_name="proof_page_indices",
-                    statement_index=item.index,
-                ),
-                proof_span=_optional_proof_span_from_payload(
-                    statement,
-                    statement_index=item.index,
-                    text_length=text_length,
-                ),
-            )
-        )
-    return parsed
 
 
 def _line_starts(text: str) -> list[int]:
@@ -449,36 +195,18 @@ def _statement_intervals(
     validations: list[StatementSpanValidationRecord] = []
 
     for metadata in statement_metadata:
-        item = metadata.item
-        statement = item.statement
-        statement_text = statement.get("statement")
-        if not isinstance(statement_text, str) or not statement_text.strip():
-            raise ValueError(
-                f"RAG statement index {item.index} is missing non-empty statement text"
-            )
-
-        name = _statement_display_name(statement, item.index)
-        span_validation = classify_statement_span_offsets(
-            document_markdown=text,
-            statement_text=statement_text,
-            start=statement.get("markdown_start_offset"),
-            end=statement.get("markdown_end_offset"),
-        )
+        span_validation = metadata.statement_span_validation
         validations.append(
             StatementSpanValidationRecord(
-                statement_index=item.index,
-                name=name,
+                statement_index=metadata.index,
+                name=metadata.name,
                 match=span_validation,
             )
         )
         if not span_validation.accepted:
             continue
 
-        statement_span = _valid_span_from_offsets(
-            text,
-            statement.get("markdown_start_offset"),
-            statement.get("markdown_end_offset"),
-        )
+        statement_span = metadata.statement_span
         assert statement_span is not None
 
         proof_span = metadata.proof_span
@@ -491,13 +219,11 @@ def _statement_intervals(
 
         intervals.append(
             StatementInterval(
-                statement_index=item.index,
+                statement_index=metadata.index,
                 statement_span=statement_span,
                 proof_span=proof_span,
                 protected_span=protected_span,
-                part_file=statement.get("part_file")
-                if isinstance(statement.get("part_file"), str)
-                else None,
+                part_file=metadata.part_file,
             )
         )
 
@@ -522,10 +248,9 @@ def _build_rag_chunks_with_diagnostics(
         raise ValueError("max_chars must be positive")
     if min_chunk_chars < 0:
         raise ValueError("min_chunk_chars must be non-negative")
-    statement_items = _validated_statement_items(resolved_payload)
-    statement_metadata = _parse_statement_metadata(
-        statement_items,
-        text_length=len(text),
+    statement_metadata = parse_statement_metadata_from_payload(
+        resolved_payload,
+        document_markdown=text,
     )
     interval_result = _statement_intervals(text, statement_metadata)
     statement_intervals = interval_result.intervals
@@ -570,21 +295,13 @@ def _build_rag_chunks_with_diagnostics(
     proof_regions_by_index: dict[int, list[PdfRegion]] = {}
     statement_context_by_index: dict[int, dict[str, Any]] = {}
     for metadata in statement_metadata:
-        statement = metadata.item.statement
-        index = metadata.item.index
+        index = metadata.index
         statement_context_by_index[index] = _statement_context_from_payload(
             metadata,
             line_starts=line_starts,
-            text_length=len(text),
         )
-        statement_regions_by_index[index] = _pdf_region_list(
-            statement.get("pdf_regions"),
-            field_name="pdf_regions",
-        )
-        proof_regions_by_index[index] = _pdf_region_list(
-            statement.get("proof_pdf_regions"),
-            field_name="proof_pdf_regions",
-        )
+        statement_regions_by_index[index] = metadata.pdf_regions
+        proof_regions_by_index[index] = metadata.proof_pdf_regions
 
     for idx, span in enumerate(spans, start=1):
         chunk_text = text[span.start : span.end]
