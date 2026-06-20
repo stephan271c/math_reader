@@ -278,13 +278,6 @@ class StatementIndexRepository:
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
     ) -> list[DocumentStatement]:
-        if not isinstance(app_resolved_statements, AppResolvedStatements):
-            raise TypeError(
-                "replace_for_document requires AppResolvedStatements; "
-                "sanitize raw pipeline output at the ingestion boundary."
-            )
-        if not isinstance(ocr_markdown, str):
-            raise TypeError("replace_for_document requires OCR markdown.")
         app_resolved_statements_json = app_resolved_statements.as_dict()
 
         source_hash = _canonical_json_sha256(app_resolved_statements_json)

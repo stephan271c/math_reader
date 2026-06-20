@@ -1,13 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
-import app.statement_index.builder as builder_module
-from app.region_geometry import (
-    AppLineRegion,
-    AppPdfRegion,
-    RegionGeometryContractError,
-)
+from app.region_geometry import AppLineRegion, AppPdfRegion
 from app.statement_index.builder import (
     StatementIndexInput,
     build_statement_label_drafts,
@@ -21,7 +18,7 @@ from app.statement_index.sanitization import AppResolvedStatements
 def _statement_input(
     resolved_statements_json: dict,
     *,
-    ocr_markdown: str | None = None,
+    ocr_markdown: str = "Lemma 1.",
     source_payload_hash: str | None = "payload-hash",
 ) -> StatementIndexInput:
     return StatementIndexInput(
@@ -42,78 +39,6 @@ def _valid_statement(**overrides: object) -> dict[str, object]:
     }
     statement.update(overrides)
     return statement
-
-
-@pytest.mark.parametrize(
-    "payload,match",
-    [
-        ({}, "statements list"),
-        ({"statements": "bad"}, "statements must be a list"),
-        ({"statements": ["bad"]}, "must be a dictionary"),
-        ({"statements": [_valid_statement(index="bad")]}, "index"),
-        ({"statements": [_valid_statement(index=True)]}, "index"),
-        ({"statements": [_valid_statement(type=None)]}, "display metadata"),
-        ({"statements": [_valid_statement(statement="   ")]}, "non-empty string"),
-    ],
-)
-def test_build_statement_row_drafts_rejects_contract_violations(
-    payload: dict[str, object],
-    match: str,
-) -> None:
-    with pytest.raises(StatementIndexContractError, match=match):
-        build_statement_row_drafts(_statement_input(payload))
-
-
-@pytest.mark.parametrize(
-    "field_name,value",
-    [
-        ("type", 123),
-        ("author_label", 123),
-        ("system_number", 123),
-    ],
-)
-def test_build_statement_row_drafts_rejects_malformed_display_fields(
-    field_name: str,
-    value: object,
-) -> None:
-    overrides = {"system_number": "1", field_name: value}
-    with pytest.raises(
-        StatementIndexContractError,
-        match=f"display field {field_name}",
-    ):
-        build_statement_row_drafts(
-            _statement_input({"statements": [_valid_statement(**overrides)]})
-        )
-
-
-def test_build_statement_row_drafts_ignores_supplied_used_by() -> None:
-    drafts = build_statement_row_drafts(
-        _statement_input(
-            {
-                "statements": [
-                    _valid_statement(index=0, used_by=[1, 1]),
-                    _valid_statement(index=1, type="Theorem", author_label="2"),
-                ]
-            }
-        )
-    )
-
-    assert drafts[0].used_by == []
-    assert drafts[1].used_by == []
-
-
-def test_build_statement_row_drafts_rejects_duplicate_indexes() -> None:
-    with pytest.raises(StatementIndexContractError, match="Duplicate statement index"):
-        build_statement_row_drafts(
-            _statement_input(
-                {
-                    "statements": [
-                        _valid_statement(index=2),
-                        _valid_statement(index=2, statement="Lemma 2."),
-                    ]
-                }
-            )
-        )
 
 
 def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> None:
@@ -178,7 +103,7 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert theorem.page_indices == [2]
 
 
-def test_builder_consumes_typed_regions_without_region_re_normalizers() -> None:
+def test_builder_consumes_typed_regions_from_app_resolved_statements() -> None:
     statement_input = _statement_input(
         {
             "statements": [
@@ -191,9 +116,6 @@ def test_builder_consumes_typed_regions_without_region_re_normalizers() -> None:
     )
     row = statement_input.app_resolved_statements.statement_rows()[0]
 
-    assert not hasattr(builder_module, "normalize_pdf_regions_for_app")
-    assert not hasattr(builder_module, "normalize_line_regions_for_app")
-    assert not hasattr(builder_module, "_stored_pointer_indices")
     assert row.pdf_regions == (
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
     )
@@ -275,82 +197,16 @@ def test_build_statement_row_drafts_accepts_line_only_locations_when_offsets_abs
 
 
 @pytest.mark.parametrize(
-    "field_name,value,offset_fields",
-    [
-        (
-            "markdown_start_line",
-            "bad",
-            {"markdown_start_offset": 0, "markdown_end_offset": 8},
-        ),
-        (
-            "markdown_end_line",
-            True,
-            {"markdown_start_offset": 0, "markdown_end_offset": 8},
-        ),
-        (
-            "proof_markdown_start_line",
-            "bad",
-            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": 8},
-        ),
-        (
-            "proof_markdown_end_line",
-            True,
-            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": 8},
-        ),
-    ],
-)
-def test_build_statement_row_drafts_rejects_malformed_line_fields_with_valid_offsets(
-    field_name: str,
-    value: object,
-    offset_fields: dict[str, object],
-) -> None:
-    with pytest.raises(StatementIndexContractError, match=field_name):
-        build_statement_row_drafts(
-            _statement_input(
-                {
-                    "statements": [
-                        _valid_statement(**offset_fields, **{field_name: value})
-                    ]
-                },
-                ocr_markdown="Lemma 1.",
-            )
-        )
-
-
-@pytest.mark.parametrize(
     "fields,match",
     [
-        ({"markdown_start_offset": "bad", "markdown_end_offset": 1}, "strict integer"),
-        ({"markdown_start_offset": True, "markdown_end_offset": 1}, "strict integer"),
-        ({"markdown_start_offset": -1, "markdown_end_offset": 1}, "non-negative"),
-        ({"markdown_start_offset": 5}, "missing markdown_end_offset"),
-        (
-            {
-                "markdown_start_offset": None,
-                "markdown_end_offset": None,
-                "markdown_start_line": 7,
-                "markdown_end_line": 8,
-            },
-            "non-null markdown_start_offset",
-        ),
-        ({"markdown_start_offset": 5, "markdown_end_offset": 4}, "ordered"),
         ({"markdown_start_offset": 0, "markdown_end_offset": 99}, "bounds"),
         (
-            {"proof_markdown_start_offset": 1, "proof_markdown_end_offset": "bad"},
-            "strict integer",
-        ),
-        (
-            {
-                "proof_markdown_start_offset": None,
-                "proof_markdown_end_offset": None,
-                "proof_markdown_start_line": 9,
-                "proof_markdown_end_line": 10,
-            },
-            "non-null proof_markdown_start_offset",
+            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": 99},
+            "bounds",
         ),
     ],
 )
-def test_build_statement_row_drafts_rejects_malformed_offset_spans(
+def test_build_statement_row_drafts_rejects_offsets_outside_ocr_markdown(
     fields: dict[str, object],
     match: str,
 ) -> None:
@@ -360,59 +216,6 @@ def test_build_statement_row_drafts_rejects_malformed_offset_spans(
                 {"statements": [_valid_statement(**fields)]},
                 ocr_markdown="Lemma 1.",
             )
-        )
-
-
-@pytest.mark.parametrize(
-    "field_name,value",
-    [
-        ("pdf_regions", None),
-        ("pdf_regions", {}),
-        ("pdf_regions", "bad"),
-        ("line_regions", None),
-        ("line_regions", {}),
-        ("line_regions", "bad"),
-        ("proof_pdf_regions", None),
-        ("proof_pdf_regions", {}),
-        ("proof_pdf_regions", "bad"),
-        ("proof_line_regions", None),
-        ("proof_line_regions", {}),
-        ("proof_line_regions", "bad"),
-    ],
-)
-def test_build_statement_row_drafts_rejects_present_non_list_region_fields(
-    field_name: str,
-    value: object,
-) -> None:
-    with pytest.raises(
-        (StatementIndexContractError, RegionGeometryContractError),
-        match=field_name,
-    ):
-        build_statement_row_drafts(
-            _statement_input({"statements": [_valid_statement(**{field_name: value})]})
-        )
-
-
-@pytest.mark.parametrize(
-    "field_name,value",
-    [
-        ("pdf_regions", ["bad"]),
-        ("pdf_regions", [{"page_index": 0}]),
-        ("line_regions", ["bad"]),
-        ("line_regions", [{"page_index": 0, "line_index": 1}]),
-        ("proof_pdf_regions", ["bad"]),
-        ("proof_pdf_regions", [{"page_index": 0}]),
-        ("proof_line_regions", ["bad"]),
-        ("proof_line_regions", [{"page_index": 0, "line_index": 1}]),
-    ],
-)
-def test_build_statement_row_drafts_rejects_malformed_region_members(
-    field_name: str,
-    value: list[object],
-) -> None:
-    with pytest.raises(RegionGeometryContractError, match=field_name):
-        build_statement_row_drafts(
-            _statement_input({"statements": [_valid_statement(**{field_name: value})]})
         )
 
 
@@ -450,12 +253,16 @@ def test_link_statement_graph_ignores_supplied_used_by_when_deriving_canonical_g
         _statement_input(
             {
                 "statements": [
-                    _valid_statement(index=0, used_by=[1]),
+                    _valid_statement(index=0),
                     _valid_statement(index=1, type="Theorem", author_label="2"),
                 ]
             }
         )
     )
+    drafts = [
+        replace(drafts[0], used_by=[1]),
+        replace(drafts[1], used_by=[0]),
+    ]
 
     linked = link_statement_graph(drafts)
     by_index = {draft.statement_index: draft for draft in linked}
@@ -475,8 +282,9 @@ def test_link_statement_graph_rejects_dangling_references() -> None:
 
 def test_link_statement_graph_ignores_dangling_supplied_used_by() -> None:
     drafts = build_statement_row_drafts(
-        _statement_input({"statements": [_valid_statement(index=0, used_by=[999])]})
+        _statement_input({"statements": [_valid_statement(index=0)]})
     )
+    drafts = [replace(drafts[0], used_by=[999])]
 
     linked = link_statement_graph(drafts)
 

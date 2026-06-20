@@ -947,54 +947,6 @@ def test_app_resolved_statements_requires_factory() -> None:
         AppResolvedStatements(_payload={})
 
 
-async def test_statement_index_replacement_requires_app_resolved_statements(
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(TypeError, match="AppResolvedStatements"):
-            await StatementIndexRepository(session).replace_for_document(
-                document_id=uuid4(),
-                app_resolved_statements={"statements": []},  # type: ignore[arg-type]
-                ocr_markdown=OCR_MARKDOWN,
-            )
-
-
-async def test_statement_index_replacement_requires_markdown_before_deleting_rows(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-
-    async with session_factory() as session:
-        repository = StatementIndexRepository(session)
-        await repository.replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(_resolved_payload()),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.flush()
-
-        with pytest.raises(TypeError, match="OCR markdown"):
-            await repository.replace_for_document(
-                document_id=document_id,
-                app_resolved_statements=_app_resolved({"statements": []}),
-                ocr_markdown=None,  # type: ignore[arg-type]
-            )
-
-        rows = (
-            await session.scalars(
-                select(DocumentStatement)
-                .where(DocumentStatement.document_id == document_id)
-                .order_by(DocumentStatement.statement_index.asc())
-            )
-        ).all()
-
-    assert [row.statement_text for row in rows] == [
-        "Lemma 1. A.",
-        "Theorem 2. By Lemma 1, B.",
-    ]
-
-
 async def test_statement_index_replacement_preserves_rows_when_validation_fails(
     session_factory,
 ) -> None:

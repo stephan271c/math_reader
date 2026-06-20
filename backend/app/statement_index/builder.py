@@ -25,7 +25,7 @@ from doc_processing.latex_utils.references.normalization import (
 @dataclass(slots=True, frozen=True)
 class StatementIndexInput:
     app_resolved_statements: AppResolvedStatements
-    ocr_markdown: str | None
+    ocr_markdown: str
     source_payload_hash: str | None
 
 
@@ -71,17 +71,8 @@ class StatementLabelDraft:
 def build_statement_row_drafts(
     statement_input: StatementIndexInput,
 ) -> list[StatementRowDraft]:
-    if not isinstance(statement_input.app_resolved_statements, AppResolvedStatements):
-        raise StatementIndexContractError(
-            "StatementIndexInput must include AppResolvedStatements."
-        )
-
     statement_rows = statement_input.app_resolved_statements.statement_rows()
-    line_starts = (
-        _line_starts(statement_input.ocr_markdown)
-        if isinstance(statement_input.ocr_markdown, str)
-        else None
-    )
+    line_starts = _line_starts(statement_input.ocr_markdown)
     drafts: list[StatementRowDraft] = []
     seen_indexes: set[int] = set()
     for row in statement_rows:
@@ -166,8 +157,8 @@ def link_statement_graph(
 def _build_statement_row_draft(
     *,
     statement: AppStatementRow,
-    line_starts: list[int] | None,
-    ocr_markdown: str | None,
+    line_starts: list[int],
+    ocr_markdown: str,
     source_payload_hash: str | None,
 ) -> StatementRowDraft:
     (
@@ -255,11 +246,11 @@ def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
 
 def _span_line_numbers(
     *,
-    line_starts: list[int] | None,
+    line_starts: list[int],
     start: int | None,
     end: int | None,
 ) -> tuple[int | None, int | None]:
-    if line_starts is None or start is None or end is None:
+    if start is None or end is None:
         return None, None
     start_line = _line_number_for_offset(line_starts, start)
     end_line = _line_number_for_offset(line_starts, max(start, end - 1))
@@ -273,8 +264,8 @@ def _offset_and_line_span(
     start_line: int | None,
     end_line: int | None,
     end_field: str,
-    line_starts: list[int] | None,
-    ocr_markdown: str | None,
+    line_starts: list[int],
+    ocr_markdown: str,
 ) -> tuple[int | None, int | None, int | None, int | None]:
     if (start is None) != (end is None):
         missing_field = (
@@ -298,7 +289,7 @@ def _offset_and_line_span(
             "Statement row draft offset span contains invalid trusted bounds; "
             f"got start={start}, end={end}."
         )
-    if ocr_markdown is not None and end > len(ocr_markdown):
+    if end > len(ocr_markdown):
         raise StatementIndexContractError(
             f"Statement row draft field {end_field} must be within OCR markdown "
             f"bounds; got {end}, length={len(ocr_markdown)}."

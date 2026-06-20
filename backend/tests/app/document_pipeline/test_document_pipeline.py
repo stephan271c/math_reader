@@ -116,17 +116,25 @@ async def test_document_pipeline_service_stores_statement_outputs(
 
     stored_statement_markdown: list[str] = []
     indexed_statement_markdown: list[str] = []
+    stored_statement_payloads: list[dict] = []
+    indexed_statement_payloads: list[dict] = []
     original_store_statement_success = (
         DocumentPipelineStateService.store_statement_success
     )
     original_replace_for_document = StatementIndexRepository.replace_for_document
 
     async def spy_store_statement_success(self, *args, **kwargs):
+        app_resolved_statements = kwargs["app_resolved_statements"]
+        assert isinstance(app_resolved_statements, AppResolvedStatements)
         stored_statement_markdown.append(kwargs["ocr_markdown"])
+        stored_statement_payloads.append(app_resolved_statements.as_dict())
         return await original_store_statement_success(self, *args, **kwargs)
 
     async def spy_replace_for_document(self, *args, **kwargs):
+        app_resolved_statements = kwargs["app_resolved_statements"]
+        assert isinstance(app_resolved_statements, AppResolvedStatements)
         indexed_statement_markdown.append(kwargs["ocr_markdown"])
+        indexed_statement_payloads.append(app_resolved_statements.as_dict())
         return await original_replace_for_document(self, *args, **kwargs)
 
     async def fake_run_statement_pipeline_async(**kwargs):
@@ -179,18 +187,21 @@ async def test_document_pipeline_service_stores_statement_outputs(
         config=StatementPipelineConfig(),
     )
 
-    assert (
-        result["resolved_statements"]["statements"][0]["statement"] == "Statement text."
-    )
-    assert "part_file" not in result["resolved_statements"]["statements"][0]
-    assert "part_statement_index" not in result["resolved_statements"]["statements"][0]
-    assert "source_chunk" not in result["resolved_statements"]["statements"][0]
-    assert "source_offsets" not in result["resolved_statements"]["statements"][0]
-    assert "proof_source_offsets" not in result["resolved_statements"]["statements"][0]
-    assert "debug_note" not in result["resolved_statements"]["statements"][0]
-    assert "summary" not in result["resolved_statements"]
+    projected_resolved_statements = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Theorem",
+                "author_label": "1",
+                "statement": "Statement text.",
+            }
+        ]
+    }
+    assert result["resolved_statements"] == projected_resolved_statements
     assert stored_statement_markdown == [source_markdown]
     assert indexed_statement_markdown == [source_markdown]
+    assert stored_statement_payloads == [projected_resolved_statements]
+    assert indexed_statement_payloads == [projected_resolved_statements]
 
     async with session_factory() as session:
         artifact = await session.scalar(

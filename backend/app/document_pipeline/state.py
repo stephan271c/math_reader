@@ -164,13 +164,6 @@ class DocumentPipelineStateService:
         ocr_markdown: str,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
-        if not isinstance(app_resolved_statements, AppResolvedStatements):
-            raise TypeError(
-                "store_statement_success requires AppResolvedStatements; "
-                "sanitize raw pipeline output at the ingestion boundary."
-            )
-        if not isinstance(ocr_markdown, str):
-            raise TypeError("store_statement_success requires OCR markdown.")
         document = await self.session.get(Document, document_id)
         if document is None:
             raise DocumentPipelineDocumentMissing(

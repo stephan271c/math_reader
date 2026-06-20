@@ -75,18 +75,6 @@ def _pending_document(document_id):
     )
 
 
-async def test_statement_state_storage_requires_app_resolved_statements(
-    session_factory,
-) -> None:
-    async with session_factory() as session:
-        with pytest.raises(TypeError, match="AppResolvedStatements"):
-            await DocumentPipelineStateService(session).store_statement_success(
-                document_id=uuid4(),
-                app_resolved_statements={"statements": []},  # type: ignore[arg-type]
-                ocr_markdown=OCR_MARKDOWN,
-            )
-
-
 async def test_statement_state_storage_requires_existing_artifact(
     session_factory,
 ) -> None:
