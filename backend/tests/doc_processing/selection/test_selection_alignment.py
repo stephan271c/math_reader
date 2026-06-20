@@ -389,8 +389,13 @@ def test_build_pdf_line_index_preserves_whitespace_spans(
             }
 
     class FakeDocument:
-        def __iter__(self):
-            return iter([FakePage()])
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, page_index):
+            if page_index != 0:
+                raise IndexError(page_index)
+            return FakePage()
 
         def close(self):
             pass

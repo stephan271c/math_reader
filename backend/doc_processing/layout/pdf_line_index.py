@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import logging
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, cast
 
 import pymupdf
 
@@ -173,6 +173,9 @@ class PdfLineIndexPayload(TypedDict):
     pages: list[PdfPageMetaPayload]
     lines: list[PdfLinePayload]
     page_to_lines: dict[int, list[int]]
+
+
+PdfTextPageDict = Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -417,7 +420,7 @@ def _line_bbox(line: dict[str, Any], spans: list[dict[str, Any]]) -> PdfRect:
 def _pdf_page_line_index(
     *,
     page_index: int,
-    page: Any,
+    page: pymupdf.Page,
     global_line_start: int,
 ) -> tuple[PdfLineIndex, int]:
     page_rect = page.rect
@@ -430,7 +433,7 @@ def _pdf_page_line_index(
     page_to_lines: dict[int, list[int]] = {page_index: []}
     global_line_index = global_line_start
 
-    page_dict = page.get_text("dict", sort=True)
+    page_dict = cast(PdfTextPageDict, page.get_text("dict", sort=True))
     for block_seq, block in enumerate(page_dict.get("blocks", [])):
         if not isinstance(block, dict) or block.get("type") != 0:
             continue
@@ -476,7 +479,7 @@ def _pdf_page_line_index(
 def build_pdf_page_line_index(
     *,
     page_index: int,
-    page: Any,
+    page: pymupdf.Page,
     global_line_start: int,
 ) -> tuple[PdfLineIndex, int]:
     """Build a page-local line index for an already-open PyMuPDF page.
@@ -494,14 +497,10 @@ def build_pdf_page_line_index(
     )
 
 
-def _iter_pdf_document_pages(document: Any) -> Iterator[tuple[int, Any]]:
-    try:
-        page_count = len(document)
-    except TypeError:
-        yield from enumerate(document)
-        return
-
-    for page_index in range(page_count):
+def _iter_pdf_document_pages(
+    document: pymupdf.Document,
+) -> Iterator[tuple[int, pymupdf.Page]]:
+    for page_index in range(len(document)):
         yield page_index, document[page_index]
 
 
