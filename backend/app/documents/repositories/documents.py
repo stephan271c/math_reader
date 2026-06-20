@@ -76,6 +76,23 @@ class DocumentsRepository:
             .where(Document.id == document_id)
         )
 
+    async def get_for_ocr_source_load(self, document_id: UUID) -> Document | None:
+        return await self.session.scalar(
+            select(Document)
+            .options(
+                load_only(Document.id),
+                selectinload(Document.artifact).load_only(
+                    DocumentArtifact.source_pdf,
+                    DocumentArtifact.ocr_markdown,
+                    DocumentArtifact.ocr_blocks_json,
+                    DocumentArtifact.ocr_markdown_sha256,
+                    DocumentArtifact.ocr_blocks_sha256,
+                    DocumentArtifact.source_pdf_sha256,
+                ),
+            )
+            .where(Document.id == document_id)
+        )
+
     async def _get_with_artifact_fields(
         self,
         document_id: UUID,
@@ -118,23 +135,6 @@ class DocumentsRepository:
         if document is None:
             return None
         return _alignment_page_build_source_from_loaded_document(document)
-
-    async def get_for_rag_indexing(self, document_id: UUID) -> Document | None:
-        return await self.session.scalar(
-            select(Document)
-            .options(
-                load_only(Document.id),
-                selectinload(Document.artifact).load_only(
-                    DocumentArtifact.ocr_markdown,
-                    DocumentArtifact.ocr_blocks_json,
-                    DocumentArtifact.source_pdf,
-                    DocumentArtifact.ocr_markdown_sha256,
-                    DocumentArtifact.ocr_blocks_sha256,
-                    DocumentArtifact.source_pdf_sha256,
-                ),
-            )
-            .where(Document.id == document_id)
-        )
 
     async def get_page_alignment_summary_read_source(
         self,

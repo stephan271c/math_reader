@@ -15,8 +15,11 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
-from app.documents.repositories.artifacts import require_ocr_source_artifact
-from app.documents.repositories.documents import DocumentsRepository
+from app.documents.ocr_source import (
+    PdfBackedOcrLayoutSource,
+    build_pdf_backed_ocr_layout_source,
+    load_document_ocr_source,
+)
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
 from app.rag.drafts import (
@@ -32,11 +35,6 @@ from app.observability.stage_recorder import (
 from app.rag.observability import rag_stage_recorder
 from app.rag.repository import RAGRepository
 from app.statement_index.service import StatementIndexService
-from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
-from doc_processing.layout.document_layout import (
-    PdfBackedDocumentLayoutContext,
-    build_document_layout_context,
-)
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from doc_processing.retrieval.rag_chunking import run_rag_chunking
 
@@ -46,13 +44,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class RAGIndexingInput:
-    document_id: UUID
-    markdown_text: str
+    ocr_layout_source: PdfBackedOcrLayoutSource
     resolved_payload: dict[str, Any]
-    layout_context: PdfBackedDocumentLayoutContext
-    source_ocr_markdown_sha256: str | None
-    source_ocr_blocks_sha256: str | None
-    source_pdf_sha256: str | None
 
 
 class RAGIndexingService:
@@ -214,15 +207,8 @@ class RAGIndexingService:
 
     async def _load_indexing_input(self, document_id: UUID) -> RAGIndexingInput:
         async with self.session_factory() as session:
-            document = await DocumentsRepository(session).get_for_rag_indexing(
-                document_id
-            )
-            if document is None:
-                raise DocumentPipelineDocumentMissing(
-                    f"Document {document_id} was not found."
-                )
-            artifact = require_ocr_source_artifact(
-                document.artifact,
+            ocr_source = await load_document_ocr_source(
+                session,
                 document_id=document_id,
             )
             resolved_payload = await StatementIndexService(
@@ -234,29 +220,9 @@ class RAGIndexingService:
                 )
             resolved_payload = deepcopy(resolved_payload)
 
-            source_pdf = artifact.source_pdf
-            assert isinstance(source_pdf, bytes)
-            ocr_markdown = artifact.ocr_markdown
-            assert isinstance(ocr_markdown, str)
-            ocr_blocks_json = deepcopy(artifact.ocr_blocks_json)
-            source_ocr_markdown_sha256 = artifact.ocr_markdown_sha256
-            source_ocr_blocks_sha256 = artifact.ocr_blocks_sha256
-            source_pdf_sha256 = artifact.source_pdf_sha256
-
-        ocr_blocks = parse_glm_ocr_blocks_payload(ocr_blocks_json)
         return RAGIndexingInput(
-            document_id=document_id,
-            markdown_text=ocr_markdown,
+            ocr_layout_source=build_pdf_backed_ocr_layout_source(ocr_source),
             resolved_payload=resolved_payload,
-            layout_context=build_document_layout_context(
-                document_id=str(document_id),
-                markdown_text=ocr_markdown,
-                ocr_blocks=ocr_blocks,
-                source_pdf=source_pdf,
-            ),
-            source_ocr_markdown_sha256=source_ocr_markdown_sha256,
-            source_ocr_blocks_sha256=source_ocr_blocks_sha256,
-            source_pdf_sha256=source_pdf_sha256,
         )
 
     def _build_rag_result(
@@ -264,15 +230,16 @@ class RAGIndexingService:
         indexing_input: RAGIndexingInput,
         config: RAGChunkingConfig,
     ) -> RagIndexingDraft:
+        ocr_source = indexing_input.ocr_layout_source.ocr_source
         return rag_indexing_draft_from_chunking_result(
             run_rag_chunking(
-                document_id=str(indexing_input.document_id),
-                markdown_text=indexing_input.markdown_text,
+                document_id=str(ocr_source.document_id),
+                markdown_text=ocr_source.ocr_markdown,
                 resolved_payload=indexing_input.resolved_payload,
-                layout_context=indexing_input.layout_context,
-                source_ocr_markdown_sha256=indexing_input.source_ocr_markdown_sha256,
-                source_ocr_blocks_sha256=indexing_input.source_ocr_blocks_sha256,
-                source_pdf_sha256=indexing_input.source_pdf_sha256,
+                layout_context=indexing_input.ocr_layout_source.layout_context,
+                source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
+                source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
+                source_pdf_sha256=ocr_source.source_pdf_sha256,
                 config=config,
             )
         )

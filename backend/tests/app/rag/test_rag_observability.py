@@ -192,16 +192,33 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     assert chunk is None
 
 
-async def test_rag_input_load_rejects_malformed_ocr_blocks_before_chunking(
+async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_reparse(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     await _seed_document(
         session_factory,
         document_id=document_id,
         markdown="Theorem 1. A compact statement.",
-        blocks={"not": "pages"},
+        blocks=[[]],
         index_statements=True,
+    )
+
+    def fail_provider_parse(payload):
+        raise AssertionError("persisted OCR blocks should not be provider-parsed")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.bbox_index.parse_glm_ocr_blocks_payload",
+        fail_provider_parse,
+    )
+    monkeypatch.setattr(
+        "app.rag.indexing.run_rag_chunking",
+        lambda **kwargs: _rag_chunking_result(document_id=document_id),
+    )
+    monkeypatch.setattr(
+        "app.rag.indexing.embed_texts",
+        lambda texts, *, model_name: [[0.1, 0.0], [0.0, 0.1]],
     )
 
     service = RAGIndexingService(
@@ -209,25 +226,26 @@ async def test_rag_input_load_rejects_malformed_ocr_blocks_before_chunking(
         Settings(_env_file=None, embedding_model_name="test-embedding-model"),
     )
 
-    with pytest.raises(ValueError, match="OCR payload must be a list of pages"):
-        await service.run_rag_chunking(
-            document_id=document_id,
-            config=RAGChunkingConfig(max_chars=120),
-        )
+    result = await service.run_rag_chunking(
+        document_id=document_id,
+        config=RAGChunkingConfig(max_chars=120),
+    )
 
+    assert result.chunk_count == 2
     events = await _events_for_document(session_factory, document_id)
     event_by_type = {event.event_type: event for event in events}
     assert "document_pipeline.rag.input_load.started" in event_by_type
-    failed = event_by_type["document_pipeline.rag.input_load.failed"]
-    assert failed.error_type == "ValueError"
-    assert failed.payload_json["error_type"] == "ValueError"
-    assert "document_pipeline.rag.chunking.started" not in event_by_type
+    assert "document_pipeline.rag.input_load.completed" in event_by_type
+    assert "document_pipeline.rag.chunking.started" in event_by_type
+    assert not [event for event in events if event.status == "failed"]
 
     async with session_factory() as session:
-        chunk = await session.scalar(
-            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
-        )
-    assert chunk is None
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+    assert [chunk.chunk_id for chunk in chunks] == ["chunk_001", "chunk_002"]
 
 
 async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(

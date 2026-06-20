@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -10,12 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.document_pipeline.state import (
-    DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
     statement_extraction_progress,
 )
-from app.documents.repositories.artifacts import require_ocr_source_artifact
-from app.documents.repositories.documents import DocumentsRepository
+from app.documents.ocr_source import (
+    PdfBackedOcrLayoutSource,
+    load_pdf_backed_ocr_layout_source,
+)
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
@@ -27,23 +27,9 @@ from app.observability.stage_recorder import run_observed_stage
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import run_statement_pipeline_async
-from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
-from doc_processing.layout.document_layout import (
-    PdfBackedDocumentLayoutContext,
-    build_document_layout_context,
-)
 
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class _SourceOcrLoadResult:
-    ocr_markdown: str
-    layout_context: PdfBackedDocumentLayoutContext
-    page_count: int
-    block_count: int
-    source_pdf_byte_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +79,10 @@ class StatementExtractionService:
             started_message="Statement extraction source OCR load started.",
             completed_status="loaded",
             completed_message="Statement extraction source OCR loaded.",
-            operation=lambda: self._load_source_ocr(document_id),
+            operation=lambda: load_pdf_backed_ocr_layout_source(
+                self.session_factory,
+                document_id=document_id,
+            ),
             completed_payload=_source_ocr_loaded_payload,
             failed_message="Statement extraction source OCR load failed.",
         )
@@ -148,38 +137,6 @@ class StatementExtractionService:
         )
         return stored.result
 
-    async def _load_source_ocr(self, document_id: UUID) -> _SourceOcrLoadResult:
-        async with self.session_factory() as session:
-            repository = DocumentsRepository(session)
-            document = await repository.get(document_id)
-            if document is None:
-                raise DocumentPipelineDocumentMissing(
-                    f"Document {document_id} was not found."
-                )
-            artifact = require_ocr_source_artifact(
-                document.artifact,
-                document_id=document_id,
-            )
-            source_pdf = artifact.source_pdf
-            assert isinstance(source_pdf, bytes)
-            ocr_markdown = artifact.ocr_markdown
-            assert isinstance(ocr_markdown, str)
-            ocr_blocks_json = deepcopy(artifact.ocr_blocks_json)
-
-        ocr_blocks = parse_glm_ocr_blocks_payload(ocr_blocks_json)
-        return _SourceOcrLoadResult(
-            ocr_markdown=ocr_markdown,
-            layout_context=build_document_layout_context(
-                document_id=str(document_id),
-                markdown_text=ocr_markdown,
-                ocr_blocks=ocr_blocks,
-                source_pdf=source_pdf,
-            ),
-            page_count=len(ocr_blocks),
-            block_count=sum(len(page) for page in ocr_blocks),
-            source_pdf_byte_count=len(source_pdf),
-        )
-
     async def _store_resolved_statements(
         self,
         *,
@@ -209,7 +166,7 @@ class StatementExtractionService:
 
 
 def _source_ocr_loaded_payload(
-    source_ocr: _SourceOcrLoadResult,
+    source_ocr: PdfBackedOcrLayoutSource,
 ) -> dict[str, int | None]:
     return {
         "markdown_char_count": len(source_ocr.ocr_markdown),
