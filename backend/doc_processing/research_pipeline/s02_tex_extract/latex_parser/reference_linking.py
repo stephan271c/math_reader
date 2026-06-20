@@ -387,7 +387,13 @@ def _result_with_legacy_target(
             eq_object_index=eq_object_index,
             provenance=str(target.payload.get("provenance") or "source_registry"),
         )
-        return replace(result, target=_ref_object_target(target, obj_idx))
+        legacy_target = _ref_object_target(target, obj_idx)
+        return replace(
+            result,
+            target=legacy_target,
+            candidate_targets=(legacy_target,),
+            candidate_count=1,
+        )
 
     if target.target_kind == "bibliography":
         entry = dict(target.payload.get("entry") or {})
@@ -396,7 +402,13 @@ def _result_with_legacy_target(
             ref_objects=ref_objects,
             bib_object_index=bib_object_index,
         )
-        return replace(result, target=_ref_object_target(target, obj_idx))
+        legacy_target = _ref_object_target(target, obj_idx)
+        return replace(
+            result,
+            target=legacy_target,
+            candidate_targets=(legacy_target,),
+            candidate_count=1,
+        )
 
     if target.target_kind == "non_math":
         payload = target.non_math_ref_object_payload()
@@ -405,7 +417,13 @@ def _result_with_legacy_target(
             ref_objects=ref_objects,
             non_math_object_index=non_math_object_index,
         )
-        return replace(result, target=_ref_object_target(target, obj_idx))
+        legacy_target = _ref_object_target(target, obj_idx)
+        return replace(
+            result,
+            target=legacy_target,
+            candidate_targets=(legacy_target,),
+            candidate_count=1,
+        )
 
     if target.target_kind == "label":
         payload = target.label_ref_object_payload()
@@ -414,7 +432,13 @@ def _result_with_legacy_target(
             ref_objects=ref_objects,
             label_object_index=label_object_index,
         )
-        return replace(result, target=_ref_object_target(target, obj_idx))
+        legacy_target = _ref_object_target(target, obj_idx)
+        return replace(
+            result,
+            target=legacy_target,
+            candidate_targets=(legacy_target,),
+            candidate_count=1,
+        )
 
     return result
 

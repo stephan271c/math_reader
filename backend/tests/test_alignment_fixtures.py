@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from doc_processing.layout.pdf_line_index import build_pdf_line_index
+from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from tests.alignment_fixtures import (
     AlignmentSourceFixture,
     alignment_source_fixture,
@@ -12,7 +10,7 @@ from tests.alignment_fixtures import (
 from tests.ocr_source_fixtures import ocr_1000_bbox_from_pdf_bbox
 
 
-def _pdf_line_index(source_fixture: AlignmentSourceFixture) -> dict[str, Any]:
+def _pdf_line_index(source_fixture: AlignmentSourceFixture) -> PdfLineIndex:
     pdf_line_index = build_pdf_line_index(source_fixture.source_pdf)
     assert pdf_line_index is not None
     return pdf_line_index
@@ -20,9 +18,9 @@ def _pdf_line_index(source_fixture: AlignmentSourceFixture) -> dict[str, Any]:
 
 def _assert_ocr_blocks_match_pdf_lines(
     source_fixture: AlignmentSourceFixture,
-) -> dict[str, Any]:
+) -> PdfLineIndex:
     pdf_line_index = _pdf_line_index(source_fixture)
-    lines = pdf_line_index["lines"]
+    lines = pdf_line_index.lines
     assert len(source_fixture.ocr_blocks) == 1
     assert len(source_fixture.ocr_blocks[0]) == len(lines)
 
@@ -30,11 +28,11 @@ def _assert_ocr_blocks_match_pdf_lines(
         zip(source_fixture.ocr_blocks[0], lines, strict=True)
     ):
         assert ocr_block["index"] == index
-        assert ocr_block["content"] == pdf_line["text"]
+        assert ocr_block["content"] == pdf_line.text
         assert ocr_block["bbox_2d"] == ocr_1000_bbox_from_pdf_bbox(
             pdf_line_index,
-            pdf_line["bbox_2d"],
-            page_index=pdf_line["page_index"],
+            pdf_line.bbox_2d,
+            page_index=pdf_line.page_index,
         )
 
     return pdf_line_index
@@ -45,7 +43,7 @@ def test_alignment_source_fixture_single_line_matches_rendered_pdf_line() -> Non
 
     pdf_line_index = _assert_ocr_blocks_match_pdf_lines(source_fixture)
 
-    assert [line["text"] for line in pdf_line_index["lines"]] == ["Mapped markdown."]
+    assert [line.text for line in pdf_line_index.lines] == ["Mapped markdown."]
     assert [block["content"] for block in source_fixture.ocr_blocks[0]] == [
         "Mapped markdown."
     ]
@@ -58,7 +56,7 @@ def test_alignment_source_fixture_multiline_matches_rendered_pdf_lines() -> None
 
     pdf_line_index = _assert_ocr_blocks_match_pdf_lines(source_fixture)
 
-    assert [line["text"] for line in pdf_line_index["lines"]] == [
+    assert [line.text for line in pdf_line_index.lines] == [
         "A sentence.",
         "```python",
         "code()",

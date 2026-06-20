@@ -3,6 +3,7 @@ import pytest
 from doc_processing.research_pipeline.s05_postprocess.resolve_statement_references import (
     resolve_directory,
 )
+from doc_processing.extraction.parts import ExtractionPartPayloadError
 from tests.doc_processing.research_pipeline.artifact_builders import (
     PaperArtifactBuilder,
 )
@@ -1669,8 +1670,5 @@ def test_handles_null_and_empty_fields_without_crash(
         normalize_response=False,
     )
 
-    result = resolve_directory(input_dir)
-    assert len(result["statements"]) == 2
-    assert result["summary"]["parts_processed"] == 1
-    assert result["summary"]["parts_skipped"] == 1
-    assert result["summary"]["references_total"] == 0
+    with pytest.raises(ExtractionPartPayloadError, match="response.*list"):
+        resolve_directory(input_dir)

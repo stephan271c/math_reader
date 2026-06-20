@@ -269,7 +269,16 @@ async def test_document_ocr_service_clears_stale_statement_index(
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
     async with session_factory() as session:
-        payload = {"statements": [{"index": 0, "statement": "Stale statement."}]}
+        payload = {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": "Stale statement.",
+                }
+            ]
+        }
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         artifact.rag_manifest_json = {"chunk_count": 1}

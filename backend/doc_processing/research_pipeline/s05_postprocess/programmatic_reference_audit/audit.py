@@ -237,8 +237,24 @@ def _is_valid_non_comparable_structured_reference(ref: Mapping[str, Any]) -> boo
         return False
 
     status = ref.get("resolution_status")
+    analysis_status = ref.get("analysis_status")
+    has_no_target = (
+        ref.get("target_collection") is None and ref.get("target_index") is None
+    )
     if status in {"unlinked", "out_of_scope"}:
-        return ref.get("target_collection") is None and ref.get("target_index") is None
+        return has_no_target
+
+    if analysis_status == "failure":
+        return has_no_target
+
+    if status == "citation" or analysis_status == "citation":
+        citation_items = ref.get("citation_items")
+        return (
+            has_no_target
+            and ref.get("citation_reference") is True
+            and isinstance(citation_items, list)
+            and any(isinstance(item, str) and item.strip() for item in citation_items)
+        )
 
     return (
         status == "linked"
