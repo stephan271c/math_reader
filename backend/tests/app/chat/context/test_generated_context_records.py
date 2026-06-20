@@ -994,9 +994,7 @@ def test_draft_from_persisted_context_message_rejects_malformed_project_document
     assert draft_from_persisted_context_message(message) is None
 
 
-def test_draft_from_persisted_context_message_filters_mentioned_statement_items() -> (
-    None
-):
+def test_draft_rejects_malformed_mentioned_statement_items() -> None:
     document_id = str(uuid4())
     statement = {
         "document_id": document_id,
@@ -1021,10 +1019,7 @@ def test_draft_from_persisted_context_message_filters_mentioned_statement_items(
         context_human_message_id=uuid4(),
     )
 
-    draft = draft_from_persisted_context_message(message)
-
-    assert draft is not None
-    assert draft.metadata_json == {"mentioned_statements": [statement]}
+    assert draft_from_persisted_context_message(message) is None
 
 
 @pytest.mark.parametrize(
@@ -1036,7 +1031,7 @@ def test_draft_from_persisted_context_message_filters_mentioned_statement_items(
         ("proof_markdown_end_line", "12"),
     ],
 )
-def test_generated_context_metadata_filters_mentioned_statement_items_with_invalid_lines(
+def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines(
     line_field: str,
     invalid_value: object,
 ) -> None:
@@ -1071,14 +1066,14 @@ def test_generated_context_metadata_filters_mentioned_statement_items_with_inval
         context_human_message_id=uuid4(),
     )
 
-    assert generated_context_metadata_from_persisted(
-        "mentioned_statements",
-        metadata,
-    ) == {"mentioned_statements": [statement]}
-    draft = draft_from_persisted_context_message(message)
-
-    assert draft is not None
-    assert draft.metadata_json == {"mentioned_statements": [statement]}
+    assert (
+        generated_context_metadata_from_persisted(
+            "mentioned_statements",
+            metadata,
+        )
+        is None
+    )
+    assert draft_from_persisted_context_message(message) is None
 
 
 def test_generated_context_record_ignores_malformed_payload_helpers() -> None:

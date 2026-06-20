@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypeGuard, cast
+from typing import Any, Literal, NoReturn, cast
 
 from langchain_core.messages import ToolMessage
 from pydantic import ValidationError
@@ -25,6 +25,7 @@ from app.chat.streaming.protocol import (
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
 )
+from app.region_geometry import RegionGeometryContractError
 from app.statement_index.types import (
     StatementSearchSourceArtifact,
     StatementSearchSourceTarget as StatementSearchSourceTargetPayload,
@@ -37,8 +38,20 @@ _TOOL_STEP_TITLES = {
     "list_project_documents": "Listing documents",
     "invalid_tool": "Tool error",
 }
+_STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
+    (
+        "toolCallId",
+        "document_id",
+        "document_title",
+        "statement_index",
+        "name",
+        "targets",
+    )
+)
+_RAG_SOURCES_ARTIFACT_KEYS = frozenset(("toolCallId", "sources"))
 
 __all__ = [
+    "ChatStreamArtifactContractError",
     "PersistedUiParts",
     "ToolOutputResult",
     "stream_tool_input_chunk",
@@ -50,10 +63,15 @@ __all__ = [
 ]
 
 
+class ChatStreamArtifactContractError(RuntimeError):
+    """Raised when a successful known tool violates its source artifact contract."""
+
+
 @dataclass(frozen=True, slots=True)
 class ToolOutputResult:
     status: Literal["success", "error"]
     output: Any
+    tool_name: str = ""
     error_text: str | None = None
     artifact: ToolArtifact | None = None
 
@@ -88,15 +106,26 @@ class PersistedUiParts:
         tool_call_id: str,
         output_result: ToolOutputResult,
     ) -> None:
-        tool_part_index = self.tool_part_indexes.get(tool_call_id)
-        matching_part = (
-            self.parts[tool_part_index]
-            if tool_part_index is not None and 0 <= tool_part_index < len(self.parts)
-            else None
+        tool_part_index = self._required_tool_part_index(tool_call_id)
+        matching_part = self.parts[tool_part_index]
+        updated_part = _updated_persisted_tool_part(
+            output_result,
+            _required_persisted_tool_part(tool_call_id, matching_part),
         )
-        updated_part = _persisted_tool_output_part(output_result, matching_part)
-        if tool_part_index is not None and updated_part is not None:
-            self.parts[tool_part_index] = updated_part
+        self.parts[tool_part_index] = updated_part
+
+    def _required_tool_part_index(self, tool_call_id: str) -> int:
+        if tool_call_id not in self.tool_part_indexes:
+            raise ChatStreamArtifactContractError(
+                f"Tool output for {tool_call_id!r} has no registered input part."
+            )
+        tool_part_index = self.tool_part_indexes[tool_call_id]
+        if not 0 <= tool_part_index < len(self.parts):
+            raise ChatStreamArtifactContractError(
+                f"Tool output for {tool_call_id!r} maps to out-of-range "
+                f"ui part index {tool_part_index}."
+            )
+        return tool_part_index
 
     def add_data_chunk(
         self,
@@ -174,13 +203,12 @@ def _statement_search_source_chunk(
     output_result: ToolOutputResult,
 ) -> DataStatementSearchSourceChunk | None:
     artifact = output_result.artifact
-    if output_result.status == "error" or artifact is None:
+    if output_result.status == "error" or output_result.tool_name != "statement_search":
         return None
-    if not _is_statement_search_artifact(artifact):
+    if artifact is None:
         return None
-    data = _statement_search_source_data(tool_call_id, artifact)
-    if data is None:
-        return None
+    statement_artifact = cast(StatementSearchSourceArtifact, artifact)
+    data = _statement_search_source_data(tool_call_id, statement_artifact)
     return DataStatementSearchSourceChunk(
         id=tool_call_id,
         data=data,
@@ -192,52 +220,40 @@ def _rag_sources_chunk(
     output_result: ToolOutputResult,
 ) -> DataRagSourcesChunk | None:
     artifact = output_result.artifact
-    if output_result.status == "error" or artifact is None:
+    if (
+        output_result.status == "error"
+        or output_result.tool_name != "retrieve_project_context"
+    ):
         return None
-    if not _is_rag_sources_artifact(artifact):
+    if artifact is None:
         return None
+    rag_artifact = cast(RetrievalSourceArtifact, artifact)
     return DataRagSourcesChunk(
         id=tool_call_id,
         data=RagSourcesData(
             toolCallId=tool_call_id,
             sources=[
                 RagCitationSource.model_validate(source)
-                for source in artifact["sources"]
+                for source in rag_artifact["sources"]
             ],
         ),
     )
 
 
-def _is_statement_search_artifact(
-    artifact: ToolArtifact,
-) -> TypeGuard[StatementSearchSourceArtifact]:
-    return "sources" not in artifact and isinstance(artifact.get("targets"), list)
-
-
-def _is_rag_sources_artifact(
-    artifact: ToolArtifact,
-) -> TypeGuard[RetrievalSourceArtifact]:
-    return "targets" not in artifact and isinstance(artifact.get("sources"), list)
-
-
 def _statement_search_source_data(
     tool_call_id: str,
     artifact: StatementSearchSourceArtifact,
-) -> StatementSearchSourceData | None:
-    try:
-        return StatementSearchSourceData(
-            toolCallId=tool_call_id,
-            document_id=artifact["document_id"],
-            document_title=artifact["document_title"],
-            statement_index=artifact["statement_index"],
-            name=artifact["name"],
-            targets=[
-                _statement_search_source_target(target)
-                for target in artifact["targets"]
-            ],
-        )
-    except (KeyError, TypeError, ValidationError):
-        return None
+) -> StatementSearchSourceData:
+    return StatementSearchSourceData(
+        toolCallId=tool_call_id,
+        document_id=artifact["document_id"],
+        document_title=artifact["document_title"],
+        statement_index=artifact["statement_index"],
+        name=artifact["name"],
+        targets=[
+            _statement_search_source_target(target) for target in artifact["targets"]
+        ],
+    )
 
 
 def _statement_search_source_target(
@@ -265,13 +281,20 @@ def _persisted_data_part(
     return part
 
 
-def _persisted_tool_output_part(
-    output_result: ToolOutputResult,
-    matching_part: PersistedUiPart | None,
-) -> PersistedUiPart | None:
-    if matching_part is None or "toolCallId" not in matching_part:
-        return None
-    return _updated_persisted_tool_part(output_result, matching_part)
+def _required_persisted_tool_part(
+    tool_call_id: str,
+    matching_part: PersistedUiPart,
+) -> PersistedToolPart:
+    if "toolCallId" not in matching_part:
+        raise ChatStreamArtifactContractError(
+            f"Tool output for {tool_call_id!r} maps to a ui part without toolCallId."
+        )
+    if matching_part["toolCallId"] != tool_call_id:
+        raise ChatStreamArtifactContractError(
+            f"Tool output for {tool_call_id!r} maps to ui part for "
+            f"{matching_part['toolCallId']!r}."
+        )
+    return cast(PersistedToolPart, matching_part)
 
 
 def _updated_persisted_tool_part(
@@ -295,6 +318,7 @@ def _updated_persisted_tool_part(
 
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:
     output = _parse_tool_output(message.content)
+    tool_name = str(message.name or "")
     artifact = _tool_artifact_from_message(message)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":
@@ -304,12 +328,19 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
         return ToolOutputResult(
             status="error",
             output=output,
+            tool_name=tool_name,
             error_text=error_text,
             artifact=artifact,
         )
+    artifact = _validated_success_tool_artifact(
+        tool_name=tool_name,
+        output=output,
+        artifact=getattr(message, "artifact", None),
+    )
     return ToolOutputResult(
         status="success",
         output=output,
+        tool_name=tool_name,
         artifact=artifact,
     )
 
@@ -319,6 +350,123 @@ def _tool_artifact_from_message(message: ToolMessage) -> ToolArtifact | None:
     if not isinstance(artifact, dict):
         return None
     return cast(ToolArtifact, artifact)
+
+
+def _validated_success_tool_artifact(
+    *,
+    tool_name: str,
+    output: Any,
+    artifact: Any,
+) -> ToolArtifact | None:
+    if tool_name == "statement_search":
+        return _validated_statement_search_artifact(output=output, artifact=artifact)
+    if tool_name == "retrieve_project_context":
+        return _validated_rag_sources_artifact(artifact)
+    if not isinstance(artifact, dict):
+        return None
+    return cast(ToolArtifact, artifact)
+
+
+def _validated_statement_search_artifact(
+    *,
+    output: Any,
+    artifact: Any,
+) -> StatementSearchSourceArtifact | None:
+    if artifact is None and output is None:
+        return None
+    if output is None:
+        _raise_artifact_contract(
+            "statement_search artifact must be null when output is null."
+        )
+    if not isinstance(artifact, dict):
+        _raise_artifact_contract(
+            "statement_search artifact must be a mapping when output is not null."
+        )
+    artifact_mapping = cast(dict[str, Any], artifact)
+    _validate_artifact_keys(
+        tool_name="statement_search",
+        artifact=artifact_mapping,
+        allowed_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
+        required_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
+    )
+    if not isinstance(artifact_mapping["targets"], list):
+        _raise_artifact_contract("statement_search artifact.targets must be a list.")
+    typed_artifact = cast(StatementSearchSourceArtifact, artifact_mapping)
+    _validate_statement_search_source_data("statement_search", typed_artifact)
+    return typed_artifact
+
+
+def _validated_rag_sources_artifact(artifact: Any) -> RetrievalSourceArtifact:
+    if not isinstance(artifact, dict):
+        _raise_artifact_contract("retrieve_project_context artifact must be a mapping.")
+    artifact_mapping = cast(dict[str, Any], artifact)
+    _validate_artifact_keys(
+        tool_name="retrieve_project_context",
+        artifact=artifact_mapping,
+        allowed_keys=_RAG_SOURCES_ARTIFACT_KEYS,
+        required_keys=_RAG_SOURCES_ARTIFACT_KEYS,
+    )
+    if not isinstance(artifact_mapping["sources"], list):
+        _raise_artifact_contract(
+            "retrieve_project_context artifact.sources must be a list."
+        )
+    typed_artifact = cast(RetrievalSourceArtifact, artifact_mapping)
+    _validate_rag_sources_data("retrieve_project_context", typed_artifact)
+    return typed_artifact
+
+
+def _validate_artifact_keys(
+    *,
+    tool_name: str,
+    artifact: dict[str, Any],
+    allowed_keys: frozenset[str],
+    required_keys: frozenset[str],
+) -> None:
+    extra_keys = sorted(set(artifact) - allowed_keys)
+    if extra_keys:
+        _raise_artifact_contract(
+            f"{tool_name} artifact has unexpected fields: {', '.join(extra_keys)}."
+        )
+    missing_keys = sorted(required_keys - set(artifact))
+    if missing_keys:
+        _raise_artifact_contract(
+            f"{tool_name} artifact is missing required fields: "
+            f"{', '.join(missing_keys)}."
+        )
+
+
+def _validate_statement_search_source_data(
+    tool_name: str,
+    artifact: StatementSearchSourceArtifact,
+) -> None:
+    try:
+        _statement_search_source_data(tool_name, artifact)
+    except (KeyError, TypeError, ValidationError, RegionGeometryContractError) as exc:
+        raise ChatStreamArtifactContractError(
+            f"{tool_name} artifact is malformed: {exc}"
+        ) from exc
+
+
+def _validate_rag_sources_data(
+    tool_name: str,
+    artifact: RetrievalSourceArtifact,
+) -> None:
+    try:
+        RagSourcesData(
+            toolCallId=tool_name,
+            sources=[
+                RagCitationSource.model_validate(source)
+                for source in artifact["sources"]
+            ],
+        )
+    except (KeyError, TypeError, ValidationError, RegionGeometryContractError) as exc:
+        raise ChatStreamArtifactContractError(
+            f"{tool_name} artifact is malformed: {exc}"
+        ) from exc
+
+
+def _raise_artifact_contract(message: str) -> NoReturn:
+    raise ChatStreamArtifactContractError(message)
 
 
 def _parse_tool_output(content: object) -> Any:

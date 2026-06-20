@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
     DataSourcesChunk,
+    DataStatementSearchSourceChunk,
     PublicCitationSource,
     StartChunk,
     TextDeltaChunk,
@@ -154,6 +155,116 @@ def test_rag_sources_chunk_serializes_artifact_metadata() -> None:
             ],
         },
     }
+
+
+def test_rag_sources_chunk_rejects_malformed_region_geometry() -> None:
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(
+            {
+                "type": "data-rag-sources",
+                "id": "call-rag",
+                "data": {
+                    "toolCallId": "call-rag",
+                    "sources": [
+                        {
+                            "sourceId": "doc-1:chunk:chunk_001",
+                            "sourceRef": "chunk_001",
+                            "documentId": "doc-1",
+                            "documentRef": "D1",
+                            "documentTitle": "Paper",
+                            "chunkId": "chunk_001",
+                            "citationId": "doc-1:chunk:chunk_001",
+                            "title": "Paper",
+                            "pageIndices": [3],
+                            "markdownStartLine": 20,
+                            "markdownEndLine": 30,
+                            "line_regions": [
+                                {"page_index": True, "bbox_2d": [1, 2, 3, 4]}
+                            ],
+                            "pdf_regions": [],
+                            "snippet": "Sanitized excerpt",
+                        }
+                    ],
+                },
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pageIndices", [True]),
+        ("markdownStartLine", False),
+        ("markdownEndLine", "30"),
+    ],
+)
+def test_rag_sources_chunk_rejects_numeric_coercion(field: str, value: object) -> None:
+    source = {
+        "sourceId": "doc-1:chunk:chunk_001",
+        "sourceRef": "chunk_001",
+        "documentId": "doc-1",
+        "documentRef": "D1",
+        "documentTitle": "Paper",
+        "chunkId": "chunk_001",
+        "citationId": "doc-1:chunk:chunk_001",
+        "title": "Paper",
+        "pageIndices": [3],
+        "markdownStartLine": 20,
+        "markdownEndLine": 30,
+        "line_regions": [],
+        "pdf_regions": [],
+        "snippet": "Sanitized excerpt",
+    }
+    source[field] = value
+
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(
+            DataRagSourcesChunk(
+                id="call-rag",
+                data={"toolCallId": "call-rag", "sources": [source]},
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("statement_index", True),
+        ("page_indices", ["2"]),
+    ],
+)
+def test_statement_search_source_chunk_rejects_numeric_coercion(
+    field: str,
+    value: object,
+) -> None:
+    data = {
+        "toolCallId": "call-statement",
+        "document_id": "doc-1",
+        "document_title": "Paper",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [],
+                "pdf_regions": [],
+            }
+        ],
+    }
+    if field == "statement_index":
+        data[field] = value
+    else:
+        data["targets"][0][field] = value
+
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(
+            DataStatementSearchSourceChunk(
+                id="call-statement",
+                data=data,
+            )
+        )
 
 
 def test_stream_chunk_rejects_extra_fields() -> None:

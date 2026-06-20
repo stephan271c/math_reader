@@ -37,11 +37,10 @@ def coerce_mentioned_statements_context_metadata(
     raw_statements = payload.get("mentioned_statements")
     if not isinstance(raw_statements, list):
         return None
-    return {
-        "mentioned_statements": list(
-            coerce_mentioned_statement_contexts(raw_statements)
-        )
-    }
+    statements = coerce_mentioned_statement_contexts(raw_statements)
+    if statements is None:
+        return None
+    return {"mentioned_statements": list(statements)}
 
 
 def mentioned_statements_from_generated_context_record(

@@ -69,20 +69,27 @@ async def effective_current_pdf_for_payload(
     if "currentPdfDocumentId" in fields:
         document_id = payload.currentPdfDocumentId
 
+    if (
+        "currentPdfDocumentId" in fields
+        and "currentPdfPage" in fields
+        and document_id is not None
+        and current_page is not None
+        and current_page.get("document_id") != document_id
+    ):
+        raise ChatCurrentPageInvalidError(
+            details={
+                "reason": (
+                    "currentPdfDocumentId does not match currentPdfPage.document_id."
+                )
+            }
+        )
+
     if current_page is not None:
         if not document_id:
             document_id = current_page["document_id"]
         elif current_page.get("document_id") != document_id:
             current_page = None
     elif "currentPdfDocumentId" in fields and document_id is None:
-        current_page = None
-
-    if (
-        "currentPdfDocumentId" in fields
-        and document_id is not None
-        and current_page is not None
-        and current_page.get("document_id") != document_id
-    ):
         current_page = None
 
     effective = CurrentPdfContext(name=name, document_id=document_id, page=current_page)

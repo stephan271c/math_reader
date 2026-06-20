@@ -2,10 +2,24 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    TypeAdapter,
+    field_validator,
+)
 
 from app.chat.context.message_metadata_types import StreamMessageMetadata
-from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
+from app.region_geometry import (
+    AppLineRegionPayload,
+    AppPdfRegionPayload,
+    line_regions_to_payload,
+    normalize_line_regions_for_app,
+    normalize_pdf_regions_for_app,
+    pdf_regions_to_payload,
+)
 
 
 class StreamChunkModel(BaseModel):
@@ -123,10 +137,13 @@ class PublicCitationSource(StreamChunkModel):
     document_id: str = Field(alias="documentId")
     chunk_id: str = Field(alias="chunkId")
     title: str
-    page: int | None = None
-    page_indices: list[int] | None = Field(default=None, alias="pageIndices")
-    markdown_start_line: int | None = Field(default=None, alias="markdownStartLine")
-    markdown_end_line: int | None = Field(default=None, alias="markdownEndLine")
+    page: StrictInt | None = None
+    page_indices: list[StrictInt] | None = Field(default=None, alias="pageIndices")
+    markdown_start_line: StrictInt | None = Field(
+        default=None,
+        alias="markdownStartLine",
+    )
+    markdown_end_line: StrictInt | None = Field(default=None, alias="markdownEndLine")
     url: str | None = None
     snippet: str | None = None
 
@@ -147,12 +164,26 @@ class RagCitationSource(StreamChunkModel):
     chunk_id: str = Field(alias="chunkId")
     citation_id: str = Field(alias="citationId")
     title: str
-    page_indices: list[int] = Field(alias="pageIndices")
-    markdown_start_line: int | None = Field(alias="markdownStartLine")
-    markdown_end_line: int | None = Field(alias="markdownEndLine")
-    line_regions: list[dict[str, Any]]
-    pdf_regions: list[dict[str, Any]]
+    page_indices: list[StrictInt] = Field(alias="pageIndices")
+    markdown_start_line: StrictInt | None = Field(alias="markdownStartLine")
+    markdown_end_line: StrictInt | None = Field(alias="markdownEndLine")
+    line_regions: list[AppLineRegionPayload]
+    pdf_regions: list[AppPdfRegionPayload]
     snippet: str | None = None
+
+    @field_validator("line_regions", mode="before")
+    @classmethod
+    def _validate_line_regions(cls, value: Any) -> list[AppLineRegionPayload]:
+        return line_regions_to_payload(
+            normalize_line_regions_for_app(value, field_name="line_regions")
+        )
+
+    @field_validator("pdf_regions", mode="before")
+    @classmethod
+    def _validate_pdf_regions(cls, value: Any) -> list[AppPdfRegionPayload]:
+        return pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(value, field_name="pdf_regions")
+        )
 
 
 class RagSourcesData(StreamChunkModel):
@@ -163,16 +194,30 @@ class RagSourcesData(StreamChunkModel):
 class StatementSearchSourceTarget(StreamChunkModel):
     kind: str
     label: str
-    page_indices: list[int]
+    page_indices: list[StrictInt]
     line_regions: list[AppLineRegionPayload]
     pdf_regions: list[AppPdfRegionPayload]
+
+    @field_validator("line_regions", mode="before")
+    @classmethod
+    def _validate_line_regions(cls, value: Any) -> list[AppLineRegionPayload]:
+        return line_regions_to_payload(
+            normalize_line_regions_for_app(value, field_name="line_regions")
+        )
+
+    @field_validator("pdf_regions", mode="before")
+    @classmethod
+    def _validate_pdf_regions(cls, value: Any) -> list[AppPdfRegionPayload]:
+        return pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(value, field_name="pdf_regions")
+        )
 
 
 class StatementSearchSourceData(StreamChunkModel):
     tool_call_id: str = Field(alias="toolCallId")
     document_id: str
     document_title: str
-    statement_index: int
+    statement_index: StrictInt
     name: str
     targets: list[StatementSearchSourceTarget]
 

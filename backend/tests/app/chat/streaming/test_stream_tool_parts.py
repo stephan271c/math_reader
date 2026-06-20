@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import pytest
 from langchain_core.messages import ToolMessage
 
 from app.chat.streaming.tool_parts import (
+    ChatStreamArtifactContractError,
     PersistedUiParts,
     ToolOutputResult,
     tool_data_chunks,
@@ -92,22 +94,61 @@ def test_persisted_ui_parts_applies_error_tool_output() -> None:
     }
 
 
-def test_persisted_ui_parts_stale_tool_index_does_not_mutate_wrong_part() -> None:
+def test_persisted_ui_parts_missing_tool_call_id_raises() -> None:
+    persisted = PersistedUiParts(parts=[], tool_part_indexes={})
+
+    with pytest.raises(ChatStreamArtifactContractError):
+        persisted.apply_tool_output(
+            "missing-call",
+            ToolOutputResult(status="success", output=[]),
+        )
+
+
+def test_persisted_ui_parts_out_of_range_tool_index_raises() -> None:
     persisted = PersistedUiParts(
         parts=[{"type": "step-start"}],
         tool_part_indexes={"call-list": 99},
     )
 
-    persisted.apply_tool_output(
-        "call-list",
-        ToolOutputResult(status="success", output=[]),
-    )
-    persisted.apply_tool_output(
-        "missing-call",
-        ToolOutputResult(status="error", output="bad", error_text="bad"),
+    with pytest.raises(ChatStreamArtifactContractError):
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(status="success", output=[]),
+        )
+
+
+def test_persisted_ui_parts_non_tool_part_index_raises() -> None:
+    persisted = PersistedUiParts(
+        parts=[{"type": "step-start"}],
+        tool_part_indexes={"call-list": 0},
     )
 
-    assert persisted.parts == [{"type": "step-start"}]
+    with pytest.raises(ChatStreamArtifactContractError):
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(status="success", output=[]),
+        )
+
+
+def test_persisted_ui_parts_mismatched_tool_call_id_raises() -> None:
+    persisted = PersistedUiParts(
+        parts=[
+            {
+                "type": "tool-list_project_documents",
+                "toolCallId": "other-call",
+                "state": "input-available",
+                "input": {},
+                "title": "Listing documents",
+            }
+        ],
+        tool_part_indexes={"call-list": 0},
+    )
+
+    with pytest.raises(ChatStreamArtifactContractError):
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(status="success", output=[]),
+        )
 
 
 def test_statement_search_data_part_persistence() -> None:
@@ -205,6 +246,90 @@ def test_rag_sources_data_part_persistence() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("pageIndices", [True]),
+        ("markdownStartLine", False),
+        ("markdownEndLine", "30"),
+    ],
+)
+def test_rag_sources_artifact_rejects_numeric_coercion(
+    field: str,
+    value: object,
+) -> None:
+    source = {
+        "sourceId": "doc-1:chunk:chunk_001",
+        "sourceRef": "chunk_001",
+        "documentId": "doc-1",
+        "documentRef": "D1",
+        "documentTitle": "Doc One",
+        "chunkId": "chunk_001",
+        "citationId": "doc-1:chunk:chunk_001",
+        "title": "Doc One",
+        "pageIndices": [2],
+        "markdownStartLine": 20,
+        "markdownEndLine": 30,
+        "line_regions": [],
+        "pdf_regions": [],
+        "snippet": "Chunk preview",
+    }
+    source[field] = value
+
+    with pytest.raises(ChatStreamArtifactContractError):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": None, "sources": [source]},
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("statement_index", True),
+        ("page_indices", ["2"]),
+    ],
+)
+def test_statement_search_artifact_rejects_numeric_coercion(
+    field: str,
+    value: object,
+) -> None:
+    artifact = {
+        "toolCallId": None,
+        "document_id": "doc-1",
+        "document_title": "Doc One",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [],
+                "pdf_regions": [],
+            }
+        ],
+    }
+    if field == "statement_index":
+        artifact[field] = value
+    else:
+        artifact["targets"][0][field] = value
+
+    with pytest.raises(ChatStreamArtifactContractError):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-statement",
+                artifact=artifact,
+            )
+        )
+
+
 def test_error_tool_output_has_no_data_chunks() -> None:
     output_result = ToolOutputResult(
         status="error",
@@ -216,34 +341,84 @@ def test_error_tool_output_has_no_data_chunks() -> None:
     assert tool_data_chunks("call-error", output_result) == ()
 
 
-def test_ambiguous_success_tool_artifact_emits_no_data_chunks() -> None:
-    output_result = ToolOutputResult(
-        status="success",
-        output="ok",
-        artifact={"targets": [], "sources": []},
-    )
-
-    assert tool_data_chunks("call-mixed", output_result) == ()
-
-
-def test_malformed_statement_selector_emits_no_data_chunks() -> None:
-    output_result = ToolOutputResult(
-        status="success",
-        output="ok",
-        artifact={"targets": "not-a-list"},
-    )
-
-    assert tool_data_chunks("call-malformed", output_result) == ()
-
-
-def test_non_dict_tool_message_artifact_is_ignored() -> None:
+def test_known_tool_error_output_with_malformed_artifact_has_no_data_chunks() -> None:
     output_result = tool_output_result(
         ToolMessage(
-            content="ok",
+            content="bad",
             name="statement_search",
-            tool_call_id="call-bad-artifact",
-            artifact=["bad"],
+            tool_call_id="call-error",
+            status="error",
+            artifact={"targets": "not-a-list"},
         )
     )
 
+    assert output_result.status == "error"
+    assert tool_data_chunks("call-error", output_result) == ()
+
+
+def test_ambiguous_success_statement_search_artifact_raises() -> None:
+    with pytest.raises(ChatStreamArtifactContractError):
+        tool_output_result(
+            ToolMessage(
+                content='{"ok":true}',
+                name="statement_search",
+                tool_call_id="call-mixed",
+                artifact={"targets": [], "sources": []},
+            )
+        )
+
+
+def test_malformed_statement_selector_raises() -> None:
+    artifact = {
+        "toolCallId": None,
+        "document_id": "doc-1",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [],
+                "pdf_regions": [],
+            }
+        ],
+    }
+
+    with pytest.raises(ChatStreamArtifactContractError):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-malformed",
+                artifact=artifact,
+            )
+        )
+
+
+def test_non_dict_known_tool_message_artifact_raises() -> None:
+    with pytest.raises(ChatStreamArtifactContractError):
+        tool_output_result(
+            ToolMessage(
+                content="ok",
+                name="statement_search",
+                tool_call_id="call-bad-artifact",
+                artifact=["bad"],
+            )
+        )
+
+
+def test_statement_search_no_match_allows_null_output_and_artifact() -> None:
+    output_result = tool_output_result(
+        ToolMessage(
+            content="null",
+            name="statement_search",
+            tool_call_id="call-no-match",
+            artifact=None,
+        )
+    )
+
+    assert output_result.status == "success"
+    assert output_result.output is None
     assert output_result.artifact is None
+    assert tool_data_chunks("call-no-match", output_result) == ()

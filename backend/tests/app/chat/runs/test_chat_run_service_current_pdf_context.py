@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import pytest
 from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
@@ -202,6 +204,64 @@ async def test_prepare_new_run_document_only_delta_updates_state_and_context(
         "document_id": str(second_document_id),
     }
     assert reading_events[0].metadata_json["current_pdf_page"] is None
+
+
+async def test_prepare_new_run_rejects_explicit_current_pdf_document_page_mismatch(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    second_document_id = await app_factory.add_project_document(
+        project_id,
+        title="Second.pdf",
+        with_ocr=False,
+    )
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+                currentPdfPage={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+        )
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+    assert thread is not None
+    assert thread.metadata_json is not None
+    state_before_rejected_request = thread.metadata_json["current_pdf_state"]
+
+    async with session_factory() as session:
+        with pytest.raises(ChatCurrentPageInvalidError):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(
+                    message="Contradictory context",
+                    currentPdfName="Second.pdf",
+                    currentPdfDocumentId=str(document_id),
+                    currentPdfPage={
+                        "document_id": second_document_id,
+                        "page_index": 0,
+                        "page_number": 1,
+                    },
+                ),
+            )
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["current_pdf_state"] == state_before_rejected_request
 
 
 async def test_prepare_new_run_explicit_null_clears_current_pdf_state(

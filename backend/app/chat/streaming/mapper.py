@@ -165,15 +165,17 @@ class StreamEventMapper:
         if tool_call_id in self.state.completed_steps:
             return []
 
-        self.state.completed_steps.add(tool_call_id)
         output_result = tool_output_result(message)
         self.state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
-        events: list[StreamChunk] = [
-            stream_tool_output_chunk(tool_call_id, output_result)
-        ]
-        for data_chunk in tool_data_chunks(tool_call_id, output_result):
-            events.append(data_chunk)
+        data_chunks = tool_data_chunks(tool_call_id, output_result)
+        for data_chunk in data_chunks:
             self.state.persisted_ui_parts.add_data_chunk(data_chunk)
+
+        self.state.completed_steps.add(tool_call_id)
+        events: list[StreamChunk] = [
+            stream_tool_output_chunk(tool_call_id, output_result),
+            *data_chunks,
+        ]
         events.extend(self.finish_active_content_parts())
         events.append(FinishStepChunk())
         return events

@@ -127,16 +127,17 @@ def coerce_reading_position_metadata(
 
 def coerce_mentioned_statement_contexts(
     value: object,
-) -> tuple[MentionedStatementContext, ...]:
+) -> tuple[MentionedStatementContext, ...] | None:
     if not isinstance(value, list):
-        return ()
+        return None
     statements: list[MentionedStatementContext] = []
     for item in value:
         if not isinstance(item, dict):
-            continue
+            return None
         statement = _coerce_mentioned_statement(item)
-        if statement is not None:
-            statements.append(statement)
+        if statement is None:
+            return None
+        statements.append(statement)
     return tuple(statements)
 
 
