@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+import app.statement_index.builder as builder_module
 from app.region_geometry import (
     AppLineRegion,
     AppPdfRegion,
@@ -14,6 +15,7 @@ from app.statement_index.builder import (
     link_statement_graph,
 )
 from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.sanitization import AppResolvedStatements
 
 
 def _statement_input(
@@ -23,7 +25,9 @@ def _statement_input(
     source_payload_hash: str | None = "payload-hash",
 ) -> StatementIndexInput:
     return StatementIndexInput(
-        app_resolved_statements_json=resolved_statements_json,
+        app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+            resolved_statements_json
+        ),
         ocr_markdown=ocr_markdown,
         source_payload_hash=source_payload_hash,
     )
@@ -44,7 +48,7 @@ def _valid_statement(**overrides: object) -> dict[str, object]:
     "payload,match",
     [
         ({}, "statements list"),
-        ({"statements": "bad"}, "statements list"),
+        ({"statements": "bad"}, "statements must be a list"),
         ({"statements": ["bad"]}, "must be a dictionary"),
         ({"statements": [_valid_statement(index="bad")]}, "index"),
         ({"statements": [_valid_statement(index=True)]}, "index"),
@@ -82,7 +86,7 @@ def test_build_statement_row_drafts_rejects_malformed_display_fields(
         )
 
 
-def test_build_statement_row_drafts_accepts_valid_supplied_used_by() -> None:
+def test_build_statement_row_drafts_ignores_supplied_used_by() -> None:
     drafts = build_statement_row_drafts(
         _statement_input(
             {
@@ -94,7 +98,7 @@ def test_build_statement_row_drafts_accepts_valid_supplied_used_by() -> None:
         )
     )
 
-    assert drafts[0].used_by == [1]
+    assert drafts[0].used_by == []
     assert drafts[1].used_by == []
 
 
@@ -172,6 +176,34 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert theorem.markdown_start_offset == theorem_start
     assert theorem.markdown_start_line == 4
     assert theorem.page_indices == [2]
+
+
+def test_builder_consumes_typed_regions_without_region_re_normalizers() -> None:
+    statement_input = _statement_input(
+        {
+            "statements": [
+                _valid_statement(
+                    pdf_regions=[{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                    line_regions=[{"page_index": 0, "global_line_index": 3}],
+                )
+            ]
+        }
+    )
+    row = statement_input.app_resolved_statements.statement_rows()[0]
+
+    assert not hasattr(builder_module, "normalize_pdf_regions_for_app")
+    assert not hasattr(builder_module, "normalize_line_regions_for_app")
+    assert row.pdf_regions == (
+        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
+    )
+    assert row.line_regions == (
+        AppLineRegion(page_index=0, bbox_2d=None, global_line_index=3),
+    )
+
+    draft = build_statement_row_drafts(statement_input)[0]
+
+    assert draft.pdf_regions == list(row.pdf_regions)
+    assert draft.line_regions == list(row.line_regions)
 
 
 def test_build_statement_row_drafts_accepts_line_only_locations_when_offsets_absent() -> (
@@ -258,7 +290,7 @@ def test_build_statement_row_drafts_rejects_malformed_line_fields_with_valid_off
                 "markdown_start_line": 7,
                 "markdown_end_line": 8,
             },
-            "markdown_start_offset.*non-null",
+            "non-null markdown_start_offset",
         ),
         ({"markdown_start_offset": 5, "markdown_end_offset": 4}, "ordered"),
         ({"markdown_start_offset": 0, "markdown_end_offset": 99}, "bounds"),
@@ -273,7 +305,7 @@ def test_build_statement_row_drafts_rejects_malformed_line_fields_with_valid_off
                 "proof_markdown_start_line": 9,
                 "proof_markdown_end_line": 10,
             },
-            "proof_markdown_start_offset.*non-null",
+            "non-null proof_markdown_start_offset",
         ),
     ],
 )
@@ -311,7 +343,10 @@ def test_build_statement_row_drafts_rejects_present_non_list_region_fields(
     field_name: str,
     value: object,
 ) -> None:
-    with pytest.raises(StatementIndexContractError, match=field_name):
+    with pytest.raises(
+        (StatementIndexContractError, RegionGeometryContractError),
+        match=field_name,
+    ):
         build_statement_row_drafts(
             _statement_input({"statements": [_valid_statement(**{field_name: value})]})
         )
@@ -397,13 +432,14 @@ def test_link_statement_graph_rejects_dangling_references() -> None:
         link_statement_graph(drafts)
 
 
-def test_link_statement_graph_rejects_dangling_supplied_used_by() -> None:
+def test_link_statement_graph_ignores_dangling_supplied_used_by() -> None:
     drafts = build_statement_row_drafts(
         _statement_input({"statements": [_valid_statement(index=0, used_by=[999])]})
     )
 
-    with pytest.raises(StatementIndexContractError, match="unknown statement index"):
-        link_statement_graph(drafts)
+    linked = link_statement_graph(drafts)
+
+    assert linked[0].used_by == []
 
 
 def test_build_statement_label_drafts_normalizes_and_dedupes_by_label_kind() -> None:

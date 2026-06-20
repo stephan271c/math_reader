@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, cast
 
 from app.db.sanitization import strip_nul_chars
 from app.region_geometry import (
+    AppLineRegion,
+    AppPdfRegion,
+    BBox2D,
     line_regions_to_payload,
     normalize_line_regions_for_app,
     normalize_pdf_regions_for_app,
@@ -44,9 +48,38 @@ APP_STATEMENT_FIELDS = frozenset(
         "proof_line_regions",
         "equations",
         "references",
-        "used_by",
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class AppStatementRow:
+    statement_index: int
+    statement_type: str | None
+    author_label: str | None
+    system_number: str | None
+    statement_text: str
+    proof_text: str | None
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    page_start_index: int | None
+    page_end_index: int | None
+    page_indices: tuple[int, ...]
+    pdf_regions: tuple[AppPdfRegion, ...]
+    line_regions: tuple[AppLineRegion, ...]
+    proof_markdown_start_offset: int | None
+    proof_markdown_end_offset: int | None
+    proof_markdown_start_line: int | None
+    proof_markdown_end_line: int | None
+    proof_page_start_index: int | None
+    proof_page_end_index: int | None
+    proof_page_indices: tuple[int, ...]
+    proof_pdf_regions: tuple[AppPdfRegion, ...]
+    proof_line_regions: tuple[AppLineRegion, ...]
+    equations: tuple[str, ...] | None
+    references: tuple[int, ...]
 
 
 def strict_int_or_none(value: Any) -> int | None:
@@ -93,38 +126,6 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
                 f"strict integer; got {type(resolved_index).__name__}."
             )
         indices.append(resolved_index)
-    return ordered_unique_ints(indices)
-
-
-def _used_by_pointer_indices(raw_used_by: Any) -> list[int]:
-    if not isinstance(raw_used_by, list):
-        raise StatementIndexContractError(
-            f"Statement used_by must be a list when present; "
-            f"got {type(raw_used_by).__name__}."
-        )
-    indices: list[int] = []
-    for member_index, pointer in enumerate(raw_used_by):
-        direct_index = strict_int_or_none(pointer)
-        if direct_index is not None:
-            indices.append(direct_index)
-            continue
-        if not isinstance(pointer, dict):
-            raise StatementIndexContractError(
-                f"Statement used_by[{member_index}] must be a strict integer "
-                f"or pointer dictionary; got {type(pointer).__name__}."
-            )
-        if "statement_index" not in pointer:
-            raise StatementIndexContractError(
-                f"Statement used_by[{member_index}] pointer dictionary must "
-                "contain statement_index."
-            )
-        statement_index = pointer["statement_index"]
-        if strict_int_or_none(statement_index) is None:
-            raise StatementIndexContractError(
-                f"Statement used_by[{member_index}].statement_index must be a "
-                f"strict integer; got {type(statement_index).__name__}."
-            )
-        indices.append(statement_index)
     return ordered_unique_ints(indices)
 
 
@@ -225,6 +226,43 @@ def _validate_statement_text(
         )
 
 
+def _validate_optional_string_field(
+    statement: dict[str, Any],
+    field_name: str,
+    *,
+    statement_index: int,
+) -> None:
+    value = statement.get(field_name)
+    if value is not None and not isinstance(value, str):
+        raise StatementIndexContractError(
+            f"Statement payload field {field_name} must be a string or None "
+            f"for statement_index={statement_index}; got {type(value).__name__}."
+        )
+
+
+def _validate_optional_string_list_field(
+    statement: dict[str, Any],
+    field_name: str,
+    *,
+    statement_index: int,
+) -> None:
+    if field_name not in statement:
+        return
+    value = statement[field_name]
+    if not isinstance(value, list):
+        raise StatementIndexContractError(
+            f"Statement payload field {field_name} must be a list when present "
+            f"for statement_index={statement_index}; got {type(value).__name__}."
+        )
+    for member_index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise StatementIndexContractError(
+                f"Statement payload field {field_name}[{member_index}] must be "
+                f"a string for statement_index={statement_index}; "
+                f"got {type(item).__name__}."
+            )
+
+
 def _optional_int_field(
     statement: dict[str, Any],
     field_name: str,
@@ -255,6 +293,37 @@ def _optional_int_field(
             f"for statement_index={statement_index}; got {value}."
         )
     return value
+
+
+def _optional_int_list_field(
+    statement: dict[str, Any],
+    field_name: str,
+    *,
+    statement_index: int,
+) -> list[int]:
+    if field_name not in statement or statement[field_name] is None:
+        return []
+    value = statement[field_name]
+    if not isinstance(value, list):
+        raise StatementIndexContractError(
+            f"Statement payload field {field_name} must be a list when present "
+            f"for statement_index={statement_index}; got {type(value).__name__}."
+        )
+    output: list[int] = []
+    for member_index, item in enumerate(value):
+        if strict_int_or_none(item) is None:
+            raise StatementIndexContractError(
+                f"Statement payload field {field_name}[{member_index}] must be "
+                f"a strict integer for statement_index={statement_index}; "
+                f"got {type(item).__name__}."
+            )
+        if item < 0:
+            raise StatementIndexContractError(
+                f"Statement payload field {field_name}[{member_index}] must be "
+                f"non-negative for statement_index={statement_index}; got {item}."
+            )
+        output.append(item)
+    return ordered_unique_ints(output)
 
 
 def _validate_offset_span(
@@ -310,8 +379,12 @@ def _validate_location_fields(
     for field_name in (
         "markdown_start_line",
         "markdown_end_line",
+        "page_start_index",
+        "page_end_index",
         "proof_markdown_start_line",
         "proof_markdown_end_line",
+        "proof_page_start_index",
+        "proof_page_end_index",
     ):
         _optional_int_field(
             statement,
@@ -332,6 +405,30 @@ def _validate_location_fields(
     )
 
 
+def _validate_preserved_fields(
+    statement: dict[str, Any],
+    *,
+    statement_index: int,
+) -> None:
+    _validate_optional_string_field(
+        statement,
+        "proof",
+        statement_index=statement_index,
+    )
+    _validate_optional_string_list_field(
+        statement,
+        "equations",
+        statement_index=statement_index,
+    )
+    for field_name in ("page_indices", "proof_page_indices"):
+        if field_name in statement:
+            statement[field_name] = _optional_int_list_field(
+                statement,
+                field_name,
+                statement_index=statement_index,
+            )
+
+
 def _sanitize_statement(
     statement: dict[str, Any],
     *,
@@ -347,36 +444,13 @@ def _sanitize_statement(
     _validate_display_metadata(sanitized_statement, statement_index=statement_index)
     _validate_statement_text(sanitized_statement, statement_index=statement_index)
     _validate_location_fields(sanitized_statement, statement_index=statement_index)
+    _validate_preserved_fields(sanitized_statement, statement_index=statement_index)
     _project_region_payloads(sanitized_statement)
     if "references" in sanitized_statement:
         sanitized_statement["references"] = _reference_pointer_indices(
             sanitized_statement["references"]
         )
-    if "used_by" in sanitized_statement:
-        sanitized_statement["used_by"] = _used_by_pointer_indices(
-            sanitized_statement["used_by"]
-        )
     return sanitized_statement
-
-
-def _validate_supplied_used_by_targets(
-    statements: list[dict[str, Any]],
-    *,
-    known_indexes: set[int],
-) -> None:
-    for statement in statements:
-        statement_index = cast(int, statement["index"])
-        used_by = statement.get("used_by")
-        if not isinstance(used_by, list):
-            continue
-        for target_index in used_by:
-            if target_index not in known_indexes:
-                raise StatementIndexContractError(
-                    "Statement used_by pointer does not resolve within the "
-                    "pipeline payload "
-                    f"source_statement_index={statement_index}, "
-                    f"target_statement_index={target_index}."
-                )
 
 
 def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
@@ -418,17 +492,129 @@ def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
         seen_indexes.add(statement_index)
         sanitized_statements.append(sanitized_statement)
 
-    _validate_supplied_used_by_targets(
-        sanitized_statements,
-        known_indexes=seen_indexes,
+    return {"statements": sanitized_statements}
+
+
+def _frozen_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType(
+            {key: _frozen_json(item) for key, item in value.items()}
+        )
+    if isinstance(value, list):
+        return tuple(_frozen_json(item) for item in value)
+    return value
+
+
+def _mutable_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _mutable_json(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_mutable_json(item) for item in value]
+    return deepcopy(value)
+
+
+def _bbox_from_projected_payload(value: list[float]) -> BBox2D:
+    return (
+        float(value[0]),
+        float(value[1]),
+        float(value[2]),
+        float(value[3]),
     )
 
-    return {"statements": sanitized_statements}
+
+def _pdf_region_rows_from_projected_payload(
+    value: list[dict[str, Any]],
+) -> tuple[AppPdfRegion, ...]:
+    return tuple(
+        AppPdfRegion(
+            page_index=cast(int, item["page_index"]),
+            bbox_2d=_bbox_from_projected_payload(cast(list[float], item["bbox_2d"])),
+        )
+        for item in value
+    )
+
+
+def _line_region_rows_from_projected_payload(
+    value: list[dict[str, Any]],
+) -> tuple[AppLineRegion, ...]:
+    rows: list[AppLineRegion] = []
+    for item in value:
+        bbox = item.get("bbox_2d")
+        rows.append(
+            AppLineRegion(
+                page_index=cast(int, item["page_index"]),
+                bbox_2d=(
+                    _bbox_from_projected_payload(cast(list[float], bbox))
+                    if bbox is not None
+                    else None
+                ),
+                global_line_index=cast(int | None, item.get("global_line_index")),
+                block_index=cast(int | None, item.get("block_index")),
+                line_index=cast(int | None, item.get("line_index")),
+            )
+        )
+    return tuple(rows)
+
+
+def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRow:
+    return AppStatementRow(
+        statement_index=cast(int, statement["index"]),
+        statement_type=cast(str | None, statement.get("type")),
+        author_label=cast(str | None, statement.get("author_label")),
+        system_number=cast(str | None, statement.get("system_number")),
+        statement_text=cast(str, statement["statement"]),
+        proof_text=cast(str | None, statement.get("proof")),
+        markdown_start_offset=cast(int | None, statement.get("markdown_start_offset")),
+        markdown_end_offset=cast(int | None, statement.get("markdown_end_offset")),
+        markdown_start_line=cast(int | None, statement.get("markdown_start_line")),
+        markdown_end_line=cast(int | None, statement.get("markdown_end_line")),
+        page_start_index=cast(int | None, statement.get("page_start_index")),
+        page_end_index=cast(int | None, statement.get("page_end_index")),
+        page_indices=tuple(cast(list[int], statement.get("page_indices", []))),
+        pdf_regions=_pdf_region_rows_from_projected_payload(
+            cast(list[dict[str, Any]], statement.get("pdf_regions", []))
+        ),
+        line_regions=_line_region_rows_from_projected_payload(
+            cast(list[dict[str, Any]], statement.get("line_regions", []))
+        ),
+        proof_markdown_start_offset=cast(
+            int | None, statement.get("proof_markdown_start_offset")
+        ),
+        proof_markdown_end_offset=cast(
+            int | None, statement.get("proof_markdown_end_offset")
+        ),
+        proof_markdown_start_line=cast(
+            int | None, statement.get("proof_markdown_start_line")
+        ),
+        proof_markdown_end_line=cast(
+            int | None, statement.get("proof_markdown_end_line")
+        ),
+        proof_page_start_index=cast(
+            int | None, statement.get("proof_page_start_index")
+        ),
+        proof_page_end_index=cast(int | None, statement.get("proof_page_end_index")),
+        proof_page_indices=tuple(
+            cast(list[int], statement.get("proof_page_indices", []))
+        ),
+        proof_pdf_regions=_pdf_region_rows_from_projected_payload(
+            cast(list[dict[str, Any]], statement.get("proof_pdf_regions", []))
+        ),
+        proof_line_regions=_line_region_rows_from_projected_payload(
+            cast(list[dict[str, Any]], statement.get("proof_line_regions", []))
+        ),
+        equations=(
+            tuple(cast(list[str], statement["equations"]))
+            if "equations" in statement
+            else None
+        ),
+        references=tuple(cast(list[int], statement.get("references", []))),
+    )
 
 
 @dataclass(frozen=True, slots=True, init=False)
 class AppResolvedStatements:
-    payload: dict[str, Any]
+    _payload: Mapping[str, Any]
+    _statement_rows: tuple[AppStatementRow, ...]
 
     def __init__(self, *, _payload: dict[str, Any], _trusted: bool = False) -> None:
         if not _trusted:
@@ -438,7 +624,21 @@ class AppResolvedStatements:
             )
         if not isinstance(_payload, dict):
             raise TypeError("AppResolvedStatements payload must be a dictionary.")
-        object.__setattr__(self, "payload", deepcopy(_payload))
+        payload = deepcopy(_payload)
+        statements = payload.get("statements", [])
+        if not isinstance(statements, list):
+            raise TypeError("AppResolvedStatements payload statements must be a list.")
+        rows = tuple(
+            _app_statement_row_from_payload(cast(dict[str, Any], statement))
+            for statement in statements
+            if isinstance(statement, dict)
+        )
+        if len(rows) != len(statements):
+            raise TypeError("AppResolvedStatements statements must be dictionaries.")
+        object.__setattr__(
+            self, "_payload", cast(Mapping[str, Any], _frozen_json(payload))
+        )
+        object.__setattr__(self, "_statement_rows", rows)
 
     @classmethod
     def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
@@ -448,4 +648,7 @@ class AppResolvedStatements:
         )
 
     def as_dict(self) -> dict[str, Any]:
-        return deepcopy(self.payload)
+        return cast(dict[str, Any], _mutable_json(self._payload))
+
+    def statement_rows(self) -> tuple[AppStatementRow, ...]:
+        return self._statement_rows

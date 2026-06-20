@@ -290,7 +290,7 @@ class StatementIndexRepository:
         source_hash = _canonical_json_sha256(app_resolved_statements_json)
         drafts = build_statement_row_drafts(
             StatementIndexInput(
-                app_resolved_statements_json=app_resolved_statements_json,
+                app_resolved_statements=app_resolved_statements,
                 ocr_markdown=ocr_markdown,
                 source_payload_hash=source_hash,
             )

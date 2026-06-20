@@ -58,6 +58,16 @@ class StatementPayloadItem:
 
 
 @dataclass(frozen=True, slots=True)
+class ParsedStatementMetadata:
+    item: StatementPayloadItem
+    references: list[int]
+    used_by: list[int]
+    page_indices: list[int]
+    proof_page_indices: list[int]
+    proof_span: TextSpan | None
+
+
+@dataclass(frozen=True, slots=True)
 class StatementSpanValidationRecord:
     statement_index: int
     name: str
@@ -254,20 +264,17 @@ def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> s
 
 
 def _statement_context_from_payload(
-    statement: dict[str, Any],
+    metadata: ParsedStatementMetadata,
     *,
-    statement_index: int,
     line_starts: list[int] | None = None,
     text_length: int | None = None,
 ) -> dict[str, Any]:
+    statement = metadata.item.statement
+    statement_index = metadata.item.index
     statement_start = _strict_int_or_none(statement.get("markdown_start_offset"))
     statement_end = _strict_int_or_none(statement.get("markdown_end_offset"))
     statement_span = _bounded_span_or_none(statement_start, statement_end, text_length)
-    proof_span = _optional_proof_span_from_payload(
-        statement,
-        statement_index=statement_index,
-        text_length=text_length,
-    )
+    proof_span = metadata.proof_span
     statement_start_line = _strict_int_or_none(statement.get("markdown_start_line"))
     statement_end_line = _strict_int_or_none(statement.get("markdown_end_line"))
     proof_start_line = _strict_int_or_none(statement.get("proof_markdown_start_line"))
@@ -295,26 +302,14 @@ def _statement_context_from_payload(
         "author_label": statement.get("author_label"),
         "system_number": statement.get("system_number"),
         "labels": _list_field(statement.get("labels")),
-        "references": _optional_strict_int_list(
-            statement.get("references"),
-            field_name="references",
-            statement_index=statement_index,
-        ),
-        "used_by": _optional_strict_int_list(
-            statement.get("used_by"),
-            field_name="used_by",
-            statement_index=statement_index,
-        ),
+        "references": metadata.references,
+        "used_by": metadata.used_by,
         "statement": statement.get("statement"),
         "markdown_start_offset": statement_span.start if statement_span else None,
         "markdown_end_offset": statement_span.end if statement_span else None,
         "markdown_start_line": statement_start_line,
         "markdown_end_line": statement_end_line,
-        "page_indices": _optional_strict_int_list(
-            statement.get("page_indices"),
-            field_name="page_indices",
-            statement_index=statement_index,
-        ),
+        "page_indices": metadata.page_indices,
         "pdf_regions": _pdf_region_list(
             statement.get("pdf_regions"),
             field_name="pdf_regions",
@@ -328,11 +323,7 @@ def _statement_context_from_payload(
         "proof_markdown_end_offset": proof_span.end if proof_span else None,
         "proof_markdown_start_line": proof_start_line,
         "proof_markdown_end_line": proof_end_line,
-        "proof_page_indices": _optional_strict_int_list(
-            statement.get("proof_page_indices"),
-            field_name="proof_page_indices",
-            statement_index=statement_index,
-        ),
+        "proof_page_indices": metadata.proof_page_indices,
         "proof_pdf_regions": _pdf_region_list(
             statement.get("proof_pdf_regions"),
             field_name="proof_pdf_regions",
@@ -344,29 +335,45 @@ def _statement_context_from_payload(
     }
 
 
-def _preflight_statement_metadata(
+def _parse_statement_metadata(
     statement_items: list[StatementPayloadItem],
     *,
     text_length: int,
-) -> None:
+) -> list[ParsedStatementMetadata]:
+    parsed: list[ParsedStatementMetadata] = []
     for item in statement_items:
         statement = item.statement
-        for field_name in (
-            "references",
-            "used_by",
-            "page_indices",
-            "proof_page_indices",
-        ):
-            _optional_strict_int_list(
-                statement.get(field_name),
-                field_name=field_name,
-                statement_index=item.index,
+        parsed.append(
+            ParsedStatementMetadata(
+                item=item,
+                references=_optional_strict_int_list(
+                    statement.get("references"),
+                    field_name="references",
+                    statement_index=item.index,
+                ),
+                used_by=_optional_strict_int_list(
+                    statement.get("used_by"),
+                    field_name="used_by",
+                    statement_index=item.index,
+                ),
+                page_indices=_optional_strict_int_list(
+                    statement.get("page_indices"),
+                    field_name="page_indices",
+                    statement_index=item.index,
+                ),
+                proof_page_indices=_optional_strict_int_list(
+                    statement.get("proof_page_indices"),
+                    field_name="proof_page_indices",
+                    statement_index=item.index,
+                ),
+                proof_span=_optional_proof_span_from_payload(
+                    statement,
+                    statement_index=item.index,
+                    text_length=text_length,
+                ),
             )
-        _optional_proof_span_from_payload(
-            statement,
-            statement_index=item.index,
-            text_length=text_length,
         )
+    return parsed
 
 
 def _line_starts(text: str) -> list[int]:
@@ -436,12 +443,13 @@ def _statement_span_validation_manifest(
 
 
 def _statement_intervals(
-    text: str, statement_items: list[StatementPayloadItem]
+    text: str, statement_metadata: list[ParsedStatementMetadata]
 ) -> StatementIntervalResult:
     intervals: list[StatementInterval] = []
     validations: list[StatementSpanValidationRecord] = []
 
-    for item in statement_items:
+    for metadata in statement_metadata:
+        item = metadata.item
         statement = item.statement
         statement_text = statement.get("statement")
         if not isinstance(statement_text, str) or not statement_text.strip():
@@ -473,11 +481,7 @@ def _statement_intervals(
         )
         assert statement_span is not None
 
-        proof_span = _optional_proof_span_from_payload(
-            statement,
-            statement_index=item.index,
-            text_length=len(text),
-        )
+        proof_span = metadata.proof_span
         protected_span = statement_span
         if proof_span is not None:
             protected_span = TextSpan(
@@ -519,8 +523,11 @@ def _build_rag_chunks_with_diagnostics(
     if min_chunk_chars < 0:
         raise ValueError("min_chunk_chars must be non-negative")
     statement_items = _validated_statement_items(resolved_payload)
-    _preflight_statement_metadata(statement_items, text_length=len(text))
-    interval_result = _statement_intervals(text, statement_items)
+    statement_metadata = _parse_statement_metadata(
+        statement_items,
+        text_length=len(text),
+    )
+    interval_result = _statement_intervals(text, statement_metadata)
     statement_intervals = interval_result.intervals
     statement_span_validation = _statement_span_validation_manifest(
         interval_result.validations
@@ -562,12 +569,11 @@ def _build_rag_chunks_with_diagnostics(
     statement_regions_by_index: dict[int, list[PdfRegion]] = {}
     proof_regions_by_index: dict[int, list[PdfRegion]] = {}
     statement_context_by_index: dict[int, dict[str, Any]] = {}
-    for item in statement_items:
-        statement = item.statement
-        index = item.index
+    for metadata in statement_metadata:
+        statement = metadata.item.statement
+        index = metadata.item.index
         statement_context_by_index[index] = _statement_context_from_payload(
-            statement,
-            statement_index=index,
+            metadata,
             line_starts=line_starts,
             text_length=len(text),
         )

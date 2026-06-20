@@ -286,6 +286,89 @@ def test_app_resolved_statements_preserves_empty_region_lists() -> None:
     assert statement["proof_line_regions"] == []
 
 
+def test_app_resolved_statements_exports_do_not_mutate_boundary() -> None:
+    resolved = _app_resolved(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": "Lemma 1.",
+                    "references": [{"resolved_index": 1}],
+                },
+                {
+                    "index": 1,
+                    "type": "Theorem",
+                    "author_label": "2",
+                    "statement": "Theorem 2.",
+                },
+            ]
+        }
+    )
+
+    exported = resolved.as_dict()
+    exported["statements"][0]["statement"] = "Changed."
+    exported["statements"][0]["references"].append(99)
+    exported["statements"].append(
+        {
+            "index": 99,
+            "type": "Lemma",
+            "author_label": "99",
+            "statement": "Injected.",
+        }
+    )
+
+    assert not hasattr(resolved, "payload")
+    assert resolved.as_dict()["statements"][0]["statement"] == "Lemma 1."
+    assert resolved.as_dict()["statements"][0]["references"] == [1]
+    assert len(resolved.as_dict()["statements"]) == 2
+    rows = resolved.statement_rows()
+    assert rows[0].statement_text == "Lemma 1."
+    assert rows[0].references == (1,)
+
+
+def test_app_resolved_statement_rows_expose_typed_regions() -> None:
+    resolved = _app_resolved(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": "Lemma 1.",
+                    "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                    "line_regions": [{"page_index": 0, "global_line_index": 3}],
+                    "proof_pdf_regions": [{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
+                    "proof_line_regions": [
+                        {"page_index": 1, "block_index": 2, "line_index": 4}
+                    ],
+                }
+            ]
+        }
+    )
+
+    row = resolved.statement_rows()[0]
+
+    assert row.pdf_regions == (
+        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
+    )
+    assert row.line_regions == (
+        AppLineRegion(page_index=0, bbox_2d=None, global_line_index=3),
+    )
+    assert row.proof_pdf_regions == (
+        AppPdfRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0)),
+    )
+    assert row.proof_line_regions == (
+        AppLineRegion(
+            page_index=1,
+            bbox_2d=None,
+            block_index=2,
+            line_index=4,
+        ),
+    )
+
+
 @pytest.mark.parametrize(
     "field_name,value",
     [
@@ -590,20 +673,6 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                         "type": "Lemma",
                         "author_label": "1",
                         "statement": "Lemma 1.",
-                        "used_by": [{"note": "bad"}],
-                    }
-                ]
-            },
-            "statement_index",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
                         "markdown_start_offset": "bad",
                         "markdown_end_offset": 1,
                     }
@@ -682,11 +751,11 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                         "type": "Lemma",
                         "author_label": "1",
                         "statement": "Lemma 1.",
-                        "used_by": [999],
+                        "proof": 123,
                     }
                 ]
             },
-            "target_statement_index=999",
+            "field proof",
         ),
         (
             {
@@ -696,11 +765,11 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                         "type": "Lemma",
                         "author_label": "1",
                         "statement": "Lemma 1.",
-                        "used_by": "bad",
+                        "equations": "bad",
                     }
                 ]
             },
-            "used_by must be a list",
+            "field equations",
         ),
         (
             {
@@ -710,67 +779,11 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                         "type": "Lemma",
                         "author_label": "1",
                         "statement": "Lemma 1.",
-                        "used_by": [True],
+                        "equations": ["1.1", 2],
                     }
                 ]
             },
-            "used_by\\[0\\]",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "used_by": ["1"],
-                    }
-                ]
-            },
-            "used_by\\[0\\]",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "used_by": [{"resolved_index": 1}],
-                    }
-                ]
-            },
-            "statement_index",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "used_by": [{"statement_index": True}],
-                    }
-                ]
-            },
-            "strict integer",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "used_by": [{"statement_index": "1"}],
-                    }
-                ]
-            },
-            "strict integer",
+            "equations\\[1\\]",
         ),
     ],
 )
@@ -839,17 +852,17 @@ def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent
 
 
 @pytest.mark.parametrize(
-    "used_by,expected",
+    "used_by",
     [
-        ([1], [1]),
-        ([{"statement_index": 1}], [1]),
-        ([1, {"statement_index": 1}, 0], [1, 0]),
+        [1],
+        [{"statement_index": 1}],
+        [1, {"statement_index": 1}, 0],
+        "bad",
+        [{"note": "bad"}],
+        [True],
     ],
 )
-def test_app_resolved_statements_accepts_supplied_used_by(
-    used_by: list[object],
-    expected: list[int],
-) -> None:
+def test_app_resolved_statements_strips_supplied_used_by(used_by: object) -> None:
     payload = {
         "statements": [
             {
@@ -872,7 +885,7 @@ def test_app_resolved_statements_accepts_supplied_used_by(
 
     sanitized = AppResolvedStatements.from_pipeline_payload(payload).as_dict()
 
-    assert sanitized["statements"][0]["used_by"] == expected
+    assert "used_by" not in sanitized["statements"][0]
 
 
 def test_app_resolved_statements_requires_factory() -> None:
@@ -960,34 +973,6 @@ async def test_statement_index_replacement_preserves_rows_when_validation_fails(
                             }
                         ]
                     }
-                ),
-                ocr_markdown=OCR_MARKDOWN,
-            )
-
-        with pytest.raises(
-            StatementIndexContractError, match="unknown statement index"
-        ):
-            await repository.replace_for_document(
-                document_id=document_id,
-                app_resolved_statements=AppResolvedStatements(
-                    _payload={
-                        "statements": [
-                            {
-                                "index": 0,
-                                "type": "Lemma",
-                                "author_label": "1",
-                                "statement": "Replacement with bad used_by pointer.",
-                                "used_by": [999],
-                            },
-                            {
-                                "index": 1,
-                                "type": "Theorem",
-                                "author_label": "2",
-                                "statement": "Replacement theorem.",
-                            },
-                        ]
-                    },
-                    _trusted=True,
                 ),
                 ocr_markdown=OCR_MARKDOWN,
             )
