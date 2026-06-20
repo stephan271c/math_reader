@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 from pydantic import ValidationError
 from pydantic import field_validator
 from pydantic import model_validator
+from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import (
@@ -115,7 +116,7 @@ def _anchor_pages_from_persisted_json(
     except ValidationError as exc:
         raise DocumentSelectionInvariantError(
             f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{_validation_error_paths(exc, root='pages_json')}."
+            f"{_validation_error_details(exc, root='pages_json')}."
         ) from exc
     return [page.to_read_model() for page in pages]
 
@@ -132,22 +133,40 @@ def _anchor_source_offsets_from_persisted_json(
     except ValidationError as exc:
         raise DocumentSelectionInvariantError(
             f"Malformed chat anchor source_offsets_json for {_anchor_context(anchor)}: "
-            f"{_validation_error_paths(exc, root='source_offsets_json')}."
+            f"{_validation_error_details(exc, root='source_offsets_json')}."
         ) from exc
     if not offsets.has_known_span:
         return None
     return offsets
 
 
-def _validation_error_paths(exc: ValidationError, *, root: str) -> str:
-    paths = [
-        _format_validation_path(error.get("loc", ()), root=root)
+def _validation_error_details(exc: ValidationError, *, root: str) -> str:
+    details = [
+        (
+            f"{_format_validation_path(error.get('loc', ()), root=root)}: "
+            f"{_validation_error_reason(error)}"
+        )
         for error in exc.errors()
     ]
-    unique_paths = list(dict.fromkeys(paths))
-    if not unique_paths:
+    unique_details = list(dict.fromkeys(details))
+    if not unique_details:
         return root
-    return ", ".join(unique_paths)
+    return ", ".join(unique_details)
+
+
+def _validation_error_reason(error: ErrorDetails) -> str:
+    ctx = error.get("ctx")
+    if isinstance(ctx, dict):
+        custom_error = ctx.get("error")
+        if custom_error is not None:
+            return str(custom_error)
+    message = error.get("msg")
+    if isinstance(message, str) and message:
+        return message
+    error_type = error.get("type")
+    if isinstance(error_type, str) and error_type:
+        return error_type
+    return "validation failed"
 
 
 def _format_validation_path(location: tuple[object, ...], *, root: str) -> str:
