@@ -46,7 +46,11 @@ def test_persisted_ui_parts_applies_successful_tool_output() -> None:
 
     persisted.apply_tool_output(
         "call-list",
-        ToolOutputResult(status="success", output=[]),
+        ToolOutputResult(
+            status="success",
+            output=[],
+            tool_name="list_project_documents",
+        ),
     )
 
     assert persisted.parts[1] == {
@@ -80,6 +84,7 @@ def test_persisted_ui_parts_applies_error_tool_output() -> None:
         ToolOutputResult(
             status="error",
             output="Document OCR unavailable",
+            tool_name="read_file",
             error_text="Document OCR unavailable",
         ),
     )
@@ -149,8 +154,45 @@ def test_persisted_ui_parts_wrong_type_with_matching_tool_call_id_raises() -> No
     ):
         persisted.apply_tool_output(
             "call-list",
-            ToolOutputResult(status="success", output=[]),
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
         )
+
+
+def test_persisted_ui_parts_wrong_tool_part_type_with_matching_tool_call_id_raises() -> (
+    None
+):
+    persisted_part = {
+        "type": "tool-read_file",
+        "toolCallId": "call-list",
+        "state": "output-available",
+        "input": {"document_id": "doc-1"},
+        "title": "Reading PDF markdown",
+        "output": "old output",
+    }
+    persisted = PersistedUiParts(
+        parts=[persisted_part.copy()],
+        tool_part_indexes={"call-list": 0},
+    )
+
+    with pytest.raises(ChatStreamArtifactContractError) as exc_info:
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
+        )
+
+    error = str(exc_info.value)
+    assert "call-list" in error
+    assert "tool-list_project_documents" in error
+    assert "tool-read_file" in error
+    assert persisted.parts[0] == persisted_part
 
 
 def test_persisted_ui_parts_stream_tool_chunk_with_matching_tool_call_id_raises() -> (

@@ -114,9 +114,14 @@ class PersistedUiParts:
     ) -> None:
         tool_part_index = self._required_tool_part_index(tool_call_id)
         matching_part = self.parts[tool_part_index]
+        expected_type = _persisted_tool_part_type(output_result.tool_name)
         updated_part = _updated_persisted_tool_part(
             output_result,
-            _required_persisted_tool_part(tool_call_id, matching_part),
+            _required_persisted_tool_part(
+                tool_call_id=tool_call_id,
+                expected_type=expected_type,
+                matching_part=matching_part,
+            ),
         )
         self.parts[tool_part_index] = updated_part
 
@@ -167,12 +172,16 @@ def _persisted_tool_input_part(
     title: str,
 ) -> PersistedToolPart:
     return {
-        "type": f"tool-{tool_name}",
+        "type": _persisted_tool_part_type(tool_name),
         "toolCallId": tool_call_id,
         "state": "input-available",
         "input": tool_input,
         "title": title,
     }
+
+
+def _persisted_tool_part_type(tool_name: str) -> str:
+    return f"tool-{tool_name}"
 
 
 def stream_tool_output_chunk(
@@ -288,7 +297,9 @@ def _persisted_data_part(
 
 
 def _required_persisted_tool_part(
+    *,
     tool_call_id: str,
+    expected_type: str,
     matching_part: PersistedUiPart,
 ) -> PersistedToolPart:
     if not _is_persisted_tool_part(matching_part):
@@ -301,6 +312,12 @@ def _required_persisted_tool_part(
         raise ChatStreamArtifactContractError(
             f"Tool output for {tool_call_id!r} maps to ui part for "
             f"{matching_part['toolCallId']!r}."
+        )
+    observed_type = matching_part["type"]
+    if observed_type != expected_type:
+        raise ChatStreamArtifactContractError(
+            f"Tool output for {tool_call_id!r} expected persisted ui part type "
+            f"{expected_type!r}, but observed {observed_type!r}."
         )
     return matching_part
 
