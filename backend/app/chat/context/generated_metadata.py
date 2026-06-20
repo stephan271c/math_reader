@@ -5,8 +5,8 @@ from typing import TypedDict
 
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.metadata_coercion import (
-    filtered_string_list_from_metadata,
     is_strict_int,
+    string_list_from_metadata,
 )
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
@@ -166,15 +166,23 @@ def _coerce_mentioned_statement(
         if not valid:
             return None
         line_fields[key] = line
+    reference_names_valid, reference_names = _optional_string_list_field(
+        value,
+        "reference_names",
+    )
+    used_by_names_valid, used_by_names = _optional_string_list_field(
+        value,
+        "used_by_names",
+    )
+    if not reference_names_valid or not used_by_names_valid:
+        return None
     return {
         "document_id": document_id,
         "document_title": document_title,
         "statement_index": statement_index,
         "name": name,
-        "reference_names": filtered_string_list_from_metadata(
-            value.get("reference_names")
-        ),
-        "used_by_names": filtered_string_list_from_metadata(value.get("used_by_names")),
+        "reference_names": reference_names,
+        "used_by_names": used_by_names,
         "markdown_start_line": line_fields["markdown_start_line"],
         "markdown_end_line": line_fields["markdown_end_line"],
         "proof_markdown_start_line": line_fields["proof_markdown_start_line"],
@@ -204,3 +212,15 @@ def _optional_strict_int_field(
     if value is None or is_strict_int(value):
         return True, value
     return False, None
+
+
+def _optional_string_list_field(
+    metadata: Mapping[str, object],
+    key: str,
+) -> tuple[bool, list[str]]:
+    if key not in metadata:
+        return True, []
+    strings = string_list_from_metadata(metadata[key])
+    if strings is None:
+        return False, []
+    return True, strings

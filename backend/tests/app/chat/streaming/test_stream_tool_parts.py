@@ -130,6 +130,55 @@ def test_persisted_ui_parts_non_tool_part_index_raises() -> None:
         )
 
 
+def test_persisted_ui_parts_wrong_type_with_matching_tool_call_id_raises() -> None:
+    persisted = PersistedUiParts(
+        parts=[
+            {
+                "type": "data-rag-sources",
+                "id": "call-list",
+                "toolCallId": "call-list",
+                "data": {},
+            }
+        ],
+        tool_part_indexes={"call-list": 0},
+    )
+
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="call-list.*data-rag-sources",
+    ):
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(status="success", output=[]),
+        )
+
+
+def test_persisted_ui_parts_stream_tool_chunk_with_matching_tool_call_id_raises() -> (
+    None
+):
+    persisted = PersistedUiParts(
+        parts=[
+            {
+                "type": "tool-input-available",
+                "toolCallId": "call-list",
+                "toolName": "list_project_documents",
+                "input": {},
+                "title": "Listing documents",
+            }
+        ],
+        tool_part_indexes={"call-list": 0},
+    )
+
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="call-list.*tool-input-available",
+    ):
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(status="success", output=[]),
+        )
+
+
 def test_persisted_ui_parts_mismatched_tool_call_id_raises() -> None:
     persisted = PersistedUiParts(
         parts=[

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, Literal, NoReturn, TypeGuard, cast
 
 from langchain_core.messages import ToolMessage
 from pydantic import ValidationError
@@ -49,6 +49,12 @@ _STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
     )
 )
 _RAG_SOURCES_ARTIFACT_KEYS = frozenset(("toolCallId", "sources"))
+_PERSISTED_TOOL_PART_STATES = frozenset(
+    ("input-available", "output-available", "output-error")
+)
+_STREAM_TOOL_CHUNK_TYPES = frozenset(
+    ("tool-input-available", "tool-output-available", "tool-output-error")
+)
 
 __all__ = [
     "ChatStreamArtifactContractError",
@@ -285,16 +291,34 @@ def _required_persisted_tool_part(
     tool_call_id: str,
     matching_part: PersistedUiPart,
 ) -> PersistedToolPart:
-    if "toolCallId" not in matching_part:
+    if not _is_persisted_tool_part(matching_part):
+        observed_type = matching_part.get("type")
         raise ChatStreamArtifactContractError(
-            f"Tool output for {tool_call_id!r} maps to a ui part without toolCallId."
+            f"Tool output for {tool_call_id!r} maps to ui part with type "
+            f"{observed_type!r}, not a persisted tool part."
         )
     if matching_part["toolCallId"] != tool_call_id:
         raise ChatStreamArtifactContractError(
             f"Tool output for {tool_call_id!r} maps to ui part for "
             f"{matching_part['toolCallId']!r}."
         )
-    return cast(PersistedToolPart, matching_part)
+    return matching_part
+
+
+def _is_persisted_tool_part(
+    part: PersistedUiPart,
+) -> TypeGuard[PersistedToolPart]:
+    part_type = part.get("type")
+    return (
+        isinstance(part_type, str)
+        and part_type.startswith("tool-")
+        and len(part_type) > len("tool-")
+        and part_type not in _STREAM_TOOL_CHUNK_TYPES
+        and isinstance(part.get("toolCallId"), str)
+        and part.get("state") in _PERSISTED_TOOL_PART_STATES
+        and isinstance(part.get("input"), dict)
+        and isinstance(part.get("title"), str)
+    )
 
 
 def _updated_persisted_tool_part(

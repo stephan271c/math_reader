@@ -71,6 +71,21 @@ def _valid_selection(document_id: str = "doc-1") -> dict[str, object]:
     }
 
 
+def _valid_mentioned_statement(document_id: str = "doc-1") -> dict[str, object]:
+    return {
+        "document_id": document_id,
+        "document_title": "Paper.pdf",
+        "statement_index": 1,
+        "name": "Theorem 1",
+        "reference_names": ["Lemma 1"],
+        "used_by_names": [],
+        "markdown_start_line": 1,
+        "markdown_end_line": 2,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+    }
+
+
 def _project_document_event_metadata(document_id: str) -> dict[str, object]:
     return {
         "item": {
@@ -1074,6 +1089,87 @@ def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines
         is None
     )
     assert draft_from_persisted_context_message(message) is None
+
+
+@pytest.mark.parametrize(
+    ("relationship_field", "invalid_value"),
+    [
+        ("reference_names", "Lemma 1"),
+        ("reference_names", ["Lemma 1", 3]),
+        ("used_by_names", "Theorem 2"),
+        ("used_by_names", ["Theorem 2", 3]),
+    ],
+)
+def test_generated_metadata_rejects_mentioned_statement_relationship_lists(
+    relationship_field: str,
+    invalid_value: object,
+) -> None:
+    document_id = str(uuid4())
+    statement = _valid_mentioned_statement(document_id)
+    malformed_statement = {
+        **statement,
+        "statement_index": 2,
+        "name": "Theorem 2",
+        relationship_field: invalid_value,
+    }
+    metadata = {"mentioned_statements": [statement, malformed_statement]}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<mentioned_statements>Theorem 1</mentioned_statements>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=uuid4(),
+    )
+
+    assert (
+        generated_context_metadata_from_persisted(
+            "mentioned_statements",
+            metadata,
+        )
+        is None
+    )
+    assert draft_from_persisted_context_message(message) is None
+
+
+def test_generated_metadata_accepts_absent_mentioned_statement_relationship_lists() -> (
+    None
+):
+    statement = _valid_mentioned_statement(str(uuid4()))
+    statement.pop("reference_names")
+    statement.pop("used_by_names")
+    metadata = {"mentioned_statements": [statement]}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<mentioned_statements>Theorem 1</mentioned_statements>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=uuid4(),
+    )
+    expected_metadata = {
+        "mentioned_statements": [
+            {
+                **statement,
+                "reference_names": [],
+                "used_by_names": [],
+            }
+        ]
+    }
+
+    parsed = generated_context_metadata_from_persisted(
+        "mentioned_statements",
+        metadata,
+    )
+    draft = draft_from_persisted_context_message(message)
+
+    assert parsed == expected_metadata
+    assert draft is not None
+    assert draft.metadata_json == expected_metadata
 
 
 def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
