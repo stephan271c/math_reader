@@ -409,13 +409,22 @@ def test_reference_audit_preserves_programmatic_citation_metadata_shape() -> Non
 
 
 def test_reference_audit_reports_exact_and_mismatch_buckets() -> None:
-    exact_refs = [{"raw": "Lemma 1", "kind": "absolute", "target": "1"}]
+    exact_refs = [
+        {"raw": "Lemma 1", "kind": "absolute", "citation": None, "target": "1"}
+    ]
     _programmatic_refs, exact = audit_references_for_statement(
         _statement(proof="By Lemma 1 we conclude.", references=exact_refs),
         exact_refs,
     )
 
-    wrong_locator_refs = [{"raw": "Lemma 3.21", "kind": "absolute", "target": "3.21"}]
+    wrong_locator_refs = [
+        {
+            "raw": "Lemma 3.21",
+            "kind": "absolute",
+            "citation": None,
+            "target": "3.21",
+        }
+    ]
     _programmatic_refs, wrong_locator = audit_references_for_statement(
         _statement(
             proof="By Lemma 3.20 we conclude.",
@@ -424,13 +433,22 @@ def test_reference_audit_reports_exact_and_mismatch_buckets() -> None:
         wrong_locator_refs,
     )
 
-    wrong_type_refs = [{"raw": "Definition 2.1", "kind": "absolute", "target": "2.1"}]
+    wrong_type_refs = [
+        {
+            "raw": "Definition 2.1",
+            "kind": "absolute",
+            "citation": None,
+            "target": "2.1",
+        }
+    ]
     _programmatic_refs, wrong_type = audit_references_for_statement(
         _statement(proof="By Lemma 2.1 we conclude.", references=wrong_type_refs),
         wrong_type_refs,
     )
 
-    structured_only_refs = [{"raw": "Theorem 8", "kind": "absolute", "target": "8"}]
+    structured_only_refs = [
+        {"raw": "Theorem 8", "kind": "absolute", "citation": None, "target": "8"}
+    ]
     _programmatic_refs, structured_only = audit_references_for_statement(
         _statement(proof="No reference in text.", references=structured_only_refs),
         structured_only_refs,
@@ -470,11 +488,20 @@ def test_reference_audit_totals_fold_across_statements() -> None:
     statements = [
         _statement(
             proof="By Lemma 1 we conclude.",
-            references=[{"raw": "Lemma 1", "kind": "absolute", "target": "1"}],
+            references=[
+                {"raw": "Lemma 1", "kind": "absolute", "citation": None, "target": "1"}
+            ],
         ),
         _statement(
             proof="By Lemma 3.20 we conclude.",
-            references=[{"raw": "Lemma 3.21", "kind": "absolute", "target": "3.21"}],
+            references=[
+                {
+                    "raw": "Lemma 3.21",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "3.21",
+                }
+            ],
         ),
         _statement(proof="By Theorem 9 we conclude."),
     ]
@@ -512,9 +539,12 @@ def test_attach_reference_audits_rejects_non_mapping_reference_item() -> None:
 @pytest.mark.parametrize(
     "ref",
     [
-        {},
-        {"raw": "   ", "kind": "absolute", "target": None},
-        {"raw": "not a reference", "kind": "absolute", "target": None},
+        {
+            "raw": "not a reference",
+            "kind": "absolute",
+            "citation": None,
+            "target": None,
+        },
     ],
 )
 def test_attach_reference_audits_rejects_structured_refs_without_identity(
@@ -540,6 +570,7 @@ def test_attach_reference_audits_accepts_explicit_unlinked_non_comparable_ref() 
                 {
                     "raw": r"\ref{missing}",
                     "kind": "absolute",
+                    "citation": None,
                     "_ref_label": "missing",
                     "target": None,
                     "target_collection": None,
@@ -614,7 +645,7 @@ def test_structured_reference_audit_rejects_malformed_nested_resolver_fields() -
     ):
         audit_references_for_statement(
             _statement(),
-            [{"raw": "Lemma 1", "candidate_resolutions": [{"index": True}]}],
+            [{"kind": "candidate", "candidate_resolutions": [{"index": True}]}],
         )
 
     with pytest.raises(
@@ -623,7 +654,16 @@ def test_structured_reference_audit_rejects_malformed_nested_resolver_fields() -
     ):
         audit_references_for_statement(
             _statement(),
-            [{"raw": "Lemma 1", "equation_link": {"status": 3}}],
+            [
+                {
+                    "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                    "resolution_method": "equation_bbox",
+                    "equation_link": {"status": 3},
+                }
+            ],
         )
 
 
@@ -640,6 +680,9 @@ def test_structured_reference_audit_rejects_malformed_comparison_identity() -> N
             [
                 {
                     "raw": "Lemma 1",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "1",
                     "comparison_identities": [
                         {
                             "category": "statement",
@@ -662,7 +705,7 @@ def test_structured_comparable_expansion_uses_canonical_validation() -> None:
 
 def test_structured_reference_audit_validator_returns_comparable_entries() -> None:
     validation = validate_structured_reference_for_audit(
-        {"raw": "Lemma 2.1", "kind": "absolute", "target": "2.1"},
+        {"raw": "Lemma 2.1", "kind": "absolute", "citation": None, "target": "2.1"},
         context="structured_refs[0]",
     )
 
@@ -736,7 +779,7 @@ def test_reference_audit_rejects_direct_structured_refs_without_identity() -> No
         ValueError,
         match=r"structured_refs\[0\] must carry a valid structured reference identity",
     ):
-        audit_references_for_statement(_statement(), [{}])
+        audit_references_for_statement(_statement(), [{"raw": "not projectable"}])
 
 
 def test_attach_reference_audits_treats_absent_references_as_empty() -> None:

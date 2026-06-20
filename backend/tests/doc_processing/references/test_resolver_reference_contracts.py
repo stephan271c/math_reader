@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from doc_processing.references import contracts
+from doc_processing.references import contracts, structured_payloads
 from doc_processing.references.contracts import ReferenceResolverStatementPayload
 from doc_processing.references.resolver import attach_used_by_links, resolve_references
 
@@ -84,10 +84,8 @@ def test_resolve_references_rejects_empty_reference_payload() -> None:
 
     with pytest.raises(
         ValueError,
-        match=(
-            r"resolver statement at position 0 reference 0 must contain "
-            "a supported reference identity field"
-        ),
+        match=r"resolver statement at position 0 reference 0 field 'raw' "
+        "must be a non-empty string",
     ):
         resolve_references(
             [statement],
@@ -159,6 +157,27 @@ def test_resolve_references_rejects_unsupported_reference_kind() -> None:
         )
 
 
+@pytest.mark.parametrize("kind", ["raw_text", "raw-text"])
+def test_resolve_references_rejects_raw_text_as_reference_kind(kind: str) -> None:
+    statement = _resolver_statement(references=[{"raw": "plain text", "kind": kind}])
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 field 'kind' "
+            "must be one of"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
 def test_resolve_references_rejects_unsupported_reference_root_key() -> None:
     statement = _resolver_statement(
         references=[{"raw": "Lemma 1", "unexpected": object()}]
@@ -179,9 +198,126 @@ def test_resolve_references_rejects_unsupported_reference_root_key() -> None:
         )
 
 
+def test_validate_structured_reference_fields_accepts_explicit_variants() -> None:
+    assert structured_payloads.validate_structured_reference_fields(
+        {"raw": "unclassified reference"},
+        context="reference",
+        mode="resolver",
+    ) == {"raw": "unclassified reference"}
+
+    assert structured_payloads.validate_structured_reference_fields(
+        {"raw": "Lemma 1", "kind": "absolute", "citation": None, "target": "1"},
+        context="reference",
+        mode="resolver",
+    ) == {"raw": "Lemma 1", "kind": "absolute", "citation": None, "target": "1"}
+
+    assert (
+        structured_payloads.validate_structured_reference_fields(
+            {
+                "raw": "[Theorem 2.1, AB16]",
+                "kind": "semantic",
+                "citation": "[AB16]",
+                "target": None,
+                "citation_items": ["AB16"],
+                "citation_statement_type": "theorem",
+                "citation_statement_number": "2.1",
+            },
+            context="reference",
+            mode="resolver",
+        )["kind"]
+        == "semantic"
+    )
+
+    assert (
+        structured_payloads.validate_structured_reference_fields(
+            {
+                "raw": "the previous lemma",
+                "kind": "relative",
+                "citation": None,
+                "target": None,
+            },
+            context="reference",
+            mode="resolver",
+        )["kind"]
+        == "relative"
+    )
+
+    assert (
+        structured_payloads.validate_structured_reference_fields(
+            {"kind": "candidate", "candidate_resolutions": [{"index": 12}]},
+            context="reference",
+            mode="resolver",
+        )["kind"]
+        == "candidate"
+    )
+
+    assert (
+        structured_payloads.validate_structured_reference_fields(
+            {
+                "raw": "missing reference",
+                "kind": "unresolved",
+                "resolution_status": "unlinked",
+                "target_collection": None,
+                "target_index": None,
+            },
+            context="reference",
+            mode="resolver",
+        )["kind"]
+        == "unresolved"
+    )
+
+
+def test_validate_structured_reference_fields_rejects_contradictory_shapes() -> None:
+    with pytest.raises(ValueError, match="must be one of"):
+        structured_payloads.validate_structured_reference_fields(
+            {
+                "raw": "Theorems 1 and 2",
+                "kind": "grouped",
+                "citation": None,
+                "target": None,
+            },
+            context="reference",
+            mode="resolver",
+        )
+
+    with pytest.raises(ValueError, match="unsupported reference key"):
+        structured_payloads.validate_structured_reference_fields(
+            {"raw": "Lemma 1", "candidate_resolutions": [{"index": 1}]},
+            context="reference",
+            mode="resolver",
+        )
+
+    with pytest.raises(ValueError, match="unsupported reference key"):
+        structured_payloads.validate_structured_reference_fields(
+            {
+                "raw": "Lemma 1",
+                "kind": "absolute",
+                "citation": None,
+                "target": "1",
+                "citation_statement_type": "lemma",
+            },
+            context="reference",
+            mode="resolver",
+        )
+
+    with pytest.raises(ValueError, match="requires resolution_method"):
+        structured_payloads.validate_structured_reference_fields(
+            {
+                "raw": "Lemma 1",
+                "kind": "absolute",
+                "citation": None,
+                "target": "1",
+                "candidate_resolutions": [{"index": 1}],
+                "analysis_status": "failure",
+            },
+            context="reference",
+            mode="resolver",
+        )
+
+
 def test_resolve_references_rejects_malformed_candidate_resolution_field() -> None:
     statement = _resolver_statement(
-        references=[{"raw": "Lemma 1", "candidate_resolutions": [{"index": True}]}]
+        references=[{"kind": "candidate", "candidate_resolutions": [{"index": True}]}]
     )
 
     with pytest.raises(
@@ -200,7 +336,16 @@ def test_resolve_references_rejects_malformed_candidate_resolution_field() -> No
 
 def test_resolve_references_rejects_malformed_equation_link_field() -> None:
     statement = _resolver_statement(
-        references=[{"raw": "Lemma 1", "equation_link": {"status": 3}}]
+        references=[
+            {
+                "raw": "Equation (1)",
+                "kind": "absolute",
+                "citation": None,
+                "target": None,
+                "resolution_method": "equation_bbox",
+                "equation_link": {"status": 3},
+            }
+        ]
     )
 
     with pytest.raises(
@@ -222,6 +367,9 @@ def test_resolve_references_rejects_malformed_comparison_identity() -> None:
         references=[
             {
                 "raw": "Lemma 1",
+                "kind": "absolute",
+                "citation": None,
+                "target": "1",
                 "comparison_identities": [
                     {
                         "category": "statement",
@@ -370,6 +518,22 @@ def test_resolver_reference_boundary_returns_canonical_validation_result() -> No
     assert "return cast(" not in source
 
 
+def test_structured_reference_validator_dispatches_without_broad_cast() -> None:
+    source = inspect.getsource(structured_payloads.validate_structured_reference_fields)
+
+    assert "cast(" not in source
+    assert "return _validate_absolute_reference" in source
+    assert "return _validate_semantic_reference" in source
+
+
+def test_structured_identity_validation_delegates_to_identity_module() -> None:
+    source = inspect.getsource(structured_payloads._validate_reference_identity_dict)
+
+    assert "reference_identity_from_payload" in source
+    assert "statement:" not in source
+    assert "semantic_locator:" not in source
+
+
 def test_attach_used_by_links_rejects_missing_source_statement_index() -> None:
     statement = _resolver_statement()
     del statement["index"]
@@ -475,6 +639,7 @@ def test_attach_used_by_links_accepts_mapping_like_reference_items() -> None:
                     {
                         "raw": "Lemma 10",
                         "kind": "absolute",
+                        "target": "10",
                         "resolved_index": 10,
                         "citation": None,
                     }
@@ -502,6 +667,7 @@ def test_attach_used_by_links_rejects_unknown_resolved_target() -> None:
                 {
                     "raw": "Lemma 99",
                     "kind": "absolute",
+                    "target": "99",
                     "resolved_index": 99,
                     "citation": None,
                 }
@@ -525,6 +691,7 @@ def test_attach_used_by_links_rejects_bool_resolved_target() -> None:
                 {
                     "raw": "Lemma true",
                     "kind": "absolute",
+                    "target": None,
                     "resolved_index": True,
                     "citation": None,
                 }
@@ -565,12 +732,14 @@ def test_attach_used_by_links_keeps_existing_used_by_when_later_target_invalid()
                 {
                     "raw": "Lemma 10",
                     "kind": "absolute",
+                    "target": "10",
                     "resolved_index": 10,
                     "citation": None,
                 },
                 {
                     "raw": "Lemma 99",
                     "kind": "absolute",
+                    "target": "99",
                     "resolved_index": 99,
                     "citation": None,
                 },
@@ -598,6 +767,7 @@ def test_attach_used_by_links_uses_non_dense_statement_identity() -> None:
                 {
                     "raw": "Lemma 10",
                     "kind": "absolute",
+                    "target": "10",
                     "resolved_index": 10,
                     "citation": None,
                 }
@@ -642,6 +812,7 @@ def test_resolve_references_rejects_bool_resolved_index_before_status() -> None:
                 {
                     "raw": "previous result",
                     "kind": "relative",
+                    "target": None,
                     "resolved_index": True,
                     "citation": None,
                 }

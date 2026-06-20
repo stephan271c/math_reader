@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -10,6 +11,11 @@ from doc_processing.latex_utils.references.normalization import (
 from doc_processing.latex_utils.references.parsing import parse_absolute_reference
 
 ReferenceIdentityCategory = Literal["statement", "equation", "semantic_locator"]
+REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
+    "statement",
+    "equation",
+    "semantic_locator",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +32,146 @@ class AbsoluteReferenceIdentity:
     statement_type: str | None
     parsed_label: str | None
     target_label: str | None
+
+
+def statement_reference_identity(
+    *, statement_type: str, locator: str
+) -> ReferenceIdentity:
+    return ReferenceIdentity(
+        category="statement",
+        signature=f"statement:{statement_type}|{locator}",
+        statement_type=statement_type,
+        locator=locator,
+    )
+
+
+def equation_reference_identity(*, locator: str) -> ReferenceIdentity:
+    return ReferenceIdentity(
+        category="equation",
+        signature=f"equation:{locator}",
+        locator=locator,
+    )
+
+
+def semantic_locator_reference_identity(
+    *,
+    statement_type: str,
+    locator: str,
+    citation_items: list[str],
+) -> ReferenceIdentity:
+    return ReferenceIdentity(
+        category="semantic_locator",
+        signature=f"semantic_locator:{statement_type}|{locator}|"
+        f"{','.join(citation_items)}",
+        statement_type=statement_type,
+        locator=locator,
+        citation_items=tuple(citation_items),
+    )
+
+
+def _required_non_empty_string(
+    payload: Mapping[str, Any],
+    key: str,
+    *,
+    context: str,
+) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{context} {key} must be a non-empty string")
+    return value.strip()
+
+
+def _absent(payload: Mapping[str, Any], key: str, *, context: str) -> None:
+    if key in payload:
+        raise ValueError(f"{context} {key} must be absent")
+
+
+def _required_non_empty_string_list(
+    payload: Mapping[str, Any],
+    key: str,
+    *,
+    context: str,
+) -> list[str]:
+    value = payload.get(key)
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{context} {key} must be a non-empty string list")
+
+    items: list[str] = []
+    for item_index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(
+                f"{context} {key}[{item_index}] must be a non-empty string"
+            )
+        items.append(item.strip())
+    return items
+
+
+def reference_identity_from_payload(
+    identity: Mapping[str, Any],
+    *,
+    context: str,
+) -> ReferenceIdentity:
+    allowed_keys = {
+        "category",
+        "signature",
+        "statement_type",
+        "locator",
+        "citation_items",
+    }
+    unexpected_keys = set(identity) - allowed_keys
+    if unexpected_keys:
+        raise ValueError(
+            f"{context} has unexpected identity key(s): {sorted(unexpected_keys)}"
+        )
+
+    category = identity.get("category")
+    if not isinstance(category, str) or category not in REFERENCE_IDENTITY_CATEGORIES:
+        raise ValueError(
+            f"{context} category must be one of {sorted(REFERENCE_IDENTITY_CATEGORIES)}"
+        )
+
+    signature = identity.get("signature")
+    prefix = f"{category}:"
+    if (
+        not isinstance(signature, str)
+        or not signature
+        or not signature.startswith(prefix)
+        or not signature.removeprefix(prefix)
+    ):
+        raise ValueError(
+            f"{context} signature must be a non-empty string with {prefix!r} prefix"
+        )
+
+    if category == "statement":
+        canonical = statement_reference_identity(
+            statement_type=_required_non_empty_string(
+                identity, "statement_type", context=context
+            ),
+            locator=_required_non_empty_string(identity, "locator", context=context),
+        )
+        _absent(identity, "citation_items", context=context)
+    elif category == "equation":
+        canonical = equation_reference_identity(
+            locator=_required_non_empty_string(identity, "locator", context=context),
+        )
+        _absent(identity, "statement_type", context=context)
+        _absent(identity, "citation_items", context=context)
+    else:
+        canonical = semantic_locator_reference_identity(
+            statement_type=_required_non_empty_string(
+                identity, "statement_type", context=context
+            ),
+            locator=_required_non_empty_string(identity, "locator", context=context),
+            citation_items=_required_non_empty_string_list(
+                identity, "citation_items", context=context
+            ),
+        )
+
+    if signature != canonical.signature:
+        raise ValueError(
+            f"{context} signature must match canonical identity {canonical.signature!r}"
+        )
+    return canonical
 
 
 def parsed_statement_identity(ref: dict[str, Any]) -> tuple[str, str] | None:
@@ -97,13 +243,7 @@ def equation_identities(ref: dict[str, Any]) -> list[ReferenceIdentity]:
     for label in equation_labels:
         normalized = normalize_reference_label(label)
         if normalized:
-            identities.append(
-                ReferenceIdentity(
-                    category="equation",
-                    signature=f"equation:{normalized}",
-                    locator=normalized,
-                )
-            )
+            identities.append(equation_reference_identity(locator=normalized))
     return identities
 
 
@@ -123,12 +263,17 @@ def reference_identity_to_dict(identity: ReferenceIdentity) -> dict[str, Any]:
 
 __all__ = [
     "AbsoluteReferenceIdentity",
+    "REFERENCE_IDENTITY_CATEGORIES",
     "ReferenceIdentity",
     "ReferenceIdentityCategory",
     "absolute_reference_identity",
     "equation_identities",
+    "equation_reference_identity",
     "parsed_statement_identity",
+    "reference_identity_from_payload",
     "reference_identity_to_dict",
+    "semantic_locator_reference_identity",
     "semantic_locator_identity",
     "semantic_locator_parts",
+    "statement_reference_identity",
 ]

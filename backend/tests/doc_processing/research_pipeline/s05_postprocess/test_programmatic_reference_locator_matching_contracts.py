@@ -44,8 +44,18 @@ def test_locator_similarity_scores_valid_near_match() -> None:
 
 def test_reference_audit_reports_ambiguous_near_matches() -> None:
     structured_refs = [
-        {"raw": "Theorem 3.21", "kind": "absolute", "target": "3.21"},
-        {"raw": "Theorem 5.20", "kind": "absolute", "target": "5.20"},
+        {
+            "raw": "Theorem 3.21",
+            "kind": "absolute",
+            "citation": None,
+            "target": "3.21",
+        },
+        {
+            "raw": "Theorem 5.20",
+            "kind": "absolute",
+            "citation": None,
+            "target": "5.20",
+        },
     ]
 
     _programmatic_refs, audit = audit_references_for_statement(
@@ -105,6 +115,7 @@ def test_reference_audit_equation_fuzzy_matching_and_ambiguity() -> None:
         {
             "raw": "(3.21)",
             "kind": "absolute",
+            "citation": None,
             "target": None,
             "equation_labels": ["3.21"],
             "equation_reference": True,
@@ -112,6 +123,7 @@ def test_reference_audit_equation_fuzzy_matching_and_ambiguity() -> None:
         {
             "raw": "(5.20)",
             "kind": "absolute",
+            "citation": None,
             "target": None,
             "equation_labels": ["5.20"],
             "equation_reference": True,
@@ -132,9 +144,10 @@ def test_reference_audit_structured_group_members_match_atomic_mentions() -> Non
         {
             "raw": "Proposition 4.1",
             "kind": "absolute",
+            "citation": None,
             "target": "4.1",
         },
-        {"raw": "Remark 4.2", "kind": "absolute", "target": "4.2"},
+        {"raw": "Remark 4.2", "kind": "absolute", "citation": None, "target": "4.2"},
     ]
 
     _programmatic_refs, audit = audit_references_for_statement(
@@ -158,9 +171,15 @@ def test_reference_audit_structured_group_member_reports_wrong_member_individual
         {
             "raw": "Proposition 4.1",
             "kind": "absolute",
+            "citation": None,
             "target": "4.1",
         },
-        {"raw": "Remark 3.21", "kind": "absolute", "target": "3.21"},
+        {
+            "raw": "Remark 3.21",
+            "kind": "absolute",
+            "citation": None,
+            "target": "3.21",
+        },
     ]
 
     _programmatic_refs, audit = audit_references_for_statement(

@@ -48,7 +48,14 @@ def test_profile_evaluation_reuses_statement_reference_matching_work() -> None:
         [
             _statement(
                 "By Lemma 3.20 we conclude.",
-                [{"raw": "Lemma 3.21", "kind": "absolute", "target": "3.21"}],
+                [
+                    {
+                        "raw": "Lemma 3.21",
+                        "kind": "absolute",
+                        "citation": None,
+                        "target": "3.21",
+                    }
+                ],
             )
         ]
     )
@@ -116,7 +123,14 @@ def test_one_sided_review_rows_keep_entry_details() -> None:
         [
             _statement(
                 "By Proposition 4.2 we conclude.",
-                [{"raw": "Lemma 9.1", "kind": "absolute", "target": "9.1"}],
+                [
+                    {
+                        "raw": "Lemma 9.1",
+                        "kind": "absolute",
+                        "citation": None,
+                        "target": "9.1",
+                    }
+                ],
             )
         ]
     )
@@ -157,6 +171,7 @@ def test_baseline_sweep_reuses_accepted_lookup_from_baseline_evaluation(
                             {
                                 "raw": "Lemma 3.21",
                                 "kind": "absolute",
+                                "citation": None,
                                 "target": "3.21",
                             }
                         ],
@@ -199,7 +214,14 @@ def test_weight_sweep_reuses_fixed_baseline_evaluation() -> None:
         [
             _statement(
                 "By Lemma 3.20 we conclude.",
-                [{"raw": "Lemma 3.21", "kind": "absolute", "target": "3.21"}],
+                [
+                    {
+                        "raw": "Lemma 3.21",
+                        "kind": "absolute",
+                        "citation": None,
+                        "target": "3.21",
+                    }
+                ],
             )
         ]
     )

@@ -3,7 +3,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal, Required, TypedDict, cast
 
-from doc_processing.references.identity import ReferenceIdentityCategory
+from doc_processing.references.identity import (
+    REFERENCE_IDENTITY_CATEGORIES,
+    ReferenceIdentityCategory,
+    reference_identity_from_payload,
+)
 
 
 StructuredReferenceFieldValidationMode = Literal["resolver", "audit"]
@@ -11,9 +15,6 @@ StructuredReferenceKind = Literal[
     "absolute",
     "relative",
     "semantic",
-    "raw_text",
-    "raw-text",
-    "grouped",
     "candidate",
     "unresolved",
 ]
@@ -22,16 +23,8 @@ STRUCTURED_REFERENCE_KINDS: set[StructuredReferenceKind] = {
     "absolute",
     "relative",
     "semantic",
-    "raw_text",
-    "raw-text",
-    "grouped",
     "candidate",
     "unresolved",
-}
-REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
-    "statement",
-    "equation",
-    "semantic_locator",
 }
 
 
@@ -69,11 +62,21 @@ class StructuredEquationLinkPayload(TypedDict, total=False):
     linked_bbox_refs: list[dict[str, Any]]
 
 
-class ValidatedStructuredReferencePayload(TypedDict, total=False):
-    raw: str
-    kind: StructuredReferenceKind
-    citation: str | None
-    target: str | None
+class NoKindRawStructuredReferencePayload(TypedDict, total=False):
+    raw: Required[str]
+    resolved_index: int | None
+    resolved_indices: list[int]
+    resolved_type: str | None
+    resolution_method: str
+    resolution_confidence: str
+    analysis_status: str
+
+
+class AbsoluteStructuredReferencePayload(TypedDict, total=False):
+    raw: Required[str]
+    kind: Required[Literal["absolute"]]
+    citation: Required[str | None]
+    target: Required[str | None]
     source_field: str
     group_member_raw: str
     grouped_atomic: bool
@@ -91,11 +94,7 @@ class ValidatedStructuredReferencePayload(TypedDict, total=False):
     parsed_statement_number: str
     parsed_statement_type: str
     citation_items: list[str]
-    citation_locator: str
     citation_reference: bool
-    citation_statement_name: str
-    citation_statement_number: str
-    citation_statement_type: str
     equation_labels: list[str]
     equation_reference: bool
     resolved_index: int | None
@@ -115,51 +114,93 @@ class ValidatedStructuredReferencePayload(TypedDict, total=False):
     comparison_identities: list[StructuredReferenceIdentityPayload]
 
 
-STRUCTURED_REFERENCE_STRING_FIELDS = frozenset(
-    {
-        "raw",
-        "source_field",
-        "group_member_raw",
-        "derived_citation_item",
-        "_command",
-        "_confidence_tier",
-        "_parsed_label",
-        "_parsed_type",
-        "_ref_label",
-        "_citation_item",
-        "parsed_statement_number",
-        "parsed_statement_type",
-        "citation_locator",
-        "citation_statement_name",
-        "citation_statement_number",
-        "citation_statement_type",
-        "resolution_method",
-        "resolution_confidence",
-        "resolution_status",
-        "analysis_status",
-        "sub_locator",
-        "orphan_reason",
-    }
+class SemanticStructuredReferencePayload(TypedDict, total=False):
+    raw: Required[str]
+    kind: Required[Literal["semantic"]]
+    citation: Required[str | None]
+    target: Required[str | None]
+    source_field: str
+    derived_from_raw: bool
+    derived_citation_item: str
+    _command: str
+    _confidence_tier: str
+    _citation_item: str
+    _citation_items: list[str]
+    citation_items: list[str]
+    citation_locator: str
+    citation_reference: bool
+    citation_statement_name: str
+    citation_statement_number: str
+    citation_statement_type: str
+    resolved_index: int | None
+    resolved_indices: list[int]
+    resolved_type: str | None
+    resolution_method: str
+    resolution_confidence: str
+    resolution_status: str
+    analysis_status: str
+    sub_locator: str
+    target_collection: str | None
+    target_index: int | None
+    orphaned: bool
+    orphan_reason: str
+    comparison_identities: list[StructuredReferenceIdentityPayload]
+
+
+class RelativeStructuredReferencePayload(TypedDict, total=False):
+    raw: Required[str]
+    kind: Required[Literal["relative"]]
+    citation: Required[str | None]
+    target: Required[str | None]
+    source_field: str
+    resolved_index: int | None
+    resolved_indices: list[int]
+    resolved_type: str | None
+    resolution_method: str
+    resolution_confidence: str
+    resolution_status: str
+    analysis_status: str
+    target_collection: str | None
+    target_index: int | None
+    orphaned: bool
+    orphan_reason: str
+    comparison_identities: list[StructuredReferenceIdentityPayload]
+
+
+class CandidateStructuredReferencePayload(TypedDict, total=False):
+    raw: str
+    kind: Required[Literal["candidate"]]
+    candidate_resolutions: Required[list[StructuredCandidateResolutionPayload]]
+    resolution_method: str
+    resolution_confidence: str
+    analysis_status: str
+
+
+class UnresolvedStructuredReferencePayload(TypedDict, total=False):
+    raw: str
+    kind: Required[Literal["unresolved"]]
+    citation: str | None
+    target: str | None
+    source_field: str
+    resolution_method: str
+    resolution_confidence: str
+    resolution_status: str
+    analysis_status: str
+    target_collection: str | None
+    target_index: int | None
+    orphaned: bool
+    orphan_reason: str
+    comparison_identities: list[StructuredReferenceIdentityPayload]
+
+
+ValidatedStructuredReferencePayload = (
+    NoKindRawStructuredReferencePayload
+    | AbsoluteStructuredReferencePayload
+    | SemanticStructuredReferencePayload
+    | RelativeStructuredReferencePayload
+    | CandidateStructuredReferencePayload
+    | UnresolvedStructuredReferencePayload
 )
-STRUCTURED_REFERENCE_KIND_FIELDS = frozenset({"kind"})
-STRUCTURED_REFERENCE_OPTIONAL_STRING_FIELDS = frozenset(
-    {"citation", "target", "resolved_type", "target_collection"}
-)
-STRUCTURED_REFERENCE_BOOL_FIELDS = frozenset(
-    {
-        "grouped_atomic",
-        "derived_from_raw",
-        "_textual_absolute",
-        "citation_reference",
-        "equation_reference",
-        "orphaned",
-    }
-)
-STRUCTURED_REFERENCE_STRING_LIST_FIELDS = frozenset(
-    {"_citation_items", "_equation_labels", "citation_items", "equation_labels"}
-)
-STRUCTURED_REFERENCE_INT_FIELDS = frozenset({"resolved_index", "target_index"})
-STRUCTURED_REFERENCE_INT_LIST_FIELDS = frozenset({"resolved_indices"})
 
 STRUCTURED_REFERENCE_CANDIDATE_STRING_FIELDS = frozenset(
     {
@@ -211,14 +252,59 @@ STRUCTURED_REFERENCE_EQUATION_LINK_FIELDS = frozenset().union(
     STRUCTURED_REFERENCE_EQUATION_LINK_OBJECT_LIST_FIELDS,
 )
 
+_STRING_FIELDS = frozenset(
+    {
+        "raw",
+        "source_field",
+        "group_member_raw",
+        "derived_citation_item",
+        "_command",
+        "_confidence_tier",
+        "_parsed_label",
+        "_parsed_type",
+        "_ref_label",
+        "_citation_item",
+        "parsed_statement_number",
+        "parsed_statement_type",
+        "citation_locator",
+        "citation_statement_name",
+        "citation_statement_number",
+        "citation_statement_type",
+        "resolution_method",
+        "resolution_confidence",
+        "resolution_status",
+        "analysis_status",
+        "sub_locator",
+        "orphan_reason",
+    }
+)
+_OPTIONAL_STRING_FIELDS = frozenset(
+    {"citation", "target", "resolved_type", "target_collection"}
+)
+_BOOL_FIELDS = frozenset(
+    {
+        "grouped_atomic",
+        "derived_from_raw",
+        "_textual_absolute",
+        "citation_reference",
+        "equation_reference",
+        "orphaned",
+    }
+)
+_STRING_LIST_FIELDS = frozenset(
+    {"_citation_items", "_equation_labels", "citation_items", "equation_labels"}
+)
+_INT_FIELDS = frozenset({"resolved_index", "target_index"})
+_INT_LIST_FIELDS = frozenset({"resolved_indices"})
+
 STRUCTURED_REFERENCE_FIELDS = frozenset().union(
-    STRUCTURED_REFERENCE_STRING_FIELDS,
-    STRUCTURED_REFERENCE_KIND_FIELDS,
-    STRUCTURED_REFERENCE_OPTIONAL_STRING_FIELDS,
-    STRUCTURED_REFERENCE_BOOL_FIELDS,
-    STRUCTURED_REFERENCE_STRING_LIST_FIELDS,
-    STRUCTURED_REFERENCE_INT_FIELDS,
-    STRUCTURED_REFERENCE_INT_LIST_FIELDS,
+    _STRING_FIELDS,
+    {"kind"},
+    _OPTIONAL_STRING_FIELDS,
+    _BOOL_FIELDS,
+    _STRING_LIST_FIELDS,
+    _INT_FIELDS,
+    _INT_LIST_FIELDS,
     {
         "candidate_resolutions",
         "equation_link",
@@ -256,6 +342,176 @@ STRUCTURED_REFERENCE_MEANINGFUL_FIELDS = frozenset(
     }
 )
 
+_NO_KIND_RAW_FIELDS = frozenset(
+    {
+        "raw",
+        "resolved_index",
+        "resolved_indices",
+        "resolved_type",
+        "resolution_method",
+        "resolution_confidence",
+        "analysis_status",
+    }
+)
+_ABSOLUTE_BASE_FIELDS = frozenset(
+    {
+        "raw",
+        "kind",
+        "citation",
+        "target",
+        "source_field",
+        "group_member_raw",
+        "grouped_atomic",
+        "derived_from_raw",
+        "_command",
+        "_confidence_tier",
+        "_parsed_label",
+        "_parsed_type",
+        "_ref_label",
+        "_textual_absolute",
+        "_equation_labels",
+        "parsed_statement_number",
+        "parsed_statement_type",
+        "equation_labels",
+        "equation_reference",
+        "resolved_index",
+        "resolved_indices",
+        "resolved_type",
+        "resolution_method",
+        "resolution_confidence",
+        "resolution_status",
+        "analysis_status",
+        "sub_locator",
+        "target_collection",
+        "target_index",
+        "orphaned",
+        "orphan_reason",
+        "comparison_identities",
+    }
+)
+_ABSOLUTE_RESOLVED_ONLY_FIELDS = frozenset(
+    {
+        "derived_citation_item",
+        "_citation_item",
+        "_citation_items",
+        "citation_items",
+        "citation_locator",
+        "citation_statement_name",
+        "citation_statement_number",
+        "citation_statement_type",
+        "citation_reference",
+        "candidate_resolutions",
+        "equation_link",
+    }
+)
+_SEMANTIC_FIELDS = frozenset(
+    {
+        "raw",
+        "kind",
+        "citation",
+        "target",
+        "source_field",
+        "derived_from_raw",
+        "derived_citation_item",
+        "_command",
+        "_confidence_tier",
+        "_citation_item",
+        "_citation_items",
+        "citation_items",
+        "citation_locator",
+        "citation_reference",
+        "citation_statement_name",
+        "citation_statement_number",
+        "citation_statement_type",
+        "resolved_index",
+        "resolved_indices",
+        "resolved_type",
+        "resolution_method",
+        "resolution_confidence",
+        "resolution_status",
+        "analysis_status",
+        "sub_locator",
+        "target_collection",
+        "target_index",
+        "orphaned",
+        "orphan_reason",
+        "comparison_identities",
+    }
+)
+_RELATIVE_FIELDS = frozenset(
+    {
+        "raw",
+        "kind",
+        "citation",
+        "target",
+        "source_field",
+        "resolved_index",
+        "resolved_indices",
+        "resolved_type",
+        "resolution_method",
+        "resolution_confidence",
+        "resolution_status",
+        "analysis_status",
+        "target_collection",
+        "target_index",
+        "orphaned",
+        "orphan_reason",
+        "comparison_identities",
+    }
+)
+_CANDIDATE_FIELDS = frozenset(
+    {
+        "raw",
+        "kind",
+        "candidate_resolutions",
+        "resolution_method",
+        "resolution_confidence",
+        "analysis_status",
+    }
+)
+_UNRESOLVED_FIELDS = frozenset(
+    {
+        "raw",
+        "kind",
+        "citation",
+        "target",
+        "source_field",
+        "resolution_method",
+        "resolution_confidence",
+        "resolution_status",
+        "analysis_status",
+        "target_collection",
+        "target_index",
+        "orphaned",
+        "orphan_reason",
+        "comparison_identities",
+    }
+)
+_RESOLVER_OUTPUT_MARKER_FIELDS = frozenset(
+    {
+        "resolution_method",
+        "resolution_confidence",
+        "resolution_status",
+        "analysis_status",
+        "resolved_index",
+        "resolved_indices",
+        "target_collection",
+        "target_index",
+        "orphaned",
+        "orphan_reason",
+    }
+)
+_NON_COMPARABLE_STATE_FIELDS = frozenset(
+    {
+        "resolution_status",
+        "analysis_status",
+        "target_collection",
+        "target_index",
+        "orphaned",
+        "orphan_reason",
+    }
+)
+
 
 def _is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -279,15 +535,36 @@ def has_meaningful_structured_reference_field(reference: Mapping[str, Any]) -> b
     return False
 
 
+def _field_label(mode: StructuredReferenceFieldValidationMode, field_name: str) -> str:
+    if mode == "resolver":
+        return f"field {field_name!r}"
+    return field_name
+
+
+def _reject_unsupported_keys(
+    payload: Mapping[str, Any],
+    allowed_fields: frozenset[str],
+    *,
+    context: str,
+) -> None:
+    unexpected_keys = set(payload) - allowed_fields
+    if unexpected_keys:
+        raise ValueError(
+            f"{context} has unsupported reference key(s): {sorted(unexpected_keys)}"
+        )
+
+
 def _validate_string_list(value: object, *, context: str, field_name: str) -> list[str]:
     if not isinstance(value, list):
         raise ValueError(f"{context} {field_name} must be a list of strings")
+    items: list[str] = []
     for item_index, item in enumerate(value):
         if not isinstance(item, str) or not item.strip():
             raise ValueError(
                 f"{context} {field_name}[{item_index}] must be a non-empty string"
             )
-    return list(value)
+        items.append(item)
+    return items
 
 
 def _validate_int_list(value: object, *, context: str, field_name: str) -> list[int]:
@@ -314,179 +591,135 @@ def _required_non_empty_string(
     key: str,
     *,
     context: str,
+    mode: StructuredReferenceFieldValidationMode,
 ) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{context} {key} must be a non-empty string")
-    return value.strip()
+        raise ValueError(
+            f"{context} {_field_label(mode, key)} must be a non-empty string"
+        )
+    return value
 
 
-def _absent(payload: Mapping[str, Any], key: str, *, context: str) -> None:
-    if key in payload:
-        raise ValueError(f"{context} {key} must be absent")
-
-
-def _required_non_empty_string_list(
+def _required_optional_string(
     payload: Mapping[str, Any],
     key: str,
     *,
     context: str,
-) -> list[str]:
-    value = payload.get(key)
-    if not isinstance(value, list) or not value:
-        raise ValueError(f"{context} {key} must be a non-empty string list")
+    mode: StructuredReferenceFieldValidationMode,
+) -> str | None:
+    if key not in payload:
+        raise ValueError(f"{context} {_field_label(mode, key)} is required")
+    value = payload[key]
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{context} {_field_label(mode, key)} must be string|null")
+    return value
 
-    items: list[str] = []
-    for item_index, item in enumerate(value):
-        if not isinstance(item, str) or not item.strip():
+
+def _require_kind(
+    payload: Mapping[str, Any],
+    expected: StructuredReferenceKind,
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> StructuredReferenceKind:
+    value = payload.get("kind")
+    if value != expected:
+        raise ValueError(f"{context} {_field_label(mode, 'kind')} must be {expected!r}")
+    return expected
+
+
+def _copy_optional_string_fields(
+    payload: Mapping[str, Any],
+    validated: dict[str, Any],
+    allowed_fields: frozenset[str],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> None:
+    for field_name in _STRING_FIELDS & allowed_fields:
+        if field_name in {"raw"} or field_name not in payload:
+            continue
+        value = payload[field_name]
+        if not isinstance(value, str):
             raise ValueError(
-                f"{context} {key}[{item_index}] must be a non-empty string"
+                f"{context} {_field_label(mode, field_name)} must be a string"
             )
-        items.append(item.strip())
-    return items
+        validated[field_name] = value
+
+    for field_name in _OPTIONAL_STRING_FIELDS & allowed_fields:
+        if field_name in {"citation", "target"} or field_name not in payload:
+            continue
+        value = payload[field_name]
+        if value is not None and not isinstance(value, str):
+            raise ValueError(
+                f"{context} {_field_label(mode, field_name)} must be string|null"
+            )
+        validated[field_name] = value
 
 
-def _signature_with_prefix(
-    identity: Mapping[str, Any],
-    *,
-    category: ReferenceIdentityCategory,
-    context: str,
-) -> str:
-    signature = identity.get("signature")
-    prefix = f"{category}:"
-    if (
-        not isinstance(signature, str)
-        or not signature
-        or not signature.startswith(prefix)
-        or not signature.removeprefix(prefix)
-    ):
-        raise ValueError(
-            f"{context} signature must be a non-empty string with {prefix!r} prefix"
-        )
-    return signature
-
-
-def _validated_identity_dict(
-    identity: StructuredReferenceIdentityPayload,
-    *,
-    supplied_signature: str,
-    context: str,
-) -> StructuredReferenceIdentityPayload:
-    expected_signature = identity["signature"]
-    if supplied_signature != expected_signature:
-        raise ValueError(
-            f"{context} signature must match canonical identity {expected_signature!r}"
-        )
-    return identity
-
-
-def validate_reference_identity_payload(
-    identity: Mapping[str, Any],
+def _copy_optional_scalar_fields(
+    payload: Mapping[str, Any],
+    validated: dict[str, Any],
+    allowed_fields: frozenset[str],
     *,
     context: str,
-) -> StructuredReferenceIdentityPayload:
-    allowed_keys = {
-        "category",
-        "signature",
-        "statement_type",
-        "locator",
-        "citation_items",
-    }
-    unexpected_keys = set(identity) - allowed_keys
-    if unexpected_keys:
-        raise ValueError(
-            f"{context} has unexpected identity key(s): {sorted(unexpected_keys)}"
-        )
+    mode: StructuredReferenceFieldValidationMode,
+) -> None:
+    for field_name in _BOOL_FIELDS & allowed_fields:
+        if field_name in payload:
+            value = payload[field_name]
+            if not isinstance(value, bool):
+                raise ValueError(
+                    f"{context} {_field_label(mode, field_name)} must be a boolean"
+                )
+            validated[field_name] = value
 
-    category = identity.get("category")
-    if not isinstance(category, str) or category not in REFERENCE_IDENTITY_CATEGORIES:
-        raise ValueError(
-            f"{context} category must be one of {sorted(REFERENCE_IDENTITY_CATEGORIES)}"
-        )
-    category = cast(ReferenceIdentityCategory, category)
+    for field_name in _STRING_LIST_FIELDS & allowed_fields:
+        if field_name in payload:
+            validated[field_name] = _validate_string_list(
+                payload[field_name],
+                context=context,
+                field_name=_field_label(mode, field_name),
+            )
 
-    signature = _signature_with_prefix(identity, category=category, context=context)
+    for field_name in _INT_FIELDS & allowed_fields:
+        if field_name in payload:
+            value = payload[field_name]
+            if value is not None and not _is_strict_int(value):
+                raise ValueError(
+                    f"{context} {_field_label(mode, field_name)} must be integer|null"
+                )
+            validated[field_name] = value
 
-    if category == "statement":
-        statement_type = _required_non_empty_string(
-            identity, "statement_type", context=context
-        )
-        locator = _required_non_empty_string(identity, "locator", context=context)
-        _absent(identity, "citation_items", context=context)
-        return _validated_identity_dict(
-            {
-                "category": category,
-                "signature": f"statement:{statement_type}|{locator}",
-                "statement_type": statement_type,
-                "locator": locator,
-            },
-            supplied_signature=signature,
+    for field_name in _INT_LIST_FIELDS & allowed_fields:
+        if field_name in payload:
+            validated[field_name] = _validate_int_list(
+                payload[field_name],
+                context=context,
+                field_name=_field_label(mode, field_name),
+            )
+
+
+def _copy_common_optional_fields(
+    payload: Mapping[str, Any],
+    validated: dict[str, Any],
+    allowed_fields: frozenset[str],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> None:
+    _copy_optional_string_fields(
+        payload, validated, allowed_fields, context=context, mode=mode
+    )
+    _copy_optional_scalar_fields(
+        payload, validated, allowed_fields, context=context, mode=mode
+    )
+    if "comparison_identities" in payload and "comparison_identities" in allowed_fields:
+        validated["comparison_identities"] = validate_reference_identity_payloads(
+            payload["comparison_identities"],
             context=context,
         )
-
-    if category == "equation":
-        locator = _required_non_empty_string(identity, "locator", context=context)
-        _absent(identity, "statement_type", context=context)
-        _absent(identity, "citation_items", context=context)
-        return _validated_identity_dict(
-            {
-                "category": category,
-                "signature": f"equation:{locator}",
-                "locator": locator,
-            },
-            supplied_signature=signature,
-            context=context,
-        )
-
-    statement_type = _required_non_empty_string(
-        identity, "statement_type", context=context
-    )
-    locator = _required_non_empty_string(identity, "locator", context=context)
-    citation_items = _required_non_empty_string_list(
-        identity, "citation_items", context=context
-    )
-    return _validated_identity_dict(
-        {
-            "category": category,
-            "signature": (
-                f"semantic_locator:{statement_type}|{locator}|"
-                f"{','.join(citation_items)}"
-            ),
-            "statement_type": statement_type,
-            "locator": locator,
-            "citation_items": citation_items,
-        },
-        supplied_signature=signature,
-        context=context,
-    )
-
-
-def validate_reference_identity_payloads(
-    identities: object,
-    *,
-    context: str,
-) -> list[StructuredReferenceIdentityPayload]:
-    if not isinstance(identities, list):
-        raise ValueError(f"{context} comparison_identities must be a list")
-
-    validated: list[StructuredReferenceIdentityPayload] = []
-    for identity_index, identity in enumerate(identities):
-        identity_context = f"{context} comparison_identities[{identity_index}]"
-        if not isinstance(identity, Mapping):
-            raise ValueError(f"{identity_context} must be an object")
-        validated.append(
-            validate_reference_identity_payload(
-                identity,
-                context=identity_context,
-            )
-        )
-    return validated
-
-
-def _field_label(mode: StructuredReferenceFieldValidationMode, field_name: str) -> str:
-    if mode == "resolver":
-        return f"field {field_name!r}"
-    return field_name
 
 
 def _validate_structured_candidate_resolution(
@@ -502,7 +735,7 @@ def _validate_structured_candidate_resolution(
             f"{sorted(unexpected_keys)}"
         )
 
-    validated: dict[str, Any] = {}
+    validated: StructuredCandidateResolutionPayload = {}
     for field_name in STRUCTURED_REFERENCE_CANDIDATE_STRING_FIELDS:
         if field_name in candidate:
             value = candidate[field_name]
@@ -550,7 +783,7 @@ def _validate_structured_candidate_resolution(
                 context=context,
                 field_name=_field_label(mode, field_name),
             )
-    return cast(StructuredCandidateResolutionPayload, validated)
+    return validated
 
 
 def _validate_candidate_resolutions(
@@ -562,6 +795,11 @@ def _validate_candidate_resolutions(
     if not isinstance(value, list):
         raise ValueError(
             f"{context} {_field_label(mode, 'candidate_resolutions')} must be a list"
+        )
+    if not value:
+        raise ValueError(
+            f"{context} {_field_label(mode, 'candidate_resolutions')} "
+            "must be a non-empty list"
         )
     candidates: list[StructuredCandidateResolutionPayload] = []
     for candidate_index, candidate in enumerate(value):
@@ -588,7 +826,7 @@ def _validate_equation_link(
             f"{context} has unsupported equation_link key(s): {sorted(unexpected_keys)}"
         )
 
-    validated: dict[str, Any] = {}
+    validated: StructuredEquationLinkPayload = {}
     for field_name in STRUCTURED_REFERENCE_EQUATION_LINK_STRING_FIELDS:
         if field_name in equation_link:
             value = equation_link[field_name]
@@ -618,7 +856,236 @@ def _validate_equation_link(
                 context=context,
                 field_name=_field_label(mode, field_name),
             )
-    return cast(StructuredEquationLinkPayload, validated)
+    return validated
+
+
+def _validate_reference_identity_dict(
+    identity: Mapping[str, Any],
+    *,
+    context: str,
+) -> StructuredReferenceIdentityPayload:
+    canonical = reference_identity_from_payload(identity, context=context)
+    validated: StructuredReferenceIdentityPayload = {
+        "category": canonical.category,
+        "signature": canonical.signature,
+    }
+    if canonical.statement_type is not None:
+        validated["statement_type"] = canonical.statement_type
+    if canonical.locator is not None:
+        validated["locator"] = canonical.locator
+    if canonical.citation_items:
+        validated["citation_items"] = list(canonical.citation_items)
+    return validated
+
+
+def validate_reference_identity_payload(
+    identity: Mapping[str, Any],
+    *,
+    context: str,
+) -> StructuredReferenceIdentityPayload:
+    return _validate_reference_identity_dict(identity, context=context)
+
+
+def validate_reference_identity_payloads(
+    identities: object,
+    *,
+    context: str,
+) -> list[StructuredReferenceIdentityPayload]:
+    if not isinstance(identities, list):
+        raise ValueError(f"{context} comparison_identities must be a list")
+
+    validated: list[StructuredReferenceIdentityPayload] = []
+    for identity_index, identity in enumerate(identities):
+        identity_context = f"{context} comparison_identities[{identity_index}]"
+        if not isinstance(identity, Mapping):
+            raise ValueError(f"{identity_context} must be an object")
+        validated.append(
+            validate_reference_identity_payload(
+                identity,
+                context=identity_context,
+            )
+        )
+    return validated
+
+
+def _validate_no_kind_raw_reference(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> NoKindRawStructuredReferencePayload:
+    _reject_unsupported_keys(reference, _NO_KIND_RAW_FIELDS, context=context)
+    validated: dict[str, Any] = {
+        "raw": _required_non_empty_string(reference, "raw", context=context, mode=mode)
+    }
+    _copy_common_optional_fields(
+        reference, validated, _NO_KIND_RAW_FIELDS, context=context, mode=mode
+    )
+    return cast(NoKindRawStructuredReferencePayload, validated)
+
+
+def _validate_absolute_reference(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> AbsoluteStructuredReferencePayload:
+    allowed_fields = _ABSOLUTE_BASE_FIELDS
+    if set(reference) & _RESOLVER_OUTPUT_MARKER_FIELDS:
+        allowed_fields = allowed_fields | _ABSOLUTE_RESOLVED_ONLY_FIELDS
+    _reject_unsupported_keys(reference, allowed_fields, context=context)
+
+    validated: dict[str, Any] = {
+        "raw": _required_non_empty_string(reference, "raw", context=context, mode=mode),
+        "kind": "absolute",
+        "citation": _required_optional_string(
+            reference, "citation", context=context, mode=mode
+        ),
+        "target": _required_optional_string(
+            reference, "target", context=context, mode=mode
+        ),
+    }
+    _require_kind(reference, "absolute", context=context, mode=mode)
+    _copy_common_optional_fields(
+        reference, validated, allowed_fields, context=context, mode=mode
+    )
+
+    if "candidate_resolutions" in reference:
+        if "resolution_method" not in reference:
+            raise ValueError(
+                f"{context} {_field_label(mode, 'candidate_resolutions')} "
+                "requires resolution_method"
+            )
+        validated["candidate_resolutions"] = _validate_candidate_resolutions(
+            reference["candidate_resolutions"], context=context, mode=mode
+        )
+    if "equation_link" in reference:
+        if not set(reference) & _RESOLVER_OUTPUT_MARKER_FIELDS:
+            raise ValueError(
+                f"{context} {_field_label(mode, 'equation_link')} "
+                "requires resolver output metadata"
+            )
+        equation_link = reference["equation_link"]
+        if not isinstance(equation_link, Mapping):
+            raise ValueError(
+                f"{context} {_field_label(mode, 'equation_link')} must be an object"
+            )
+        validated["equation_link"] = _validate_equation_link(
+            equation_link, context=f"{context} equation_link", mode=mode
+        )
+    return cast(AbsoluteStructuredReferencePayload, validated)
+
+
+def _validate_semantic_reference(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> SemanticStructuredReferencePayload:
+    _reject_unsupported_keys(reference, _SEMANTIC_FIELDS, context=context)
+    validated: dict[str, Any] = {
+        "raw": _required_non_empty_string(reference, "raw", context=context, mode=mode),
+        "kind": "semantic",
+        "citation": _required_optional_string(
+            reference, "citation", context=context, mode=mode
+        ),
+        "target": _required_optional_string(
+            reference, "target", context=context, mode=mode
+        ),
+    }
+    _require_kind(reference, "semantic", context=context, mode=mode)
+    _copy_common_optional_fields(
+        reference, validated, _SEMANTIC_FIELDS, context=context, mode=mode
+    )
+    return cast(SemanticStructuredReferencePayload, validated)
+
+
+def _validate_relative_reference(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> RelativeStructuredReferencePayload:
+    _reject_unsupported_keys(reference, _RELATIVE_FIELDS, context=context)
+    validated: dict[str, Any] = {
+        "raw": _required_non_empty_string(reference, "raw", context=context, mode=mode),
+        "kind": "relative",
+        "citation": _required_optional_string(
+            reference, "citation", context=context, mode=mode
+        ),
+        "target": _required_optional_string(
+            reference, "target", context=context, mode=mode
+        ),
+    }
+    _require_kind(reference, "relative", context=context, mode=mode)
+    _copy_common_optional_fields(
+        reference, validated, _RELATIVE_FIELDS, context=context, mode=mode
+    )
+    return cast(RelativeStructuredReferencePayload, validated)
+
+
+def _validate_candidate_reference(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> CandidateStructuredReferencePayload:
+    _reject_unsupported_keys(reference, _CANDIDATE_FIELDS, context=context)
+    _require_kind(reference, "candidate", context=context, mode=mode)
+    validated: dict[str, Any] = {
+        "kind": "candidate",
+        "candidate_resolutions": _validate_candidate_resolutions(
+            reference.get("candidate_resolutions"), context=context, mode=mode
+        ),
+    }
+    if "raw" in reference:
+        validated["raw"] = _required_non_empty_string(
+            reference, "raw", context=context, mode=mode
+        )
+    _copy_common_optional_fields(
+        reference, validated, _CANDIDATE_FIELDS, context=context, mode=mode
+    )
+    return cast(CandidateStructuredReferencePayload, validated)
+
+
+def _validate_unresolved_reference(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+    mode: StructuredReferenceFieldValidationMode,
+) -> UnresolvedStructuredReferencePayload:
+    _reject_unsupported_keys(reference, _UNRESOLVED_FIELDS, context=context)
+    _require_kind(reference, "unresolved", context=context, mode=mode)
+    has_raw = isinstance(reference.get("raw"), str) and bool(reference["raw"].strip())
+    has_state = bool(set(reference) & _NON_COMPARABLE_STATE_FIELDS)
+    if not has_raw and not has_state:
+        raise ValueError(
+            f"{context} must contain non-empty raw or explicit non-comparable state"
+        )
+
+    validated: dict[str, Any] = {"kind": "unresolved"}
+    if "raw" in reference:
+        validated["raw"] = _required_non_empty_string(
+            reference, "raw", context=context, mode=mode
+        )
+    if "citation" in reference:
+        value = reference["citation"]
+        if value is not None and not isinstance(value, str):
+            raise ValueError(
+                f"{context} {_field_label(mode, 'citation')} must be string|null"
+            )
+        validated["citation"] = value
+    if "target" in reference:
+        value = reference["target"]
+        if value is not None and not isinstance(value, str):
+            raise ValueError(
+                f"{context} {_field_label(mode, 'target')} must be string|null"
+            )
+        validated["target"] = value
+    _copy_common_optional_fields(
+        reference, validated, _UNRESOLVED_FIELDS, context=context, mode=mode
+    )
+    return cast(UnresolvedStructuredReferencePayload, validated)
 
 
 def validate_structured_reference_fields(
@@ -633,107 +1100,45 @@ def validate_structured_reference_fields(
             f"{context} has unsupported reference key(s): {sorted(unexpected_keys)}"
         )
 
-    validated: dict[str, Any] = {}
-    if "kind" in reference:
-        value = reference["kind"]
-        if not isinstance(value, str):
-            raise ValueError(f"{context} {_field_label(mode, 'kind')} must be a string")
-        kind = value.strip().lower()
-        if kind not in STRUCTURED_REFERENCE_KINDS:
-            raise ValueError(
-                f"{context} {_field_label(mode, 'kind')} must be one of "
-                f"{sorted(STRUCTURED_REFERENCE_KINDS)}"
-            )
-        validated["kind"] = kind
+    if "kind" not in reference:
+        return _validate_no_kind_raw_reference(reference, context=context, mode=mode)
 
-    for field_name in STRUCTURED_REFERENCE_STRING_FIELDS:
-        if field_name in reference:
-            value = reference[field_name]
-            if not isinstance(value, str):
-                raise ValueError(
-                    f"{context} {_field_label(mode, field_name)} must be a string"
-                )
-            validated[field_name] = value
-
-    for field_name in STRUCTURED_REFERENCE_OPTIONAL_STRING_FIELDS:
-        if field_name in reference:
-            value = reference[field_name]
-            if value is not None and not isinstance(value, str):
-                raise ValueError(
-                    f"{context} {_field_label(mode, field_name)} must be string|null"
-                )
-            validated[field_name] = value
-
-    for field_name in STRUCTURED_REFERENCE_BOOL_FIELDS:
-        if field_name in reference:
-            value = reference[field_name]
-            if not isinstance(value, bool):
-                raise ValueError(
-                    f"{context} {_field_label(mode, field_name)} must be a boolean"
-                )
-            validated[field_name] = value
-
-    for field_name in STRUCTURED_REFERENCE_STRING_LIST_FIELDS:
-        if field_name in reference:
-            validated[field_name] = _validate_string_list(
-                reference[field_name],
-                context=context,
-                field_name=_field_label(mode, field_name),
-            )
-
-    for field_name in STRUCTURED_REFERENCE_INT_FIELDS:
-        if field_name in reference:
-            value = reference[field_name]
-            if value is not None and not _is_strict_int(value):
-                raise ValueError(
-                    f"{context} {_field_label(mode, field_name)} must be integer|null"
-                )
-            validated[field_name] = value
-
-    for field_name in STRUCTURED_REFERENCE_INT_LIST_FIELDS:
-        if field_name in reference:
-            validated[field_name] = _validate_int_list(
-                reference[field_name],
-                context=context,
-                field_name=_field_label(mode, field_name),
-            )
-
-    if "candidate_resolutions" in reference:
-        validated["candidate_resolutions"] = _validate_candidate_resolutions(
-            reference["candidate_resolutions"],
-            context=context,
-            mode=mode,
+    value = reference["kind"]
+    if not isinstance(value, str):
+        raise ValueError(f"{context} {_field_label(mode, 'kind')} must be a string")
+    kind = value.strip().lower()
+    if kind not in STRUCTURED_REFERENCE_KINDS:
+        raise ValueError(
+            f"{context} {_field_label(mode, 'kind')} must be one of "
+            f"{sorted(STRUCTURED_REFERENCE_KINDS)}"
         )
 
-    if "equation_link" in reference:
-        equation_link = reference["equation_link"]
-        if not isinstance(equation_link, Mapping):
-            raise ValueError(
-                f"{context} {_field_label(mode, 'equation_link')} must be an object"
-            )
-        validated["equation_link"] = _validate_equation_link(
-            equation_link,
-            context=f"{context} equation_link",
-            mode=mode,
-        )
-
-    if "comparison_identities" in reference:
-        validated["comparison_identities"] = validate_reference_identity_payloads(
-            reference["comparison_identities"],
-            context=context,
-        )
-
-    return cast(ValidatedStructuredReferencePayload, validated)
+    if kind == "absolute":
+        return _validate_absolute_reference(reference, context=context, mode=mode)
+    if kind == "semantic":
+        return _validate_semantic_reference(reference, context=context, mode=mode)
+    if kind == "relative":
+        return _validate_relative_reference(reference, context=context, mode=mode)
+    if kind == "candidate":
+        return _validate_candidate_reference(reference, context=context, mode=mode)
+    return _validate_unresolved_reference(reference, context=context, mode=mode)
 
 
 __all__ = [
+    "REFERENCE_IDENTITY_CATEGORIES",
     "STRUCTURED_REFERENCE_FIELDS",
     "STRUCTURED_REFERENCE_KINDS",
     "STRUCTURED_REFERENCE_MEANINGFUL_FIELDS",
+    "AbsoluteStructuredReferencePayload",
+    "CandidateStructuredReferencePayload",
+    "NoKindRawStructuredReferencePayload",
+    "RelativeStructuredReferencePayload",
+    "SemanticStructuredReferencePayload",
     "StructuredCandidateResolutionPayload",
     "StructuredEquationLinkPayload",
     "StructuredReferenceIdentityPayload",
     "StructuredReferenceKind",
+    "UnresolvedStructuredReferencePayload",
     "ValidatedStructuredReferencePayload",
     "has_meaningful_structured_reference_field",
     "validate_reference_identity_payload",
