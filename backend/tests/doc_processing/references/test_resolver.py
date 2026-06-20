@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from collections import UserDict
 import json
 from typing import Any
 
 import pytest
 
+from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.references.contracts import (
     RESOLVER_STATEMENT_FIELDS,
     ReferenceResolverStatementPayload,
@@ -67,16 +69,6 @@ def test_resolver_loading_preserves_file_boundary_tolerance(tmp_path) -> None:
     invalid_json.write_text("{", encoding="utf-8")
     non_object = tmp_path / "paper_part_001.json"
     non_object.write_text(json.dumps([]), encoding="utf-8")
-    missing_response = tmp_path / "paper_part_002.json"
-    missing_response.write_text(
-        json.dumps({"source_file": "missing.md"}),
-        encoding="utf-8",
-    )
-    object_response = tmp_path / "paper_part_003.json"
-    object_response.write_text(
-        json.dumps({"source_file": "object.md", "response": {}}),
-        encoding="utf-8",
-    )
     valid_part = tmp_path / "paper_part_004.json"
     valid_part.write_text(
         json.dumps(
@@ -100,14 +92,43 @@ def test_resolver_loading_preserves_file_boundary_tolerance(tmp_path) -> None:
     )
 
     statements, processed, skipped, source_files = load_flattened_statements(
-        [invalid_json, non_object, missing_response, object_response, valid_part]
+        [invalid_json, non_object, valid_part]
     )
 
     assert len(statements) == 1
     assert statements[0]["statement"] == "Theorem 1. Valid."
     assert processed == 1
-    assert skipped == 4
+    assert skipped == 2
     assert source_files == ["valid.md"]
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            {"source_file": "missing.md"},
+            r"paper_part_001\.json.*payload\['response'\].*got missing",
+        ),
+        (
+            {"source_file": "object.md", "response": {}},
+            r"paper_part_001\.json.*payload\['response'\].*got dict",
+        ),
+        (
+            {"source_file": "bad_item.md", "response": ["bad"]},
+            r"paper_part_001\.json response\[0\].*got str",
+        ),
+    ],
+)
+def test_resolver_loading_rejects_accepted_artifact_schema_failures(
+    tmp_path,
+    payload: dict[str, Any],
+    message: str,
+) -> None:
+    part_file = tmp_path / "paper_part_001.json"
+    part_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ExtractionPartPayloadError, match=message):
+        load_flattened_statements([part_file])
 
 
 def test_reference_resolver_statement_projection_uses_shared_allowlist() -> None:
@@ -381,6 +402,122 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
         assert "debug_payload" not in statement
 
 
+def test_resolve_references_rejects_missing_references_at_entrypoint() -> None:
+    statement = _resolver_statement()
+    del statement["references"]
+
+    with pytest.raises(
+        ValueError,
+        match="resolver statement at position 0 is missing required field 'references'",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_non_list_references_at_entrypoint() -> None:
+    statement = _resolver_statement(references={"raw": "Lemma 1"})
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 field 'references' must be a list",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_non_object_reference_items() -> None:
+    statement = _resolver_statement(references=["bad"])
+
+    with pytest.raises(
+        ValueError,
+        match="resolver statement at position 0 reference 0 is not an object",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_accepts_mapping_like_reference_items() -> None:
+    statements = [
+        _resolver_statement(index=10, author_label="1", system_number="1"),
+        _resolver_statement(
+            index=20,
+            type="Theorem",
+            author_label="2",
+            system_number="2",
+            references=[
+                UserDict(
+                    {
+                        "raw": "Lemma 1",
+                        "kind": "absolute",
+                        "citation": None,
+                        "target": "1",
+                    }
+                )
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[1]["references"][0]
+    assert type(resolved_ref) is dict
+    assert resolved_ref["resolved_index"] == 10
+
+
+def test_resolve_references_keeps_structured_unresolved_references_as_domain_outcome() -> (
+    None
+):
+    statement = _resolver_statement(
+        references=[
+            {
+                "raw": "Lemma 99",
+                "kind": "absolute",
+                "citation": None,
+                "target": "99",
+            }
+        ]
+    )
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["raw"] == "Lemma 99"
+    assert resolved_ref["resolved_index"] is None
+    assert result.unresolved
+
+
 def test_attach_used_by_links_rejects_missing_source_statement_index() -> None:
     statement = _resolver_statement()
     del statement["index"]
@@ -407,6 +544,65 @@ def test_attach_used_by_links_rejects_duplicate_statement_index() -> None:
         ValueError, match="resolver statement index 2 appears more than once"
     ):
         attach_used_by_links(statements)
+
+
+def test_attach_used_by_links_rejects_missing_references() -> None:
+    statement = _resolver_statement()
+    del statement["references"]
+
+    with pytest.raises(
+        ValueError,
+        match="resolver statement at position 0 is missing required field 'references'",
+    ):
+        attach_used_by_links([statement])
+
+
+def test_attach_used_by_links_rejects_non_list_references() -> None:
+    statement = _resolver_statement(references={"raw": "Lemma 1"})
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 field 'references' must be a list",
+    ):
+        attach_used_by_links([statement])
+
+
+def test_attach_used_by_links_rejects_non_object_reference_items() -> None:
+    statement = _resolver_statement(references=["bad"])
+
+    with pytest.raises(
+        ValueError,
+        match="resolver statement at position 0 reference 0 is not an object",
+    ):
+        attach_used_by_links([statement])
+
+
+def test_attach_used_by_links_accepts_mapping_like_reference_items() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                UserDict(
+                    {
+                        "raw": "Lemma 10",
+                        "kind": "absolute",
+                        "resolved_index": 10,
+                        "citation": None,
+                    }
+                )
+            ],
+        ),
+    ]
+
+    attach_used_by_links(statements)
+
+    assert statements[0]["used_by"] == [
+        {
+            "statement_index": 20,
+            "references": [{"raw": "Lemma 10", "kind": "absolute"}],
+        }
+    ]
 
 
 def test_attach_used_by_links_rejects_unknown_resolved_target() -> None:

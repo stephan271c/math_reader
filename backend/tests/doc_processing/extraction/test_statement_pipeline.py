@@ -8,6 +8,7 @@ from dataclasses import replace
 import pymupdf
 import pytest
 
+from doc_processing.extraction import region_enrichment as region_enrichment_module
 from doc_processing.extraction import statement_spans as statement_spans_module
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
@@ -16,13 +17,18 @@ from doc_processing.extraction.contracts import (
 )
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.extraction_runner import (
+    ExtractionPart,
     _run_llm_extraction,
     build_extraction_run_key,
 )
-from doc_processing.extraction.parts import ExtractionPartPayloadError
+from doc_processing.extraction.parts import (
+    ExtractionPartPayloadError,
+    FlattenedStatements,
+)
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
     _empty_span_counts,
+    _flatten_extraction_parts,
     attach_proof_location,
     attach_statement_location,
 )
@@ -358,6 +364,110 @@ async def test_statement_pipeline_rejects_non_object_response_item_with_part_con
                     response=[_statement_payload(statement=statement_text), "bad"],
                 )
             ],
+        )
+
+
+def _extraction_part(payload: dict) -> ExtractionPart:
+    return ExtractionPart(
+        part_name="chunk_001.json",
+        source_chunk_id="chunk_001",
+        source_text="Theorem 1. Test.",
+        source_start=0,
+        source_end=len("Theorem 1. Test."),
+        payload=payload,
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"index": None}, r"field 'index'.*non-boolean integer"),
+        ({"index": True}, r"field 'index'.*non-boolean integer"),
+        ({"part_file": None}, r"field 'part_file'.*string"),
+        ({"part_statement_index": None}, r"field 'part_statement_index'.*integer"),
+        ({"part_statement_index": False}, r"field 'part_statement_index'.*integer"),
+        ({"part_file": "missing.json"}, r"unknown extraction part 'missing\.json'"),
+    ],
+)
+def test_flatten_extraction_parts_rejects_malformed_flattened_metadata(
+    monkeypatch,
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    statement = {
+        **_statement_payload(statement="Theorem 1. Test."),
+        "index": 0,
+        "part_file": "chunk_001.json",
+        "part_statement_index": 0,
+    }
+    for key, value in overrides.items():
+        if value is None:
+            statement.pop(key, None)
+        else:
+            statement[key] = value
+
+    def fake_flatten_statement_payloads_strict(_payloads) -> FlattenedStatements:
+        return FlattenedStatements(
+            statements=[statement],
+            processed=1,
+            skipped=0,
+            source_files=[],
+            valid_part_names=["chunk_001.json"],
+        )
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "flatten_statement_payloads_strict",
+        fake_flatten_statement_payloads_strict,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        _flatten_extraction_parts(
+            [
+                _extraction_part(
+                    _normalized_payload(
+                        source_file="chunk_001.md",
+                        response=[],
+                    )
+                )
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"index": None}, r"field 'index'.*non-boolean integer"),
+        ({"index": True}, r"field 'index'.*non-boolean integer"),
+        ({"statement": None}, r"field 'statement'.*string"),
+        ({"statement": 123}, r"field 'statement'.*string"),
+    ],
+)
+def test_attach_statement_regions_rejects_malformed_statement_contract(
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    statement = {**_statement_payload(statement="Theorem 1. Test."), "index": 0}
+    for key, value in overrides.items():
+        if value is None:
+            statement.pop(key, None)
+        else:
+            statement[key] = value
+
+    markdown = "Theorem 1. Test."
+    layout_context = _pdf_backed_layout_context(
+        document_id="doc",
+        markdown_text=markdown,
+        ocr_blocks=[[_ocr_block(1, markdown)]],
+    )
+
+    with pytest.raises(ValueError, match=message):
+        _attach_statement_regions(
+            [statement],
+            document_markdown=markdown,
+            statement_part_contexts={},
+            layout_context=layout_context,
+            config=EnrichmentConfig(),
         )
 
 
@@ -1255,6 +1365,7 @@ async def test_statement_pipeline_does_not_attach_proof_regions_from_before_stat
             statement_type="Proposition",
         )
     ]
+    statements[0]["index"] = 0
     layout_context = _pdf_backed_layout_context(
         document_id="doc",
         markdown_text=markdown,

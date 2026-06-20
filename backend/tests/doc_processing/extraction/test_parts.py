@@ -7,7 +7,7 @@ import pytest
 from doc_processing.extraction.parts import (
     ExtractionPartPayloadError,
     attach_part_metadata,
-    flatten_statement_payloads,
+    flatten_statement_payloads_legacy_tolerant,
     flatten_statement_payloads_strict,
 )
 
@@ -34,7 +34,7 @@ def _statement(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
-def test_flatten_statement_payloads_assigns_indices_and_part_metadata() -> None:
+def test_legacy_tolerant_flattening_assigns_indices_and_part_metadata() -> None:
     statement_a = _statement(
         statement="Theorem 1. A.",
         type="Theorem",
@@ -54,7 +54,7 @@ def test_flatten_statement_payloads_assigns_indices_and_part_metadata() -> None:
         system_number="3",
     )
 
-    flattened = flatten_statement_payloads(
+    flattened = flatten_statement_payloads_legacy_tolerant(
         [
             (
                 "part_001.json",
@@ -117,10 +117,8 @@ def test_flatten_statement_payloads_assigns_indices_and_part_metadata() -> None:
     ]
 
 
-def test_flatten_statement_payloads_skips_payloads_with_missing_or_non_list_response() -> (
-    None
-):
-    flattened = flatten_statement_payloads(
+def test_legacy_tolerant_flattening_skips_missing_or_non_list_response() -> None:
+    flattened = flatten_statement_payloads_legacy_tolerant(
         [
             ("missing_response.json", {"source_file": "missing.md"}),
             ("object_response.json", {"source_file": "object.md", "response": {}}),
@@ -255,7 +253,7 @@ def test_production_flattening_rejects_malformed_statement_payloads(
         )
 
     with pytest.raises(ValueError):
-        flatten_statement_payloads(
+        flatten_statement_payloads_legacy_tolerant(
             [
                 (
                     "part_001.json",

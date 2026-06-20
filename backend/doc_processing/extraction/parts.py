@@ -47,9 +47,16 @@ def attach_part_metadata(
     return cast(FlattenedStatementPayload, entry)
 
 
-def flatten_statement_payloads(
+def flatten_statement_payloads_legacy_tolerant(
     payloads: Iterable[tuple[str, Mapping[str, Any]]],
 ) -> FlattenedStatements:
+    """Flatten legacy part payloads while tolerating malformed file contents.
+
+    Production resolver and enrichment loading must use
+    ``flatten_statement_payloads_strict`` so accepted file-boundary JSON payloads
+    fail fast when their statement schema is malformed.
+    """
+
     statements: list[FlattenedStatementPayload] = []
     processed = 0
     skipped = 0
@@ -159,6 +166,6 @@ __all__ = [
     "ExtractionPartPayloadError",
     "FlattenedStatements",
     "attach_part_metadata",
-    "flatten_statement_payloads",
+    "flatten_statement_payloads_legacy_tolerant",
     "flatten_statement_payloads_strict",
 ]

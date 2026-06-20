@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from doc_processing.extraction.contracts import FlattenedStatementPayload
-from doc_processing.extraction.parts import flatten_statement_payloads
+from doc_processing.extraction.parts import flatten_statement_payloads_strict
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
     normalize_type,
@@ -26,6 +26,7 @@ from .contracts import (
     UsedByReferencePayload,
     UsedByStatementPayload,
     build_internal_reference_resolver_statements,
+    required_resolver_reference_list,
 )
 from .equations import load_bbox_index
 from .identity import semantic_locator_parts
@@ -87,11 +88,11 @@ def load_flattened_statements(
 
         payloads.append((part_file.name, payload))
 
-    flattened = flatten_statement_payloads(payloads)
+    flattened = flatten_statement_payloads_strict(payloads)
     return (
         flattened.statements,
         flattened.processed,
-        skipped + flattened.skipped,
+        skipped,
         flattened.source_files,
     )
 
@@ -246,14 +247,12 @@ def attach_used_by_links(
             source_statement,
             position=position,
         )
-        references = source_statement.get("references")
-        if not isinstance(references, list):
-            continue
+        references = required_resolver_reference_list(
+            source_statement,
+            position=position,
+        )
 
         for ref in references:
-            if not isinstance(ref, dict):
-                continue
-
             target_index = ref.get("resolved_index")
             if ref.get("citation") is not None:
                 continue
@@ -358,18 +357,11 @@ def _resolve_statement_references(
     bbox_near_window: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
-) -> list[Any]:
-    updated_references: list[Any] = []
-    references = statement.get("references")
-    if not isinstance(references, list):
-        return updated_references
+) -> list[dict[str, Any]]:
+    updated_references: list[dict[str, Any]] = []
+    references = statement["references"]
 
     for ref in references:
-        if not isinstance(ref, dict):
-            stats.record_reference()
-            updated_references.append(ref)
-            continue
-
         for materialized_ref in iter_materialized_references(ref):
             stats.record_reference()
             ref_copy = materialized_ref.payload
@@ -438,10 +430,6 @@ def resolve_references(
     )
 
     for statement in resolver_statements:
-        references = statement.get("references")
-        if not isinstance(references, list):
-            continue
-
         updated_references = _resolve_statement_references(
             statement,
             context=context,

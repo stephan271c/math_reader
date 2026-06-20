@@ -4,6 +4,8 @@ import json
 import re
 from typing import Any
 
+_MISSING = object()
+
 
 def fix_invalid_escapes(text: str) -> str:
     """Fix invalid escape sequences in JSON text."""
@@ -271,21 +273,21 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Payload must be a dictionary")
 
-    source_file = payload.get("source_file", "")
-    if not isinstance(source_file, str):
-        source_file = str(source_file or "")
-
-    model = payload.get("model", "")
-    usage = payload.get("usage")
-    finish_reason = payload.get("finish_reason")
-    reasoning = payload.get("reasoning")
-    raw_response_chars = payload.get("raw_response_chars")
-
     response_data: list[Any]
     raw_response_text: str | None = None
 
     raw_completion = payload.get("raw_completion")
     if raw_completion is not None:
+        source_file = payload.get("source_file", "")
+        if not isinstance(source_file, str):
+            source_file = str(source_file or "")
+
+        model = payload.get("model", "")
+        usage = payload.get("usage")
+        finish_reason = payload.get("finish_reason")
+        reasoning = payload.get("reasoning")
+        raw_response_chars = payload.get("raw_response_chars")
+
         if not isinstance(raw_completion, dict):
             raise ValueError("'raw_completion' must be a provider completion object")
         completion = raw_completion
@@ -319,6 +321,19 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
             reasoning_content = message.get("reasoning_content")
             if isinstance(reasoning_content, str) and reasoning_content.strip():
                 reasoning = reasoning_content
+
+        if not isinstance(model, str):
+            model = ""
+        if not isinstance(usage, dict):
+            usage = {}
+        if not isinstance(finish_reason, str):
+            finish_reason = None
+        reasoning_list = _coerce_reasoning(reasoning)
+
+        if isinstance(raw_response_chars, int):
+            normalized_raw_chars = raw_response_chars
+        else:
+            normalized_raw_chars = len(raw_response_text)
     else:
         legacy_keys = sorted({"output", "statements", "results"} & set(payload))
         if legacy_keys:
@@ -339,20 +354,38 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             raise ValueError("Canonical payload must contain a 'response' list")
 
-    if not isinstance(model, str):
-        model = ""
-    if not isinstance(usage, dict):
-        usage = {}
-    if not isinstance(finish_reason, str):
-        finish_reason = None
-    reasoning_list = _coerce_reasoning(reasoning)
+        source_file = payload.get("source_file", "")
+        if not isinstance(source_file, str):
+            raise ValueError("Canonical payload field 'source_file' must be a string")
 
-    if isinstance(raw_response_chars, int):
-        normalized_raw_chars = raw_response_chars
-    elif isinstance(raw_response_text, str):
-        normalized_raw_chars = len(raw_response_text)
-    else:
-        normalized_raw_chars = len(json.dumps(response_data, ensure_ascii=False))
+        model = payload.get("model")
+        if not isinstance(model, str):
+            raise ValueError("Canonical payload field 'model' must be a string")
+
+        usage = payload.get("usage", {})
+        if not isinstance(usage, dict):
+            raise ValueError("Canonical payload field 'usage' must be an object")
+
+        finish_reason = payload.get("finish_reason")
+        if finish_reason is not None and not isinstance(finish_reason, str):
+            raise ValueError(
+                "Canonical payload field 'finish_reason' must be string|null"
+            )
+
+        reasoning = payload.get("reasoning", [])
+        if not isinstance(reasoning, list):
+            raise ValueError("Canonical payload field 'reasoning' must be a list")
+        reasoning_list = reasoning
+
+        raw_response_chars = payload.get("raw_response_chars", _MISSING)
+        if raw_response_chars is _MISSING:
+            normalized_raw_chars = len(json.dumps(response_data, ensure_ascii=False))
+        elif type(raw_response_chars) is int:
+            normalized_raw_chars = raw_response_chars
+        else:
+            raise ValueError(
+                "Canonical payload field 'raw_response_chars' must be an integer"
+            )
 
     return {
         "source_file": source_file,

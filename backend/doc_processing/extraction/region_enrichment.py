@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from doc_processing.layout.document_layout import (
@@ -35,6 +36,37 @@ def _empty_span_counts() -> StatementSpanCounts:
     return {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
 
 
+def _required_int_field(
+    payload: Mapping[str, Any],
+    *,
+    position: int,
+    field_name: str,
+    context: str,
+) -> int:
+    value = payload.get(field_name)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(
+            f"{context} at position {position} field {field_name!r} "
+            "must be a non-boolean integer"
+        )
+    return value
+
+
+def _required_str_field(
+    payload: Mapping[str, Any],
+    *,
+    position: int,
+    field_name: str,
+    context: str,
+) -> str:
+    value = payload.get(field_name)
+    if not isinstance(value, str):
+        raise ValueError(
+            f"{context} at position {position} field {field_name!r} must be a string"
+        )
+    return value
+
+
 def _flatten_extraction_parts(
     parts: list[ExtractionPart],
 ) -> tuple[list[FlattenedStatementPayload], dict[int, ExtractionPart], int]:
@@ -48,16 +80,31 @@ def _flatten_extraction_parts(
         if part_name in parts_by_name
     }
     statement_part_contexts: dict[int, ExtractionPart] = {}
-    for statement in flattened.statements:
-        statement_index = statement.get("index")
-        part_name = statement.get("part_file")
-        if (
-            isinstance(statement_index, int)
-            and not isinstance(statement_index, bool)
-            and isinstance(part_name, str)
-            and part_name in part_sources
-        ):
-            statement_part_contexts[statement_index] = part_sources[part_name]
+    for position, statement in enumerate(flattened.statements):
+        statement_index = _required_int_field(
+            statement,
+            position=position,
+            field_name="index",
+            context="flattened statement",
+        )
+        part_name = _required_str_field(
+            statement,
+            position=position,
+            field_name="part_file",
+            context="flattened statement",
+        )
+        _required_int_field(
+            statement,
+            position=position,
+            field_name="part_statement_index",
+            context="flattened statement",
+        )
+        if part_name not in part_sources:
+            raise ValueError(
+                f"flattened statement at position {position} field 'part_file' "
+                f"references unknown extraction part {part_name!r}"
+            )
+        statement_part_contexts[statement_index] = part_sources[part_name]
 
     return flattened.statements, statement_part_contexts, flattened.skipped
 
@@ -151,14 +198,18 @@ def _attach_statement_regions(
     span_counts = _empty_span_counts()
 
     for statement_index, statement in enumerate(statements):
-        source_index = statement.get("index")
-        if not isinstance(source_index, int) or isinstance(source_index, bool):
-            source_index = statement_index
+        source_index = _required_int_field(
+            statement,
+            position=statement_index,
+            field_name="index",
+            context="region enrichment statement",
+        )
         extraction_part = statement_part_contexts.get(source_index)
-        statement_text = (
-            statement.get("statement", "")
-            if isinstance(statement.get("statement"), str)
-            else ""
+        statement_text = _required_str_field(
+            statement,
+            position=statement_index,
+            field_name="statement",
+            context="region enrichment statement",
         )
 
         statement_span = locate_statement_span(

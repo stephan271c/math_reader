@@ -24,8 +24,8 @@ class PayloadNormalizationTests(unittest.TestCase):
             "references": [],
         }
 
-    def test_normalize_preserves_already_processed_response(self) -> None:
-        payload = {
+    def _canonical_payload(self) -> dict:
+        return {
             "source_file": "dummy.md",
             "model": "dummy-model",
             "usage": {"total_tokens": 42},
@@ -35,12 +35,42 @@ class PayloadNormalizationTests(unittest.TestCase):
             "response": [self._minimal_statement()],
         }
 
+    def test_normalize_preserves_already_processed_response(self) -> None:
+        payload = self._canonical_payload()
+
         normalized = normalize_llm_payload(payload)
         self.assertEqual(normalized["source_file"], "dummy.md")
         self.assertEqual(normalized["model"], "dummy-model")
         self.assertEqual(normalized["finish_reason"], "stop")
         self.assertEqual(normalized["raw_response_chars"], 12)
         self.assertEqual(normalized["response"][0]["type"], "Theorem")
+
+    def test_normalize_rejects_malformed_canonical_metadata(self) -> None:
+        cases = [
+            ("source_file", 123, "source_file"),
+            ("model", 123, "model"),
+            ("usage", [], "usage"),
+            ("finish_reason", {"bad": True}, "finish_reason"),
+            ("reasoning", "thinking text", "reasoning"),
+            ("raw_response_chars", None, "raw_response_chars"),
+            ("raw_response_chars", "12", "raw_response_chars"),
+            ("raw_response_chars", True, "raw_response_chars"),
+        ]
+
+        for field_name, value, message in cases:
+            with self.subTest(field_name=field_name):
+                payload = self._canonical_payload()
+                payload[field_name] = value
+
+                with self.assertRaisesRegex(ValueError, message):
+                    normalize_llm_payload(payload)
+
+    def test_normalize_rejects_canonical_payload_missing_model(self) -> None:
+        payload = self._canonical_payload()
+        del payload["model"]
+
+        with self.assertRaisesRegex(ValueError, "model"):
+            normalize_llm_payload(payload)
 
     def test_normalize_raw_completion_shape(self) -> None:
         statement = self._minimal_statement("Lemma")
@@ -76,6 +106,31 @@ class PayloadNormalizationTests(unittest.TestCase):
             normalized["response"][0]["statement"], "If f is smooth, then f extends."
         )
         self.assertTrue(normalized["reasoning"])
+
+    def test_normalize_raw_completion_tolerates_malformed_provider_metadata(
+        self,
+    ) -> None:
+        statement = self._minimal_statement("Lemma")
+        payload = {
+            "source_file": "dummy.md",
+            "raw_completion": {
+                "model": {"bad": True},
+                "usage": ["bad"],
+                "choices": [
+                    {
+                        "finish_reason": {"bad": True},
+                        "message": {"content": json.dumps([statement])},
+                    }
+                ],
+            },
+        }
+
+        normalized = normalize_llm_payload(payload)
+
+        self.assertEqual(normalized["model"], "")
+        self.assertEqual(normalized["usage"], {})
+        self.assertIsNone(normalized["finish_reason"])
+        self.assertEqual(normalized["response"][0]["type"], "Lemma")
 
     def test_safe_provider_completion_summary_string_content(self) -> None:
         completion = {

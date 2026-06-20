@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Mapping, NotRequired, TypedDict, cast
+from collections.abc import Mapping, Sequence
+from typing import Any, NotRequired, TypedDict, cast
 
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.region_payloads import (
@@ -23,6 +23,9 @@ class UsedByStatementPayload(TypedDict):
     references: list[UsedByReferencePayload]
 
 
+ResolverReferencePayload = dict[str, Any]
+
+
 class ReferenceResolverStatementPayload(TypedDict, total=False):
     """Statement payload shape owned by the shared reference resolver."""
 
@@ -33,7 +36,7 @@ class ReferenceResolverStatementPayload(TypedDict, total=False):
     statement: str
     proof: str | None
     equations: list[str]
-    references: list[Any]
+    references: list[ResolverReferencePayload]
     index: int
     markdown_start_offset: int | None
     markdown_end_offset: int | None
@@ -60,7 +63,7 @@ class InternalReferenceResolverStatementPayload(TypedDict):
     statement: str
     proof: str | None
     equations: list[str]
-    references: list[Any]
+    references: list[ResolverReferencePayload]
     index: int
     markdown_start_offset: NotRequired[int | None]
     markdown_end_offset: NotRequired[int | None]
@@ -209,19 +212,28 @@ def _required_str_list(
     return value
 
 
-def _required_list(
-    statement: ReferenceResolverStatementPayload,
+def required_resolver_reference_list(
+    statement: Mapping[str, Any],
     *,
     position: int,
-    field_name: str,
-) -> list[Any]:
-    value = _required_field(statement, position=position, field_name=field_name)
+) -> list[ResolverReferencePayload]:
+    if "references" not in statement:
+        raise _missing_required_field(position, "references")
+    value = statement["references"]
     if not isinstance(value, list):
         raise ValueError(
-            f"resolver statement at position {position} field {field_name!r} "
+            f"resolver statement at position {position} field 'references' "
             "must be a list"
         )
-    return value
+    references: list[ResolverReferencePayload] = []
+    for reference_index, reference in enumerate(value):
+        if not isinstance(reference, Mapping):
+            raise ValueError(
+                f"resolver statement at position {position} reference "
+                f"{reference_index} is not an object"
+            )
+        references.append(dict(reference))
+    return references
 
 
 def _validate_internal_reference_resolver_statement(
@@ -261,10 +273,9 @@ def _validate_internal_reference_resolver_statement(
             position=position,
             field_name="equations",
         ),
-        "references": _required_list(
+        "references": required_resolver_reference_list(
             statement,
             position=position,
-            field_name="references",
         ),
         "index": _required_int_index(statement, position=position),
     }
@@ -321,8 +332,10 @@ __all__ = [
     "InternalReferenceResolverStatementPayload",
     "ReferenceResolverStatementPayload",
     "RESOLVER_STATEMENT_FIELDS",
+    "ResolverReferencePayload",
     "UsedByReferencePayload",
     "UsedByStatementPayload",
     "build_internal_reference_resolver_statements",
     "build_reference_resolver_statements",
+    "required_resolver_reference_list",
 ]
