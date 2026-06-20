@@ -157,7 +157,9 @@ def reference_resolution_to_legacy_payload(
     )
     payload["resolution_status"] = result.status
 
-    if result.status == "linked" and target is not None:
+    if result.status == "linked":
+        if target is None:
+            raise ValueError("linked reference resolution requires a target")
         payload["target_collection"] = (
             "statements" if target.target_kind == "statement" else "ref_objects"
         )

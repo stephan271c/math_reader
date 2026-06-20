@@ -8,7 +8,11 @@ from doc_processing.latex_utils.references.normalization import (
 )
 
 from .mention_contracts import ReferenceMention
-from .contracts import ReferenceResolutionResult, ReferenceTarget
+from .contracts import (
+    REFERENCE_RESOLUTION_STATUSES,
+    ReferenceResolutionResult,
+    ReferenceTarget,
+)
 from .target_index import ReferenceTargetIndex
 
 
@@ -28,15 +32,24 @@ def _result(
     candidates: list[ReferenceTarget] | None = None,
     metadata: Mapping[str, object] | None = None,
 ) -> ReferenceResolutionResult:
-    candidate_targets = tuple(candidates or (() if target is None else (target,)))
+    if status not in REFERENCE_RESOLUTION_STATUSES:
+        raise ValueError(f"unknown reference resolution status: {status!r}")
+    if status == "linked":
+        if target is None:
+            raise ValueError("linked reference resolution requires a target")
+        candidate_targets = tuple(candidates or (target,))
+        candidate_count = max(len(candidate_targets), 1)
+    else:
+        if target is not None:
+            raise ValueError(f"{status} reference resolution must not carry a target")
+        candidate_targets = tuple(candidates or ())
+        candidate_count = len(candidate_targets)
     return ReferenceResolutionResult(
         mention=mention,
         status=status,  # type: ignore[arg-type]
         target=target,
         reason=reason,
-        candidate_count=1
-        if status == "linked" and target is not None
-        else len(candidate_targets),
+        candidate_count=candidate_count,
         candidate_targets=candidate_targets,
         metadata=metadata or {},
     )

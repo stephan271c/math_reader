@@ -65,13 +65,17 @@ class _LocatorCandidateEdgeDraft(TypedDict):
 LocatorScorePredicate = Callable[[LocatorSimilarityScore], bool]
 
 
-def locator_segments(locator: str | None) -> list[str]:
-    if not isinstance(locator, str) or not locator:
-        return []
+def _required_locator(value: Any, *, context: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{context} locator must be a non-empty string")
+    return value
+
+
+def locator_segments(locator: str) -> list[str]:
     return [segment for segment in locator.split(".") if segment]
 
 
-def _trailing_numeric_delta(left: str | None, right: str | None) -> int | None:
+def _trailing_numeric_delta(left: str, right: str) -> int | None:
     left_segments = locator_segments(left)
     right_segments = locator_segments(right)
     if not left_segments or not right_segments:
@@ -110,13 +114,13 @@ def _single_segment_numeric_typo(
 
 
 def locator_similarity(
-    left: str | None,
-    right: str | None,
+    left: str,
+    right: str,
     composite_weights: ReferenceFuzzyWeights | None = None,
 ) -> LocatorSimilarityScore:
     composite_weights = composite_weights or ReferenceFuzzyWeights()
-    left_text = str(left or "")
-    right_text = str(right or "")
+    left_text = _required_locator(left, context="left")
+    right_text = _required_locator(right, context="right")
     edit_ratio = float(fuzz.ratio(left_text, right_text))
     partial_ratio = float(fuzz.partial_ratio(left_text, right_text))
     left_segments = locator_segments(left_text)
@@ -247,9 +251,17 @@ def _build_locator_edge(
     if structured_entry.get("signature") == programmatic_entry.get("signature"):
         return None
 
-    score = locator_similarity(
+    structured_locator = _required_locator(
         structured_entry.get("locator"),
+        context=f"structured reference {structured_index}",
+    )
+    programmatic_locator = _required_locator(
         programmatic_entry.get("locator"),
+        context=f"programmatic reference {programmatic_index}",
+    )
+    score = locator_similarity(
+        structured_locator,
+        programmatic_locator,
         fuzzy_config.composite_weights,
     )
     if not score_is_eligible(score):

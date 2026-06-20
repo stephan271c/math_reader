@@ -1,7 +1,18 @@
+from unittest.mock import patch
+
+import pytest
+
 from doc_processing.latex_utils.references.policy import ReferencePolicy
+from doc_processing.research_pipeline.s02_tex_extract.latex_parser import (
+    reference_linking,
+)
 from doc_processing.research_pipeline.s02_tex_extract.latex_parser.non_math_labels import (
     collect_non_math_label_objects,
     collect_non_math_label_scopes,
+)
+from doc_processing.research_pipeline.s02_tex_extract.reference_linking.contracts import (
+    ReferenceResolutionResult,
+    ReferenceTarget,
 )
 from tests.doc_processing.research_pipeline.extract_statement_linking_helpers import (
     _link,
@@ -45,6 +56,65 @@ def test_global_label_index_fallback_links_command_ref() -> None:
     assert ref["target_collection"] == "ref_objects"
     assert ref["target_index"] == 0
     assert ref_objects[0]["object_type"] == "label"
+
+
+def test_malformed_linked_label_target_does_not_create_blank_ref_object() -> None:
+    tex = "\\begin{remark}See \\\\ref{m:1}.\\end{remark}\n"
+
+    def fake_resolve_reference_mention(mention, targets, *, policy=None):
+        return ReferenceResolutionResult(
+            mention=mention,
+            status="linked",
+            target=ReferenceTarget(
+                target_kind="label",
+                index=0,
+                label="m:1",
+                payload={"candidate": {}},
+            ),
+            candidate_count=1,
+        )
+
+    with patch.object(
+        reference_linking,
+        "resolve_reference_mention",
+        fake_resolve_reference_mention,
+    ):
+        with pytest.raises(
+            ValueError,
+            match="linked label reference target latex_label must be a non-empty string",
+        ):
+            _link(tex)
+
+
+def test_malformed_linked_non_math_target_does_not_create_blank_ref_object() -> None:
+    tex = "\\begin{remark}See \\\\ref{fig:main}.\\end{remark}\n"
+
+    def fake_resolve_reference_mention(mention, targets, *, policy=None):
+        return ReferenceResolutionResult(
+            mention=mention,
+            status="linked",
+            target=ReferenceTarget(
+                target_kind="non_math",
+                index=0,
+                label="fig:main",
+                payload={"candidate": {}},
+            ),
+            candidate_count=1,
+        )
+
+    with patch.object(
+        reference_linking,
+        "resolve_reference_mention",
+        fake_resolve_reference_mention,
+    ):
+        with pytest.raises(
+            ValueError,
+            match=(
+                "linked non_math reference target object_type "
+                "must be a non-empty string"
+            ),
+        ):
+            _link(tex)
 
 
 def test_textual_reference_emits_confidence_tier() -> None:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.research_pipeline.s02_tex_extract.reference_linking.mention_contracts import (
     ReferenceMention,
 )
@@ -136,6 +138,131 @@ def test_resolution_result_converts_to_legacy_statement_payload() -> None:
     assert legacy["target"] == "2.1"
     assert legacy["orphaned"] is False
     assert legacy["resolution_status"] == "linked"
+
+
+def test_resolution_result_rejects_linked_without_target() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Theorem 2.1", "kind": "absolute", "_parsed_type": "theorem"}
+    )
+    assert mention is not None
+
+    with pytest.raises(
+        ValueError, match="linked reference resolution requires a target"
+    ):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="linked",
+            candidate_count=1,
+        )
+
+
+def test_resolution_result_rejects_unknown_status() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Theorem 2.1", "kind": "absolute", "_parsed_type": "theorem"}
+    )
+    assert mention is not None
+
+    with pytest.raises(ValueError, match="unknown reference resolution status"):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="deferred",  # type: ignore[arg-type]
+        )
+
+
+def test_resolution_result_rejects_negative_candidate_count() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Theorem 2.1", "kind": "absolute", "_parsed_type": "theorem"}
+    )
+    assert mention is not None
+
+    with pytest.raises(ValueError, match="candidate_count must be >= 0"):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="unlinked",
+            candidate_count=-1,
+        )
+
+
+def test_resolution_result_rejects_unlinked_with_target() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Theorem 2.1", "kind": "absolute", "_parsed_type": "theorem"}
+    )
+    assert mention is not None
+
+    with pytest.raises(
+        ValueError, match="unlinked reference resolution must not carry"
+    ):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="unlinked",
+            target=ReferenceTarget(target_kind="statement", index=3),
+        )
+
+
+def test_resolution_result_rejects_out_of_scope_with_target() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": r"\ref{fig:main}", "kind": "absolute", "_ref_label": "fig:main"}
+    )
+    assert mention is not None
+
+    with pytest.raises(
+        ValueError, match="out_of_scope reference resolution must not carry"
+    ):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="out_of_scope",
+            target=ReferenceTarget(target_kind="non_math", index=0),
+        )
+
+
+def test_resolution_result_rejects_linked_zero_candidate_count() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Lemma 1", "kind": "absolute", "_parsed_type": "lemma"}
+    )
+    assert mention is not None
+
+    with pytest.raises(ValueError, match="candidate_count >= 1"):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="linked",
+            target=ReferenceTarget(target_kind="statement", index=3),
+            candidate_count=0,
+        )
+
+
+def test_resolution_result_rejects_candidate_count_mismatch() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Lemma 1", "kind": "absolute", "_parsed_type": "lemma"}
+    )
+    assert mention is not None
+    target = ReferenceTarget(target_kind="statement", index=3)
+
+    with pytest.raises(ValueError, match="candidate_count must match"):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="linked",
+            target=target,
+            candidate_count=99,
+            candidate_targets=(target,),
+        )
+
+
+def test_resolution_result_rejects_linked_target_missing_from_candidates() -> None:
+    mention = reference_mention_from_payload(
+        {"raw": "Lemma 1", "kind": "absolute", "_parsed_type": "lemma"}
+    )
+    assert mention is not None
+    selected = ReferenceTarget(target_kind="statement", index=3)
+    other = ReferenceTarget(target_kind="statement", index=4)
+
+    with pytest.raises(ValueError, match="target must be included"):
+        ReferenceResolutionResult(
+            mention=mention,
+            status="linked",
+            target=selected,
+            candidate_count=1,
+            candidate_targets=(other,),
+        )
 
 
 def test_resolution_result_preserves_zero_statement_index() -> None:

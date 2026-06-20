@@ -17,6 +17,9 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
     to_structured_comparable_entries,
     validate_programmatic_reference_payload,
 )
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
+    locator_similarity,
+)
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.semantic_extraction import (
     extract_programmatic_references,
 )
@@ -489,6 +492,106 @@ def test_reference_audit_totals_fold_across_statements() -> None:
         "structured_only_total": 0,
         "programmatic_only_total": 1,
     }
+
+
+def test_attach_reference_audits_rejects_non_list_references() -> None:
+    statements = [_statement(references={"raw": "Lemma 1"})]
+
+    with pytest.raises(ValueError, match=r"statement\[0\]\.references must be a list"):
+        attach_reference_audits_to_statements(statements)
+
+
+def test_attach_reference_audits_rejects_non_mapping_reference_item() -> None:
+    statements = [_statement(references=["bad"])]
+
+    with pytest.raises(
+        ValueError, match=r"statement\[0\]\.references\[0\] must be a mapping"
+    ):
+        attach_reference_audits_to_statements(statements)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        {},
+        {"raw": "   ", "kind": "absolute", "target": None},
+        {"raw": "not a reference", "kind": "absolute", "target": None},
+    ],
+)
+def test_attach_reference_audits_rejects_structured_refs_without_identity(
+    ref: dict[str, Any],
+) -> None:
+    statements = [_statement(references=[ref])]
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"statement\[0\]\.references\[0\] must carry a valid structured "
+            "reference identity"
+        ),
+    ):
+        attach_reference_audits_to_statements(statements)
+
+
+def test_attach_reference_audits_accepts_explicit_unlinked_non_comparable_ref() -> None:
+    statements = [
+        _statement(
+            proof="No reference.",
+            references=[
+                {
+                    "raw": r"\ref{missing}",
+                    "kind": "absolute",
+                    "_ref_label": "missing",
+                    "target": None,
+                    "target_collection": None,
+                    "target_index": None,
+                    "resolution_status": "unlinked",
+                    "orphaned": True,
+                    "orphan_reason": "not_found",
+                }
+            ],
+        )
+    ]
+
+    totals = attach_reference_audits_to_statements(statements)
+
+    assert totals["structured_comparable_reference_total"] == 0
+    assert (
+        statements[0]["reference_audit"]["structured_comparable_reference_total"] == 0
+    )
+
+
+def test_reference_audit_rejects_direct_structured_refs_without_identity() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"structured_refs\[0\] must carry a valid structured reference identity",
+    ):
+        audit_references_for_statement(_statement(), [{}])
+
+
+def test_attach_reference_audits_treats_absent_references_as_empty() -> None:
+    statement = _statement(proof="No reference.")
+    del statement["references"]
+
+    totals = attach_reference_audits_to_statements([statement])
+
+    assert totals["structured_comparable_reference_total"] == 0
+    assert statement["reference_audit"]["structured_comparable_reference_total"] == 0
+
+
+def test_locator_similarity_rejects_missing_or_empty_locators() -> None:
+    with pytest.raises(ValueError, match="left locator must be a non-empty string"):
+        locator_similarity(None, "2.1")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="left locator must be a non-empty string"):
+        locator_similarity("", "2.1")
+
+
+def test_locator_similarity_scores_valid_near_match() -> None:
+    score = locator_similarity("3.21", "3.20")
+
+    assert score["single_segment_numeric_typo"] is True
+    assert score["differing_segment_delta"] == 1
 
 
 def test_reference_audit_reports_ambiguous_near_matches() -> None:

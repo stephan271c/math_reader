@@ -15,6 +15,7 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.io import (
     load_candidates,
+    load_gold_paper,
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.match import (
     compare_paper,
@@ -1091,6 +1092,104 @@ class VerifyGoldSetTests(unittest.TestCase):
             )
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_exact"], 1)
+
+    def test_gold_references_non_list_raises_parseability_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00010a"
+            data_dir, _llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "definition",
+                        "statement": "alpha beta gamma",
+                        "references": {"raw": "Lemma 1"},
+                    }
+                ],
+            )
+
+            with self.assertRaises(ParseabilityError) as ctx:
+                load_gold_paper(statements_path)
+
+            self.assertIn("statements[1].references", ctx.exception.errors[0]["error"])
+
+    def test_gold_references_non_mapping_item_raises_parseability_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00010b"
+            data_dir, _llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "definition",
+                        "statement": "alpha beta gamma",
+                        "references": ["bad"],
+                    }
+                ],
+            )
+
+            with self.assertRaises(ParseabilityError) as ctx:
+                load_gold_paper(statements_path)
+
+            self.assertIn(
+                "statements[1].references[0]", ctx.exception.errors[0]["error"]
+            )
+
+    def test_gold_ref_objects_non_mapping_item_raises_parseability_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00010c"
+            data_dir, _llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            path = data_dir / "statements.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "paper_id": paper_id,
+                        "source_files": [f"{paper_id}.tex"],
+                        "statements": [
+                            {"type": "definition", "statement": "alpha beta gamma"}
+                        ],
+                        "ref_objects": ["bad"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(ParseabilityError) as ctx:
+                load_gold_paper(path)
+
+            self.assertIn("ref_objects[0]", ctx.exception.errors[0]["error"])
+
+    def test_gold_ref_objects_non_list_raises_parseability_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00010d"
+            data_dir, _llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            path = data_dir / "statements.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "paper_id": paper_id,
+                        "source_files": [f"{paper_id}.tex"],
+                        "statements": [
+                            {"type": "definition", "statement": "alpha beta gamma"}
+                        ],
+                        "ref_objects": {"index": 0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(ParseabilityError) as ctx:
+                load_gold_paper(path)
+
+            self.assertIn(
+                "ref_objects must be a list", ctx.exception.errors[0]["error"]
+            )
 
     def test_non_list_response_fails_fast_with_parseability_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

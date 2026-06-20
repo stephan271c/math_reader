@@ -46,8 +46,37 @@ def _dedupe_normalized(values: list[str]) -> list[str]:
 
 
 def _statement_text(statement: dict[str, Any]) -> str:
-    text_parts = [statement.get("statement") or "", statement.get("proof") or ""]
-    return "\n".join(str(part) for part in text_parts if part)
+    text_parts = [statement["statement"], statement.get("proof") or ""]
+    return "\n".join(part for part in text_parts if part)
+
+
+def _statement_row_context(statement: dict[str, Any], position: int) -> str:
+    if "index" not in statement:
+        return f"statement row at position {position}"
+    return f"statement row at position {position} (index={statement['index']!r})"
+
+
+def _validate_statement_rows(statements: list[dict[str, Any]]) -> None:
+    for position, statement in enumerate(statements):
+        if not isinstance(statement, dict):
+            raise ValueError(f"statement row at position {position} must be a mapping")
+        context = _statement_row_context(statement, position)
+
+        raw_index = statement.get("index")
+        if isinstance(raw_index, bool) or not isinstance(raw_index, int):
+            raise ValueError(f"{context} index must be an int")
+
+        statement_type = statement.get("type")
+        if not isinstance(statement_type, str) or not statement_type.strip():
+            raise ValueError(f"{context} type must be a non-empty string")
+
+        statement_text = statement.get("statement")
+        if not isinstance(statement_text, str):
+            raise ValueError(f"{context} statement must be a string")
+
+        proof = statement.get("proof")
+        if proof is not None and not isinstance(proof, str):
+            raise ValueError(f"{context} proof must be string|null")
 
 
 def _extract_statement_equation_numbers(
@@ -255,15 +284,15 @@ def _create_or_get_bib_ref_object(
 
 
 def _create_or_get_non_math_ref_object(
-    candidate: dict[str, Any],
+    payload: dict[str, Any],
     ref_objects: list[dict[str, Any]],
     non_math_object_index: dict[tuple[str, str, str, str, int], int],
 ) -> int:
-    object_type = str(candidate.get("object_type") or "")
-    latex_label = str(candidate.get("latex_label") or "")
-    source_file = str(candidate.get("source_file") or "")
-    source_file_rel = str(candidate.get("source_file_rel") or "")
-    line_number = int(candidate.get("line_number") or 0)
+    object_type = payload["object_type"]
+    latex_label = payload["latex_label"]
+    source_file = payload["source_file"]
+    source_file_rel = payload["source_file_rel"]
+    line_number = payload["line_number"]
     key = (object_type, latex_label, source_file, source_file_rel, line_number)
 
     existing = non_math_object_index.get(key)
@@ -280,8 +309,8 @@ def _create_or_get_non_math_ref_object(
             "source_file": source_file,
             "source_file_rel": source_file_rel,
             "line_number": line_number,
-            "line_context": candidate.get("line_context"),
-            "content_excerpt": candidate.get("content_excerpt"),
+            "line_context": payload.get("line_context"),
+            "content_excerpt": payload.get("content_excerpt"),
         }
     )
     non_math_object_index[key] = obj_index
@@ -289,14 +318,14 @@ def _create_or_get_non_math_ref_object(
 
 
 def _create_or_get_label_ref_object(
-    candidate: dict[str, Any],
+    payload: dict[str, Any],
     ref_objects: list[dict[str, Any]],
     label_object_index: dict[tuple[str, str, str, int], int],
 ) -> int:
-    latex_label = str(candidate.get("latex_label") or "")
-    source_file = str(candidate.get("source_file") or "")
-    source_file_rel = str(candidate.get("source_file_rel") or "")
-    line_number = int(candidate.get("line_number") or 0)
+    latex_label = payload["latex_label"]
+    source_file = payload["source_file"]
+    source_file_rel = payload["source_file_rel"]
+    line_number = payload["line_number"]
     key = (latex_label, source_file, source_file_rel, line_number)
 
     existing = label_object_index.get(key)
@@ -313,8 +342,8 @@ def _create_or_get_label_ref_object(
             "source_file": source_file,
             "source_file_rel": source_file_rel,
             "line_number": line_number,
-            "line_context": candidate.get("line_context"),
-            "content_excerpt": candidate.get("content_excerpt"),
+            "line_context": payload.get("line_context"),
+            "content_excerpt": payload.get("content_excerpt"),
         }
     )
     label_object_index[key] = obj_index
@@ -370,18 +399,18 @@ def _result_with_legacy_target(
         return replace(result, target=_ref_object_target(target, obj_idx))
 
     if target.target_kind == "non_math":
-        candidate = dict(target.payload.get("candidate") or {})
+        payload = target.non_math_ref_object_payload()
         obj_idx = _create_or_get_non_math_ref_object(
-            candidate,
+            payload,
             ref_objects=ref_objects,
             non_math_object_index=non_math_object_index,
         )
         return replace(result, target=_ref_object_target(target, obj_idx))
 
     if target.target_kind == "label":
-        candidate = dict(target.payload.get("candidate") or {})
+        payload = target.label_ref_object_payload()
         obj_idx = _create_or_get_label_ref_object(
-            candidate,
+            payload,
             ref_objects=ref_objects,
             label_object_index=label_object_index,
         )
@@ -447,6 +476,7 @@ def link_references(
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
+    _validate_statement_rows(statements)
     statement_facts = build_statement_reference_facts(
         statements,
         aux_label_to_number=aux_label_to_number,
@@ -479,17 +509,15 @@ def link_references(
 
     for statement in statements:
         raw_refs: list[dict[str, Any]] = []
-        if isinstance(statement.get("statement"), str):
-            raw_refs.extend(
-                extract_references_from_text(
-                    statement["statement"], reference_policy=reference_policy
-                )
+        raw_refs.extend(
+            extract_references_from_text(
+                statement["statement"], reference_policy=reference_policy
             )
-        if isinstance(statement.get("proof"), str):
+        )
+        proof = statement.get("proof")
+        if proof is not None:
             raw_refs.extend(
-                extract_references_from_text(
-                    statement["proof"], reference_policy=reference_policy
-                )
+                extract_references_from_text(proof, reference_policy=reference_policy)
             )
 
         resolved_refs: list[dict[str, Any]] = []

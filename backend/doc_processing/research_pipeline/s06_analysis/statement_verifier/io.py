@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterable
@@ -57,6 +58,41 @@ def _normalized_statement_fields(
     return statement_type, statement_norm, tokens, len(statement_norm)
 
 
+def _gold_schema_error(path: Path, message: str) -> ParseabilityError:
+    return ParseabilityError(
+        [
+            {
+                "file": str(path),
+                "error": f"invalid_gold_statement_schema: {message}",
+            }
+        ]
+    )
+
+
+def _load_optional_mapping_list(
+    owner: Mapping[str, Any],
+    field_name: str,
+    *,
+    field_path: str,
+    path: Path,
+) -> tuple[dict[str, Any], ...]:
+    if field_name not in owner:
+        return ()
+
+    raw_value = owner[field_name]
+    if not isinstance(raw_value, list):
+        raise _gold_schema_error(path, f"{field_path} must be a list when present")
+
+    loaded: list[dict[str, Any]] = []
+    for item_index, item in enumerate(raw_value):
+        if not isinstance(item, Mapping):
+            raise _gold_schema_error(
+                path, f"{field_path}[{item_index}] must be a mapping"
+            )
+        loaded.append(dict(item))
+    return tuple(loaded)
+
+
 def load_gold_paper(path: Path) -> GoldPaper:
     data = json.loads(path.read_text(encoding="utf-8"))
     statements: list[GoldStatement] = []
@@ -76,12 +112,12 @@ def load_gold_paper(path: Path) -> GoldPaper:
         statement_type, norm, tokens, norm_len = _normalized_statement_fields(
             raw, item.get("type", "")
         )
-        raw_references = item.get("references")
-        references: tuple[dict[str, Any], ...] = ()
-        if isinstance(raw_references, list):
-            references = tuple(
-                dict(ref) for ref in raw_references if isinstance(ref, dict)
-            )
+        references = _load_optional_mapping_list(
+            item,
+            "references",
+            field_path=f"statements[{idx}].references",
+            path=path,
+        )
         statements.append(
             GoldStatement(
                 index=idx,
@@ -96,14 +132,12 @@ def load_gold_paper(path: Path) -> GoldPaper:
             )
         )
 
-    ref_objects: tuple[dict[str, Any], ...] = ()
-    raw_ref_objects = data.get("ref_objects")
-    if isinstance(raw_ref_objects, list):
-        ref_objects = tuple(
-            dict(ref_object)
-            for ref_object in raw_ref_objects
-            if isinstance(ref_object, dict)
-        )
+    ref_objects = _load_optional_mapping_list(
+        data,
+        "ref_objects",
+        field_path="ref_objects",
+        path=path,
+    )
 
     return GoldPaper(statements=tuple(statements), ref_objects=ref_objects)
 

@@ -167,7 +167,11 @@ def audit_references_for_statement(
 ) -> tuple[list[ProgrammaticReferencePayload], ReferenceAuditPayload]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     programmatic_refs = extract_programmatic_references(statement)
-    structured_entries = to_structured_comparable_entries(structured_refs)
+    structured_refs_for_audit = _validated_structured_reference_list(
+        structured_refs,
+        context="structured_refs",
+    )
+    structured_entries = to_structured_comparable_entries(structured_refs_for_audit)
     programmatic_entries = to_programmatic_comparable_entries(programmatic_refs)
     audit = audit_comparable_reference_entries(
         structured_entries,
@@ -219,16 +223,93 @@ def fold_reference_audit_totals(
         )
 
 
+def _has_non_empty_string(payload: Mapping[str, Any], field_name: str) -> bool:
+    value = payload.get(field_name)
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _valid_reference_target_index(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_valid_non_comparable_structured_reference(ref: Mapping[str, Any]) -> bool:
+    if not _has_non_empty_string(ref, "raw"):
+        return False
+
+    status = ref.get("resolution_status")
+    if status in {"unlinked", "out_of_scope"}:
+        return ref.get("target_collection") is None and ref.get("target_index") is None
+
+    return (
+        status == "linked"
+        and ref.get("target_collection") == "ref_objects"
+        and _valid_reference_target_index(ref.get("target_index"))
+    )
+
+
+def _validate_structured_reference_identity(
+    ref: Mapping[str, Any],
+    *,
+    context: str,
+) -> None:
+    if to_structured_comparable_entries([ref]):
+        return
+    if _is_valid_non_comparable_structured_reference(ref):
+        return
+    raise ValueError(
+        f"{context} must carry a valid structured reference identity or an "
+        "explicit non-comparable resolution state"
+    )
+
+
+def _validated_structured_reference_list(
+    refs: list[Mapping[str, Any]],
+    *,
+    context: str,
+) -> list[dict[str, Any]]:
+    structured_refs: list[dict[str, Any]] = []
+    for ref_index, ref in enumerate(refs):
+        _validate_structured_reference_identity(
+            ref,
+            context=f"{context}[{ref_index}]",
+        )
+        structured_refs.append(dict(ref))
+    return structured_refs
+
+
+def _validated_structured_references(
+    statement: Mapping[str, Any],
+    *,
+    statement_position: int,
+) -> list[dict[str, Any]]:
+    if "references" not in statement:
+        return []
+
+    refs = statement["references"]
+    context = f"statement[{statement_position}].references"
+    if not isinstance(refs, list):
+        raise ValueError(f"{context} must be a list when present")
+
+    structured_refs: list[dict[str, Any]] = []
+    for ref_index, ref in enumerate(refs):
+        if not isinstance(ref, Mapping):
+            raise ValueError(f"{context}[{ref_index}] must be a mapping")
+        _validate_structured_reference_identity(
+            ref,
+            context=f"{context}[{ref_index}]",
+        )
+        structured_refs.append(dict(ref))
+    return structured_refs
+
+
 def attach_reference_audits_to_statements(
     statements: list[dict[str, Any]],
 ) -> dict[str, int]:
     totals = new_reference_audit_totals()
-    for statement in statements:
-        refs = statement.get("references")
-        structured_refs = (
-            [ref for ref in refs if isinstance(ref, dict)]
-            if isinstance(refs, list)
-            else []
+    for statement_position, statement in enumerate(statements):
+        structured_refs = _validated_structured_references(
+            statement,
+            statement_position=statement_position,
         )
         audit_attachment = build_reference_audit_attachment(statement, structured_refs)
         statement.update(audit_attachment)
