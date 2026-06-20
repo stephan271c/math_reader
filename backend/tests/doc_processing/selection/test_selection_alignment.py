@@ -356,63 +356,6 @@ def _build_page_alignment_for_fragment_lines(
     return shard.alignment_json
 
 
-def test_build_pdf_line_index_preserves_whitespace_spans(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class FakeRect:
-        width = 360.0
-        height = 400.0
-
-    class FakePage:
-        rect = FakeRect()
-
-        def get_text(self, *_args, **_kwargs):
-            return {
-                "blocks": [
-                    {
-                        "type": 0,
-                        "number": 0,
-                        "lines": [
-                            {
-                                "number": 0,
-                                "spans": [
-                                    {"text": "violet", "bbox": [10, 20, 50, 30]},
-                                    {"text": " ", "bbox": [50, 20, 54, 30]},
-                                    {"text": "glims", "bbox": [54, 20, 70, 30]},
-                                    {"text": " ", "bbox": [70, 20, 74, 30]},
-                                    {"text": "shimmer", "bbox": [74, 20, 96, 30]},
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-
-    class FakeDocument:
-        def __len__(self):
-            return 1
-
-        def __getitem__(self, page_index):
-            if page_index != 0:
-                raise IndexError(page_index)
-            return FakePage()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(
-        pymupdf,
-        "open",
-        lambda **_kwargs: FakeDocument(),
-    )
-
-    line_index = build_pdf_line_index(b"fake-pdf")
-
-    assert line_index is not None
-    assert line_index.lines[0].text == "violet glims shimmer"
-    assert line_index.lines[0].bbox_2d.to_list() == [10.0, 20.0, 96.0, 30.0]
-
-
 # ---------------------------------------------------------------------------
 # split_markdown_sentences
 # ---------------------------------------------------------------------------

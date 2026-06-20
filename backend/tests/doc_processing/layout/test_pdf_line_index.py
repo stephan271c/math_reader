@@ -10,6 +10,7 @@ from doc_processing.layout.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
     PdfPageMeta,
+    _pdf_text_page_line_index,
     build_pdf_page_line_index,
 )
 
@@ -124,6 +125,41 @@ def test_build_pdf_page_line_index_returns_valid_payload_for_blank_page() -> Non
     assert payload.lines == []
     assert payload.page_to_lines == {0: []}
     assert next_global_line_index == 11
+
+
+def test_pdf_text_page_line_index_preserves_whitespace_spans() -> None:
+    page_dict = {
+        "blocks": [
+            {
+                "type": 0,
+                "number": 0,
+                "lines": [
+                    {
+                        "number": 0,
+                        "spans": [
+                            {"text": "violet", "bbox": [10, 20, 50, 30]},
+                            {"text": " ", "bbox": [50, 20, 54, 30]},
+                            {"text": "glims", "bbox": [54, 20, 70, 30]},
+                            {"text": " ", "bbox": [70, 20, 74, 30]},
+                            {"text": "shimmer", "bbox": [74, 20, 96, 30]},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    line_index, next_global_line_index = _pdf_text_page_line_index(
+        page_index=0,
+        page_width=360.0,
+        page_height=400.0,
+        page_dict=page_dict,
+        global_line_start=0,
+    )
+
+    assert line_index.lines[0].text == "violet glims shimmer"
+    assert line_index.lines[0].bbox_2d.to_list() == [10.0, 20.0, 96.0, 30.0]
+    assert next_global_line_index == 1
 
 
 def test_pdf_line_index_payload_boundary_parses_to_canonical_lines() -> None:

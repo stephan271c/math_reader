@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeGuard, TypedDict
+from typing import TypeGuard, TypedDict
 
 import pymupdf
 
@@ -48,7 +48,9 @@ from doc_processing.layout.line_span_candidates import line_span_candidates_for_
 from doc_processing.layout.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
+    PdfPageMeta,
     build_pdf_page_line_index,
+    iter_pdf_document_pages,
     normalize_geometry_match_text,
 )
 from doc_processing.markdown.parsing import split_markdown_sentences  # noqa: F401
@@ -658,7 +660,7 @@ def _open_required_pdf_document(
     *,
     document_id: str,
     source_pdf: bytes,
-) -> Any:
+) -> pymupdf.Document:
     try:
         document = pymupdf.open(stream=source_pdf, filetype="pdf")
     except Exception as exc:
@@ -677,7 +679,7 @@ def _open_required_pdf_document(
 
 
 def _required_pdf_page_index(
-    page_meta: Any,
+    page_meta: PdfPageMeta,
     *,
     expected_page_index: int,
     document_id: str,
@@ -695,10 +697,10 @@ def _required_pdf_page_index(
 def _iter_required_pdf_line_index_pages(
     *,
     document_id: str,
-    document: Any,
+    document: pymupdf.Document,
 ) -> Iterator[PdfLineIndex]:
     global_line_index = 0
-    for page_index, page in enumerate(document):
+    for page_index, page in iter_pdf_document_pages(document):
         page_line_index, global_line_index = build_pdf_page_line_index(
             page_index=page_index,
             page=page,
@@ -722,7 +724,7 @@ def _required_pdf_page_meta(
     *,
     expected_page_index: int,
     document_id: str,
-) -> Any:
+) -> PdfPageMeta:
     pages = pdf_line_index.pages
     if len(pages) != 1:
         raise AlignmentBuildInvariantError(

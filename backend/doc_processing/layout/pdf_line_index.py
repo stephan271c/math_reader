@@ -417,23 +417,23 @@ def _line_bbox(line: dict[str, Any], spans: list[dict[str, Any]]) -> PdfRect:
     return PdfRect(x0, y0, x1, y1)
 
 
-def _pdf_page_line_index(
+def _pdf_text_page_line_index(
     *,
     page_index: int,
-    page: pymupdf.Page,
+    page_width: float,
+    page_height: float,
+    page_dict: PdfTextPageDict,
     global_line_start: int,
 ) -> tuple[PdfLineIndex, int]:
-    page_rect = page.rect
     page_meta = PdfPageMeta(
         page_index=page_index,
-        width=float(page_rect.width),
-        height=float(page_rect.height),
+        width=page_width,
+        height=page_height,
     )
     lines: list[PdfLine] = []
     page_to_lines: dict[int, list[int]] = {page_index: []}
     global_line_index = global_line_start
 
-    page_dict = cast(PdfTextPageDict, page.get_text("dict", sort=True))
     for block_seq, block in enumerate(page_dict.get("blocks", [])):
         if not isinstance(block, dict) or block.get("type") != 0:
             continue
@@ -476,6 +476,22 @@ def _pdf_page_line_index(
     ), global_line_index
 
 
+def _pdf_page_line_index(
+    *,
+    page_index: int,
+    page: pymupdf.Page,
+    global_line_start: int,
+) -> tuple[PdfLineIndex, int]:
+    page_rect = page.rect
+    return _pdf_text_page_line_index(
+        page_index=page_index,
+        page_width=float(page_rect.width),
+        page_height=float(page_rect.height),
+        page_dict=cast(PdfTextPageDict, page.get_text("dict", sort=True)),
+        global_line_start=global_line_start,
+    )
+
+
 def build_pdf_page_line_index(
     *,
     page_index: int,
@@ -497,7 +513,7 @@ def build_pdf_page_line_index(
     )
 
 
-def _iter_pdf_document_pages(
+def iter_pdf_document_pages(
     document: pymupdf.Document,
 ) -> Iterator[tuple[int, pymupdf.Page]]:
     for page_index in range(len(document)):
@@ -517,7 +533,7 @@ def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[PdfLineIndex
 
     global_line_index = 0
     try:
-        for page_index, page in _iter_pdf_document_pages(document):
+        for page_index, page in iter_pdf_document_pages(document):
             page_index_payload, global_line_index = build_pdf_page_line_index(
                 page_index=page_index,
                 page=page,
@@ -543,7 +559,7 @@ def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
     page_to_lines: dict[int, list[int]] = {}
 
     try:
-        for page_index, page in _iter_pdf_document_pages(document):
+        for page_index, page in iter_pdf_document_pages(document):
             page_index_payload, _next_global_line_index = build_pdf_page_line_index(
                 page_index=page_index,
                 page=page,
@@ -589,6 +605,7 @@ __all__ = [
     "build_pdf_line_index",
     "build_pdf_page_line_index",
     "build_required_pdf_line_index",
+    "iter_pdf_document_pages",
     "iter_pdf_line_index_pages",
     "normalize_geometry_match_text",
 ]
