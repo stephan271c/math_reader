@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pymupdf
 import pytest
 
@@ -7,6 +9,7 @@ from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
+    PdfPageMeta,
     build_pdf_page_line_index,
 )
 
@@ -38,6 +41,20 @@ def _line_index_payload() -> dict[str, object]:
         ],
         "page_to_lines": {"0": [0]},
     }
+
+
+def _pdf_line(**overrides: object) -> PdfLine:
+    values: dict[str, Any] = {
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "global_line_index": 0,
+        "bbox_2d": PdfRect.from_bbox([48.0, 60.0, 180.0, 75.0]),
+        "text": "Line text.",
+        "norm": "line text.",
+    }
+    values.update(overrides)
+    return PdfLine(**values)
 
 
 def test_build_pdf_page_line_index_returns_page_local_payload_for_text_page() -> None:
@@ -131,6 +148,85 @@ def test_pdf_line_index_payload_boundary_accepts_json_string_page_keys() -> None
     parsed = PdfLineIndex.from_payload(_line_index_payload())
 
     assert parsed.page_to_lines == {0: [0]}
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "match"),
+    [
+        ("page_index", True, "page_index"),
+        ("width", True, "page metadata"),
+        ("width", "360", "page metadata"),
+        ("height", False, "page metadata"),
+        ("height", None, "page metadata"),
+    ],
+)
+def test_pdf_page_meta_rejects_invalid_direct_constructor_values(
+    field_name: str,
+    value: object,
+    match: str,
+) -> None:
+    values: dict[str, object] = {
+        "page_index": 0,
+        "width": 360.0,
+        "height": 400.0,
+    }
+    values[field_name] = value
+
+    with pytest.raises(ValueError, match=match):
+        PdfPageMeta(**values)
+
+
+def test_pdf_page_meta_direct_constructor_normalizes_dimensions_to_float() -> None:
+    page = PdfPageMeta(page_index=0, width=360, height=400)
+
+    assert page.width == 360.0
+    assert page.height == 400.0
+    assert isinstance(page.width, float)
+    assert isinstance(page.height, float)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "match"),
+    [
+        ("page_index", True, "page_index"),
+        ("block_index", "0", "block_index"),
+        ("line_index", None, "line_index"),
+        ("global_line_index", False, "global_line_index"),
+        ("bbox_2d", [0, 1, 2, 3], "bbox_2d"),
+        ("text", None, "text"),
+        ("norm", None, "norm"),
+    ],
+)
+def test_pdf_line_rejects_invalid_direct_constructor_values(
+    field_name: str,
+    value: object,
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        _pdf_line(**{field_name: value})
+
+
+def test_pdf_line_index_rejects_duplicate_global_line_indices() -> None:
+    lines = [
+        _pdf_line(global_line_index=0),
+        _pdf_line(line_index=1, global_line_index=0),
+    ]
+
+    with pytest.raises(ValueError, match="duplicate global_line_index"):
+        PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=360.0, height=400.0)],
+            lines=lines,
+            page_to_lines={0: [0, 1]},
+        )
+
+
+def test_pdf_line_index_direct_constructor_rejects_mismatched_page_to_lines() -> None:
+    with pytest.raises(ValueError, match="must match lines"):
+        PdfLineIndex(
+            pages=[PdfPageMeta(page_index=0, width=360.0, height=400.0)],
+            lines=[_pdf_line()],
+            page_to_lines={0: []},
+        )
 
 
 @pytest.mark.parametrize("page_key", [True, 0.0, "0.0", "page-0"])

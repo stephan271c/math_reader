@@ -151,18 +151,41 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
         )
 
 
-@pytest.mark.parametrize("pdf_line_index", [True, False])
-def test_pdf_backed_serializer_rejects_integer_fragment_for_boolean_pdf_line_index(
-    pdf_line_index: bool,
-) -> None:
-    fragment_global_line_index = int(pdf_line_index)
+def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity() -> None:
+    md = "First line.\nSecond line."
+    first_region = _line_region(0, "First line.")
+    first_region["page_index"] = 9
+    first_region["block_index"] = 9
+    first_region["line_index"] = 9
+    second_region = _line_region(1, "Second line.")
+    second_region["page_index"] = -1
+    second_region["block_index"] = -1
+    second_region["line_index"] = -1
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len(md),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(first_region, second_region),
+    )
 
-    with pytest.raises(
-        AlignmentBuildInvariantError,
-        match=rf"PDF line record has malformed global_line_index {pdf_line_index!r}",
-    ):
-        _serialize(
-            markdown_text="Boolean PDF line.",
-            fragment_global_line_index=fragment_global_line_index,
-            pdf_line_index=_pdf_line_index(_pdf_line(pdf_line_index)),
-        )
+    shard = build_alignment_page_shard_from_fragments(
+        document_id="test-doc",
+        page_index=0,
+        source_hashes=_SYNTHETIC_SOURCE_HASHES,
+        markdown_text=md,
+        pdf_line_index=_pdf_line_index(
+            _pdf_line(0, "First line."),
+            _pdf_line(1, "Second line."),
+        ),
+        fragment_spans=[fragment],
+    )
+
+    first_offsets = shard.alignment_json["lines"][0]["markdown_fragments"][0][
+        "markdown_offsets"
+    ]
+    second_offsets = shard.alignment_json["lines"][1]["markdown_fragments"][0][
+        "markdown_offsets"
+    ]
+    assert md[first_offsets["start"] : first_offsets["end"]] == "First line."
+    assert md[second_offsets["start"] : second_offsets["end"]] == "Second line."

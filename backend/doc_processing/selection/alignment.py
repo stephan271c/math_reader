@@ -16,7 +16,6 @@ from typing import Any, TypeGuard, TypedDict
 
 import pymupdf
 
-from doc_processing.layout.fragment_interpolation import line_region_from_candidate
 from doc_processing.layout.bbox_index import (
     OcrBlocksPayload,
     build_selection_page_geometry_bbox_index,
@@ -30,7 +29,11 @@ from doc_processing.layout.layout_region_types import (
     DocumentFragmentSpan,
     LineSpanCandidate,
     LineRegion,
+    LineRegionSourceMode,
     PdfRegion,
+)
+from doc_processing.layout.line_match_modes import (
+    line_match_kind_from_region_source_mode,
 )
 from doc_processing.layout.line_candidate_selection import (
     select_monotonic_line_candidates,
@@ -81,8 +84,19 @@ class _BuiltAlignmentLineJson(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class _LineMarkdownSlice:
-    region: LineRegion
+    line: PdfLine
     slice: TextSlice
+    match_mode: object
+    sort_key: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedLineRegion:
+    line: PdfLine
+    effective_line: PdfLine
+    match_mode: object
+    geometry_relation: str
+    sort_key: tuple[int, int, int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,45 +107,6 @@ class _PageMarkdownWindow:
     end_line: int | None
     confidence: str | None
     mapped_line_count: int
-
-
-@dataclass(frozen=True, slots=True)
-class _PdfLineRecordLookup:
-    page_index: int
-    line_records_by_index: dict[int, _BuiltAlignmentLineJson]
-    pdf_lines_by_index: dict[int, PdfLine]
-
-    def required_line_key(self, region: LineRegion) -> int:
-        global_line_index = region.get("global_line_index", _MISSING_GLOBAL_LINE_INDEX)
-        if not _is_non_bool_int(global_line_index):
-            key_context = (
-                "<missing>"
-                if global_line_index is _MISSING_GLOBAL_LINE_INDEX
-                else repr(global_line_index)
-            )
-            raise AlignmentBuildInvariantError(
-                "PDF-backed alignment shard for page "
-                f"{self.page_index} has malformed global_line_index {key_context}."
-            )
-        if global_line_index not in self.line_records_by_index:
-            raise AlignmentBuildInvariantError(
-                "PDF-backed alignment shard for page "
-                f"{self.page_index} referenced missing PDF line {global_line_index}."
-            )
-        return global_line_index
-
-    def pdf_line_for_region(self, region: LineRegion) -> PdfLine:
-        global_line_index = _line_key_from_region(region)
-        line = (
-            self.pdf_lines_by_index.get(global_line_index)
-            if global_line_index is not None
-            else None
-        )
-        if line is None:
-            raise AlignmentBuildInvariantError(
-                "PDF-backed alignment line region referenced a missing PDF line."
-            )
-        return line
 
 
 def _markdown_line_number_for_char_offset(
@@ -170,60 +145,26 @@ def _is_non_bool_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _line_key_from_region(region: LineRegion) -> int | None:
-    global_line_index = region.get("global_line_index")
-    return global_line_index if _is_non_bool_int(global_line_index) else None
-
-
 _MISSING_GLOBAL_LINE_INDEX = object()
 
 
-def _line_region_sort_key(region: LineRegion) -> tuple[int, int, int, int]:
-    return (
-        region.get("page_index", -1),
-        region.get("global_line_index", -1),
-        region.get("block_index", -1),
-        region.get("line_index", -1),
-    )
+def _required_line_key(region: LineRegion, *, page_index: int) -> int:
+    global_line_index = region.get("global_line_index", _MISSING_GLOBAL_LINE_INDEX)
+    if not _is_non_bool_int(global_line_index):
+        key_context = (
+            "<missing>"
+            if global_line_index is _MISSING_GLOBAL_LINE_INDEX
+            else repr(global_line_index)
+        )
+        raise AlignmentBuildInvariantError(
+            "PDF-backed alignment shard for page "
+            f"{page_index} has malformed global_line_index {key_context}."
+        )
+    return global_line_index
 
 
-def _line_region_text(
-    region: LineRegion,
-    pdf_lines_by_index: dict[int, PdfLine],
-) -> str:
-    global_line_index = _line_key_from_region(region)
-    if global_line_index is not None:
-        line = pdf_lines_by_index.get(global_line_index)
-        if line is not None:
-            text = line.text
-            if text.strip():
-                return text
-    return str(region.get("text_excerpt") or "")
-
-
-def _ordered_unique_line_regions(
-    line_regions: Sequence[LineRegion],
-) -> list[LineRegion]:
-    ordered_regions: list[LineRegion] = []
-    seen: set[int] = set()
-
-    for region in sorted(line_regions, key=_line_region_sort_key):
-        global_line_index = _line_key_from_region(region)
-        if global_line_index is None or global_line_index in seen:
-            continue
-        seen.add(global_line_index)
-        ordered_regions.append(region)
-
-    return ordered_regions
-
-
-def _line_for_region(
-    region: LineRegion,
-    line_lookup: _PdfLineRecordLookup,
-) -> PdfLine:
-    line = line_lookup.pdf_line_for_region(region)
-
-    text = _line_region_text(region, line_lookup.pdf_lines_by_index)
+def _effective_line_for_region(line: PdfLine, region: LineRegion) -> PdfLine:
+    text = line.text if line.text.strip() else str(region.get("text_excerpt") or "")
     if text == line.text:
         return line
     return PdfLine(
@@ -237,18 +178,77 @@ def _line_for_region(
     )
 
 
-def _candidate_line_for_region(
+def _resolve_line_region(
     region: LineRegion,
     *,
+    page_index: int,
+    pdf_lines_by_index: dict[int, PdfLine],
+) -> _ResolvedLineRegion:
+    global_line_index = _required_line_key(region, page_index=page_index)
+    line = pdf_lines_by_index.get(global_line_index)
+    if line is None:
+        raise AlignmentBuildInvariantError(
+            "PDF-backed alignment shard for page "
+            f"{page_index} referenced missing PDF line {global_line_index}."
+        )
+    return _ResolvedLineRegion(
+        line=line,
+        effective_line=_effective_line_for_region(line, region),
+        match_mode=region.get("match_mode"),
+        geometry_relation=str(region.get("geometry_relation") or "line_region"),
+        sort_key=_line_sort_key(line),
+    )
+
+
+def _line_sort_key(line: PdfLine) -> tuple[int, int, int, int]:
+    return (line.page_index, line.global_line_index, line.block_index, line.line_index)
+
+
+def _match_mode_for_source(mode: LineRegionSourceMode) -> str:
+    return line_match_kind_from_region_source_mode(mode).match_mode
+
+
+def _line_markdown_slice_from_candidate(
+    candidate_line: CandidateLine,
+    *,
+    markdown_slice: TextSlice,
+    mode: LineRegionSourceMode,
+) -> _LineMarkdownSlice:
+    return _LineMarkdownSlice(
+        line=candidate_line.line,
+        slice=markdown_slice,
+        match_mode=_match_mode_for_source(mode),
+        sort_key=_line_sort_key(candidate_line.line),
+    )
+
+
+def _ordered_unique_line_regions(
+    line_regions: Sequence[_ResolvedLineRegion],
+) -> list[_ResolvedLineRegion]:
+    ordered_regions: list[_ResolvedLineRegion] = []
+    seen: set[int] = set()
+
+    for region in sorted(line_regions, key=lambda item: item.sort_key):
+        global_line_index = region.line.global_line_index
+        if global_line_index in seen:
+            continue
+        seen.add(global_line_index)
+        ordered_regions.append(region)
+
+    return ordered_regions
+
+
+def _candidate_line_for_region(
+    region: _ResolvedLineRegion,
+    *,
     line_offset: int,
-    line_lookup: _PdfLineRecordLookup,
 ) -> CandidateLine:
     return CandidateLine(
-        line=_line_for_region(region, line_lookup),
+        line=region.effective_line,
         group_index=0,
         line_index_in_group=line_offset,
         spatial_score=1.0,
-        geometry_relation=str(region.get("geometry_relation") or "line_region"),
+        geometry_relation=region.geometry_relation,
     )
 
 
@@ -397,12 +397,12 @@ def _interpolate_bounded_line_slices(
                 relative_end=relative_end,
             )
             if markdown_slice is not None:
-                line_region = line_region_from_candidate(
-                    candidate_lines[index],
-                    mode="interpolated",
-                )
                 slices.append(
-                    _LineMarkdownSlice(region=line_region, slice=markdown_slice)
+                    _line_markdown_slice_from_candidate(
+                        candidate_lines[index],
+                        markdown_slice=markdown_slice,
+                        mode="interpolated",
+                    )
                 )
             token_cursor = token_end
 
@@ -414,8 +414,7 @@ def _interpolate_bounded_line_slices(
 def _split_multiline_fragment_by_pdf_lines(
     *,
     fragment: TextSlice,
-    line_regions: Sequence[LineRegion],
-    line_lookup: _PdfLineRecordLookup,
+    line_regions: Sequence[_ResolvedLineRegion],
 ) -> list[_LineMarkdownSlice]:
     """Split a multiline markdown fragment using raw PDF line text as anchors."""
     if len(line_regions) <= 1:
@@ -423,8 +422,10 @@ def _split_multiline_fragment_by_pdf_lines(
             return []
         return [
             _LineMarkdownSlice(
-                region=line_regions[0],
+                line=line_regions[0].line,
                 slice=fragment,
+                match_mode=line_regions[0].match_mode,
+                sort_key=line_regions[0].sort_key,
             )
         ]
 
@@ -443,7 +444,6 @@ def _split_multiline_fragment_by_pdf_lines(
         _candidate_line_for_region(
             region,
             line_offset=index,
-            line_lookup=line_lookup,
         )
         for index, region in enumerate(ordered_regions)
     ]
@@ -471,11 +471,13 @@ def _split_multiline_fragment_by_pdf_lines(
         )
         if markdown_slice is None:
             continue
-        line_region = line_region_from_candidate(
-            candidate_line,
-            mode=candidate.mode,
+        slices.append(
+            _line_markdown_slice_from_candidate(
+                candidate_line,
+                markdown_slice=markdown_slice,
+                mode=candidate.mode,
+            )
         )
-        slices.append(_LineMarkdownSlice(region=line_region, slice=markdown_slice))
 
     slices.extend(
         _interpolate_bounded_line_slices(
@@ -489,7 +491,7 @@ def _split_multiline_fragment_by_pdf_lines(
         key=lambda item: (
             item.slice.start,
             item.slice.end,
-            _line_region_sort_key(item.region),
+            item.sort_key,
         )
     )
 
@@ -521,32 +523,30 @@ def _attach_fragment_spans_to_pdf_line_records(
     fragment_seen_by_line: dict[int, set[tuple[int, int, str]]] = {
         line_index: set() for line_index in line_records_by_index
     }
-    line_lookup = _PdfLineRecordLookup(
-        page_index=page_index,
-        line_records_by_index=line_records_by_index,
-        pdf_lines_by_index=pdf_lines_by_index,
-    )
 
     for frag in fragment_spans:
-        line_regions = [lr for lr in frag.line_regions if isinstance(lr, dict)]
-        # Validate before splitting because OCR-tolerant helpers below drop
-        # malformed keys that are invariant failures for PDF-backed shards.
-        for lr in line_regions:
-            line_lookup.required_line_key(lr)
+        line_regions = [
+            _resolve_line_region(
+                lr,
+                page_index=page_index,
+                pdf_lines_by_index=pdf_lines_by_index,
+            )
+            for lr in frag.line_regions
+            if isinstance(lr, dict)
+        ]
         fragment = _trimmed_markdown_slice(markdown_text, frag.start, frag.end)
         if fragment is None:
             continue
         split_fragments = _split_multiline_fragment_by_pdf_lines(
             fragment=fragment,
             line_regions=line_regions,
-            line_lookup=line_lookup,
         )
         for line_fragment in split_fragments:
-            global_line_index = line_lookup.required_line_key(line_fragment.region)
+            global_line_index = line_fragment.line.global_line_index
             line_record = line_records_by_index[global_line_index]
             markdown_slice = line_fragment.slice
 
-            match_mode = line_fragment.region.get("match_mode")
+            match_mode = line_fragment.match_mode
             dedupe_key = (
                 markdown_slice.start,
                 markdown_slice.end,

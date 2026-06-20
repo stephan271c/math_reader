@@ -124,22 +124,24 @@ class PdfPageMeta:
     width: float
     height: float
 
-    @classmethod
-    def from_mapping(cls, payload: dict[str, Any]) -> PdfPageMeta:
-        page_index = _strict_int(payload["page_index"], field_name="page_index")
-        width = payload["width"]
-        height = payload["height"]
+    def __post_init__(self) -> None:
+        _strict_int(self.page_index, field_name="page_index")
         if (
-            not isinstance(width, (int, float))
-            or isinstance(width, bool)
-            or not isinstance(height, (int, float))
-            or isinstance(height, bool)
+            not isinstance(self.width, (int, float))
+            or isinstance(self.width, bool)
+            or not isinstance(self.height, (int, float))
+            or isinstance(self.height, bool)
         ):
             raise ValueError("PDF line index page metadata is malformed.")
+        object.__setattr__(self, "width", float(self.width))
+        object.__setattr__(self, "height", float(self.height))
+
+    @classmethod
+    def from_mapping(cls, payload: dict[str, Any]) -> PdfPageMeta:
         return cls(
-            page_index=page_index,
-            width=float(width),
-            height=float(height),
+            page_index=payload["page_index"],
+            width=payload["width"],
+            height=payload["height"],
         )
 
     def to_dict(self) -> PdfPageMetaPayload:
@@ -183,6 +185,18 @@ class PdfLine:
     text: str
     norm: str
 
+    def __post_init__(self) -> None:
+        _strict_int(self.page_index, field_name="page_index")
+        _strict_int(self.block_index, field_name="block_index")
+        _strict_int(self.line_index, field_name="line_index")
+        _strict_int(self.global_line_index, field_name="global_line_index")
+        if not isinstance(self.bbox_2d, PdfRect):
+            raise ValueError("PDF line bbox_2d must be a PdfRect.")
+        if not isinstance(self.text, str):
+            raise ValueError("PDF line text must be a string.")
+        if not isinstance(self.norm, str):
+            raise ValueError("PDF line norm must be a string.")
+
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> PdfLine:
         text = str(payload.get("text") or "")
@@ -211,11 +225,96 @@ class PdfLine:
         }
 
 
+def _expected_page_to_lines(
+    *,
+    pages: list[PdfPageMeta],
+    lines: list[PdfLine],
+) -> dict[int, list[int]]:
+    expected_page_to_lines: dict[int, list[int]] = {
+        page.page_index: [] for page in pages
+    }
+    for line_index, line in enumerate(lines):
+        if line.page_index not in expected_page_to_lines:
+            raise ValueError("PDF line index line references an unknown page.")
+        expected_page_to_lines[line.page_index].append(line_index)
+    return expected_page_to_lines
+
+
+def _validate_pdf_line_index_parts(
+    *,
+    pages: list[PdfPageMeta],
+    lines: list[PdfLine],
+    page_to_lines: dict[int, list[int]],
+) -> None:
+    if (
+        not isinstance(pages, list)
+        or not isinstance(lines, list)
+        or not isinstance(page_to_lines, dict)
+    ):
+        raise ValueError("PDF line index payload is malformed.")
+
+    for page in pages:
+        if not isinstance(page, PdfPageMeta):
+            raise ValueError("PDF line index pages must be PdfPageMeta values.")
+    for line in lines:
+        if not isinstance(line, PdfLine):
+            raise ValueError("PDF line index lines must be PdfLine values.")
+
+    page_indices = [page.page_index for page in pages]
+    if len(set(page_indices)) != len(page_indices):
+        raise ValueError("PDF line index contains duplicate pages.")
+    page_index_set = set(page_indices)
+
+    global_line_indices = [line.global_line_index for line in lines]
+    if len(set(global_line_indices)) != len(global_line_indices):
+        raise ValueError("PDF line index contains duplicate global_line_index values.")
+
+    expected_page_to_lines = _expected_page_to_lines(pages=pages, lines=lines)
+    actual_page_to_lines: dict[int, list[int]] = {}
+    for raw_page_index, raw_line_indices in page_to_lines.items():
+        page_index = _strict_int(
+            raw_page_index,
+            field_name="page_to_lines page index",
+        )
+        if page_index not in page_index_set:
+            raise ValueError("PDF line index page_to_lines references an unknown page.")
+        if not isinstance(raw_line_indices, list):
+            raise ValueError("PDF line index page_to_lines entries must be lists.")
+        line_indices: list[int] = []
+        for raw_line_index in raw_line_indices:
+            line_index = _strict_int(
+                raw_line_index,
+                field_name="page_to_lines line index",
+            )
+            if line_index < 0 or line_index >= len(lines):
+                raise ValueError(
+                    "PDF line index page_to_lines references an unknown line."
+                )
+            if lines[line_index].page_index != page_index:
+                raise ValueError(
+                    "PDF line index page_to_lines references a line from another page."
+                )
+            line_indices.append(line_index)
+        actual_page_to_lines[page_index] = line_indices
+
+    if set(actual_page_to_lines) != set(page_indices):
+        raise ValueError("PDF line index page_to_lines must match pages.")
+    if actual_page_to_lines != expected_page_to_lines:
+        raise ValueError("PDF line index page_to_lines must match lines.")
+
+
 @dataclass(frozen=True, slots=True)
 class PdfLineIndex:
     pages: list[PdfPageMeta]
     lines: list[PdfLine]
     page_to_lines: dict[int, list[int]]
+
+    def __post_init__(self) -> None:
+        _validate_pdf_line_index_parts(
+            pages=self.pages,
+            lines=self.lines,
+            page_to_lines=self.page_to_lines,
+        )
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> PdfLineIndex:
@@ -234,7 +333,6 @@ class PdfLineIndex:
             if not isinstance(page, dict):
                 raise ValueError("PDF line index page metadata must be mappings.")
             pages.append(PdfPageMeta.from_mapping(page))
-        page_indices = {page.page_index for page in pages}
 
         lines: list[PdfLine] = []
         for line in lines_payload:
@@ -242,23 +340,11 @@ class PdfLineIndex:
                 raise ValueError("PDF line index lines must be mappings.")
             lines.append(PdfLine.from_mapping(line))
 
-        expected_page_to_lines: dict[int, list[int]] = {
-            page.page_index: [] for page in pages
-        }
-        for line_index, line in enumerate(lines):
-            if line.page_index not in expected_page_to_lines:
-                raise ValueError("PDF line index line references an unknown page.")
-            expected_page_to_lines[line.page_index].append(line_index)
-
         page_to_lines: dict[int, list[int]] = {}
         for raw_page_index, raw_line_indices in page_to_lines_payload.items():
             if not isinstance(raw_line_indices, list):
                 raise ValueError("PDF line index page_to_lines entries must be lists.")
             page_index = _page_to_lines_page_index(raw_page_index)
-            if page_index not in page_indices:
-                raise ValueError(
-                    "PDF line index page_to_lines references an unknown page."
-                )
             if page_index in page_to_lines:
                 raise ValueError(
                     "PDF line index page_to_lines contains duplicate page mappings."
@@ -269,20 +355,8 @@ class PdfLineIndex:
                     raw_line_index,
                     field_name="page_to_lines line index",
                 )
-                if line_index < 0 or line_index >= len(lines):
-                    raise ValueError(
-                        "PDF line index page_to_lines references an unknown line."
-                    )
-                if lines[line_index].page_index != page_index:
-                    raise ValueError(
-                        "PDF line index page_to_lines references a line from another page."
-                    )
                 line_indices.append(line_index)
             page_to_lines[page_index] = line_indices
-        if set(page_to_lines) != page_indices:
-            raise ValueError("PDF line index page_to_lines must match pages.")
-        if page_to_lines != expected_page_to_lines:
-            raise ValueError("PDF line index page_to_lines must match lines.")
 
         return cls(
             pages=pages,
