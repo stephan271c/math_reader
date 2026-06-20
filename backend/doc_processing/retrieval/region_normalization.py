@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Sequence
+from math import isfinite
 from typing import Any
 
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
@@ -9,14 +10,35 @@ from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 NormalizableRegion = PdfRegion | LineRegion
 
 
-def _number_list(value: Any) -> list[float] | None:
+def _strict_region_mapping(value: Any, *, field_path: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field_path} must be a mapping")
+    return value
+
+
+def _strict_page_index(value: Any, *, field_path: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{field_path} must be a non-negative integer")
+    if value < 0:
+        raise ValueError(f"{field_path} must be a non-negative integer")
+    return value
+
+
+def _strict_bbox_2d(value: Any, *, field_path: str) -> list[float]:
     if not isinstance(value, (list, tuple)) or len(value) != 4:
-        return None
+        raise ValueError(f"{field_path} must contain exactly four numeric values")
     numbers: list[float] = []
     for item in value:
-        if not isinstance(item, (int, float)):
-            return None
-        numbers.append(float(item))
+        if not isinstance(item, (int, float)) or isinstance(item, bool):
+            raise ValueError(
+                f"{field_path} must contain exactly four finite numeric values"
+            )
+        number = float(item)
+        if not isfinite(number):
+            raise ValueError(
+                f"{field_path} must contain exactly four finite numeric values"
+            )
+        numbers.append(number)
     return numbers
 
 
@@ -24,15 +46,20 @@ def normalize_region(
     region: NormalizableRegion,
     *,
     source: str,
-) -> dict[str, Any] | None:
-    page_index = region.get("page_index")
-    if not isinstance(page_index, int) or isinstance(page_index, bool):
-        return None
-
-    bbox = _number_list(region.get("bbox_2d"))
-    x0 = y0 = x1 = y1 = None
-    if bbox is not None:
-        x0, y0, x1, y1 = bbox
+) -> dict[str, Any]:
+    region_mapping = _strict_region_mapping(
+        region,
+        field_path=f"{source} region",
+    )
+    page_index = _strict_page_index(
+        region_mapping.get("page_index"),
+        field_path=f"{source} region.page_index",
+    )
+    bbox = _strict_bbox_2d(
+        region_mapping.get("bbox_2d"),
+        field_path=f"{source} region.bbox_2d",
+    )
+    x0, y0, x1, y1 = bbox
 
     normalized: dict[str, Any] = {
         "page_index": page_index,
@@ -43,7 +70,7 @@ def normalize_region(
         "x1": x1,
         "y1": y1,
         "source": source,
-        "confidence": region.get("confidence"),
+        "confidence": region_mapping.get("confidence"),
     }
     for key in (
         "block_index",
@@ -57,8 +84,8 @@ def normalize_region(
         "inference_reason",
         "geometry_relation",
     ):
-        if key in region:
-            normalized[key] = region.get(key)
+        if key in region_mapping:
+            normalized[key] = region_mapping.get(key)
     return normalized
 
 
@@ -67,20 +94,27 @@ def normalize_regions(
     *,
     source: str,
 ) -> list[dict[str, Any]]:
-    return [
-        normalized_region
-        for region in regions
-        if (normalized_region := normalize_region(region, source=source)) is not None
-    ]
+    normalized_regions: list[dict[str, Any]] = []
+    for index, region in enumerate(regions):
+        try:
+            normalized_regions.append(normalize_region(region, source=source))
+        except ValueError as exc:
+            raise ValueError(f"{source} regions[{index}] is invalid: {exc}") from exc
+    return normalized_regions
 
 
 def page_indices_from_regions(
     *region_groups: Sequence[Mapping[str, Any]],
 ) -> list[int]:
     page_indices: set[int] = set()
-    for regions in region_groups:
-        for region in regions:
-            page_index = region.get("page_index")
-            if isinstance(page_index, int):
-                page_indices.add(page_index)
+    for group_index, regions in enumerate(region_groups):
+        for region_index, region in enumerate(regions):
+            page_indices.add(
+                _strict_page_index(
+                    region.get("page_index"),
+                    field_path=(
+                        f"region_groups[{group_index}][{region_index}].page_index"
+                    ),
+                )
+            )
     return sorted(page_indices)
