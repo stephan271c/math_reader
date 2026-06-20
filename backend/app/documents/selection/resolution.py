@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment.service import AlignmentIndexService
-from app.documents.alignment.sources import SelectionAlignmentReadSource
+from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
@@ -11,8 +11,8 @@ from app.documents.selection.statement_expansion import (
 )
 from doc_processing.selection.resolution import resolve_from_alignment_index
 from doc_processing.selection.shards import (
-    SelectionAlignmentLineJson,
-    SelectionAlignmentPageShardJson,
+    AlignmentLineJson,
+    AlignmentPageShardJson,
 )
 
 
@@ -20,7 +20,7 @@ class SelectionResolutionService:
     async def resolve_with_alignment(
         self,
         *,
-        source: SelectionAlignmentReadSource,
+        source: AlignmentReadSource,
         pages: list[SelectionResolvePageRequest],
         raw_text: str,
         session: AsyncSession,
@@ -64,6 +64,6 @@ class SelectionResolutionService:
 
 
 def _alignment_index_from_page_shards(
-    alignment_pages: list[SelectionAlignmentPageShardJson],
-) -> dict[str, list[SelectionAlignmentLineJson]]:
+    alignment_pages: list[AlignmentPageShardJson],
+) -> dict[str, list[AlignmentLineJson]]:
     return {"lines": [line for page in alignment_pages for line in page["lines"]]}

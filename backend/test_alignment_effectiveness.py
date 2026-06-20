@@ -6,7 +6,7 @@ from sqlalchemy.orm import selectinload
 from app.db.session import get_session_factory
 from app.documents.models import Document
 from doc_processing.layout.bbox_index import parse_glm_ocr_blocks_payload
-from doc_processing.selection.alignment import iter_selection_alignment_page_shards
+from doc_processing.selection.alignment import iter_alignment_page_shards
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 
@@ -34,10 +34,10 @@ async def main():
             print("Document missing required OCR artifacts.")
             return
 
-        print("Building selection alignment page shards... This might take a moment.")
+        print("Building alignment page shards... This might take a moment.")
         ocr_blocks = parse_glm_ocr_blocks_payload(artifact.ocr_blocks_json)
         shards = list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id=str(doc.id),
                 source=AlignmentSourceSnapshot(
                     markdown_text=artifact.ocr_markdown,

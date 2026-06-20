@@ -1,4 +1,4 @@
-"""Tests for low-level selection alignment shard serialization invariants."""
+"""Tests for low-level alignment shard serialization invariants."""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from doc_processing.layout.pdf_line_index import (
     normalize_geometry_match_text,
 )
 from doc_processing.selection.alignment import (
-    SelectionAlignmentBuildInvariantError,
-    build_selection_alignment_page_shard_from_fragments,
+    AlignmentBuildInvariantError,
+    build_alignment_page_shard_from_fragments,
 )
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
@@ -78,7 +78,7 @@ def _serialize(
     fragment_global_line_index: Any,
     pdf_line_index: PdfLineIndex,
 ):
-    return build_selection_alignment_page_shard_from_fragments(
+    return build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
         source_hashes=_SYNTHETIC_SOURCE_HASHES,
@@ -90,7 +90,7 @@ def _serialize(
 
 def test_pdf_backed_serializer_rejects_missing_pdf_line_record() -> None:
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=r"page 0 referenced missing PDF line 99",
     ):
         _serialize(
@@ -114,7 +114,7 @@ def test_pdf_backed_serializer_rejects_malformed_fragment_line_indices(
     global_line_index: Any,
     match: str,
 ) -> None:
-    with pytest.raises(SelectionAlignmentBuildInvariantError, match=match):
+    with pytest.raises(AlignmentBuildInvariantError, match=match):
         _serialize(
             markdown_text="Malformed line.",
             fragment_global_line_index=global_line_index,
@@ -138,10 +138,10 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
     )
 
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=r"page 0 has malformed global_line_index None",
     ):
-        build_selection_alignment_page_shard_from_fragments(
+        build_alignment_page_shard_from_fragments(
             document_id="test-doc",
             page_index=0,
             source_hashes=_SYNTHETIC_SOURCE_HASHES,
@@ -158,7 +158,7 @@ def test_pdf_backed_serializer_rejects_integer_fragment_for_boolean_pdf_line_ind
     fragment_global_line_index = int(pdf_line_index)
 
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=rf"PDF line record has malformed global_line_index {pdf_line_index!r}",
     ):
         _serialize(

@@ -11,27 +11,27 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.repositories.alignment import (
-    AlignmentPageSummaryProjection,
     DocumentAlignmentRepository,
+    PageSummaryRow,
 )
 from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
-    SelectionAlignmentReadSource,
+    AlignmentReadSource,
 )
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
 from app.db.sanitization import strip_nul_chars
 from doc_processing.selection.alignment import (
-    SELECTION_ALIGNMENT_VERSION,
-    SelectionAlignmentPageShard,
-    iter_selection_alignment_page_shards,
+    ALIGNMENT_VERSION,
+    AlignmentPageShard,
+    iter_alignment_page_shards,
 )
 from doc_processing.selection.shards import (
-    MaterializedSelectionAlignmentPageSummary,
-    SelectionAlignmentPageShardJson,
-    SelectionAlignmentShardInvariantError,
+    AlignmentPageSummary,
+    AlignmentShardInvariantError,
+    AlignmentPageShardJson,
 )
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
@@ -72,7 +72,7 @@ class AlignmentBuildOrReplaceResult:
         return self.has_pages
 
 
-class SelectionAlignmentUnavailableError(Exception):
+class AlignmentUnavailableError(Exception):
     def __init__(
         self,
         *,
@@ -85,10 +85,10 @@ class SelectionAlignmentUnavailableError(Exception):
             "missing_page_indices": missing_page_indices,
             "stale_page_indices": stale_page_indices,
         }
-        super().__init__("Selection alignment is not available for requested pages.")
+        super().__init__("Alignment is not available for requested pages.")
 
 
-class SelectionAlignmentInvariantError(ValueError):
+class AlignmentInvariantError(ValueError):
     """Current app-owned alignment cache data is malformed."""
 
 
@@ -97,7 +97,7 @@ class _CurrentPageShardCoverage:
     requested_page_indices: list[int]
     missing_page_indices: list[int]
     stale_page_indices: list[int]
-    current_shards: list[SelectionAlignmentPageShard]
+    current_shards: list[AlignmentPageShard]
 
     @property
     def has_complete_current_coverage(self) -> bool:
@@ -107,7 +107,7 @@ class _CurrentPageShardCoverage:
 class _PageShardProducerHandle(Protocol):
     def start(self) -> None: ...
 
-    async def next(self) -> SelectionAlignmentPageShard | None: ...
+    async def next(self) -> AlignmentPageShard | None: ...
 
     def stop(self) -> None: ...
 
@@ -120,7 +120,7 @@ class _ArtifactHashPolicy(Enum):
 
 
 class AlignmentIndexService:
-    """Build and serve current page-sharded selection alignment indexes.
+    """Build and serve current page-sharded alignment indexes.
 
     Read methods only return stored shards whose alignment version and source
     hashes match the document artifact. Source-based builds/replacements are
@@ -198,8 +198,8 @@ class AlignmentIndexService:
                     if pending_pages:
                         await session.flush()
                     if page_count == 0:
-                        raise SelectionAlignmentInvariantError(
-                            "Selection alignment build for document "
+                        raise AlignmentInvariantError(
+                            "Alignment build for document "
                             f"{source.document_id} produced no page shards."
                         )
 
@@ -242,10 +242,10 @@ class AlignmentIndexService:
     async def get_current_page_shards(
         self,
         *,
-        source: SelectionAlignmentReadSource,
+        source: AlignmentReadSource,
         page_indices: set[int],
         session: AsyncSession,
-    ) -> list[SelectionAlignmentPageShardJson]:
+    ) -> list[AlignmentPageShardJson]:
         if not page_indices:
             return []
 
@@ -261,10 +261,10 @@ class AlignmentIndexService:
     async def require_current_page_shards(
         self,
         *,
-        source: SelectionAlignmentReadSource,
+        source: AlignmentReadSource,
         page_indices: set[int],
         session: AsyncSession,
-    ) -> list[SelectionAlignmentPageShardJson]:
+    ) -> list[AlignmentPageShardJson]:
         if not page_indices:
             return []
 
@@ -274,7 +274,7 @@ class AlignmentIndexService:
             session=session,
         )
         if not coverage.has_complete_current_coverage:
-            raise SelectionAlignmentUnavailableError(
+            raise AlignmentUnavailableError(
                 requested_page_indices=coverage.requested_page_indices,
                 missing_page_indices=coverage.missing_page_indices,
                 stale_page_indices=coverage.stale_page_indices,
@@ -284,7 +284,7 @@ class AlignmentIndexService:
     async def _read_current_page_shards(
         self,
         *,
-        source: SelectionAlignmentReadSource,
+        source: AlignmentReadSource,
         page_indices: set[int],
         session: AsyncSession,
     ) -> _CurrentPageShardCoverage:
@@ -299,7 +299,7 @@ class AlignmentIndexService:
             for page in stored_pages
             if self._page_is_current(page, source.source_hashes)
         ]
-        current_shards = [_current_page_shard_from_page(page) for page in current_pages]
+        current_shards = [_shard_from_page(page) for page in current_pages]
         stored_pages_by_index = {page.page_index: page for page in stored_pages}
         missing_page_indices = [
             page_index
@@ -325,17 +325,15 @@ class AlignmentIndexService:
         page_index: int,
         session: AsyncSession,
     ) -> dict[str, Any] | None:
-        page = await DocumentAlignmentRepository(
-            session
-        ).get_alignment_page_summary_projection(
+        summary_row = await DocumentAlignmentRepository(session).get_page_summary_row(
             document_id=source.document_id,
             page_index=page_index,
         )
-        if page is None:
+        if summary_row is None:
             return None
-        if not self._page_is_current(page, source.source_hashes):
+        if not self._page_is_current(summary_row, source.source_hashes):
             return None
-        summary = _current_page_summary_from_page(page)
+        summary = _summary_from_row(summary_row)
         if not summary.is_mapped:
             return None
         return summary.as_read_model()
@@ -346,16 +344,16 @@ class AlignmentIndexService:
         source_hashes: AlignmentSourceHashes,
     ) -> bool:
         return (
-            page.alignment_version == SELECTION_ALIGNMENT_VERSION
+            page.alignment_version == ALIGNMENT_VERSION
             and page.source_ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
             and page.source_ocr_blocks_sha256 == source_hashes.ocr_blocks_sha256
             and page.source_pdf_sha256 == source_hashes.source_pdf_sha256
         )
 
 
-def _current_page_shard_from_page(page: Any) -> SelectionAlignmentPageShard:
+def _shard_from_page(page: Any) -> AlignmentPageShard:
     try:
-        return SelectionAlignmentPageShard.from_stored_fields(
+        return AlignmentPageShard.from_stored_fields(
             page_index=page.page_index,
             alignment_version=page.alignment_version,
             source_ocr_markdown_sha256=page.source_ocr_markdown_sha256,
@@ -370,25 +368,23 @@ def _current_page_shard_from_page(page: Any) -> SelectionAlignmentPageShard:
             confidence=page.confidence,
             alignment_json=page.alignment_json,
         )
-    except (SelectionAlignmentShardInvariantError, TypeError, ValueError) as exc:
-        raise SelectionAlignmentInvariantError(str(exc)) from exc
+    except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
+        raise AlignmentInvariantError(str(exc)) from exc
 
 
-def _current_page_summary_from_page(
-    page: AlignmentPageSummaryProjection,
-) -> MaterializedSelectionAlignmentPageSummary:
+def _summary_from_row(row: PageSummaryRow) -> AlignmentPageSummary:
     try:
-        return MaterializedSelectionAlignmentPageSummary(
-            page_index=page.page_index,
-            mapped_line_count=page.mapped_line_count,
-            markdown_start_offset=page.markdown_start_offset,
-            markdown_end_offset=page.markdown_end_offset,
-            markdown_start_line=page.markdown_start_line,
-            markdown_end_line=page.markdown_end_line,
-            confidence=page.confidence,
+        return AlignmentPageSummary(
+            page_index=row.page_index,
+            mapped_line_count=row.mapped_line_count,
+            markdown_start_offset=row.markdown_start_offset,
+            markdown_end_offset=row.markdown_end_offset,
+            markdown_start_line=row.markdown_start_line,
+            markdown_end_line=row.markdown_end_line,
+            confidence=row.confidence,
         )
-    except (SelectionAlignmentShardInvariantError, TypeError, ValueError) as exc:
-        raise SelectionAlignmentInvariantError(str(exc)) from exc
+    except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
+        raise AlignmentInvariantError(str(exc)) from exc
 
 
 class _PageShardProducer:
@@ -400,7 +396,7 @@ class _PageShardProducer:
     ) -> None:
         self._document_id = document_id
         self._source = source
-        self._queue: queue.Queue[SelectionAlignmentPageShard | BaseException | None] = (
+        self._queue: queue.Queue[AlignmentPageShard | BaseException | None] = (
             queue.Queue(maxsize=2)
         )
         self._stop = threading.Event()
@@ -409,7 +405,7 @@ class _PageShardProducer:
     def start(self) -> None:
         self._task = asyncio.create_task(asyncio.to_thread(self._produce))
 
-    async def next(self) -> SelectionAlignmentPageShard | None:
+    async def next(self) -> AlignmentPageShard | None:
         item = await asyncio.to_thread(self._queue.get)
         if isinstance(item, BaseException):
             raise item
@@ -424,7 +420,7 @@ class _PageShardProducer:
 
     def _produce(self) -> None:
         try:
-            for shard in iter_selection_alignment_page_shards(
+            for shard in iter_alignment_page_shards(
                 document_id=self._document_id,
                 source=self._source,
             ):
@@ -436,7 +432,7 @@ class _PageShardProducer:
         finally:
             self._put(None)
 
-    def _put(self, item: SelectionAlignmentPageShard | BaseException | None) -> None:
+    def _put(self, item: AlignmentPageShard | BaseException | None) -> None:
         while True:
             if self._stop.is_set() and item is not None:
                 return

@@ -1,4 +1,4 @@
-"""Strict PDF/OCR page-contract tests for selection alignment."""
+"""Strict PDF/OCR page-contract tests for alignment."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import pytest
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment import (
-    SelectionAlignmentBuildInvariantError,
-    iter_selection_alignment_page_shards,
+    AlignmentBuildInvariantError,
+    iter_alignment_page_shards,
 )
 from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 from tests.ocr_source_fixtures import ocr_1000_bbox_from_pdf_bbox, ocr_text_block
@@ -56,11 +56,11 @@ def test_pdf_page_without_ocr_page_fails_page_count_contract() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content="OCR-backed page.")]]
 
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=(r"document_id='test-doc'.*pdf_page_count=2.*ocr_page_count=1"),
     ):
         list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -76,11 +76,11 @@ def test_unreadable_source_pdf_bytes_fail_fast() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=md)]]
 
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=r"requires readable source PDF for document_id='test-doc'",
     ):
         list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -96,14 +96,14 @@ def test_zero_page_source_pdf_fails_fast() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=md)]]
 
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=(
             r"requires a source PDF with at least one page "
             r"for document_id='test-doc'"
         ),
     ):
         list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -120,14 +120,14 @@ def test_blank_pdf_page_with_non_empty_ocr_page_fails_contract() -> None:
     blocks: OcrBlocksPayload = [[ocr_text_block(index=0, content=md)]]
 
     with pytest.raises(
-        SelectionAlignmentBuildInvariantError,
+        AlignmentBuildInvariantError,
         match=(
             r"document_id='test-doc'.*page_index=0|"
             r"page_index=0.*document_id='test-doc'"
         ),
     ):
         list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -172,7 +172,7 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
     ]
 
     shards = list(
-        iter_selection_alignment_page_shards(
+        iter_alignment_page_shards(
             document_id="test-doc",
             source=AlignmentSourceSnapshot(
                 markdown_text=md,

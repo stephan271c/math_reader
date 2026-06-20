@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
-from app.documents.alignment.service import SelectionAlignmentUnavailableError
-from app.documents.exceptions import DocumentSelectionAlignmentUnavailableError
+from app.documents.alignment.service import AlignmentUnavailableError
+from app.documents.exceptions import DocumentAlignmentUnavailableError
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.routes.helpers import require_selection_alignment_source
+from app.documents.routes.helpers import require_alignment_read_source
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolveRequest
 from app.documents.selection.resolution import SelectionResolutionService
 
@@ -29,7 +29,7 @@ async def resolve_document_selection(
 ) -> ResolvedSelectionResponse:
     """Resolve an EmbedPDF selection to OCR markdown sentence text."""
     repository = DocumentsRepository(session)
-    source = await require_selection_alignment_source(repository, document_id)
+    source = await require_alignment_read_source(repository, document_id)
 
     service = SelectionResolutionService()
     try:
@@ -39,5 +39,5 @@ async def resolve_document_selection(
             raw_text=body.text,
             session=session,
         )
-    except SelectionAlignmentUnavailableError as exc:
-        raise DocumentSelectionAlignmentUnavailableError(details=exc.details) from exc
+    except AlignmentUnavailableError as exc:
+        raise DocumentAlignmentUnavailableError(details=exc.details) from exc

@@ -10,10 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.alignment.service import (
     AlignmentIndexService,
-    SelectionAlignmentInvariantError,
-    SelectionAlignmentUnavailableError,
+    AlignmentInvariantError,
+    AlignmentUnavailableError,
 )
-from app.documents.alignment.sources import SelectionAlignmentReadSource
+from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from doc_processing.selection.source_hashes import (
@@ -56,7 +56,7 @@ async def test_require_current_page_shards_raises_for_missing_pages(
     source = _selection_read_source(uuid4())
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentUnavailableError) as exc_info:
+        with pytest.raises(AlignmentUnavailableError) as exc_info:
             await AlignmentIndexService().require_current_page_shards(
                 source=source,
                 page_indices={0},
@@ -95,7 +95,7 @@ async def test_require_current_page_shards_raises_for_partial_coverage(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentUnavailableError) as exc_info:
+        with pytest.raises(AlignmentUnavailableError) as exc_info:
             await AlignmentIndexService().require_current_page_shards(
                 source=source,
                 page_indices={0, 1},
@@ -143,7 +143,7 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentInvariantError, match="bbox_2d"):
+        with pytest.raises(AlignmentInvariantError, match="bbox_2d"):
             await AlignmentIndexService().require_current_page_shards(
                 source=source,
                 page_indices={0, 1},
@@ -181,7 +181,7 @@ async def test_require_current_page_shards_raises_for_stale_pages(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentUnavailableError) as exc_info:
+        with pytest.raises(AlignmentUnavailableError) as exc_info:
             await AlignmentIndexService().require_current_page_shards(
                 source=source,
                 page_indices={0},
@@ -255,7 +255,7 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentInvariantError):
+        with pytest.raises(AlignmentInvariantError):
             await AlignmentIndexService().require_current_page_shards(
                 source=source,
                 page_indices={0},
@@ -267,8 +267,8 @@ def _selection_read_source(
     document_id: Any,
     *,
     markdown_text: str = "Mapped markdown.",
-) -> SelectionAlignmentReadSource:
-    return SelectionAlignmentReadSource(
+) -> AlignmentReadSource:
+    return AlignmentReadSource(
         document_id=document_id,
         ocr_markdown=markdown_text,
         source_hashes=AlignmentSourceHashes(

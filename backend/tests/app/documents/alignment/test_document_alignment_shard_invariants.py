@@ -10,11 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.alignment.service import (
     AlignmentIndexService,
-    SelectionAlignmentInvariantError,
+    AlignmentInvariantError,
 )
 from app.documents.alignment.sources import (
-    SelectionAlignmentReadSource,
-    selection_alignment_source_from_document,
+    AlignmentReadSource,
+    alignment_read_source_from_document,
 )
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
@@ -32,8 +32,8 @@ def _selection_source(
     document_id: Any,
     *,
     source_hashes: AlignmentSourceHashes | None = None,
-) -> SelectionAlignmentReadSource:
-    return SelectionAlignmentReadSource(
+) -> AlignmentReadSource:
+    return AlignmentReadSource(
         document_id=document_id,
         ocr_markdown="Mapped markdown.",
         source_hashes=source_hashes or current_alignment_source_hashes(),
@@ -184,7 +184,7 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentInvariantError, match=match):
+        with pytest.raises(AlignmentInvariantError, match=match):
             await AlignmentIndexService().get_current_page_shards(
                 source=source,
                 page_indices={0},
@@ -262,7 +262,7 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentInvariantError, match="bbox_2d"):
+        with pytest.raises(AlignmentInvariantError, match="bbox_2d"):
             await AlignmentIndexService().get_current_page_shards(
                 source=source,
                 page_indices={0, 1},
@@ -338,7 +338,7 @@ async def test_get_current_page_shards_returns_empty_without_alignment_build_or_
         ocr_blocks_json=source_fixture.ocr_blocks,
     )
     set_artifact_source_hashes(document.artifact)
-    source = selection_alignment_source_from_document(document)
+    source = alignment_read_source_from_document(document)
 
     async with session_factory() as session:
         result = await AlignmentIndexService().get_current_page_shards(

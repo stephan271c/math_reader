@@ -32,29 +32,27 @@ class AlignmentSourceInvariantError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class SelectionAlignmentReadSource:
+class AlignmentReadSource:
     document_id: UUID
     ocr_markdown: str
     source_hashes: AlignmentSourceHashes
 
     def __post_init__(self) -> None:
         if not isinstance(self.document_id, UUID):
-            raise TypeError("SelectionAlignmentReadSource.document_id must be UUID.")
+            raise TypeError("AlignmentReadSource.document_id must be UUID.")
         if not isinstance(self.ocr_markdown, str) or not self.ocr_markdown.strip():
             raise AlignmentSourceOcrNotReadyError(
-                "Selection alignment read source requires non-empty OCR markdown."
+                "Alignment read source requires non-empty OCR markdown."
             )
         if not isinstance(self.source_hashes, AlignmentSourceHashes):
             raise TypeError(
-                "SelectionAlignmentReadSource.source_hashes must be "
-                "AlignmentSourceHashes."
+                "AlignmentReadSource.source_hashes must be AlignmentSourceHashes."
             )
         if compute_ocr_markdown_sha256(self.ocr_markdown) != (
             self.source_hashes.ocr_markdown_sha256
         ):
             raise AlignmentSourceOcrNotReadyError(
-                "Selection alignment read source OCR markdown does not match "
-                "source hashes."
+                "Alignment read source OCR markdown does not match source hashes."
             )
 
 
@@ -103,10 +101,10 @@ class AlignmentPageBuildSource:
         return self.source.source_hashes
 
 
-def selection_alignment_source_from_document(
+def alignment_read_source_from_document(
     document: Document,
-) -> SelectionAlignmentReadSource:
-    context = "selection alignment read source"
+) -> AlignmentReadSource:
+    context = "alignment read source"
     artifact = _loaded_artifact(
         document,
         context=context,
@@ -128,7 +126,7 @@ def selection_alignment_source_from_document(
         raise AlignmentSourceOcrNotReadyError(
             f"{context} requires available OCR markdown"
         )
-    return SelectionAlignmentReadSource(
+    return AlignmentReadSource(
         document_id=document_id,
         ocr_markdown=ocr_markdown,
         source_hashes=_source_hashes_from_loaded_artifact(

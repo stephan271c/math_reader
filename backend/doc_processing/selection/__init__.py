@@ -1,1 +1,1 @@
-"""PDF selection alignment package."""
+"""PDF alignment package."""

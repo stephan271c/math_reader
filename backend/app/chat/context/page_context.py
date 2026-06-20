@@ -66,7 +66,7 @@ async def resolve_current_page_context(
             **base,
             "markdown_start_line": summary["markdown_start_line"],
             "markdown_end_line": summary["markdown_end_line"],
-            "mapping_method": "selection_alignment",
+            "mapping_method": "alignment",
             "confidence": summary["confidence"],
         }
     return base

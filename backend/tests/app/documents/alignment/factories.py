@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Final
 
 from app.documents.models import DocumentAlignmentPage
-from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
+from doc_processing.selection.alignment import ALIGNMENT_VERSION
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     compute_ocr_markdown_sha256,
@@ -44,7 +44,7 @@ def valid_alignment_line_json(page_index: int = 0) -> dict[str, Any]:
 def valid_alignment_shard_json(
     page_index: int = 0,
     *,
-    alignment_version: int = SELECTION_ALIGNMENT_VERSION,
+    alignment_version: int = ALIGNMENT_VERSION,
     source_hashes: AlignmentSourceHashes,
     mapped: bool = True,
 ) -> dict[str, Any]:
@@ -64,7 +64,7 @@ def current_alignment_page(
     document_id: Any,
     page_index: int = 0,
     source_hashes: AlignmentSourceHashes,
-    alignment_version: int = SELECTION_ALIGNMENT_VERSION,
+    alignment_version: int = ALIGNMENT_VERSION,
     pdf_line_count: int = 1,
     mapped_line_count: int = 1,
     markdown_start_offset: int | None = 0,

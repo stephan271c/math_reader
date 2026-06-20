@@ -20,7 +20,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.projects.repository import ProjectsRepository
 from app.projects.snapshots import ProjectDocumentSnapshot
 from doc_processing.selection.alignment import (
-    SELECTION_ALIGNMENT_VERSION,
+    ALIGNMENT_VERSION,
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_run_service_helpers import (
@@ -293,7 +293,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=2,
-                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                alignment_version=ALIGNMENT_VERSION,
                 source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
                 source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
                 source_pdf_sha256=source_hashes["source_pdf_sha256"],
@@ -360,7 +360,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
         "page_number": 3,
         "markdown_start_line": 2,
         "markdown_end_line": 3,
-        "mapping_method": "selection_alignment",
+        "mapping_method": "alignment",
         "confidence": "high",
     }
 
@@ -394,7 +394,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=2,
-                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                alignment_version=ALIGNMENT_VERSION,
                 source_ocr_markdown_sha256="stale",
                 source_ocr_blocks_sha256="stale",
                 source_pdf_sha256="stale",

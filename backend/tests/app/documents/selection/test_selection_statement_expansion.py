@@ -40,7 +40,7 @@ def _typed_selection_result(
     line_regions: tuple[SelectionLineRegion, ...] = (),
     matched_blocks_by_page: tuple[MatchedBlocksByPage, ...] = (),
     text_match_score: float = 1.0,
-    resolution_method: str = "selection_alignment",
+    resolution_method: str = "alignment",
     selected_line_count: int = 1,
     mapped_line_count: int = 1,
     raw_line_count: int = 0,

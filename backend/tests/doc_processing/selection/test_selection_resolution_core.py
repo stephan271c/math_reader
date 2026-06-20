@@ -79,7 +79,7 @@ def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
     assert result is not None
     assert result.text == "For every $n > 0$ the sequence converges."
     assert result.source_offsets == SelectionOffsets(start=10, end=53)
-    assert result.resolution_method == "selection_alignment"
+    assert result.resolution_method == "alignment"
 
 
 def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:

@@ -21,10 +21,10 @@ import pytest
 
 from app.documents.alignment.service import (
     AlignmentIndexService,
-    SelectionAlignmentInvariantError,
-    SelectionAlignmentUnavailableError,
+    AlignmentInvariantError,
+    AlignmentUnavailableError,
 )
-from app.documents.alignment.sources import SelectionAlignmentReadSource
+from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import SelectionResolvePageRequest
@@ -46,8 +46,8 @@ def _selection_payload(result):
     return result
 
 
-def _selection_source(document_id: UUID, markdown: str) -> SelectionAlignmentReadSource:
-    return SelectionAlignmentReadSource(
+def _selection_source(document_id: UUID, markdown: str) -> AlignmentReadSource:
+    return AlignmentReadSource(
         document_id=document_id,
         ocr_markdown=markdown,
         source_hashes=AlignmentSourceHashes(
@@ -391,7 +391,7 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
 ) -> None:
     async def unavailable_shards(self, *, source, page_indices, session):
         del self, source, page_indices, session
-        raise SelectionAlignmentUnavailableError(
+        raise AlignmentUnavailableError(
             requested_page_indices=[0],
             missing_page_indices=[0],
             stale_page_indices=[],
@@ -404,7 +404,7 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
     )
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentUnavailableError) as exc_info:
+        with pytest.raises(AlignmentUnavailableError) as exc_info:
             await SelectionResolutionService().resolve_with_alignment(
                 source=_selection_source(uuid4(), "Markdown."),
                 pages=[
@@ -431,7 +431,7 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
 ) -> None:
     async def corrupt_shards(self, *, source, page_indices, session):
         del self, source, page_indices, session
-        raise SelectionAlignmentInvariantError("current alignment page is malformed")
+        raise AlignmentInvariantError("current alignment page is malformed")
 
     monkeypatch.setattr(
         AlignmentIndexService,
@@ -440,7 +440,7 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
     )
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentInvariantError):
+        with pytest.raises(AlignmentInvariantError):
             await SelectionResolutionService().resolve_with_alignment(
                 source=_selection_source(uuid4(), "Markdown."),
                 pages=[

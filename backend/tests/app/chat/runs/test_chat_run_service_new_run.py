@@ -338,8 +338,8 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         "text": "selected text",
         "pages": [{"page_index": 0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
         "debug_metrics": {
-            "resolution_method": "selection_alignment",
-            "final_resolution_method": "selection_alignment_statement_expanded",
+            "resolution_method": "alignment",
+            "final_resolution_method": "alignment_statement_expanded",
             "text_match_score": 0.95,
             "raw_text_length": 13,
             "selected_page_indices": [0],
@@ -397,8 +397,8 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
     assert logged["human_message_id"] == str(message_id)
     assert logged["document_id"] == str(document_id)
     assert logged["metrics"] == {
-        "resolution_method": "selection_alignment",
-        "final_resolution_method": "selection_alignment_statement_expanded",
+        "resolution_method": "alignment",
+        "final_resolution_method": "alignment_statement_expanded",
         "text_match_score": 0.95,
         "raw_text_length": 13,
         "selected_page_indices": [0],

@@ -33,7 +33,7 @@ def _typed_selection_result(
     line_regions: tuple[SelectionLineRegion, ...] = (),
     matched_blocks_by_page: tuple[MatchedBlocksByPage, ...] = (),
     text_match_score: float = 1.0,
-    resolution_method: str = "selection_alignment",
+    resolution_method: str = "alignment",
     selected_line_count: int = 1,
     mapped_line_count: int = 1,
     raw_line_count: int = 0,
@@ -260,8 +260,8 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
 
 def test_selection_debug_metrics_draft_updates_selection_state() -> None:
     metrics = SelectionDebugMetricsDraft(
-        resolution_method="selection_alignment",
-        final_resolution_method="selection_alignment",
+        resolution_method="alignment",
+        final_resolution_method="alignment",
         text_match_score=0.75,
         raw_text_length=20,
         resolved_text_length=5,
@@ -280,7 +280,7 @@ def test_selection_debug_metrics_draft_updates_selection_state() -> None:
     updated = metrics.with_selection_state(
         text="expanded text",
         offsets=SelectionOffsets(start=2, end=15),
-        final_resolution_method="selection_alignment_statement_expanded",
+        final_resolution_method="alignment_statement_expanded",
         statement_expanded=True,
         expanded_statement_indices=[7, 9],
     )
@@ -288,7 +288,7 @@ def test_selection_debug_metrics_draft_updates_selection_state() -> None:
     assert updated is not metrics
     assert updated.resolved_text_length == len("expanded text")
     assert updated.has_source_offsets is True
-    assert updated.final_resolution_method == "selection_alignment_statement_expanded"
+    assert updated.final_resolution_method == "alignment_statement_expanded"
     assert updated.statement_expanded is True
     assert updated.expanded_statement_indices == [7, 9]
     assert updated.to_payload()["expanded_statement_indices"] == [7, 9]

@@ -8,11 +8,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.models import DocumentAlignmentPage
-from doc_processing.selection.alignment import SelectionAlignmentPageShard
+from doc_processing.selection.alignment import AlignmentPageShard
 
 
 @dataclass(frozen=True, slots=True)
-class AlignmentPageSummaryProjection:
+class PageSummaryRow:
     page_index: int
     alignment_version: int
     source_ocr_markdown_sha256: str | None
@@ -29,7 +29,7 @@ class AlignmentPageSummaryProjection:
 def _alignment_page_from_shard(
     *,
     document_id: UUID,
-    shard: SelectionAlignmentPageShard,
+    shard: AlignmentPageShard,
 ) -> DocumentAlignmentPage:
     source_hashes = shard.source_hashes
     return DocumentAlignmentPage(
@@ -58,7 +58,7 @@ class DocumentAlignmentRepository:
         self,
         *,
         document_id: UUID,
-        shards: Sequence[SelectionAlignmentPageShard],
+        shards: Sequence[AlignmentPageShard],
     ) -> list[DocumentAlignmentPage]:
         await self.delete_alignment_pages(document_id=document_id)
         pages: list[DocumentAlignmentPage] = []
@@ -73,7 +73,7 @@ class DocumentAlignmentRepository:
         self,
         *,
         document_id: UUID,
-        shard: SelectionAlignmentPageShard,
+        shard: AlignmentPageShard,
     ) -> DocumentAlignmentPage:
         page = _alignment_page_from_shard(document_id=document_id, shard=shard)
         self.session.add(page)
@@ -115,12 +115,12 @@ class DocumentAlignmentRepository:
             {"document_id": document_id, "page_index": page_index},
         )
 
-    async def get_alignment_page_summary_projection(
+    async def get_page_summary_row(
         self,
         *,
         document_id: UUID,
         page_index: int,
-    ) -> AlignmentPageSummaryProjection | None:
+    ) -> PageSummaryRow | None:
         result = await self.session.execute(
             select(
                 DocumentAlignmentPage.page_index,
@@ -142,4 +142,4 @@ class DocumentAlignmentRepository:
         row = result.one_or_none()
         if row is None:
             return None
-        return AlignmentPageSummaryProjection(*row)
+        return PageSummaryRow(*row)

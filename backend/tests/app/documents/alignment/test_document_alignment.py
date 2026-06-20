@@ -21,15 +21,15 @@ from app.documents.alignment.sources import (
     AlignmentSourceInvariantError,
     AlignmentSourceOcrNotReadyError,
     PageAlignmentSummaryReadSource,
-    SelectionAlignmentReadSource,
+    AlignmentReadSource,
     page_alignment_summary_read_source_from_document,
-    selection_alignment_source_from_document,
+    alignment_read_source_from_document,
 )
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
-from doc_processing.selection.alignment import SelectionAlignmentPageShard
+from doc_processing.selection.alignment import AlignmentPageShard
 from doc_processing.selection.source_hashes import (
     ArtifactSourceDigests,
     AlignmentSourceHashes,
@@ -49,8 +49,8 @@ def _selection_source(
     *,
     source_hashes: AlignmentSourceHashes | None = None,
     markdown_text: str = "Mapped markdown.",
-) -> SelectionAlignmentReadSource:
-    return SelectionAlignmentReadSource(
+) -> AlignmentReadSource:
+    return AlignmentReadSource(
         document_id=document_id,
         ocr_markdown=markdown_text,
         source_hashes=source_hashes or current_alignment_source_hashes(markdown_text),
@@ -185,7 +185,7 @@ def test_build_artifact_source_digest_update_rejects_malformed_markdown() -> Non
 
 def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
     with pytest.raises(TypeError, match="AlignmentSourceHashes"):
-        SelectionAlignmentReadSource(
+        AlignmentReadSource(
             document_id=uuid4(),
             ocr_markdown="Mapped markdown.",
             source_hashes={  # type: ignore[arg-type]
@@ -198,7 +198,7 @@ def test_selection_read_source_rejects_raw_source_hash_dict() -> None:
 
 def test_selection_read_source_rejects_mismatched_markdown_hash() -> None:
     with pytest.raises(AlignmentSourceOcrNotReadyError, match="does not match"):
-        SelectionAlignmentReadSource(
+        AlignmentReadSource(
             document_id=uuid4(),
             ocr_markdown="Mapped markdown.",
             source_hashes=AlignmentSourceHashes(
@@ -223,7 +223,7 @@ def test_page_summary_read_source_rejects_raw_source_hash_dict() -> None:
 
 def test_alignment_page_shard_rejects_raw_source_hash_dict() -> None:
     with pytest.raises(TypeError, match="AlignmentSourceHashes"):
-        SelectionAlignmentPageShard(
+        AlignmentPageShard(
             page_index=0,
             alignment_json={},
             source_hashes={  # type: ignore[arg-type]
@@ -254,7 +254,7 @@ def test_selection_read_source_requires_loaded_artifact() -> None:
     document.artifact = None
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
-        selection_alignment_source_from_document(document)
+        alignment_read_source_from_document(document)
 
 
 @pytest.mark.parametrize("ocr_markdown", [None, 123, "", " \n\t"])
@@ -278,7 +278,7 @@ def test_selection_read_source_requires_ocr_markdown(ocr_markdown: object) -> No
     )
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
-        selection_alignment_source_from_document(document)
+        alignment_read_source_from_document(document)
 
 
 def test_page_summary_read_source_requires_loaded_artifact() -> None:
@@ -329,7 +329,7 @@ async def test_read_source_requires_artifact_relationship_loaded_without_lazy_lo
         assert "artifact" in inspect(document).unloaded
 
         with pytest.raises(AlignmentSourceInvariantError):
-            selection_alignment_source_from_document(document)
+            alignment_read_source_from_document(document)
 
         assert "artifact" in inspect(document).unloaded
 
@@ -371,7 +371,7 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
         with pytest.raises(AlignmentSourceInvariantError):
-            selection_alignment_source_from_document(document)
+            alignment_read_source_from_document(document)
 
         assert "ocr_markdown_sha256" in inspect(document.artifact).unloaded
 
@@ -393,7 +393,7 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
         source_pdf_sha256="c" * 64,
     )
 
-    source = selection_alignment_source_from_document(document)
+    source = alignment_read_source_from_document(document)
 
     assert source.document_id == document.id
     assert source.ocr_markdown == "Mapped markdown."
@@ -429,7 +429,7 @@ def test_read_sources_require_ocr_currentness_hashes(
     setattr(document.artifact, missing_hash_field, None)
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
-        selection_alignment_source_from_document(document)
+        alignment_read_source_from_document(document)
 
     with pytest.raises(AlignmentSourceOcrNotReadyError):
         page_alignment_summary_read_source_from_document(document)
@@ -439,9 +439,7 @@ async def test_repository_selection_read_source_returns_none_for_missing_documen
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_selection_alignment_source(
-            uuid4()
-        )
+        source = await DocumentsRepository(session).get_alignment_read_source(uuid4())
 
     assert source is None
 
@@ -478,7 +476,7 @@ async def test_repository_selection_read_source_returns_loaded_dto(
         await session.commit()
 
     async with session_factory() as session:
-        source = await DocumentsRepository(session).get_selection_alignment_source(
+        source = await DocumentsRepository(session).get_alignment_read_source(
             document_id
         )
 
@@ -507,9 +505,7 @@ async def test_repository_selection_read_source_raises_for_missing_artifact(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentSourceOcrNotReadyError):
-            await DocumentsRepository(session).get_selection_alignment_source(
-                document_id
-            )
+            await DocumentsRepository(session).get_alignment_read_source(document_id)
 
 
 async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
@@ -542,9 +538,7 @@ async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
 
     async with session_factory() as session:
         with pytest.raises(AlignmentSourceOcrNotReadyError):
-            await DocumentsRepository(session).get_selection_alignment_source(
-                document_id
-            )
+            await DocumentsRepository(session).get_alignment_read_source(document_id)
 
 
 async def test_repository_alignment_page_build_source_returns_none_for_missing_document(

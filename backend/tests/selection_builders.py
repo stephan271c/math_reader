@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from doc_processing.selection.alignment import SELECTION_ALIGNMENT_VERSION
+from doc_processing.selection.alignment import ALIGNMENT_VERSION
 
 
 def mapped_fragment(
@@ -47,7 +47,7 @@ def alignment_line(
 def alignment_page(
     lines: Sequence[dict[str, Any]],
     *,
-    version: str = SELECTION_ALIGNMENT_VERSION,
+    version: str = ALIGNMENT_VERSION,
 ) -> dict[str, Any]:
     return {"version": version, "lines": list(lines)}
 

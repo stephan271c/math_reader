@@ -313,7 +313,7 @@ class DocumentOcrService:
                 raise
             except Exception as exc:
                 logger.warning(
-                    "Failed to build selection alignment for document %s; storing OCR without alignment.",
+                    "Failed to build alignment for document %s; storing OCR without alignment.",
                     document_id,
                     exc_info=True,
                 )

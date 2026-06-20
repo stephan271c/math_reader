@@ -13,19 +13,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import app.documents.alignment.service as document_alignment_module
 from app.documents.alignment.service import (
     AlignmentIndexService,
-    SelectionAlignmentInvariantError,
+    AlignmentInvariantError,
 )
 from app.documents.alignment.sources import (
     AlignmentPageBuildSource,
-    SelectionAlignmentReadSource,
+    AlignmentReadSource,
 )
 from app.documents.repositories.artifacts import set_artifact_source_hashes
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.selection.alignment import (
-    SELECTION_ALIGNMENT_VERSION,
-    SelectionAlignmentPageShard,
+    ALIGNMENT_VERSION,
+    AlignmentPageShard,
 )
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
@@ -59,7 +59,7 @@ async def _assert_single_current_alignment_page(
     assert page.source_pdf_sha256 == source_hashes.source_pdf_sha256
     assert page.alignment_json["source_hashes"] == source_hashes.as_alignment_json()
 
-    read_source = SelectionAlignmentReadSource(
+    read_source = AlignmentReadSource(
         document_id=document_id,
         ocr_markdown=markdown_text,
         source_hashes=source_hashes,
@@ -77,7 +77,7 @@ async def _assert_single_current_alignment_page(
     )
     assert (
         await AlignmentIndexService().get_current_page_shards(
-            source=SelectionAlignmentReadSource(
+            source=AlignmentReadSource(
                 document_id=document_id,
                 ocr_markdown=markdown_text,
                 source_hashes=mismatched_hashes,
@@ -144,11 +144,11 @@ async def _create_document_artifact_with_stale_alignment_page(
 def _test_alignment_shard(
     *,
     source_hashes: AlignmentSourceHashes,
-) -> SelectionAlignmentPageShard:
-    return SelectionAlignmentPageShard(
+) -> AlignmentPageShard:
+    return AlignmentPageShard(
         page_index=0,
         alignment_json={
-            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+            "source_alignment_version": ALIGNMENT_VERSION,
             "source_hashes": source_hashes.as_alignment_json(),
             "page_index": 0,
             "lines": [],
@@ -201,7 +201,7 @@ def _single_shard_page_shard_producer_factory() -> Any:
         def start(self) -> None:
             return None
 
-        async def next(self) -> SelectionAlignmentPageShard | None:
+        async def next(self) -> AlignmentPageShard | None:
             if self.sent:
                 return None
             self.sent = True
@@ -647,8 +647,8 @@ async def test_build_or_replace_for_document_zero_pages_rolls_back_hashes_and_pa
 
     async with session_factory() as session:
         with pytest.raises(
-            SelectionAlignmentInvariantError,
-            match=f"Selection alignment build for document {document_id} produced no page shards.",
+            AlignmentInvariantError,
+            match=f"Alignment build for document {document_id} produced no page shards.",
         ):
             await AlignmentIndexService().build_or_replace_all_alignment_pages_for_document(
                 document_id=document_id,

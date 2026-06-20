@@ -16,29 +16,29 @@ from doc_processing.selection.raw_edge_policy import (
 _LINE_OVERLAP_THRESHOLD = 0.15
 
 BaseSelectionResolutionMethod = Literal[
-    "selection_alignment",
-    "selection_alignment_mixed",
+    "alignment",
+    "alignment_mixed",
     "raw_pdf_text",
 ]
 SelectionResolutionMethod = Literal[
-    "selection_alignment",
-    "selection_alignment_mixed",
+    "alignment",
+    "alignment_mixed",
     "raw_pdf_text",
-    "selection_alignment_statement_expanded",
-    "selection_alignment_mixed_statement_expanded",
+    "alignment_statement_expanded",
+    "alignment_mixed_statement_expanded",
     "raw_pdf_text_statement_expanded",
 ]
 BASE_SELECTION_RESOLUTION_METHODS: tuple[BaseSelectionResolutionMethod, ...] = (
-    "selection_alignment",
-    "selection_alignment_mixed",
+    "alignment",
+    "alignment_mixed",
     "raw_pdf_text",
 )
 SELECTION_RESOLUTION_METHODS: tuple[SelectionResolutionMethod, ...] = (
-    "selection_alignment",
-    "selection_alignment_mixed",
+    "alignment",
+    "alignment_mixed",
     "raw_pdf_text",
-    "selection_alignment_statement_expanded",
-    "selection_alignment_mixed_statement_expanded",
+    "alignment_statement_expanded",
+    "alignment_mixed_statement_expanded",
     "raw_pdf_text_statement_expanded",
 )
 
@@ -824,13 +824,13 @@ def _resolution_method_for_parts(
     fell_back_to_raw: bool,
 ) -> BaseSelectionResolutionMethod:
     if mapped_line_count and raw_line_count:
-        resolution_method = "selection_alignment_mixed"
+        resolution_method = "alignment_mixed"
     elif mapped_line_count:
-        resolution_method = "selection_alignment"
+        resolution_method = "alignment"
     else:
         resolution_method = "raw_pdf_text"
-    if preserved_raw_edges and resolution_method == "selection_alignment":
-        resolution_method = "selection_alignment_mixed"
+    if preserved_raw_edges and resolution_method == "alignment":
+        resolution_method = "alignment_mixed"
     if fell_back_to_raw:
         resolution_method = "raw_pdf_text"
     return resolution_method

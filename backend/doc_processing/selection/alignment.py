@@ -1,4 +1,4 @@
-"""Selection alignment page-shard builder.
+"""Alignment page-shard builder.
 
 Builds per-page JSON shards that map rendered PDF line geometry to OCR markdown
 fragments. Runtime caches are stored as ``DocumentAlignmentPage`` rows and used
@@ -52,30 +52,30 @@ from doc_processing.selection.source_hashes import (
     AlignmentSourceSnapshot,
 )
 from doc_processing.selection.shards import (
-    SELECTION_ALIGNMENT_SHARD_VERSION,
-    SELECTION_ALIGNMENT_VERSION,
-    SelectionAlignmentFragmentJson,
-    SelectionAlignmentLineJson,
-    SelectionAlignmentPageShard,
-    SelectionAlignmentPageShardJson,
+    ALIGNMENT_SHARD_VERSION,
+    ALIGNMENT_VERSION,
+    AlignmentFragmentJson,
+    AlignmentLineJson,
+    AlignmentPageShard,
+    AlignmentPageShardJson,
 )
 from doc_processing.text_spans import TextSlice, TextSpan, trim_text_span
 
 logger = logging.getLogger(__name__)
 
 
-class SelectionAlignmentBuildInvariantError(ValueError):
-    """Selection alignment build parts violated the serializer contract."""
+class AlignmentBuildInvariantError(ValueError):
+    """Alignment build parts violated the serializer contract."""
 
 
-class _BuiltSelectionAlignmentLineJson(TypedDict):
+class _BuiltAlignmentLineJson(TypedDict):
     page_index: int
     bbox_2d: list[float]
     global_line_index: int
     block_index: int
     line_index: int
     text: str
-    markdown_fragments: list[SelectionAlignmentFragmentJson]
+    markdown_fragments: list[AlignmentFragmentJson]
     match_modes: list[str]
 
 
@@ -98,7 +98,7 @@ class _PageMarkdownWindow:
 @dataclass(frozen=True, slots=True)
 class _PdfLineRecordLookup:
     page_index: int
-    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson]
+    line_records_by_index: dict[int, _BuiltAlignmentLineJson]
     pdf_lines_by_index: dict[int, PdfLine]
 
     def required_line_key(self, region: LineRegion) -> int:
@@ -109,13 +109,13 @@ class _PdfLineRecordLookup:
                 if global_line_index is _MISSING_GLOBAL_LINE_INDEX
                 else repr(global_line_index)
             )
-            raise SelectionAlignmentBuildInvariantError(
-                "PDF-backed selection alignment shard for page "
+            raise AlignmentBuildInvariantError(
+                "PDF-backed alignment shard for page "
                 f"{self.page_index} has malformed global_line_index {key_context}."
             )
         if global_line_index not in self.line_records_by_index:
-            raise SelectionAlignmentBuildInvariantError(
-                "PDF-backed selection alignment shard for page "
+            raise AlignmentBuildInvariantError(
+                "PDF-backed alignment shard for page "
                 f"{self.page_index} referenced missing PDF line {global_line_index}."
             )
         return global_line_index
@@ -128,8 +128,8 @@ class _PdfLineRecordLookup:
             else None
         )
         if line is None:
-            raise SelectionAlignmentBuildInvariantError(
-                "PDF-backed selection alignment line region referenced a missing PDF line."
+            raise AlignmentBuildInvariantError(
+                "PDF-backed alignment line region referenced a missing PDF line."
             )
         return line
 
@@ -496,7 +496,7 @@ def _split_multiline_fragment_by_pdf_lines(
     return slices
 
 
-def _line_record_from_pdf_line(line: PdfLine) -> _BuiltSelectionAlignmentLineJson:
+def _line_record_from_pdf_line(line: PdfLine) -> _BuiltAlignmentLineJson:
     return {
         "global_line_index": line.global_line_index,
         "page_index": line.page_index,
@@ -513,7 +513,7 @@ def _attach_fragment_spans_to_pdf_line_records(
     *,
     markdown_text: str,
     fragment_spans: list[DocumentFragmentSpan],
-    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson],
+    line_records_by_index: dict[int, _BuiltAlignmentLineJson],
     pdf_lines_by_index: dict[int, PdfLine],
     page_index: int,
 ) -> None:
@@ -574,9 +574,9 @@ def _attach_fragment_spans_to_pdf_line_records(
 
 
 def _finalize_line_records(
-    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson],
-) -> list[SelectionAlignmentLineJson]:
-    lines: list[SelectionAlignmentLineJson] = []
+    line_records_by_index: dict[int, _BuiltAlignmentLineJson],
+) -> list[AlignmentLineJson]:
+    lines: list[AlignmentLineJson] = []
     for line_index in sorted(line_records_by_index):
         record = line_records_by_index[line_index]
         record["markdown_fragments"].sort(
@@ -586,7 +586,7 @@ def _finalize_line_records(
             )
         )
         record["match_modes"] = sorted(record["match_modes"])
-        finalized_record: SelectionAlignmentLineJson = {
+        finalized_record: AlignmentLineJson = {
             "global_line_index": record["global_line_index"],
             "page_index": record["page_index"],
             "block_index": record["block_index"],
@@ -603,7 +603,7 @@ def _finalize_line_records(
 def _page_window_from_lines(
     *,
     markdown_text: str,
-    lines: list[SelectionAlignmentLineJson],
+    lines: list[AlignmentLineJson],
 ) -> _PageMarkdownWindow:
     starts: list[int] = []
     ends: list[int] = []
@@ -700,8 +700,8 @@ def _global_block_start_for_page(
     page_index: int,
 ) -> int:
     if page_index < 0 or page_index >= len(retained_block_starts):
-        raise SelectionAlignmentBuildInvariantError(
-            f"Selection alignment page {page_index} is outside OCR page blocks."
+        raise AlignmentBuildInvariantError(
+            f"Alignment page {page_index} is outside OCR page blocks."
         )
     return retained_block_starts[page_index]
 
@@ -714,14 +714,14 @@ def _open_required_pdf_document(
     try:
         document = pymupdf.open(stream=source_pdf, filetype="pdf")
     except Exception as exc:
-        raise SelectionAlignmentBuildInvariantError(
-            f"Selection alignment requires readable source PDF for document_id={document_id!r}."
+        raise AlignmentBuildInvariantError(
+            f"Alignment requires readable source PDF for document_id={document_id!r}."
         ) from exc
 
     if len(document) == 0:
         document.close()
-        raise SelectionAlignmentBuildInvariantError(
-            "Selection alignment requires a source PDF with at least one page "
+        raise AlignmentBuildInvariantError(
+            "Alignment requires a source PDF with at least one page "
             f"for document_id={document_id!r}."
         )
 
@@ -736,8 +736,8 @@ def _required_pdf_page_index(
 ) -> int:
     page_index = page_meta.page_index
     if not _is_non_bool_int(page_index) or page_index != expected_page_index:
-        raise SelectionAlignmentBuildInvariantError(
-            "Selection alignment PDF page payload has mismatched page_index "
+        raise AlignmentBuildInvariantError(
+            "Alignment PDF page payload has mismatched page_index "
             f"for document_id={document_id!r}: expected={expected_page_index}, "
             f"actual={page_index!r}."
         )
@@ -777,8 +777,8 @@ def _required_pdf_page_meta(
 ) -> Any:
     pages = pdf_line_index.pages
     if len(pages) != 1:
-        raise SelectionAlignmentBuildInvariantError(
-            "Selection alignment PDF page payload must contain exactly one page "
+        raise AlignmentBuildInvariantError(
+            "Alignment PDF page payload must contain exactly one page "
             f"for document_id={document_id!r}, page_index={expected_page_index}."
         )
     return pages[0]
@@ -795,8 +795,8 @@ def _raise_if_blank_pdf_page_has_ocr_blocks(
     if pdf_lines or ocr_blocks[page_index] == []:
         return
 
-    raise SelectionAlignmentBuildInvariantError(
-        "Selection alignment blank PDF page has non-empty OCR blocks "
+    raise AlignmentBuildInvariantError(
+        "Alignment blank PDF page has non-empty OCR blocks "
         f"for document_id={document_id!r}, page_index={page_index}."
     )
 
@@ -812,7 +812,7 @@ def _build_alignment_shard_for_page(
     pdf_line_index: PdfLineIndex,
     markdown_cursor: int,
     markdown_fallback_start: int | None,
-) -> tuple[SelectionAlignmentPageShard, int]:
+) -> tuple[AlignmentPageShard, int]:
     """Build one page's block-window alignments, then serialize its shard."""
     bbox_index = build_selection_page_geometry_bbox_index(
         document_id,
@@ -832,7 +832,7 @@ def _build_alignment_shard_for_page(
         line_region_matcher=_line_region_matcher(pdf_line_index),
     )
     return (
-        build_selection_alignment_page_shard_from_fragments(
+        build_alignment_page_shard_from_fragments(
             document_id=document_id,
             page_index=page_index,
             source_hashes=source_hashes,
@@ -844,12 +844,12 @@ def _build_alignment_shard_for_page(
     )
 
 
-def iter_selection_alignment_page_shards(
+def iter_alignment_page_shards(
     *,
     document_id: str,
     source: AlignmentSourceSnapshot,
-) -> Iterator[SelectionAlignmentPageShard]:
-    """Yield canonical page-sharded selection alignment JSON payloads.
+) -> Iterator[AlignmentPageShard]:
+    """Yield canonical page-sharded alignment JSON payloads.
 
     Build-time flow:
     1. hash source inputs for currentness validation;
@@ -871,8 +871,8 @@ def iter_selection_alignment_page_shards(
         pdf_page_count = len(document)
         ocr_page_count = len(ocr_blocks)
         if pdf_page_count != ocr_page_count:
-            raise SelectionAlignmentBuildInvariantError(
-                "Selection alignment PDF/OCR page-count mismatch "
+            raise AlignmentBuildInvariantError(
+                "Alignment PDF/OCR page-count mismatch "
                 f"document_id={document_id!r} "
                 f"pdf_page_count={pdf_page_count} "
                 f"ocr_page_count={ocr_page_count}."
@@ -914,7 +914,7 @@ def iter_selection_alignment_page_shards(
         document.close()
 
 
-def build_selection_alignment_page_shard_from_fragments(
+def build_alignment_page_shard_from_fragments(
     *,
     document_id: str,
     page_index: int,
@@ -922,15 +922,15 @@ def build_selection_alignment_page_shard_from_fragments(
     markdown_text: str,
     pdf_line_index: PdfLineIndex,
     fragment_spans: list[DocumentFragmentSpan],
-) -> SelectionAlignmentPageShard:
+) -> AlignmentPageShard:
     """Serialize fragment spans into the stable selection page-shard contract."""
-    line_records_by_index: dict[int, _BuiltSelectionAlignmentLineJson] = {}
+    line_records_by_index: dict[int, _BuiltAlignmentLineJson] = {}
     pdf_lines_by_index: dict[int, PdfLine] = {}
     for line in pdf_line_index.lines:
         global_line_index = line.global_line_index
         if not _is_non_bool_int(global_line_index):
-            raise SelectionAlignmentBuildInvariantError(
-                "Selection alignment PDF line record has malformed global_line_index "
+            raise AlignmentBuildInvariantError(
+                "Alignment PDF line record has malformed global_line_index "
                 f"{global_line_index!r} for page {page_index}."
             )
         pdf_lines_by_index[global_line_index] = line
@@ -945,9 +945,9 @@ def build_selection_alignment_page_shard_from_fragments(
     )
     lines = _finalize_line_records(line_records_by_index)
     page_window = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
-    alignment_json: SelectionAlignmentPageShardJson = {
-        "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-        "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+    alignment_json: AlignmentPageShardJson = {
+        "version": ALIGNMENT_SHARD_VERSION,
+        "source_alignment_version": ALIGNMENT_VERSION,
         "document_id": document_id,
         "page_index": page_index,
         "source_hashes": source_hashes.as_alignment_json(),
@@ -958,7 +958,7 @@ def build_selection_alignment_page_shard_from_fragments(
         },
     }
 
-    return SelectionAlignmentPageShard(
+    return AlignmentPageShard(
         page_index=page_index,
         alignment_json=alignment_json,
         source_hashes=source_hashes,

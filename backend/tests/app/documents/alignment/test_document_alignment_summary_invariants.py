@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.documents.alignment.service import (
     AlignmentIndexService,
-    SelectionAlignmentInvariantError,
+    AlignmentInvariantError,
 )
 from app.documents.alignment.sources import (
     PageAlignmentSummaryReadSource,
@@ -227,7 +227,7 @@ async def test_get_current_page_summary_raises_for_corrupt_current_summary(
         await session.commit()
 
     async with session_factory() as session:
-        with pytest.raises(SelectionAlignmentInvariantError):
+        with pytest.raises(AlignmentInvariantError):
             await AlignmentIndexService().get_current_page_summary(
                 source=source,
                 page_index=0,

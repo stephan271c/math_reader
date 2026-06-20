@@ -13,9 +13,9 @@ from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
-    SelectionAlignmentReadSource,
+    AlignmentReadSource,
     page_alignment_summary_read_source_from_document,
-    selection_alignment_source_from_document,
+    alignment_read_source_from_document,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
@@ -92,10 +92,10 @@ class DocumentsRepository:
             select(Document).options(*options).where(Document.id == document_id)
         )
 
-    async def get_selection_alignment_source(
+    async def get_alignment_read_source(
         self,
         document_id: UUID,
-    ) -> SelectionAlignmentReadSource | None:
+    ) -> AlignmentReadSource | None:
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
@@ -105,7 +105,7 @@ class DocumentsRepository:
         )
         if document is None:
             return None
-        return selection_alignment_source_from_document(document)
+        return alignment_read_source_from_document(document)
 
     async def get_alignment_page_build_source(
         self,
@@ -288,7 +288,7 @@ def _alignment_page_build_source_from_loaded_document(
         raise AlignmentSourceInvariantError(f"{context} requires a document id")
     document_id = UUID(str(document.id))
 
-    _require_selection_alignment_source_artifact(
+    _require_alignment_source_artifact(
         artifact,
         document_id=document_id,
         context=context,
@@ -312,7 +312,7 @@ def _alignment_page_build_source_from_loaded_document(
         raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
 
 
-def _require_selection_alignment_source_artifact(
+def _require_alignment_source_artifact(
     artifact: DocumentArtifact,
     *,
     document_id: UUID,

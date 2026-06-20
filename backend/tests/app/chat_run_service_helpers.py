@@ -17,8 +17,8 @@ from app.documents.alignment.service import (
 from app.documents.alignment.sources import AlignmentPageBuildSource
 from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import (
-    SELECTION_ALIGNMENT_SHARD_VERSION,
-    SELECTION_ALIGNMENT_VERSION,
+    ALIGNMENT_SHARD_VERSION,
+    ALIGNMENT_VERSION,
 )
 
 
@@ -70,8 +70,8 @@ def _page_alignment_json(
     lines: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
-        "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-        "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+        "version": ALIGNMENT_SHARD_VERSION,
+        "source_alignment_version": ALIGNMENT_VERSION,
         "document_id": str(document_id),
         "page_index": page_index,
         "source_hashes": dict(source_hashes),
@@ -104,7 +104,7 @@ async def _fake_build_or_replace_all_alignment_pages_from_source(
         DocumentAlignmentPage(
             document_id=document_id,
             page_index=2,
-            alignment_version=SELECTION_ALIGNMENT_VERSION,
+            alignment_version=ALIGNMENT_VERSION,
             source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
             source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
             source_pdf_sha256=source_hashes["source_pdf_sha256"],

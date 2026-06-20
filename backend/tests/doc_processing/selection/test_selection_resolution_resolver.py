@@ -47,8 +47,8 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
     assert result.matched_blocks_by_page == (
         MatchedBlocksByPage(page_index=0, block_indices=(7,)),
     )
-    assert result.resolution_method == "selection_alignment"
-    assert result.debug_metrics.resolution_method == "selection_alignment"
+    assert result.resolution_method == "alignment"
+    assert result.debug_metrics.resolution_method == "alignment"
     assert result.debug_metrics.selected_line_count == 1
     assert result.debug_metrics.mapped_line_count == 1
     assert result.debug_metrics.raw_line_count == 0
@@ -95,8 +95,8 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     assert result.sentence_indices == (0,)
     assert result.matched_page_indices == (0,)
     assert result.source_offsets == SelectionOffsets(start=10, end=40)
-    assert result.resolution_method == "selection_alignment_mixed"
-    assert result.debug_metrics.resolution_method == "selection_alignment_mixed"
+    assert result.resolution_method == "alignment_mixed"
+    assert result.debug_metrics.resolution_method == "alignment_mixed"
     assert result.debug_metrics.mapped_line_count == 1
     assert result.debug_metrics.raw_line_count == 2
 
@@ -165,7 +165,7 @@ def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment(
     assert result is not None
     assert result.text == fragment
     assert result.source_offsets == SelectionOffsets(start=0, end=len(fragment))
-    assert result.resolution_method == "selection_alignment"
+    assert result.resolution_method == "alignment"
     assert result.debug_metrics.partial_line_expanded is True
     assert result.debug_metrics.partial_line_expansion_count == 1
 
@@ -441,7 +441,7 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
         start=thus_start,
         end=properties_start - 1,
     )
-    assert result.resolution_method == "selection_alignment_mixed"
+    assert result.resolution_method == "alignment_mixed"
 
 
 def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle():
@@ -473,7 +473,7 @@ def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle()
     assert result is not None
     assert result.text == "Raw prefix. Mapped middle. Raw suffix."
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
-    assert result.resolution_method == "selection_alignment_mixed"
+    assert result.resolution_method == "alignment_mixed"
 
 
 def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated():
@@ -554,7 +554,7 @@ def test_resolve_from_alignment_index_keeps_related_superset_result():
     assert result.text == markdown
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
     assert result.sentence_indices == (0,)
-    assert result.resolution_method == "selection_alignment"
+    assert result.resolution_method == "alignment"
 
 
 def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_group():
@@ -666,7 +666,7 @@ def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_spa
     assert "Raw OCR middle line" not in result.text
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
     assert result.sentence_indices == (0, 2)
-    assert result.resolution_method == "selection_alignment"
+    assert result.resolution_method == "alignment"
 
 
 def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
@@ -735,7 +735,7 @@ def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
     assert result.text == f"Raw prefix 0 Raw prefix 1 {markdown} Raw suffix"
     assert "Raw middle" not in result.text
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
-    assert result.resolution_method == "selection_alignment_mixed"
+    assert result.resolution_method == "alignment_mixed"
 
 
 def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
@@ -775,7 +775,7 @@ def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
 
     assert result is not None
     assert result.text == "Raw before Only mapped line. Raw after"
-    assert result.resolution_method == "selection_alignment_mixed"
+    assert result.resolution_method == "alignment_mixed"
 
 
 def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
@@ -817,4 +817,4 @@ def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
     assert result is not None
     assert result.text == "A short raw middle B"
     assert result.source_offsets == SelectionOffsets(start=0, end=2000)
-    assert result.resolution_method == "selection_alignment_mixed"
+    assert result.resolution_method == "alignment_mixed"

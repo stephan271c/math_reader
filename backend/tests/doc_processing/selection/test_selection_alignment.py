@@ -40,10 +40,10 @@ from doc_processing.layout.pdf_line_index import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.matching.tokens import TokenizedText
 from doc_processing.selection.alignment import (
-    SELECTION_ALIGNMENT_SHARD_VERSION,
-    SELECTION_ALIGNMENT_VERSION,
-    build_selection_alignment_page_shard_from_fragments,
-    iter_selection_alignment_page_shards,
+    ALIGNMENT_SHARD_VERSION,
+    ALIGNMENT_VERSION,
+    build_alignment_page_shard_from_fragments,
+    iter_alignment_page_shards,
     split_markdown_sentences,
 )
 from doc_processing.selection.source_hashes import (
@@ -229,7 +229,7 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         ),
     )
 
-    shard = build_selection_alignment_page_shard_from_fragments(
+    shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
         source_hashes=_SYNTHETIC_SOURCE_HASHES,
@@ -292,7 +292,7 @@ def _page_alignment_json(
     source_pdf: bytes,
 ) -> dict[str, Any]:
     shards = list(
-        iter_selection_alignment_page_shards(
+        iter_alignment_page_shards(
             document_id=document_id,
             source=AlignmentSourceSnapshot(
                 markdown_text=markdown_text,
@@ -341,7 +341,7 @@ def _build_page_alignment_for_fragment_lines(
         ocr_block_region=None,
         line_regions=line_regions,
     )
-    shard = build_selection_alignment_page_shard_from_fragments(
+    shard = build_alignment_page_shard_from_fragments(
         document_id="test-doc",
         page_index=0,
         source_hashes=_SYNTHETIC_SOURCE_HASHES,
@@ -503,16 +503,16 @@ class TestSplitMarkdownSentences:
 
 
 # ---------------------------------------------------------------------------
-# iter_selection_alignment_page_shards
+# iter_alignment_page_shards
 # ---------------------------------------------------------------------------
 
 
-class TestIterSelectionAlignmentPageShards:
+class TestIterAlignmentPageShards:
     def test_basic_page_shard_structure(self) -> None:
         source_fixture = alignment_source_fixture("First sentence. Second sentence.")
 
         shards = list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=source_fixture.markdown_text,
@@ -526,8 +526,8 @@ class TestIterSelectionAlignmentPageShards:
         shard = shards[0]
         payload = shard.alignment_json
         assert shard.page_index == 0
-        assert payload["version"] == SELECTION_ALIGNMENT_SHARD_VERSION
-        assert payload["source_alignment_version"] == SELECTION_ALIGNMENT_VERSION
+        assert payload["version"] == ALIGNMENT_SHARD_VERSION
+        assert payload["source_alignment_version"] == ALIGNMENT_VERSION
         assert payload["document_id"] == "test-doc"
         assert payload["page_index"] == 0
         assert "source_hashes" in payload
@@ -548,7 +548,7 @@ class TestIterSelectionAlignmentPageShards:
         source_fixture = alignment_source_fixture("Test.")
 
         shard1 = next(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="doc1",
                 source=AlignmentSourceSnapshot(
                     markdown_text=source_fixture.markdown_text,
@@ -558,7 +558,7 @@ class TestIterSelectionAlignmentPageShards:
             )
         )
         shard2 = next(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="doc2",
                 source=AlignmentSourceSnapshot(
                     markdown_text=source_fixture.markdown_text,
@@ -597,7 +597,7 @@ class TestIterSelectionAlignmentPageShards:
         assert source.ocr_blocks[0][0]["content"] == md
 
         shards = list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=source,
             )
@@ -623,8 +623,8 @@ class TestIterSelectionAlignmentPageShards:
             source_pdf=pdf_bytes,
         )
 
-        assert payload["version"] == SELECTION_ALIGNMENT_SHARD_VERSION
-        assert payload["source_alignment_version"] == SELECTION_ALIGNMENT_VERSION
+        assert payload["version"] == ALIGNMENT_SHARD_VERSION
+        assert payload["source_alignment_version"] == ALIGNMENT_VERSION
         assert len(payload["lines"]) == 2
         assert payload["lines"][0]["global_line_index"] == 0
         assert payload["lines"][0]["text"] == "First line."
@@ -641,7 +641,7 @@ class TestIterSelectionAlignmentPageShards:
         ]
 
         shards = list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -716,7 +716,7 @@ class TestIterSelectionAlignmentPageShards:
         assert [block["global_block_index"] for block in page_one_blocks] == [1]
 
         shards = list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -762,7 +762,7 @@ class TestIterSelectionAlignmentPageShards:
         ]
 
         shards = list(
-            iter_selection_alignment_page_shards(
+            iter_alignment_page_shards(
                 document_id="test-doc",
                 source=AlignmentSourceSnapshot(
                     markdown_text=md,
@@ -1008,5 +1008,5 @@ class TestIterSelectionAlignmentPageShards:
         # Should be fully JSON-serializable.
         serialized = json.dumps(payload)
         deserialized = json.loads(serialized)
-        assert deserialized["version"] == SELECTION_ALIGNMENT_SHARD_VERSION
+        assert deserialized["version"] == ALIGNMENT_SHARD_VERSION
         assert len(deserialized["lines"]) == 5

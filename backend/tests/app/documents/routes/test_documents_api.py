@@ -33,8 +33,8 @@ from app.projects.repository import ProjectsRepository
 from app.selection.geometry import StrictSelectionRect
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.selection.alignment import (
-    SELECTION_ALIGNMENT_SHARD_VERSION,
-    SELECTION_ALIGNMENT_VERSION,
+    ALIGNMENT_SHARD_VERSION,
+    ALIGNMENT_VERSION,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -1117,8 +1117,8 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
             "source_pdf_sha256": "3" * 64,
         }
         stale_alignment_json = {
-            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+            "version": ALIGNMENT_SHARD_VERSION,
+            "source_alignment_version": ALIGNMENT_VERSION,
             "document_id": str(document_id),
             "page_index": 0,
             "source_hashes": stale_source_hashes,
@@ -1144,7 +1144,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=0,
-                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                alignment_version=ALIGNMENT_VERSION,
                 source_ocr_markdown_sha256=stale_source_hashes["ocr_markdown_sha256"],
                 source_ocr_blocks_sha256=stale_source_hashes["ocr_blocks_sha256"],
                 source_pdf_sha256=stale_source_hashes["source_pdf_sha256"],
@@ -1189,7 +1189,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
 
     assert response.status_code == 409
     error = response.json()["error"]
-    assert error["code"] == "document_selection_alignment_unavailable"
+    assert error["code"] == "document_alignment_unavailable"
     assert error["details"]["requested_page_indices"] == [0]
     assert error["details"]["missing_page_indices"] == []
     assert error["details"]["stale_page_indices"] == [0]
@@ -1200,7 +1200,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_stale_cache(
             {"document_id": document_id, "page_index": 0},
         )
         assert alignment_page is not None
-        assert alignment_page.alignment_version == SELECTION_ALIGNMENT_VERSION
+        assert alignment_page.alignment_version == ALIGNMENT_VERSION
         assert alignment_page.source_ocr_markdown_sha256 == "0" * 64
         assert alignment_page.source_ocr_blocks_sha256 == "2" * 64
         assert alignment_page.source_pdf_sha256 == "3" * 64
@@ -1256,7 +1256,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_missing_shard
 
     assert response.status_code == 409
     error = response.json()["error"]
-    assert error["code"] == "document_selection_alignment_unavailable"
+    assert error["code"] == "document_alignment_unavailable"
     assert error["details"]["requested_page_indices"] == [0]
     assert error["details"]["missing_page_indices"] == [0]
     assert error["details"]["stale_page_indices"] == []
@@ -1277,8 +1277,8 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
         artifact = await session.get(DocumentArtifact, document_id)
         assert artifact is not None
         current_alignment_json = {
-            "version": SELECTION_ALIGNMENT_SHARD_VERSION,
-            "source_alignment_version": SELECTION_ALIGNMENT_VERSION,
+            "version": ALIGNMENT_SHARD_VERSION,
+            "source_alignment_version": ALIGNMENT_VERSION,
             "document_id": str(document_id),
             "page_index": 0,
             "source_hashes": {
@@ -1296,7 +1296,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
             DocumentAlignmentPage(
                 document_id=document_id,
                 page_index=0,
-                alignment_version=SELECTION_ALIGNMENT_VERSION,
+                alignment_version=ALIGNMENT_VERSION,
                 source_ocr_markdown_sha256=artifact.ocr_markdown_sha256,
                 source_ocr_blocks_sha256=artifact.ocr_blocks_sha256,
                 source_pdf_sha256=artifact.source_pdf_sha256,
@@ -1341,7 +1341,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
 
     assert response.status_code == 409
     error = response.json()["error"]
-    assert error["code"] == "document_selection_alignment_unavailable"
+    assert error["code"] == "document_alignment_unavailable"
     assert error["details"]["requested_page_indices"] == [0, 1]
     assert error["details"]["missing_page_indices"] == [1]
     assert error["details"]["stale_page_indices"] == []
