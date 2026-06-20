@@ -37,6 +37,10 @@ from doc_processing.layout.line_match_modes import (
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
 )
+from doc_processing.layout.line_region_contracts import (
+    LineRegionContractError,
+    resolve_line_region,
+)
 from doc_processing.layout.layout_regions import (
     LayoutRegionResolver,
     _split_query_units,
@@ -460,6 +464,80 @@ def test_pdf_line_defaults_norm_with_required_geometry() -> None:
     }
 
 
+def test_resolve_line_region_rejects_malformed_text_excerpt() -> None:
+    line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
+    region = {
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "global_line_index": 0,
+        "bbox_2d": [0, 20, 100, 40],
+        "text_excerpt": 123,
+    }
+
+    with pytest.raises(
+        LineRegionContractError,
+        match=r"line region 0 has malformed text_excerpt 123",
+    ):
+        resolve_line_region(
+            region,
+            page_index=0,
+            pdf_lines_by_index={0: line},
+        )
+
+
+@pytest.mark.parametrize(
+    "bbox_2d",
+    [
+        [0, 20, 100],
+        [0, "bad", 100, 40],
+    ],
+)
+def test_resolve_line_region_rejects_malformed_bbox_2d(bbox_2d: object) -> None:
+    line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
+    region = {
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "global_line_index": 0,
+        "bbox_2d": bbox_2d,
+        "text_excerpt": "Known line.",
+    }
+
+    with pytest.raises(
+        LineRegionContractError,
+        match=r"line region 0 has malformed bbox_2d",
+    ):
+        resolve_line_region(
+            region,
+            page_index=0,
+            pdf_lines_by_index={0: line},
+        )
+
+
+def test_resolve_line_region_rejects_mismatched_bbox_2d() -> None:
+    line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
+    region = {
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "global_line_index": 0,
+        "bbox_2d": [0, 0, 100, 20],
+        "text_excerpt": "Known line.",
+    }
+
+    with pytest.raises(
+        LineRegionContractError,
+        match=r"line region 0 has bbox_2d \[0.0, 0.0, 100.0, 20.0\], "
+        r"expected \[0.0, 20.0, 100.0, 40.0\]",
+    ):
+        resolve_line_region(
+            region,
+            page_index=0,
+            pdf_lines_by_index={0: line},
+        )
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -490,6 +568,40 @@ def test_pdf_line_defaults_norm_with_required_geometry() -> None:
             "global_line_index": 3,
             "bbox_2d": [1, "bad", 3, 4],
             "text": "bad bbox",
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": None,
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": [],
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": "bad norm",
+            "norm": [],
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": "bad norm",
+            "norm": None,
         },
     ],
 )

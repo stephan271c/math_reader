@@ -33,7 +33,7 @@ def _line_region(global_line_index: Any, text: str) -> LineRegion:
         "page_index": 0,
         "block_index": 0,
         "line_index": 0,
-        "bbox_2d": [0, 0, 100, 20],
+        "bbox_2d": [0, 20, 100, 40],
         "text_excerpt": text,
         "match_mode": "inferred",
     }
@@ -151,16 +151,107 @@ def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split
         )
 
 
+def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len("Malformed region."),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(cast(LineRegion, "bad"),),
+    )
+
+    with pytest.raises(
+        AlignmentBuildInvariantError,
+        match=r"fragment 0:17 line region 0 must be a mapping, got str",
+    ):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text="Malformed region.",
+            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
+            fragment_spans=[fragment],
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("page_index", 1, r"has page_index 1, expected 0"),
+        ("block_index", 1, r"has block_index 1, expected 0"),
+        ("line_index", 1, r"has line_index 1, expected 0"),
+        ("page_index", "0", r"has malformed page_index '0'"),
+        ("block_index", True, r"has malformed block_index True"),
+        ("line_index", "0", r"has malformed line_index '0'"),
+    ],
+)
+def test_pdf_backed_serializer_rejects_inconsistent_line_region_identity(
+    field: str,
+    value: object,
+    match: str,
+) -> None:
+    region = _line_region(0, "Known line.")
+    region[field] = value  # type: ignore[literal-required]
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len("Known line."),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(region,),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match=match):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text="Known line.",
+            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
+            fragment_spans=[fragment],
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("match_mode", "unexpected", r"invalid match_mode 'unexpected'"),
+        (
+            "geometry_relation",
+            "unexpected",
+            r"invalid geometry_relation 'unexpected'",
+        ),
+    ],
+)
+def test_pdf_backed_serializer_rejects_invalid_region_classifiers(
+    field: str,
+    value: object,
+    match: str,
+) -> None:
+    region = _line_region(0, "Known line.")
+    region[field] = value  # type: ignore[literal-required]
+    fragment = DocumentFragmentSpan(
+        start=0,
+        end=len("Known line."),
+        pdf_block_region=None,
+        ocr_block_region=None,
+        line_regions=(region,),
+    )
+
+    with pytest.raises(AlignmentBuildInvariantError, match=match):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text="Known line.",
+            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
+            fragment_spans=[fragment],
+        )
+
+
 def test_pdf_backed_serializer_orders_regions_by_resolved_pdf_line_identity() -> None:
     md = "First line.\nSecond line."
     first_region = _line_region(0, "First line.")
-    first_region["page_index"] = 9
-    first_region["block_index"] = 9
-    first_region["line_index"] = 9
     second_region = _line_region(1, "Second line.")
-    second_region["page_index"] = -1
-    second_region["block_index"] = -1
-    second_region["line_index"] = -1
     fragment = DocumentFragmentSpan(
         start=0,
         end=len(md),

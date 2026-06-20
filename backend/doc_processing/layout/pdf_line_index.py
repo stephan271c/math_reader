@@ -199,8 +199,15 @@ class PdfLine:
 
     @classmethod
     def from_mapping(cls, payload: dict[str, Any]) -> PdfLine:
-        text = str(payload.get("text") or "")
-        norm = str(payload.get("norm") or normalize_geometry_match_text(text))
+        text = payload["text"]
+        if not isinstance(text, str):
+            raise ValueError("PDF line text must be a string.")
+        if "norm" in payload:
+            norm = payload["norm"]
+            if not isinstance(norm, str):
+                raise ValueError("PDF line norm must be a string.")
+        else:
+            norm = normalize_geometry_match_text(text)
         return cls(
             page_index=_strict_int(payload["page_index"], field_name="page_index"),
             block_index=_strict_int(payload["block_index"], field_name="block_index"),

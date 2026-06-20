@@ -8,6 +8,7 @@ from .bbox_index import IndexedOcrBlock
 from .pdf_line_index import PdfLine, normalize_geometry_match_text
 
 LineMatchMode = Literal["direct", "inferred"]
+LINE_MATCH_MODES: tuple[LineMatchMode, ...] = ("direct", "inferred")
 InferenceReason = Literal[
     "anchor_closure",
     "edge_match",
@@ -27,6 +28,11 @@ LineCandidateMode = Literal[
 ]
 LineRegionSourceMode = LineCandidateMode | Literal["interpolated"]
 GeometryRelation = Literal["contained", "overlap", "line_region"]
+GEOMETRY_RELATIONS: tuple[GeometryRelation, ...] = (
+    "contained",
+    "overlap",
+    "line_region",
+)
 
 
 class OcrBlockRegion(TypedDict):

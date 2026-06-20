@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from doc_processing.selection.resolution import (
+    SelectionAlignmentInvariantError,
     SelectionOffsets,
     SelectionResolutionResult,
     resolve_from_alignment_index,
@@ -128,3 +131,200 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> Non
     )
 
     assert result is None
+
+
+def test_resolve_from_alignment_index_rejects_non_list_alignment_lines() -> None:
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"alignment\.lines must be a list",
+    ):
+        resolve_from_alignment_index(
+            alignment={"lines": {}},
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+        )
+
+
+def test_resolve_from_alignment_index_rejects_line_missing_bbox() -> None:
+    line = alignment_line("Raw Line", global_line_index=0)
+    del line["bbox_2d"]
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"alignment\.lines\[0\]\.bbox_2d",
+    ):
+        resolve_from_alignment_index(
+            alignment=alignment_page([line]),
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+        )
+
+
+@pytest.mark.parametrize(
+    "markdown_offsets",
+    [
+        {"start": 3, "end": 3},
+        {"start": 3},
+    ],
+)
+def test_resolve_from_alignment_index_rejects_invalid_markdown_offsets(
+    markdown_offsets: dict[str, int],
+) -> None:
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                markdown_fragments=[
+                    {
+                        "text": "Raw Line",
+                        "markdown_offsets": markdown_offsets,
+                    }
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"markdown_offsets",
+    ):
+        resolve_from_alignment_index(
+            alignment=alignment,
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+        )
+
+
+def test_resolve_from_alignment_index_rejects_null_markdown_offsets() -> None:
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                markdown_fragments=[
+                    {
+                        "text": "Raw Line",
+                        "markdown_offsets": None,
+                    }
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"markdown_offsets",
+    ):
+        resolve_from_alignment_index(
+            alignment=alignment,
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+        )
+
+
+def test_resolve_from_alignment_index_rejects_out_of_bounds_markdown_offsets() -> None:
+    markdown_text = "Raw"
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                markdown_fragments=[
+                    {
+                        "markdown_offsets": {
+                            "start": 0,
+                            "end": len(markdown_text) + 1,
+                        }
+                    }
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"markdown length",
+    ):
+        resolve_from_alignment_index(
+            alignment=alignment,
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+            markdown_text=markdown_text,
+        )
+
+
+def test_resolve_from_alignment_index_rejects_negative_start_without_markdown_text() -> (
+    None
+):
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                markdown_fragments=[
+                    {
+                        "markdown_offsets": {
+                            "start": -1,
+                            "end": 3,
+                        }
+                    }
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"0 <= start < end",
+    ):
+        resolve_from_alignment_index(
+            alignment=alignment,
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+        )
+
+
+@pytest.mark.parametrize("sentence_index", [True, "0"])
+def test_resolve_from_alignment_index_rejects_invalid_sentence_indices(
+    sentence_index: object,
+) -> None:
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Raw Line",
+                global_line_index=0,
+                markdown_fragments=[
+                    {
+                        "text": "Raw Line",
+                        "markdown_offsets": {"start": 0, "end": 8},
+                        "sentence_indices": [sentence_index],
+                    }
+                ],
+            )
+        ]
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"sentence_indices",
+    ):
+        resolve_from_alignment_index(
+            alignment=alignment,
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+        )

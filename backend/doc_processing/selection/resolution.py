@@ -12,6 +12,11 @@ from doc_processing.selection.raw_edge_policy import (
     RawEdgePolicyResult,
     apply_raw_edge_policy,
 )
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    parse_alignment_line_read_models,
+)
 
 _LINE_OVERLAP_THRESHOLD = 0.15
 
@@ -41,6 +46,10 @@ SELECTION_RESOLUTION_METHODS: tuple[SelectionResolutionMethod, ...] = (
     "alignment_mixed_statement_expanded",
     "raw_pdf_text_statement_expanded",
 )
+
+
+class SelectionAlignmentInvariantError(ValueError):
+    """Selection alignment data violated the current shard contract."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,29 +129,8 @@ class _SelectionRect:
 
 
 @dataclass(frozen=True, slots=True)
-class _AlignmentFragment:
-    text: str | None
-    markdown_start: int | None
-    markdown_end: int | None
-    sentence_indices: tuple[int, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class _AlignmentLine:
-    global_line_index: int | None
-    page_index: int
-    block_index: int | None
-    line_index: int | None
-    bbox_2d: tuple[float, float, float, float]
-    text: str
-    text_excerpt: str
-    markdown_fragments: tuple[_AlignmentFragment, ...]
-    match_modes: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class _ResolutionInputs:
-    lines: tuple[_AlignmentLine, ...]
+    lines: tuple[AlignmentLineReadModel, ...]
     page_rects: dict[int, tuple[_SelectionRect, ...]]
     sentence_spans: list[MarkdownSentenceSpan]
 
@@ -153,7 +141,7 @@ class _MarkdownSpanForGroup:
     end: int
     first_mapped_index: int
     last_mapped_index: int
-    bounded_fragments: tuple[_AlignmentFragment, ...]
+    bounded_fragments: tuple[AlignmentFragmentReadModel, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +174,7 @@ class _PartsAccumulator:
         self.partial_line_expansion_count = 0
         self.sentence_spans = sentence_spans
 
-    def add_line_metadata(self, line: _AlignmentLine) -> None:
+    def add_line_metadata(self, line: AlignmentLineReadModel) -> None:
         self.page_indices.add(line.page_index)
         if line.block_index is not None:
             self.blocks_by_page.setdefault(line.page_index, set()).add(line.block_index)
@@ -202,7 +190,9 @@ class _PartsAccumulator:
             )
         )
 
-    def add_fragment_metadata(self, fragments: tuple[_AlignmentFragment, ...]) -> None:
+    def add_fragment_metadata(
+        self, fragments: tuple[AlignmentFragmentReadModel, ...]
+    ) -> None:
         for fragment in fragments:
             offsets = _fragment_offsets(fragment)
             if offsets is not None:
@@ -333,7 +323,10 @@ def _parse_resolution_inputs(
     pages: list[Any],
     markdown_text: str | None,
 ) -> _ResolutionInputs | None:
-    lines = _parse_alignment_lines(alignment.get("lines", []))
+    lines = _parse_alignment_lines(
+        alignment["lines"] if "lines" in alignment else [],
+        markdown_text=markdown_text,
+    )
     if not lines:
         return None
 
@@ -348,104 +341,16 @@ def _parse_resolution_inputs(
     )
 
 
-def _parse_alignment_lines(value: object) -> tuple[_AlignmentLine, ...]:
-    if not isinstance(value, list) or not value:
-        return ()
-
-    lines: list[_AlignmentLine] = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        page_index = _int_or_none(item.get("page_index"))
-        bbox = _bbox_tuple(item.get("bbox_2d"))
-        if page_index is None or bbox is None:
-            continue
-        text = item.get("text")
-        text_excerpt = item.get("text_excerpt")
-        line_text = text if isinstance(text, str) else ""
-        excerpt = text_excerpt if isinstance(text_excerpt, str) else line_text
-        lines.append(
-            _AlignmentLine(
-                global_line_index=_int_or_none(item.get("global_line_index")),
-                page_index=page_index,
-                block_index=_int_or_none(item.get("block_index")),
-                line_index=_int_or_none(item.get("line_index")),
-                bbox_2d=bbox,
-                text=line_text,
-                text_excerpt=excerpt,
-                markdown_fragments=_parse_alignment_fragments(
-                    item.get("markdown_fragments")
-                ),
-                match_modes=_string_tuple(item.get("match_modes")),
-            )
-        )
-    return tuple(lines)
-
-
-def _parse_alignment_fragments(value: object) -> tuple[_AlignmentFragment, ...]:
-    if not isinstance(value, list):
-        return ()
-    fragments: list[_AlignmentFragment] = []
-    for item in value:
-        if not isinstance(item, dict):
-            continue
-        start, end = _fragment_offsets_from_mapping(item.get("markdown_offsets"))
-        text = item.get("text")
-        fragments.append(
-            _AlignmentFragment(
-                text=text if isinstance(text, str) else None,
-                markdown_start=start,
-                markdown_end=end,
-                sentence_indices=tuple(
-                    sentence_id
-                    for sentence_id in item.get("sentence_indices", [])
-                    if isinstance(sentence_id, int)
-                    and not isinstance(sentence_id, bool)
-                )
-                if isinstance(item.get("sentence_indices"), list)
-                else (),
-            )
-        )
-    return tuple(fragments)
-
-
-def _int_or_none(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value
-
-
-def _bbox_tuple(value: object) -> tuple[float, float, float, float] | None:
-    if not isinstance(value, list) or len(value) != 4:
-        return None
-    values: list[float] = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, int | float):
-            return None
-        values.append(float(item))
-    return values[0], values[1], values[2], values[3]
-
-
-def _string_tuple(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        return ()
-    return tuple(item for item in value if isinstance(item, str))
-
-
-def _fragment_offsets_from_mapping(value: object) -> tuple[int | None, int | None]:
-    if not isinstance(value, dict):
-        return None, None
-    start = value.get("start")
-    end = value.get("end")
-    if (
-        isinstance(start, bool)
-        or isinstance(end, bool)
-        or not isinstance(start, int)
-        or not isinstance(end, int)
-        or start >= end
-    ):
-        return None, None
-    return start, end
+def _parse_alignment_lines(
+    value: object,
+    *,
+    markdown_text: str | None,
+) -> tuple[AlignmentLineReadModel, ...]:
+    return parse_alignment_line_read_models(
+        value,
+        markdown_text=markdown_text,
+        error_cls=SelectionAlignmentInvariantError,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -529,10 +434,10 @@ def resolve_from_alignment_index(
 
 
 def _select_alignment_lines(
-    lines: tuple[_AlignmentLine, ...],
+    lines: tuple[AlignmentLineReadModel, ...],
     page_rects: dict[int, tuple[_SelectionRect, ...]],
-) -> tuple[_AlignmentLine, ...]:
-    selected_lines: list[_AlignmentLine] = []
+) -> tuple[AlignmentLineReadModel, ...]:
+    selected_lines: list[AlignmentLineReadModel] = []
     for line in lines:
         rects = page_rects.get(line.page_index)
         if rects is None:
@@ -562,7 +467,7 @@ def _select_alignment_lines(
 
 def _resolve_selection_parts(
     *,
-    selected_lines: tuple[_AlignmentLine, ...],
+    selected_lines: tuple[AlignmentLineReadModel, ...],
     raw_text: str,
     markdown_text: str | None,
     sentence_spans: list[MarkdownSentenceSpan],
@@ -642,17 +547,17 @@ def _resolve_selection_parts(
 
 def _partial_line_expansion_candidate(
     *,
-    selected_lines: tuple[_AlignmentLine, ...],
+    selected_lines: tuple[AlignmentLineReadModel, ...],
     raw_text: str,
     markdown_text: str | None,
-) -> tuple[_AlignmentLine, _AlignmentFragment] | None:
+) -> tuple[AlignmentLineReadModel, AlignmentFragmentReadModel] | None:
     if len(selected_lines) != 1:
         return None
     raw_compact = _compact_normalized_text(raw_text)
     if not raw_compact:
         return None
 
-    candidates: list[tuple[_AlignmentLine, _AlignmentFragment]] = []
+    candidates: list[tuple[AlignmentLineReadModel, AlignmentFragmentReadModel]] = []
     for line in selected_lines:
         line_compact = _compact_normalized_text(line.text or line.text_excerpt)
         if not line_compact or len(raw_compact) >= len(line_compact):
@@ -673,9 +578,9 @@ def _partial_line_expansion_candidate(
 
 
 def _grouped_selected_lines(
-    selected_lines: tuple[_AlignmentLine, ...],
-) -> tuple[tuple[_AlignmentLine, ...], ...]:
-    groups: list[list[_AlignmentLine]] = []
+    selected_lines: tuple[AlignmentLineReadModel, ...],
+) -> tuple[tuple[AlignmentLineReadModel, ...], ...]:
+    groups: list[list[AlignmentLineReadModel]] = []
     for line in selected_lines:
         if not groups:
             groups.append([line])
@@ -695,13 +600,13 @@ def _grouped_selected_lines(
 
 def _markdown_span_for_group(
     *,
-    group: tuple[_AlignmentLine, ...],
+    group: tuple[AlignmentLineReadModel, ...],
     markdown_text: str | None,
 ) -> _MarkdownSpanForGroup | None:
     if not markdown_text:
         return None
 
-    mapped_line_fragments: list[tuple[int, tuple[_AlignmentFragment, ...]]] = []
+    mapped_line_fragments: list[tuple[int, tuple[AlignmentFragmentReadModel, ...]]] = []
     for line_index, line in enumerate(group):
         fragments = tuple(
             fragment
@@ -757,9 +662,9 @@ def _markdown_span_for_group(
 
 
 def _line_fragments(
-    line: _AlignmentLine,
+    line: AlignmentLineReadModel,
     markdown_text: str | None,
-) -> tuple[_AlignmentFragment, ...]:
+) -> tuple[AlignmentFragmentReadModel, ...]:
     fragments = [
         fragment
         for fragment in line.markdown_fragments
@@ -774,7 +679,9 @@ def _line_fragments(
     return tuple(fragments)
 
 
-def _fragment_text(fragment: _AlignmentFragment, markdown_text: str | None) -> str:
+def _fragment_text(
+    fragment: AlignmentFragmentReadModel, markdown_text: str | None
+) -> str:
     if isinstance(fragment.text, str) and fragment.text.strip():
         return fragment.text
     offsets = _fragment_offsets(fragment)
@@ -786,7 +693,7 @@ def _fragment_text(fragment: _AlignmentFragment, markdown_text: str | None) -> s
     return markdown_text[start:end]
 
 
-def _fragment_offsets(fragment: _AlignmentFragment) -> tuple[int, int] | None:
+def _fragment_offsets(fragment: AlignmentFragmentReadModel) -> tuple[int, int] | None:
     if fragment.markdown_start is None or fragment.markdown_end is None:
         return None
     if fragment.markdown_start >= fragment.markdown_end:

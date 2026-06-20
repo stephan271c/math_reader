@@ -488,8 +488,8 @@ def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated
                 markdown_fragments=[
                     mapped_fragment(
                         'shimmer error". While',
-                        start=8316,
-                        end=8338,
+                        start=53,
+                        end=75,
                         sentence_indices=[10],
                     )
                 ],

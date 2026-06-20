@@ -57,6 +57,27 @@ class AlignmentPageShardJson(TypedDict):
 
 
 @dataclass(frozen=True, slots=True)
+class AlignmentFragmentReadModel:
+    text: str | None
+    markdown_start: int | None
+    markdown_end: int | None
+    sentence_indices: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AlignmentLineReadModel:
+    global_line_index: int | None
+    page_index: int
+    block_index: int | None
+    line_index: int | None
+    bbox_2d: tuple[float, float, float, float]
+    text: str
+    text_excerpt: str
+    markdown_fragments: tuple[AlignmentFragmentReadModel, ...]
+    match_modes: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class AlignmentPageSummary:
     """Summary columns materialized on alignment rows, independent of shard JSON."""
 
@@ -325,126 +346,248 @@ def _validate_alignment_line(
     page_index: int,
     line_offset: int,
 ) -> bool:
-    if not isinstance(line, dict):
-        raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} line {line_offset} must be a mapping"
-        )
-    line_page_index = line.get("page_index")
-    _require_non_bool_int(
-        line_page_index,
-        f"current alignment page {page_index} line {line_offset}.page_index",
+    line_context = f"current alignment page {page_index} line {line_offset}"
+    parsed = parse_alignment_line_read_model(
+        line,
+        line_context=line_context,
+        markdown_text=None,
+        error_cls=AlignmentShardInvariantError,
     )
-    if line_page_index != page_index:
+    if parsed.page_index != page_index:
         raise AlignmentShardInvariantError(
             f"current alignment page {page_index} line {line_offset}.page_index "
             "must match row page_index"
         )
-    for field in ("global_line_index", "block_index", "line_index"):
-        if field in line:
-            _require_non_bool_int(
-                line.get(field),
-                f"current alignment page {page_index} line {line_offset}.{field}",
-            )
-    _require_bbox(
-        line.get("bbox_2d"),
-        f"current alignment page {page_index} line {line_offset}.bbox_2d",
+    return any(
+        fragment.markdown_start is not None for fragment in parsed.markdown_fragments
     )
-    if not isinstance(line.get("text"), str) and not isinstance(
-        line.get("text_excerpt"),
-        str,
-    ):
-        raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} line {line_offset} "
-            "requires a string text or text_excerpt"
+
+
+def parse_alignment_line_read_models(
+    value: object,
+    *,
+    markdown_text: str | None,
+    error_cls: type[ValueError] = AlignmentShardInvariantError,
+    context: str = "alignment.lines",
+) -> tuple[AlignmentLineReadModel, ...]:
+    if not isinstance(value, list):
+        raise error_cls(f"{context} must be a list.")
+    if not value:
+        return ()
+    return tuple(
+        parse_alignment_line_read_model(
+            item,
+            line_context=f"{context}[{line_offset}]",
+            markdown_text=markdown_text,
+            error_cls=error_cls,
         )
-    if "markdown_fragments" not in line:
-        return False
-    return _validate_alignment_fragments(
-        line.get("markdown_fragments"),
+        for line_offset, item in enumerate(value)
+    )
+
+
+def parse_alignment_line_read_model(
+    value: object,
+    *,
+    line_context: str,
+    markdown_text: str | None,
+    error_cls: type[ValueError] = AlignmentShardInvariantError,
+) -> AlignmentLineReadModel:
+    if not isinstance(value, dict):
+        raise error_cls(f"{line_context} must be a mapping.")
+    page_index = _required_read_model_int(
+        value.get("page_index"),
+        f"{line_context}.page_index",
+        error_cls=error_cls,
+    )
+    bbox = _required_read_model_bbox(
+        value.get("bbox_2d"),
+        f"{line_context}.bbox_2d",
+        error_cls=error_cls,
+    )
+    text = value.get("text")
+    text_excerpt = value.get("text_excerpt")
+    if "text" in value and not isinstance(text, str):
+        raise error_cls(f"{line_context}.text must be a string.")
+    if "text_excerpt" in value and not isinstance(text_excerpt, str):
+        raise error_cls(f"{line_context}.text_excerpt must be a string.")
+    if not isinstance(text, str) and not isinstance(text_excerpt, str):
+        raise error_cls(f"{line_context} requires a string text or text_excerpt.")
+    line_text = text if isinstance(text, str) else text_excerpt
+    assert isinstance(line_text, str)
+    excerpt = text_excerpt if isinstance(text_excerpt, str) else line_text
+    return AlignmentLineReadModel(
+        global_line_index=_optional_read_model_int(
+            value,
+            "global_line_index",
+            line_context,
+            error_cls=error_cls,
+        ),
         page_index=page_index,
-        line_offset=line_offset,
+        block_index=_optional_read_model_int(
+            value,
+            "block_index",
+            line_context,
+            error_cls=error_cls,
+        ),
+        line_index=_optional_read_model_int(
+            value,
+            "line_index",
+            line_context,
+            error_cls=error_cls,
+        ),
+        bbox_2d=bbox,
+        text=line_text,
+        text_excerpt=excerpt,
+        markdown_fragments=_parse_alignment_fragment_read_models(
+            value.get("markdown_fragments", []),
+            line_context=line_context,
+            markdown_text=markdown_text,
+            error_cls=error_cls,
+        ),
+        match_modes=_optional_read_model_string_list(
+            value.get("match_modes", []),
+            f"{line_context}.match_modes",
+            error_cls=error_cls,
+        ),
     )
 
 
-def _validate_alignment_fragments(
-    fragments: object,
+def _parse_alignment_fragment_read_models(
+    value: object,
     *,
-    page_index: int,
-    line_offset: int,
-) -> bool:
-    if not isinstance(fragments, list):
-        raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} line {line_offset} "
-            "markdown_fragments must be a list"
+    line_context: str,
+    markdown_text: str | None,
+    error_cls: type[ValueError],
+) -> tuple[AlignmentFragmentReadModel, ...]:
+    if not isinstance(value, list):
+        raise error_cls(f"{line_context}.markdown_fragments must be a list.")
+    fragments: list[AlignmentFragmentReadModel] = []
+    for fragment_offset, item in enumerate(value):
+        if line_context.startswith("alignment.lines"):
+            fragment_context = f"{line_context}.markdown_fragments[{fragment_offset}]"
+        else:
+            fragment_context = f"{line_context} fragment {fragment_offset}"
+        if not isinstance(item, dict):
+            raise error_cls(f"{fragment_context} must be a mapping.")
+        offsets = (
+            _parse_fragment_offsets(
+                item["markdown_offsets"],
+                f"{fragment_context}.markdown_offsets",
+                markdown_text=markdown_text,
+                error_cls=error_cls,
+            )
+            if "markdown_offsets" in item
+            else None
         )
-    mapped = False
-    for fragment_offset, fragment in enumerate(fragments):
-        if not isinstance(fragment, dict):
-            raise AlignmentShardInvariantError(
-                f"current alignment page {page_index} line {line_offset} "
-                f"fragment {fragment_offset} must be a mapping"
+        text = item.get("text")
+        if "text" in item and not isinstance(text, str):
+            raise error_cls(f"{fragment_context}.text must be a string.")
+        fragments.append(
+            AlignmentFragmentReadModel(
+                text=text,
+                markdown_start=offsets[0] if offsets is not None else None,
+                markdown_end=offsets[1] if offsets is not None else None,
+                sentence_indices=_optional_read_model_int_list(
+                    item.get("sentence_indices", []),
+                    f"{fragment_context}.sentence_indices",
+                    error_cls=error_cls,
+                ),
             )
-        if _validate_fragment_offsets(
-            fragment.get("markdown_offsets"),
-            page_index=page_index,
-            line_offset=line_offset,
-            fragment_offset=fragment_offset,
-        ):
-            mapped = True
-        sentence_indices = fragment.get("sentence_indices")
-        if sentence_indices is not None:
-            _validate_sentence_indices(
-                sentence_indices,
-                page_index=page_index,
-                line_offset=line_offset,
-                fragment_offset=fragment_offset,
-            )
-    return mapped
+        )
+    return tuple(fragments)
 
 
-def _validate_fragment_offsets(
-    offsets: object,
+def _parse_fragment_offsets(
+    value: object,
+    context: str,
     *,
-    page_index: int,
-    line_offset: int,
-    fragment_offset: int,
-) -> bool:
-    if offsets is None:
-        return False
-    context = (
-        f"current alignment page {page_index} line {line_offset} "
-        f"fragment {fragment_offset}.markdown_offsets"
-    )
-    if not isinstance(offsets, dict):
-        raise AlignmentShardInvariantError(f"{context} must be a mapping")
-    start = offsets.get("start")
-    end = offsets.get("end")
+    markdown_text: str | None,
+    error_cls: type[ValueError],
+) -> tuple[int, int]:
+    if not isinstance(value, dict):
+        raise error_cls(f"{context} must be a mapping.")
+    start = value.get("start")
+    end = value.get("end")
     if not _is_non_bool_int(start) or not _is_non_bool_int(end):
-        raise AlignmentShardInvariantError(
-            f"{context} must contain integer start and end"
-        )
+        raise error_cls(f"{context} must contain integer start and end.")
+    if start < 0:
+        raise error_cls(f"{context} must satisfy 0 <= start < end.")
     if start >= end:
-        raise AlignmentShardInvariantError(f"{context} must satisfy start < end")
-    return True
+        raise error_cls(f"{context} must satisfy start < end.")
+    if markdown_text is not None and end > len(markdown_text):
+        raise error_cls(f"{context} must satisfy 0 <= start < end <= markdown length.")
+    return start, end
 
 
-def _validate_sentence_indices(
-    sentence_indices: object,
+def _required_read_model_int(
+    value: object,
+    context: str,
     *,
-    page_index: int,
-    line_offset: int,
-    fragment_offset: int,
-) -> None:
-    context = (
-        f"current alignment page {page_index} line {line_offset} "
-        f"fragment {fragment_offset}.sentence_indices"
+    error_cls: type[ValueError],
+) -> int:
+    if not _is_non_bool_int(value):
+        raise error_cls(f"{context} must be an integer.")
+    return value
+
+
+def _optional_read_model_int(
+    mapping: dict[str, Any],
+    field: str,
+    context: str,
+    *,
+    error_cls: type[ValueError],
+) -> int | None:
+    if field not in mapping:
+        return None
+    return _required_read_model_int(
+        mapping[field],
+        f"{context}.{field}",
+        error_cls=error_cls,
     )
-    if not isinstance(sentence_indices, list):
-        raise AlignmentShardInvariantError(f"{context} must be a list")
-    if not all(_is_non_bool_int(sentence_id) for sentence_id in sentence_indices):
-        raise AlignmentShardInvariantError(
-            f"{context} must contain only integer indices"
-        )
+
+
+def _required_read_model_bbox(
+    value: object,
+    context: str,
+    *,
+    error_cls: type[ValueError],
+) -> tuple[float, float, float, float]:
+    if not isinstance(value, list) or len(value) != 4:
+        raise error_cls(f"{context} must be a list of four finite numbers.")
+    values: list[float] = []
+    for item in value:
+        if not _is_finite_non_bool_number(item):
+            raise error_cls(f"{context} must be a list of four finite numbers.")
+        values.append(float(item))
+    return values[0], values[1], values[2], values[3]
+
+
+def _optional_read_model_string_list(
+    value: object,
+    context: str,
+    *,
+    error_cls: type[ValueError],
+) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise error_cls(f"{context} must be a list.")
+    for item in value:
+        if not isinstance(item, str):
+            raise error_cls(f"{context} must contain only strings.")
+    return tuple(value)
+
+
+def _optional_read_model_int_list(
+    value: object,
+    context: str,
+    *,
+    error_cls: type[ValueError],
+) -> tuple[int, ...]:
+    if not isinstance(value, list):
+        raise error_cls(f"{context} must be a list.")
+    for item in value:
+        if not _is_non_bool_int(item):
+            raise error_cls(f"{context} must contain only integer indices.")
+    return tuple(value)
 
 
 def _validate_page_summary(
@@ -497,17 +640,6 @@ def _validate_page_summary(
     if confidence not in {"high", "medium"}:
         raise AlignmentShardInvariantError(
             f"{context}.confidence must be high or medium"
-        )
-
-
-def _require_bbox(value: object, context: str) -> None:
-    if not isinstance(value, list) or len(value) != 4:
-        raise AlignmentShardInvariantError(
-            f"{context} must be a list of four finite numbers"
-        )
-    if not all(_is_finite_non_bool_number(item) for item in value):
-        raise AlignmentShardInvariantError(
-            f"{context} must be a list of four finite numbers"
         )
 
 
