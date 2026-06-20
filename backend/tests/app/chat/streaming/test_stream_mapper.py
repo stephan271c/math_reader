@@ -450,6 +450,39 @@ async def test_step_events_title_read_file_tool() -> None:
     assert tool_input["title"] == "Reading PDF markdown"
 
 
+async def test_step_events_reject_empty_tool_input_name() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="Tool input for 'call-missing-name' tool name must be a non-empty string",
+    ):
+        [
+            event
+            async for event in _step_events_from_updates(
+                {
+                    "agent": {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "",
+                                        "args": {},
+                                        "id": "call-missing-name",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+                        ]
+                    }
+                },
+                active_steps={},
+                active_tool_part_indexes={},
+                completed_steps=set(),
+                persisted_ui_parts=[],
+            )
+        ]
+
+
 async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
     persisted_ui_parts = [
         {"type": "step-start"},

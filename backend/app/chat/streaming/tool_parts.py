@@ -60,6 +60,7 @@ __all__ = [
     "ChatStreamArtifactContractError",
     "PersistedUiParts",
     "ToolOutputResult",
+    "required_tool_name",
     "stream_tool_input_chunk",
     "stream_tool_output_chunk",
     "tool_data_chunks",
@@ -77,7 +78,7 @@ class ChatStreamArtifactContractError(RuntimeError):
 class ToolOutputResult:
     status: Literal["success", "error"]
     output: Any
-    tool_name: str = ""
+    tool_name: str
     error_text: str | None = None
     artifact: ToolArtifact | None = None
 
@@ -95,12 +96,16 @@ class PersistedUiParts:
         tool_input: dict[str, Any],
         title: str,
     ) -> None:
+        checked_tool_name = required_tool_name(
+            tool_name,
+            context=f"Tool input for {tool_call_id!r}",
+        )
         self.parts.append({"type": "step-start"})
         tool_part_index = len(self.parts)
         self.parts.append(
             _persisted_tool_input_part(
                 tool_call_id=tool_call_id,
-                tool_name=tool_name,
+                tool_name=checked_tool_name,
                 tool_input=tool_input,
                 title=title,
             )
@@ -114,7 +119,11 @@ class PersistedUiParts:
     ) -> None:
         tool_part_index = self._required_tool_part_index(tool_call_id)
         matching_part = self.parts[tool_part_index]
-        expected_type = _persisted_tool_part_type(output_result.tool_name)
+        checked_tool_name = required_tool_name(
+            output_result.tool_name,
+            context=f"Tool output for {tool_call_id!r}",
+        )
+        expected_type = _persisted_tool_part_type(checked_tool_name)
         updated_part = _updated_persisted_tool_part(
             output_result,
             _required_persisted_tool_part(
@@ -149,6 +158,14 @@ def tool_input_from_args(args: Any) -> dict[str, Any]:
     return args if isinstance(args, dict) else {}
 
 
+def required_tool_name(value: object, *, context: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ChatStreamArtifactContractError(
+            f"{context} tool name must be a non-empty string."
+        )
+    return value
+
+
 def stream_tool_input_chunk(
     *,
     tool_call_id: str,
@@ -156,9 +173,13 @@ def stream_tool_input_chunk(
     tool_input: dict[str, Any],
     title: str,
 ) -> ToolInputAvailableChunk:
+    checked_tool_name = required_tool_name(
+        tool_name,
+        context=f"Tool input for {tool_call_id!r}",
+    )
     return ToolInputAvailableChunk(
         toolCallId=tool_call_id,
-        toolName=tool_name,
+        toolName=checked_tool_name,
         input=tool_input,
         title=title,
     )
@@ -181,7 +202,11 @@ def _persisted_tool_input_part(
 
 
 def _persisted_tool_part_type(tool_name: str) -> str:
-    return f"tool-{tool_name}"
+    checked_tool_name = required_tool_name(
+        tool_name,
+        context="Persisted tool part",
+    )
+    return f"tool-{checked_tool_name}"
 
 
 def stream_tool_output_chunk(
@@ -359,7 +384,10 @@ def _updated_persisted_tool_part(
 
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:
     output = _parse_tool_output(message.content)
-    tool_name = str(message.name or "")
+    tool_name = required_tool_name(
+        getattr(message, "name", None),
+        context=f"Tool message for {str(message.tool_call_id)!r}",
+    )
     artifact = _tool_artifact_from_message(message)
     tool_status = getattr(message, "status", "success")
     if tool_status == "error":

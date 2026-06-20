@@ -13,6 +13,7 @@ from app.chat.streaming.langchain_adapter import (
 )
 from app.chat.streaming.tool_parts import (
     PersistedUiParts,
+    required_tool_name,
     stream_tool_input_chunk,
     stream_tool_output_chunk,
     tool_data_chunks,
@@ -135,7 +136,10 @@ class StreamEventMapper:
             tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
             if tool_call_id in self.state.active_steps:
                 continue
-            tool_name = str(tool_call.get("name", ""))
+            tool_name = required_tool_name(
+                tool_call.get("name"),
+                context=f"Tool input for {tool_call_id!r}",
+            )
             title = tool_step_title(tool_name)
             tool_input = tool_input_from_args(tool_call.get("args"))
 

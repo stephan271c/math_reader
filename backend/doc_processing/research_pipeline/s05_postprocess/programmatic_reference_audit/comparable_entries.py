@@ -9,18 +9,14 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_type,
 )
 from doc_processing.references.identity import (
+    REFERENCE_IDENTITY_CATEGORIES,
     ReferenceIdentity,
+    ReferenceIdentityCategory,
     equation_identities,
     parsed_statement_identity,
+    reference_identity_from_payload,
     reference_identity_to_dict,
     semantic_locator_identity,
-)
-from doc_processing.references.structured_payloads import (
-    REFERENCE_IDENTITY_CATEGORIES,
-    StructuredReferenceIdentityPayload,
-    validate_reference_identity_payload,
-    validate_reference_identity_payloads,
-    validate_structured_reference_fields,
 )
 
 
@@ -47,7 +43,12 @@ PROGRAMMATIC_REFERENCE_SOURCE_FIELDS: set[ProgrammaticReferenceSourceField] = {
 }
 
 
-ReferenceIdentityPayload = StructuredReferenceIdentityPayload
+class ReferenceIdentityPayload(TypedDict, total=False):
+    category: Required[ReferenceIdentityCategory]
+    signature: Required[str]
+    statement_type: str
+    locator: str
+    citation_items: list[str]
 
 
 class ProgrammaticReferencePayload(TypedDict, total=False):
@@ -132,6 +133,37 @@ def to_programmatic_reference_identities(
         cast(ReferenceIdentityPayload, reference_identity_to_dict(identity))
         for identity in comparable_reference_identities(dict(ref))
     ]
+
+
+def validate_reference_identity_payload(
+    identity: Mapping[str, Any],
+    *,
+    context: str,
+) -> ReferenceIdentityPayload:
+    canonical = reference_identity_from_payload(identity, context=context)
+    return cast(ReferenceIdentityPayload, reference_identity_to_dict(canonical))
+
+
+def validate_reference_identity_payloads(
+    identities: object,
+    *,
+    context: str,
+) -> list[ReferenceIdentityPayload]:
+    if not isinstance(identities, list):
+        raise ValueError(f"{context} comparison_identities must be a list")
+
+    validated: list[ReferenceIdentityPayload] = []
+    for identity_index, identity in enumerate(identities):
+        identity_context = f"{context} comparison_identities[{identity_index}]"
+        if not isinstance(identity, Mapping):
+            raise ValueError(f"{identity_context} must be an object")
+        validated.append(
+            validate_reference_identity_payload(
+                identity,
+                context=identity_context,
+            )
+        )
+    return validated
 
 
 def _statement_identity_from_comparable_ref(
@@ -526,9 +558,7 @@ def validate_structured_reference_for_audit(
     *,
     context: str,
 ) -> StructuredReferenceValidationPayload:
-    ref_copy = dict(
-        validate_structured_reference_fields(ref, context=context, mode="audit")
-    )
+    ref_copy = dict(ref)
     if "comparison_identities" in ref_copy:
         identities = validate_reference_identity_payloads(
             ref_copy["comparison_identities"],

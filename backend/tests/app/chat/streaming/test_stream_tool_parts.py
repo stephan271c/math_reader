@@ -105,7 +105,11 @@ def test_persisted_ui_parts_missing_tool_call_id_raises() -> None:
     with pytest.raises(ChatStreamArtifactContractError):
         persisted.apply_tool_output(
             "missing-call",
-            ToolOutputResult(status="success", output=[]),
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
         )
 
 
@@ -118,7 +122,11 @@ def test_persisted_ui_parts_out_of_range_tool_index_raises() -> None:
     with pytest.raises(ChatStreamArtifactContractError):
         persisted.apply_tool_output(
             "call-list",
-            ToolOutputResult(status="success", output=[]),
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
         )
 
 
@@ -131,7 +139,11 @@ def test_persisted_ui_parts_non_tool_part_index_raises() -> None:
     with pytest.raises(ChatStreamArtifactContractError):
         persisted.apply_tool_output(
             "call-list",
-            ToolOutputResult(status="success", output=[]),
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
         )
 
 
@@ -217,7 +229,11 @@ def test_persisted_ui_parts_stream_tool_chunk_with_matching_tool_call_id_raises(
     ):
         persisted.apply_tool_output(
             "call-list",
-            ToolOutputResult(status="success", output=[]),
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
         )
 
 
@@ -238,7 +254,30 @@ def test_persisted_ui_parts_mismatched_tool_call_id_raises() -> None:
     with pytest.raises(ChatStreamArtifactContractError):
         persisted.apply_tool_output(
             "call-list",
-            ToolOutputResult(status="success", output=[]),
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="list_project_documents",
+            ),
+        )
+
+
+def test_persisted_ui_parts_empty_tool_output_name_raises() -> None:
+    persisted = PersistedUiParts()
+    persisted.add_tool_input(
+        tool_call_id="call-list",
+        tool_name="list_project_documents",
+        tool_input={},
+        title="Listing documents",
+    )
+
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="Tool output for 'call-list' tool name must be a non-empty string",
+    ):
+        persisted.apply_tool_output(
+            "call-list",
+            ToolOutputResult(status="success", output=[], tool_name=""),
         )
 
 
@@ -425,6 +464,7 @@ def test_error_tool_output_has_no_data_chunks() -> None:
     output_result = ToolOutputResult(
         status="error",
         output="bad",
+        tool_name="read_file",
         error_text="bad",
         artifact={"targets": [], "sources": []},
     )
@@ -445,6 +485,22 @@ def test_known_tool_error_output_with_malformed_artifact_has_no_data_chunks() ->
 
     assert output_result.status == "error"
     assert tool_data_chunks("call-error", output_result) == ()
+
+
+def test_tool_output_result_rejects_missing_tool_message_name() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="Tool message for 'call-list' tool name must be a non-empty string",
+    ):
+        tool_output_result(ToolMessage(content="[]", tool_call_id="call-list"))
+
+
+def test_tool_output_result_rejects_empty_tool_message_name() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="Tool message for 'call-list' tool name must be a non-empty string",
+    ):
+        tool_output_result(ToolMessage(content="[]", name="", tool_call_id="call-list"))
 
 
 def test_ambiguous_success_statement_search_artifact_raises() -> None:

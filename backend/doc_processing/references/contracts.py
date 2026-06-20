@@ -8,13 +8,6 @@ from doc_processing.layout.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )
-from doc_processing.references.structured_payloads import (
-    StructuredCandidateResolutionPayload,
-    StructuredEquationLinkPayload,
-    has_meaningful_structured_reference_field,
-    ValidatedStructuredReferencePayload,
-    validate_structured_reference_fields,
-)
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -30,9 +23,30 @@ class UsedByStatementPayload(TypedDict):
     references: list[UsedByReferencePayload]
 
 
-ResolverCandidateResolutionPayload = StructuredCandidateResolutionPayload
-ResolverEquationLinkPayload = StructuredEquationLinkPayload
-ResolverReferencePayload = ValidatedStructuredReferencePayload
+ResolverCandidateResolutionPayload = dict[str, Any]
+ResolverEquationLinkPayload = dict[str, Any]
+ResolverReferencePayload = dict[str, Any]
+
+RESOLVER_REFERENCE_KINDS = frozenset(
+    {"absolute", "relative", "semantic", "candidate", "unresolved"}
+)
+_RESOLVER_REFERENCE_STRING_FIELDS = frozenset(
+    {
+        "raw",
+        "kind",
+        "citation_statement_type",
+        "citation_statement_number",
+        "citation_locator",
+    }
+)
+_RESOLVER_REFERENCE_OPTIONAL_STRING_FIELDS = frozenset(
+    {"citation", "target", "resolved_type"}
+)
+_RESOLVER_REFERENCE_INT_FIELDS = frozenset({"resolved_index"})
+_RESOLVER_REFERENCE_INT_LIST_FIELDS = frozenset({"resolved_indices"})
+_RESOLVER_REFERENCE_STRING_LIST_FIELDS = frozenset(
+    {"citation_items", "equation_labels"}
+)
 
 
 class ReferenceResolverStatementPayload(TypedDict, total=False):
@@ -225,6 +239,99 @@ def _reference_context(position: int, reference_index: int) -> str:
     return f"resolver statement at position {position} reference {reference_index}"
 
 
+def _is_strict_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_resolver_reference_scalar_fields(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+) -> None:
+    for field_name in _RESOLVER_REFERENCE_STRING_FIELDS:
+        if field_name not in reference:
+            continue
+        value = reference[field_name]
+        if not isinstance(value, str):
+            raise ValueError(f"{context} field {field_name!r} must be a string")
+        if field_name == "raw" and not value.strip():
+            raise ValueError(
+                f"{context} field {field_name!r} must be a non-empty string"
+            )
+
+    for field_name in _RESOLVER_REFERENCE_OPTIONAL_STRING_FIELDS:
+        if field_name not in reference:
+            continue
+        value = reference[field_name]
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{context} field {field_name!r} must be string|null")
+
+    for field_name in _RESOLVER_REFERENCE_INT_FIELDS:
+        if field_name not in reference:
+            continue
+        value = reference[field_name]
+        if value is not None and not _is_strict_int(value):
+            raise ValueError(f"{context} field {field_name!r} must be integer|null")
+
+
+def _validate_resolver_reference_list_fields(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+) -> None:
+    for field_name in _RESOLVER_REFERENCE_STRING_LIST_FIELDS:
+        if field_name not in reference:
+            continue
+        value = reference[field_name]
+        if not isinstance(value, list) or not all(
+            isinstance(item, str) and item.strip() for item in value
+        ):
+            raise ValueError(
+                f"{context} field {field_name!r} must be a list of non-empty strings"
+            )
+
+    for field_name in _RESOLVER_REFERENCE_INT_LIST_FIELDS:
+        if field_name not in reference:
+            continue
+        value = reference[field_name]
+        if not isinstance(value, list) or not all(
+            _is_strict_int(item) for item in value
+        ):
+            raise ValueError(
+                f"{context} field {field_name!r} must be a list of integers"
+            )
+
+
+def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bool:
+    for field_name in (
+        "raw",
+        "citation",
+        "target",
+        "citation_statement_type",
+        "citation_statement_number",
+        "citation_locator",
+    ):
+        value = reference.get(field_name)
+        if isinstance(value, str) and value.strip():
+            return True
+
+    for field_name in (
+        "citation_items",
+        "equation_labels",
+        "resolved_indices",
+        "candidate_resolutions",
+        "comparison_identities",
+    ):
+        value = reference.get(field_name)
+        if isinstance(value, list) and value:
+            return True
+
+    if _is_strict_int(reference.get("resolved_index")):
+        return True
+
+    return False
+
+
 def _validate_resolver_reference_payload(
     reference: Mapping[str, Any],
     *,
@@ -232,12 +339,21 @@ def _validate_resolver_reference_payload(
     reference_index: int,
 ) -> ResolverReferencePayload:
     context = _reference_context(position, reference_index)
-    validated = validate_structured_reference_fields(
-        reference, context=context, mode="resolver"
-    )
-    if not has_meaningful_structured_reference_field(validated):
+    kind = reference.get("kind")
+    if kind is not None:
+        if not isinstance(kind, str):
+            raise ValueError(f"{context} field 'kind' must be a string")
+        if kind not in RESOLVER_REFERENCE_KINDS:
+            raise ValueError(
+                f"{context} field 'kind' must be one of "
+                f"{sorted(RESOLVER_REFERENCE_KINDS)}"
+            )
+
+    _validate_resolver_reference_scalar_fields(reference, context=context)
+    _validate_resolver_reference_list_fields(reference, context=context)
+    if not _has_meaningful_resolver_reference_field(reference):
         raise ValueError(f"{context} must contain a supported reference identity field")
-    return validated
+    return dict(reference)
 
 
 def required_resolver_reference_list(

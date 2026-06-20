@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import inspect
 from collections import UserDict
 from typing import Any
 
 import pytest
 
-from doc_processing.references import contracts, structured_payloads
 from doc_processing.references.contracts import ReferenceResolverStatementPayload
 from doc_processing.references.resolver import attach_used_by_links, resolve_references
 
@@ -84,8 +82,8 @@ def test_resolve_references_rejects_empty_reference_payload() -> None:
 
     with pytest.raises(
         ValueError,
-        match=r"resolver statement at position 0 reference 0 field 'raw' "
-        "must be a non-empty string",
+        match=r"resolver statement at position 0 reference 0 must contain a "
+        "supported reference identity field",
     ):
         resolve_references(
             [statement],
@@ -178,165 +176,38 @@ def test_resolve_references_rejects_raw_text_as_reference_kind(kind: str) -> Non
         )
 
 
-def test_resolve_references_rejects_unsupported_reference_root_key() -> None:
-    statement = _resolver_statement(
-        references=[{"raw": "Lemma 1", "unexpected": object()}]
-    )
-
-    with pytest.raises(
-        ValueError,
-        match=r"resolver statement at position 0 reference 0 "
-        r"has unsupported reference key\(s\): \['unexpected'\]",
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-
-
-def test_validate_structured_reference_fields_accepts_explicit_variants() -> None:
-    assert structured_payloads.validate_structured_reference_fields(
-        {"raw": "unclassified reference"},
-        context="reference",
-        mode="resolver",
-    ) == {"raw": "unclassified reference"}
-
-    assert structured_payloads.validate_structured_reference_fields(
-        {"raw": "Lemma 1", "kind": "absolute", "citation": None, "target": "1"},
-        context="reference",
-        mode="resolver",
-    ) == {"raw": "Lemma 1", "kind": "absolute", "citation": None, "target": "1"}
-
-    assert (
-        structured_payloads.validate_structured_reference_fields(
-            {
-                "raw": "[Theorem 2.1, AB16]",
-                "kind": "semantic",
-                "citation": "[AB16]",
-                "target": None,
-                "citation_items": ["AB16"],
-                "citation_statement_type": "theorem",
-                "citation_statement_number": "2.1",
-            },
-            context="reference",
-            mode="resolver",
-        )["kind"]
-        == "semantic"
-    )
-
-    assert (
-        structured_payloads.validate_structured_reference_fields(
-            {
-                "raw": "the previous lemma",
-                "kind": "relative",
-                "citation": None,
-                "target": None,
-            },
-            context="reference",
-            mode="resolver",
-        )["kind"]
-        == "relative"
-    )
-
-    assert (
-        structured_payloads.validate_structured_reference_fields(
-            {"kind": "candidate", "candidate_resolutions": [{"index": 12}]},
-            context="reference",
-            mode="resolver",
-        )["kind"]
-        == "candidate"
-    )
-
-    assert (
-        structured_payloads.validate_structured_reference_fields(
-            {
-                "raw": "missing reference",
-                "kind": "unresolved",
-                "resolution_status": "unlinked",
-                "target_collection": None,
-                "target_index": None,
-            },
-            context="reference",
-            mode="resolver",
-        )["kind"]
-        == "unresolved"
-    )
-
-
-def test_validate_structured_reference_fields_rejects_contradictory_shapes() -> None:
-    with pytest.raises(ValueError, match="must be one of"):
-        structured_payloads.validate_structured_reference_fields(
-            {
-                "raw": "Theorems 1 and 2",
-                "kind": "grouped",
-                "citation": None,
-                "target": None,
-            },
-            context="reference",
-            mode="resolver",
-        )
-
-    with pytest.raises(ValueError, match="unsupported reference key"):
-        structured_payloads.validate_structured_reference_fields(
-            {"raw": "Lemma 1", "candidate_resolutions": [{"index": 1}]},
-            context="reference",
-            mode="resolver",
-        )
-
-    with pytest.raises(ValueError, match="unsupported reference key"):
-        structured_payloads.validate_structured_reference_fields(
-            {
-                "raw": "Lemma 1",
-                "kind": "absolute",
-                "citation": None,
-                "target": "1",
-                "citation_statement_type": "lemma",
-            },
-            context="reference",
-            mode="resolver",
-        )
-
-    with pytest.raises(ValueError, match="requires resolution_method"):
-        structured_payloads.validate_structured_reference_fields(
-            {
-                "raw": "Lemma 1",
-                "kind": "absolute",
-                "citation": None,
-                "target": "1",
-                "candidate_resolutions": [{"index": 1}],
-                "analysis_status": "failure",
-            },
-            context="reference",
-            mode="resolver",
-        )
-
-
-def test_resolve_references_rejects_malformed_candidate_resolution_field() -> None:
-    statement = _resolver_statement(
-        references=[{"kind": "candidate", "candidate_resolutions": [{"index": True}]}]
-    )
-
-    with pytest.raises(
-        ValueError,
-        match=r"candidate_resolutions\[0\] field 'index' must be an integer",
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-
-
-def test_resolve_references_rejects_malformed_equation_link_field() -> None:
+def test_resolve_references_preserves_unknown_reference_provenance_fields() -> None:
     statement = _resolver_statement(
         references=[
+            {
+                "raw": "Lemma 1",
+                "kind": "absolute",
+                "citation": None,
+                "target": "1",
+                "unexpected": {"audit": "metadata"},
+            }
+        ]
+    )
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    assert result.statements[0]["references"][0]["unexpected"] == {"audit": "metadata"}
+
+
+def test_resolve_references_preserves_nested_reference_provenance() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "kind": "candidate",
+                "candidate_resolutions": [{"index": True}],
+            },
             {
                 "raw": "Equation (1)",
                 "kind": "absolute",
@@ -344,32 +215,6 @@ def test_resolve_references_rejects_malformed_equation_link_field() -> None:
                 "target": None,
                 "resolution_method": "equation_bbox",
                 "equation_link": {"status": 3},
-            }
-        ]
-    )
-
-    with pytest.raises(
-        ValueError,
-        match=r"equation_link field 'status' must be a string",
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-
-
-def test_resolve_references_rejects_malformed_comparison_identity() -> None:
-    statement = _resolver_statement(
-        references=[
-            {
-                "raw": "Lemma 1",
-                "kind": "absolute",
-                "citation": None,
-                "target": "1",
                 "comparison_identities": [
                     {
                         "category": "statement",
@@ -378,25 +223,24 @@ def test_resolve_references_rejects_malformed_comparison_identity() -> None:
                         "locator": "1",
                     }
                 ],
-            }
+            },
         ]
     )
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"comparison_identities\[0\] signature must match canonical "
-            r"identity 'statement:lemma\|1'"
-        ),
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    candidate_ref = result.statements[0]["references"][0]
+    absolute_ref = result.statements[0]["references"][1]
+    assert candidate_ref["candidate_resolutions"] == [{"index": True}]
+    assert absolute_ref["equation_link"] == {"status": 3}
+    assert absolute_ref["comparison_identities"][0]["signature"] == "statement:lemma|2"
 
 
 def test_resolve_references_accepts_mapping_like_reference_items() -> None:
@@ -509,29 +353,6 @@ def test_resolve_references_keeps_structured_unresolved_references_as_domain_out
     assert resolved_ref["raw"] == "Lemma 99"
     assert resolved_ref["resolved_index"] is None
     assert result.unresolved
-
-
-def test_resolver_reference_boundary_returns_canonical_validation_result() -> None:
-    source = inspect.getsource(contracts._validate_resolver_reference_payload)
-
-    assert "validate_structured_reference_fields" in source
-    assert "return cast(" not in source
-
-
-def test_structured_reference_validator_dispatches_without_broad_cast() -> None:
-    source = inspect.getsource(structured_payloads.validate_structured_reference_fields)
-
-    assert "cast(" not in source
-    assert "return _validate_absolute_reference" in source
-    assert "return _validate_semantic_reference" in source
-
-
-def test_structured_identity_validation_delegates_to_identity_module() -> None:
-    source = inspect.getsource(structured_payloads._validate_reference_identity_dict)
-
-    assert "reference_identity_from_payload" in source
-    assert "statement:" not in source
-    assert "semantic_locator:" not in source
 
 
 def test_attach_used_by_links_rejects_missing_source_statement_index() -> None:

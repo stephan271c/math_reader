@@ -591,80 +591,75 @@ def test_attach_reference_audits_accepts_explicit_unlinked_non_comparable_ref() 
     )
 
 
-def test_attach_reference_audits_rejects_malformed_present_structured_field() -> None:
+def test_attach_reference_audits_derives_identity_without_kind_validation() -> None:
     statements = [
         _statement(
+            proof="By Lemma 1 we conclude.",
             references=[
                 {
                     "raw": "Lemma 1",
                     "kind": 3,
                     "target": "1",
                 }
-            ]
+            ],
         )
     ]
 
-    with pytest.raises(ValueError, match="kind must be a string"):
-        attach_reference_audits_to_statements(statements)
+    totals = attach_reference_audits_to_statements(statements)
+
+    assert totals["structured_comparable_reference_total"] == 1
+    assert totals["exact_match_total"] == 1
 
 
-def test_attach_reference_audits_rejects_unsupported_structured_kind() -> None:
+def test_attach_reference_audits_derives_identity_with_unknown_kind() -> None:
     statements = [
         _statement(
+            proof="By Lemma 1 we conclude.",
             references=[
                 {
                     "raw": "Lemma 1",
                     "kind": "nonsense",
                     "target": "1",
                 }
-            ]
+            ],
         )
     ]
 
-    with pytest.raises(ValueError, match="kind must be one of"):
-        attach_reference_audits_to_statements(statements)
+    totals = attach_reference_audits_to_statements(statements)
+
+    assert totals["structured_comparable_reference_total"] == 1
+    assert totals["exact_match_total"] == 1
 
 
-def test_structured_reference_audit_rejects_unsupported_reference_root_key() -> None:
-    with pytest.raises(
-        ValueError,
-        match=r"structured_refs\[0\] has unsupported reference key\(s\): "
-        r"\['unexpected'\]",
-    ):
-        audit_references_for_statement(
-            _statement(),
-            [{"raw": "Lemma 1", "unexpected": object()}],
-        )
+def test_structured_reference_audit_preserves_unread_reference_provenance() -> None:
+    validation = validate_structured_reference_for_audit(
+        {"raw": "Lemma 1", "unexpected": {"audit": "metadata"}},
+        context="structured_refs[0]",
+    )
+
+    assert validation["state"] == "comparable"
+    assert validation["reference"]["unexpected"] == {"audit": "metadata"}
 
 
-def test_structured_reference_audit_rejects_malformed_nested_resolver_fields() -> None:
-    with pytest.raises(
-        ValueError,
-        match=r"structured_refs\[0\] candidate_resolutions\[0\] "
-        "index must be an integer",
-    ):
-        audit_references_for_statement(
-            _statement(),
-            [{"kind": "candidate", "candidate_resolutions": [{"index": True}]}],
-        )
+def test_structured_reference_audit_preserves_nested_resolver_provenance() -> None:
+    validation = validate_structured_reference_for_audit(
+        {
+            "raw": r"\ref{missing}",
+            "kind": "absolute",
+            "citation": None,
+            "target": None,
+            "target_collection": None,
+            "target_index": None,
+            "resolution_status": "unlinked",
+            "candidate_resolutions": [{"index": True}],
+            "equation_link": {"status": 3},
+        },
+        context="structured_refs[0]",
+    )
 
-    with pytest.raises(
-        ValueError,
-        match=r"structured_refs\[0\] equation_link status must be a string",
-    ):
-        audit_references_for_statement(
-            _statement(),
-            [
-                {
-                    "raw": "Lemma 1",
-                    "kind": "absolute",
-                    "citation": None,
-                    "target": None,
-                    "resolution_method": "equation_bbox",
-                    "equation_link": {"status": 3},
-                }
-            ],
-        )
+    assert validation["state"] == "unlinked"
+    assert validation["reference"]["candidate_resolutions"] == [{"index": True}]
+    assert validation["reference"]["equation_link"] == {"status": 3}
 
 
 def test_structured_reference_audit_rejects_malformed_comparison_identity() -> None:
@@ -696,11 +691,20 @@ def test_structured_reference_audit_rejects_malformed_comparison_identity() -> N
         )
 
 
-def test_structured_comparable_expansion_uses_canonical_validation() -> None:
-    with pytest.raises(ValueError, match="kind must be one of"):
-        to_structured_comparable_entries(
-            [{"raw": "Lemma 1", "kind": "nonsense", "target": "1"}]
-        )
+def test_structured_comparable_expansion_uses_readable_identity_fields() -> None:
+    assert to_structured_comparable_entries(
+        [{"raw": "Lemma 1", "kind": "nonsense", "target": "1"}]
+    ) == [
+        {
+            "origin": "structured",
+            "raw": "Lemma 1",
+            "category": "statement",
+            "signature": "statement:lemma|1",
+            "normalized_identity": "lemma|1",
+            "statement_type": "lemma",
+            "locator": "1",
+        }
+    ]
 
 
 def test_structured_reference_audit_validator_returns_comparable_entries() -> None:
