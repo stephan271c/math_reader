@@ -11,6 +11,7 @@ from app.region_geometry import (
     line_regions_to_payload,
     pdf_regions_to_payload,
 )
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
     StatementCatalogRecord,
@@ -106,19 +107,15 @@ def statement_context(
         "used_by": statement.used_by,
         "statement": statement.statement_text,
         "proof": statement.proof_text,
-        "markdown_start_offset": getattr(statement, "markdown_start_offset", None),
-        "markdown_end_offset": getattr(statement, "markdown_end_offset", None),
+        "markdown_start_offset": statement.markdown_start_offset,
+        "markdown_end_offset": statement.markdown_end_offset,
         "markdown_start_line": _statement_markdown_start_line(statement),
         "markdown_end_line": _statement_markdown_end_line(statement),
         "page_indices": _statement_page_indices(statement),
         "pdf_regions": pdf_regions_to_payload(_statement_pdf_regions(statement)),
         "line_regions": line_regions_to_payload(_statement_line_regions(statement)),
-        "proof_markdown_start_offset": getattr(
-            statement, "proof_markdown_start_offset", None
-        ),
-        "proof_markdown_end_offset": getattr(
-            statement, "proof_markdown_end_offset", None
-        ),
+        "proof_markdown_start_offset": statement.proof_markdown_start_offset,
+        "proof_markdown_end_offset": statement.proof_markdown_end_offset,
         "proof_markdown_start_line": statement.proof_markdown_start_line,
         "proof_markdown_end_line": statement.proof_markdown_end_line,
         "proof_page_indices": statement.proof_page_indices,
@@ -150,6 +147,19 @@ async def statement_contexts_for_retrieval_results(
             document_id=document_id,
             statement_indices=statement_indices,
         )
+        resolved_indices = {statement.statement_index for statement in statements}
+        for item in results:
+            if item.document_id != document_id:
+                continue
+            for statement_index in item.statement_indices:
+                if statement_index not in resolved_indices:
+                    raise StatementIndexContractError(
+                        "RetrievalResult statement index does not resolve to an "
+                        "app-visible statement for "
+                        f"document_id={document_id!s}, "
+                        f"chunk_id={item.chunk_id!r}, "
+                        f"statement_index={statement_index}."
+                    )
         statement_names_by_index = _statement_names_by_index(
             await service.list_catalog_by_document(document_id=document_id)
         )
@@ -161,10 +171,16 @@ async def statement_contexts_for_retrieval_results(
             context["reference_names"] = _relationship_names_by_index(
                 statement.references,
                 statement_names_by_index=statement_names_by_index,
+                document_id=statement.document_id,
+                source_statement_index=statement.statement_index,
+                field_name="references",
             )
             context["used_by_names"] = _relationship_names_by_index(
                 statement.used_by,
                 statement_names_by_index=statement_names_by_index,
+                document_id=statement.document_id,
+                source_statement_index=statement.statement_index,
+                field_name="used_by",
             )
             context.pop("references", None)
             context.pop("used_by", None)
@@ -196,12 +212,22 @@ def _relationship_names_by_index(
     pointers: Sequence[int],
     *,
     statement_names_by_index: Mapping[int, str],
+    document_id: UUID,
+    source_statement_index: int,
+    field_name: str,
 ) -> list[str]:
     output: list[str] = []
     seen: set[str] = set()
     for pointer in pointers:
         name = statement_names_by_index.get(pointer)
-        if not name or name in seen:
+        if not name:
+            raise StatementIndexContractError(
+                "Statement relationship pointer does not resolve for "
+                f"document_id={document_id!s}, "
+                f"statement_index={source_statement_index}, "
+                f"field={field_name}, target_statement_index={pointer}."
+            )
+        if name in seen:
             continue
         seen.add(name)
         output.append(name)

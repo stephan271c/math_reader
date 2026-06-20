@@ -12,6 +12,7 @@ from app.statement_index.context import (
     statement_search_result,
     statement_search_source_artifact,
 )
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.normalization import (
     normalize_statement_label_candidates,
     normalize_statement_type_with_typos,
@@ -305,14 +306,41 @@ def _relationship_records(
     output: dict[tuple[UUID, str, int], list[StatementIndexRecord]] = {}
     for record in selected:
         statement = record.statement
-        output[(statement.document_id, "references", statement.statement_index)] = [
-            target
-            for pointer in statement.references
-            if (target := by_key.get((statement.document_id, pointer))) is not None
-        ]
-        output[(statement.document_id, "used_by", statement.statement_index)] = [
-            source
-            for pointer in statement.used_by
-            if (source := by_key.get((statement.document_id, pointer))) is not None
-        ]
+        output[(statement.document_id, "references", statement.statement_index)] = (
+            _resolved_relationship_records(
+                statement=statement,
+                field_name="references",
+                pointers=statement.references,
+                by_key=by_key,
+            )
+        )
+        output[(statement.document_id, "used_by", statement.statement_index)] = (
+            _resolved_relationship_records(
+                statement=statement,
+                field_name="used_by",
+                pointers=statement.used_by,
+                by_key=by_key,
+            )
+        )
     return output
+
+
+def _resolved_relationship_records(
+    *,
+    statement: StatementIndexRecord,
+    field_name: str,
+    pointers: Sequence[int],
+    by_key: dict[tuple[UUID, int], StatementIndexRecord],
+) -> list[StatementIndexRecord]:
+    records: list[StatementIndexRecord] = []
+    for pointer in pointers:
+        target = by_key.get((statement.document_id, pointer))
+        if target is None:
+            raise StatementIndexContractError(
+                "Statement relationship pointer does not resolve for "
+                f"document_id={statement.document_id!s}, "
+                f"statement_index={statement.statement_index}, "
+                f"field={field_name}, target_statement_index={pointer}."
+            )
+        records.append(target)
+    return records

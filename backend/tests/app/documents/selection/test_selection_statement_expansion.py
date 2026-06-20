@@ -15,9 +15,11 @@ from app.documents.selection.statement_expansion import (
     _statement_part_spans,
     add_statement_context_to_selection,
 )
-from app.statement_index.schemas import StatementIndexRecord
+from app.statement_index.contracts import StatementIndexContractError
+from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
     SelectionLineRegion,
@@ -601,3 +603,63 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
     assert result["selection_expansion"] is None
     assert result["debug_metrics"]["statement_expanded"] is False
     assert result["debug_metrics"]["has_source_offsets"] is False
+
+
+async def test_statement_context_rejects_dangling_relationship_pointers(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    statement = "Lemma 11. Dangling relationship pointer."
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Selection Doc",
+                original_filename="selection.pdf",
+                content_type="application/pdf",
+                file_size=10,
+                checksum_sha256="e" * 64,
+                status=DocumentStatus.statements_ready,
+            )
+        )
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                ocr_markdown=statement,
+                ocr_blocks_json=[],
+            )
+        )
+        session.add(
+            DocumentStatement(
+                document_id=document_id,
+                statement_index=11,
+                statement_type="Lemma",
+                author_label="11",
+                statement_text=statement,
+                markdown_start_offset=0,
+                markdown_end_offset=len(statement),
+                pdf_regions_json=[],
+                line_regions_json=[],
+                proof_pdf_regions_json=[],
+                proof_line_regions_json=[],
+                references=[999],
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            StatementIndexContractError, match="target_statement_index=999"
+        ):
+            await add_statement_context_to_selection(
+                document_id=document_id,
+                markdown_text=statement,
+                result=ResolvedSelectionDraft.from_resolution_result(
+                    document_id=document_id,
+                    result=_typed_selection_result(
+                        text=statement[:20],
+                        source_offsets=SelectionOffsets(start=0, end=20),
+                    ),
+                ),
+                session=session,
+            )

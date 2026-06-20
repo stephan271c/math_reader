@@ -44,12 +44,6 @@ def _resolved_payload() -> dict:
                 ],
                 "equations": ["1.1"],
                 "references": [],
-                "used_by": [
-                    {
-                        "statement_index": 1,
-                        "references": [{"raw": "Lemma 1", "kind": "absolute"}],
-                    }
-                ],
             },
             {
                 "index": 1,
@@ -60,7 +54,6 @@ def _resolved_payload() -> dict:
                 "markdown_start_offset": theorem_start,
                 "markdown_end_offset": theorem_start + len(theorem),
                 "references": [0],
-                "used_by": [],
             },
         ],
         "summary": {"statements_total": 2},

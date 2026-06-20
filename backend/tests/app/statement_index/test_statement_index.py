@@ -17,6 +17,7 @@ from app.statement_index.context import (
     statement_context,
     statement_contexts_for_retrieval_results,
 )
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.repository import StatementIndexRepository
@@ -38,11 +39,15 @@ def _context_statement(**overrides: Any) -> SimpleNamespace:
         "labels": [],
         "references": [],
         "used_by": [],
+        "markdown_start_offset": None,
+        "markdown_end_offset": None,
         "markdown_start_line": None,
         "markdown_end_line": None,
         "page_indices": [],
         "pdf_regions": [],
         "line_regions": [],
+        "proof_markdown_start_offset": None,
+        "proof_markdown_end_offset": None,
         "proof_markdown_start_line": None,
         "proof_markdown_end_line": None,
         "proof_page_indices": [],
@@ -106,12 +111,6 @@ def _resolved_payload() -> dict:
                 ],
                 "equations": ["1.1"],
                 "references": [],
-                "used_by": [
-                    {
-                        "statement_index": 1,
-                        "references": [{"raw": "Lemma 1", "kind": "absolute"}],
-                    }
-                ],
             },
             {
                 "index": 1,
@@ -122,7 +121,6 @@ def _resolved_payload() -> dict:
                 "markdown_start_offset": theorem_start,
                 "markdown_end_offset": theorem_start + len(theorem),
                 "references": [0],
-                "used_by": [],
             },
         ],
         "summary": {"statements_total": 2},
@@ -167,17 +165,10 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
                 "references": [
                     {"raw": "Lemma\x00 1", "resolved_index": 2},
                     {"resolved_index": 2},
-                    {"resolved_index": True},
-                    "invalid",
-                ],
-                "used_by": [
-                    {"statement_index": 2},
-                    {"statement_index": 2},
-                    {"statement_index": True},
-                    "invalid",
                 ],
                 "equations": ["1.1"],
                 "markdown_start_offset": 10,
+                "markdown_end_offset": 20,
                 "pdf_regions": [
                     {
                         "page_index": 0,
@@ -232,9 +223,10 @@ def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
     assert statement["statement"] == "A statement."
     assert statement["proof"] == "A proof."
     assert statement["references"] == [2]
-    assert statement["used_by"] == [2]
+    assert "used_by" not in statement
     assert statement["equations"] == ["1.1"]
     assert statement["markdown_start_offset"] == 10
+    assert statement["markdown_end_offset"] == 20
     assert statement["pdf_regions"] == [
         {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
     ]
@@ -465,8 +457,422 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
 
 
 def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
-    with pytest.raises(ValueError, match="must be a dictionary"):
+    with pytest.raises(StatementIndexContractError, match="must be a dictionary"):
         AppResolvedStatements.from_pipeline_payload([])
+
+
+@pytest.mark.parametrize(
+    "payload,match",
+    [
+        ({}, "statements list"),
+        ({"statements": "bad"}, "statements must be a list"),
+        ({"statements": ["bad"]}, "must be a dictionary"),
+        (
+            {
+                "statements": [
+                    {
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            },
+            "missing required index",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": "bad",
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            },
+            "strict integer",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": True,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            },
+            "strict integer",
+        ),
+        (
+            {"statements": [{"index": 0, "statement": "Missing display metadata."}]},
+            "display metadata",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": 1,
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            },
+            "display field type",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": 1,
+                        "system_number": "1",
+                        "statement": "Lemma 1.",
+                    }
+                ]
+            },
+            "display field author_label",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "   ",
+                    }
+                ]
+            },
+            "non-empty string",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                    },
+                    {
+                        "index": 0,
+                        "type": "Theorem",
+                        "author_label": "2",
+                        "statement": "Theorem 2.",
+                    },
+                ]
+            },
+            "Duplicate statement index",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "references": [{"raw": "Lemma 2"}],
+                    }
+                ]
+            },
+            "resolved_index",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": [{"note": "bad"}],
+                    }
+                ]
+            },
+            "statement_index",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "markdown_start_offset": "bad",
+                        "markdown_end_offset": 1,
+                    }
+                ]
+            },
+            "markdown_start_offset",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "markdown_start_offset": None,
+                        "markdown_end_offset": None,
+                        "markdown_start_line": 7,
+                        "markdown_end_line": 8,
+                    }
+                ]
+            },
+            "non-null markdown_start_offset",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "proof_markdown_start_offset": None,
+                        "proof_markdown_end_offset": None,
+                        "proof_markdown_start_line": 9,
+                        "proof_markdown_end_line": 10,
+                    }
+                ]
+            },
+            "non-null proof_markdown_start_offset",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "markdown_start_offset": 5,
+                    }
+                ]
+            },
+            "missing markdown_end_offset",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "proof_markdown_start_offset": 5,
+                        "proof_markdown_end_offset": 4,
+                    }
+                ]
+            },
+            "proof_markdown_start_offset/proof_markdown_end_offset",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": [999],
+                    }
+                ]
+            },
+            "target_statement_index=999",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": "bad",
+                    }
+                ]
+            },
+            "used_by must be a list",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": [True],
+                    }
+                ]
+            },
+            "used_by\\[0\\]",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": ["1"],
+                    }
+                ]
+            },
+            "used_by\\[0\\]",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": [{"resolved_index": 1}],
+                    }
+                ]
+            },
+            "statement_index",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": [{"statement_index": True}],
+                    }
+                ]
+            },
+            "strict integer",
+        ),
+        (
+            {
+                "statements": [
+                    {
+                        "index": 0,
+                        "type": "Lemma",
+                        "author_label": "1",
+                        "statement": "Lemma 1.",
+                        "used_by": [{"statement_index": "1"}],
+                    }
+                ]
+            },
+            "strict integer",
+        ),
+    ],
+)
+def test_app_resolved_statements_rejects_malformed_pipeline_payload(
+    payload: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(StatementIndexContractError, match=match):
+        AppResolvedStatements.from_pipeline_payload(payload)
+
+
+def test_app_resolved_statements_rejects_null_offsets_instead_of_line_fallback() -> (
+    None
+):
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "markdown_start_offset": None,
+                "markdown_end_offset": None,
+                "markdown_start_line": 7,
+                "markdown_end_line": 8,
+            }
+        ]
+    }
+
+    with pytest.raises(
+        StatementIndexContractError,
+        match="non-null markdown_start_offset",
+    ):
+        AppResolvedStatements.from_pipeline_payload(payload)
+
+
+def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent() -> (
+    None
+):
+    payload = AppResolvedStatements.from_pipeline_payload(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Lemma",
+                    "author_label": "1",
+                    "statement": "Lemma 1.",
+                    "markdown_start_line": 7,
+                    "markdown_end_line": 8,
+                    "proof_markdown_start_line": 9,
+                    "proof_markdown_end_line": 10,
+                }
+            ]
+        }
+    ).as_dict()
+
+    statement = payload["statements"][0]
+    assert "markdown_start_offset" not in statement
+    assert "markdown_end_offset" not in statement
+    assert statement["markdown_start_line"] == 7
+    assert statement["markdown_end_line"] == 8
+    assert "proof_markdown_start_offset" not in statement
+    assert "proof_markdown_end_offset" not in statement
+    assert statement["proof_markdown_start_line"] == 9
+    assert statement["proof_markdown_end_line"] == 10
+
+
+@pytest.mark.parametrize(
+    "used_by,expected",
+    [
+        ([1], [1]),
+        ([{"statement_index": 1}], [1]),
+        ([1, {"statement_index": 1}, 0], [1, 0]),
+    ],
+)
+def test_app_resolved_statements_accepts_supplied_used_by(
+    used_by: list[object],
+    expected: list[int],
+) -> None:
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "references": [],
+                "used_by": used_by,
+            },
+            {
+                "index": 1,
+                "type": "Theorem",
+                "author_label": "2",
+                "statement": "Theorem 2.",
+                "references": [],
+            },
+        ]
+    }
+
+    sanitized = AppResolvedStatements.from_pipeline_payload(payload).as_dict()
+
+    assert sanitized["statements"][0]["used_by"] == expected
 
 
 def test_app_resolved_statements_requires_factory() -> None:
@@ -506,6 +912,84 @@ async def test_statement_index_replacement_requires_markdown_before_deleting_row
                 document_id=document_id,
                 app_resolved_statements=_app_resolved({"statements": []}),
                 ocr_markdown=None,  # type: ignore[arg-type]
+            )
+
+        rows = (
+            await session.scalars(
+                select(DocumentStatement)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index.asc())
+            )
+        ).all()
+
+    assert [row.statement_text for row in rows] == [
+        "Lemma 1. A.",
+        "Theorem 2. By Lemma 1, B.",
+    ]
+
+
+async def test_statement_index_replacement_preserves_rows_when_validation_fails(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        repository = StatementIndexRepository(session)
+        await repository.replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        await session.flush()
+
+        with pytest.raises(
+            StatementIndexContractError, match="unknown statement index"
+        ):
+            await repository.replace_for_document(
+                document_id=document_id,
+                app_resolved_statements=_app_resolved(
+                    {
+                        "statements": [
+                            {
+                                "index": 0,
+                                "type": "Lemma",
+                                "author_label": "1",
+                                "statement": "Replacement with bad pointer.",
+                                "references": [999],
+                            }
+                        ]
+                    }
+                ),
+                ocr_markdown=OCR_MARKDOWN,
+            )
+
+        with pytest.raises(
+            StatementIndexContractError, match="unknown statement index"
+        ):
+            await repository.replace_for_document(
+                document_id=document_id,
+                app_resolved_statements=AppResolvedStatements(
+                    _payload={
+                        "statements": [
+                            {
+                                "index": 0,
+                                "type": "Lemma",
+                                "author_label": "1",
+                                "statement": "Replacement with bad used_by pointer.",
+                                "used_by": [999],
+                            },
+                            {
+                                "index": 1,
+                                "type": "Theorem",
+                                "author_label": "2",
+                                "statement": "Replacement theorem.",
+                            },
+                        ]
+                    },
+                    _trusted=True,
+                ),
+                ocr_markdown=OCR_MARKDOWN,
             )
 
         rows = (
@@ -605,8 +1089,8 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
                     statement_type="Lemma",
                     author_label="4.5",
                     statement_text="Lemma 4.5.",
-                    references=[0, 1, 1, 99],
-                    used_by=[3, 3, 99],
+                    references=[0, 1, 1],
+                    used_by=[3, 3],
                     pdf_regions_json=[],
                     line_regions_json=[],
                     proof_pdf_regions_json=[],
@@ -697,7 +1181,74 @@ async def test_statement_contexts_for_retrieval_results_enriches_relationship_na
     assert "used_by" not in lemma_context
 
 
-async def test_statement_index_app_serialization_normalizes_reference_names(
+async def test_statement_contexts_for_retrieval_results_rejects_unresolved_indices(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        with pytest.raises(StatementIndexContractError) as exc_info:
+            await statement_contexts_for_retrieval_results(
+                service=service,
+                results=[
+                    RetrievalResult(
+                        document_id=document_id,
+                        chunk_id="chunk-missing",
+                        score=0.9,
+                        text="Missing statement.",
+                        markdown_start_offset=None,
+                        markdown_end_offset=None,
+                        markdown_start_line=None,
+                        markdown_end_line=None,
+                        page_indices=[],
+                        pdf_regions=[],
+                        line_regions=[],
+                        statement_indices=[999],
+                        math_spans=[],
+                    )
+                ],
+                document_titles={document_id: "Doc"},
+            )
+
+    message = str(exc_info.value)
+    assert str(document_id) in message
+    assert "chunk-missing" in message
+    assert "statement_index=999" in message
+
+
+async def test_statement_contexts_for_retrieval_results_keeps_empty_indices_empty(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    result = RetrievalResult(
+        document_id=document_id,
+        chunk_id="chunk-empty",
+        score=0.9,
+        text="No statements.",
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        markdown_start_line=None,
+        markdown_end_line=None,
+        page_indices=[],
+        pdf_regions=[],
+        line_regions=[],
+        statement_indices=[],
+        math_spans=[],
+    )
+
+    async with session_factory() as session:
+        contexts = await statement_contexts_for_retrieval_results(
+            service=StatementIndexService(session),
+            results=[result],
+            document_titles={document_id: "Doc"},
+        )
+
+    assert contexts[(document_id, "chunk-empty")] == []
+
+
+async def test_statement_index_app_serialization_round_trips_valid_relationships(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -710,12 +1261,6 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
                 "author_label": "1",
                 "statement": "Lemma 1. A.",
                 "references": [],
-                "used_by": [
-                    {"statement_index": 1},
-                    {"statement_index": 1},
-                    {"statement_index": 42},
-                    {"note": "malformed"},
-                ],
             },
             {
                 "index": 1,
@@ -725,28 +1270,8 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
                 "references": [
                     0,
                     0,
-                    99,
                     {"resolved_index": 0},
-                    {"raw": "Raw unresolved"},
-                    {"raw": "   "},
-                    {"resolved_index": True},
-                    "malformed",
                 ],
-                "used_by": [{"statement_index": 0}],
-            },
-            {
-                "index": 2,
-                "statement": "Unlabeled statement.",
-                "references": [],
-                "used_by": [],
-            },
-            {
-                "index": 3,
-                "type": "Corollary",
-                "author_label": "3",
-                "statement": "Corollary 3. Uses the unlabeled statement.",
-                "references": [2],
-                "used_by": [],
             },
         ]
     }
@@ -768,23 +1293,20 @@ async def test_statement_index_app_serialization_normalizes_reference_names(
             )
         ).all()
         rows_by_index = {row.statement_index: row for row in rows}
-        assert set(rows_by_index) == {0, 1, 3}
+        assert set(rows_by_index) == {0, 1}
         assert rows_by_index[0].references == []
         assert rows_by_index[0].used_by == [1]
         assert rows_by_index[1].references == [0]
         assert rows_by_index[1].used_by == []
-        assert rows_by_index[3].references == []
-        assert rows_by_index[3].used_by == []
 
         statements = await StatementIndexService(session).list_by_document(
             document_id=document_id
         )
 
     by_index = {statement.statement_index: statement for statement in statements}
-    assert set(by_index) == {0, 1, 3}
+    assert set(by_index) == {0, 1}
     assert by_index[0].used_by == [1]
     assert by_index[1].references == [0]
-    assert by_index[3].references == []
     assert all(
         isinstance(pointer_index, int) and not isinstance(pointer_index, bool)
         for statement in statements
@@ -898,6 +1420,8 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
         assert payload_statement["equations"] == ["1.1"]
         assert payload_statement["references"] == []
         assert payload_statement["used_by"] == [1]
+        assert resolved_payload["statements"][1]["proof"] is None
+        assert "proof_markdown_start_offset" not in resolved_payload["statements"][1]
         assert resolved_payload["statements"][1]["references"] == [0]
 
 
@@ -969,7 +1493,54 @@ async def test_statement_index_serialization_raises_for_malformed_line_regions_j
     assert "statement_index=0" in message
 
 
-async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
+@pytest.mark.parametrize(
+    "field_name,value,member_context",
+    [
+        ("page_indices_json", {"bad": 1}, None),
+        ("proof_page_indices_json", [True], "[0]"),
+        ("references", [True, "1"], "[0]"),
+        ("used_by", {"bad": 1}, None),
+    ],
+)
+async def test_statement_index_persisted_list_contract_errors_include_context(
+    session_factory,
+    field_name: str,
+    value: object,
+    member_context: str | None,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    async with session_factory() as session:
+        statement = DocumentStatement(
+            document_id=document_id,
+            statement_index=0,
+            statement_type="Lemma",
+            author_label="1",
+            statement_text="Lemma 1.",
+            pdf_regions_json=[],
+            line_regions_json=[],
+            proof_pdf_regions_json=[],
+            proof_line_regions_json=[],
+        )
+        setattr(statement, field_name, value)
+        session.add(statement)
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(StatementIndexContractError) as exc_info:
+            await StatementIndexService(session).list_by_document(
+                document_id=document_id
+            )
+
+    message = str(exc_info.value)
+    assert field_name in message
+    assert str(document_id) in message
+    assert "statement_index=0" in message
+    if member_context is not None:
+        assert member_context in message
+
+
+async def test_statement_index_round_trips_valid_pointer_payload(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -981,8 +1552,8 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "Lemma 1.",
-                "references": [1, 1, 99, True, "malformed"],
-                "used_by": [1, 1, 99, True, "malformed"],
+                "references": [1, 1],
+                "used_by": [],
             },
             {
                 "index": 1,
@@ -992,8 +1563,6 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
                 "references": [
                     0,
                     {"resolved_index": 0},
-                    {"resolved_index": 99},
-                    {"resolved_index": True},
                 ],
                 "used_by": [],
             },
@@ -1010,9 +1579,12 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
         first_export = await StatementIndexService(session).get_resolved_payload(
             document_id=document_id
         )
+        round_tripped_app_payload = AppResolvedStatements.from_pipeline_payload(
+            first_export
+        )
         await repository.replace_for_document(
             document_id=document_id,
-            app_resolved_statements=_app_resolved(first_export),
+            app_resolved_statements=round_tripped_app_payload,
             ocr_markdown=OCR_MARKDOWN,
         )
         second_export = await StatementIndexService(session).get_resolved_payload(
@@ -1028,6 +1600,23 @@ async def test_statement_index_round_trips_pointer_payload_and_filters_invalid(
     assert second_export["statements"][0]["used_by"] == [1]
     assert second_export["statements"][1]["references"] == [0]
     assert second_export["statements"][1]["used_by"] == [0]
+
+
+def test_statement_index_rejects_malformed_pointer_payloads() -> None:
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "references": [True],
+            }
+        ]
+    }
+
+    with pytest.raises(StatementIndexContractError, match="references"):
+        _app_resolved(payload)
 
 
 async def test_statement_index_replacement_is_idempotent_and_dedupes_label_results(
@@ -1102,7 +1691,6 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
                             "proof_markdown_start_line": 129,
                             "proof_markdown_end_line": 160,
                             "references": [0, 1],
-                            "used_by": [3, 99],
                         },
                         {
                             "index": 3,
@@ -1139,6 +1727,50 @@ async def test_mentioned_statement_resolver_finds_metadata_in_longer_message(
             "proof_markdown_end_line": 160,
         },
     )
+
+
+async def test_mentioned_statement_resolver_rejects_dangling_relationships(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Lemma",
+                            "author_label": "4.5",
+                            "statement": "Lemma 4.5.",
+                        }
+                    ]
+                }
+            ),
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+        assert row is not None
+        row.references = [999]
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            StatementIndexContractError, match="target_statement_index=999"
+        ):
+            await resolve_mentioned_statement_context(
+                session=session,
+                document_id=document_id,
+                text="How does Lemma 4.5 depend on previous results?",
+            )
 
 
 async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_and_dedupes(
@@ -1547,7 +2179,11 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
                     ]
                 }
             ),
-            ocr_markdown="Lemma 1. Compactness.\nTheorem 2. Spectral gap.",
+            ocr_markdown=(
+                "Lemma 1. Compactness.\n"
+                "Proof uses compactness from Lemma 1. "
+                "Theorem 2. Spectral gap."
+            ),
         )
         await repository.replace_for_document(
             document_id=second_document_id,
@@ -1771,6 +2407,37 @@ async def test_statement_search_returns_blank_and_malformed_queries_as_none(
         )
 
 
+async def test_statement_search_rejects_dangling_relationship_pointers(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 0,
+            )
+        )
+        assert row is not None
+        row.references = [999]
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            StatementIndexContractError, match="target_statement_index=999"
+        ):
+            await StatementIndexService(session).search_document_statement_detail(
+                document_id=document_id,
+                query="Lemma 1",
+            )
+
+
 async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
@@ -1788,7 +2455,7 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
                         "text_excerpt": "Bad\x00 proof region",
                     }
                 ],
-                "references": [{"raw": "Bad\x00 ref"}],
+                "references": [],
             }
         ]
     }
@@ -1822,8 +2489,7 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "A\x00 statement.",
-                "references": [{"raw": "Bad\x00 ref"}],
-                "used_by": [{"note": "Used\x00 later"}],
+                "references": [],
                 "source_offsets": {"start": 0, "end": "bad\x00"},
                 "debug_note": "Bad\x00 debug",
             }

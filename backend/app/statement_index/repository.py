@@ -27,12 +27,12 @@ from app.statement_index.builder import (
     build_statement_row_drafts,
     link_statement_graph,
 )
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     ordered_unique_ints,
-    strict_int_or_none,
 )
 from app.statement_index.schemas import (
     DocumentStatementIndexRecord,
@@ -52,10 +52,42 @@ def _canonical_json_sha256(payload: Any) -> str | None:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _list_of_ints(value: Any) -> list[int]:
-    if not isinstance(value, list):
+def _nullable_list(
+    value: object,
+    *,
+    field_name: str,
+    statement: DocumentStatement,
+) -> list[object]:
+    if value is None:
         return []
-    return [item for item in value if strict_int_or_none(item) is not None]
+    if not isinstance(value, list):
+        raise StatementIndexContractError(
+            f"DocumentStatement {field_name} must be a list or None for "
+            f"document_id={statement.document_id!s}, "
+            f"statement_index={statement.statement_index}; "
+            f"got {type(value).__name__}."
+        )
+    return value
+
+
+def _list_of_ints(
+    value: object,
+    *,
+    field_name: str,
+    statement: DocumentStatement,
+) -> list[int]:
+    items = _nullable_list(value, field_name=field_name, statement=statement)
+    output: list[int] = []
+    for member_index, item in enumerate(items):
+        if not isinstance(item, int) or isinstance(item, bool):
+            raise StatementIndexContractError(
+                f"DocumentStatement {field_name}[{member_index}] must be a "
+                f"strict integer for document_id={statement.document_id!s}, "
+                f"statement_index={statement.statement_index}; "
+                f"got {type(item).__name__}."
+            )
+        output.append(item)
+    return output
 
 
 def _dedupe_names(values: list[str]) -> list[str]:
@@ -101,11 +133,14 @@ def _aliases_from_parts(
     return _dedupe_names(values)
 
 
-def _stored_pointer_indices(value: Any) -> list[int]:
-    if not isinstance(value, list):
-        return []
+def _stored_pointer_indices(
+    value: object,
+    *,
+    field_name: str,
+    statement: DocumentStatement,
+) -> list[int]:
     return ordered_unique_ints(
-        [item for item in value if strict_int_or_none(item) is not None]
+        _list_of_ints(value, field_name=field_name, statement=statement)
     )
 
 
@@ -252,17 +287,6 @@ class StatementIndexRepository:
             raise TypeError("replace_for_document requires OCR markdown.")
         app_resolved_statements_json = app_resolved_statements.as_dict()
 
-        await self.session.execute(
-            delete(DocumentStatementLabel).where(
-                DocumentStatementLabel.document_id == document_id
-            )
-        )
-        await self.session.execute(
-            delete(DocumentStatement).where(
-                DocumentStatement.document_id == document_id
-            )
-        )
-
         source_hash = _canonical_json_sha256(app_resolved_statements_json)
         drafts = build_statement_row_drafts(
             StatementIndexInput(
@@ -275,6 +299,17 @@ class StatementIndexRepository:
         rows = _document_statement_rows_from_drafts(
             document_id=document_id,
             drafts=linked_drafts,
+        )
+
+        await self.session.execute(
+            delete(DocumentStatementLabel).where(
+                DocumentStatementLabel.document_id == document_id
+            )
+        )
+        await self.session.execute(
+            delete(DocumentStatement).where(
+                DocumentStatement.document_id == document_id
+            )
         )
         self.session.add_all(rows)
 
@@ -530,7 +565,11 @@ def serialize_statement_index_record(
         markdown_end_line=statement.markdown_end_line,
         page_start_index=statement.page_start_index,
         page_end_index=statement.page_end_index,
-        page_indices=_list_of_ints(statement.page_indices_json),
+        page_indices=_list_of_ints(
+            statement.page_indices_json,
+            field_name="page_indices_json",
+            statement=statement,
+        ),
         pdf_regions=_pdf_regions_for_statement(statement, "pdf_regions_json"),
         line_regions=_line_regions_for_statement(statement, "line_regions_json"),
         proof_markdown_start_offset=statement.proof_markdown_start_offset,
@@ -539,7 +578,11 @@ def serialize_statement_index_record(
         proof_markdown_end_line=statement.proof_markdown_end_line,
         proof_page_start_index=statement.proof_page_start_index,
         proof_page_end_index=statement.proof_page_end_index,
-        proof_page_indices=_list_of_ints(statement.proof_page_indices_json),
+        proof_page_indices=_list_of_ints(
+            statement.proof_page_indices_json,
+            field_name="proof_page_indices_json",
+            statement=statement,
+        ),
         proof_pdf_regions=_pdf_regions_for_statement(
             statement,
             "proof_pdf_regions_json",
@@ -549,8 +592,16 @@ def serialize_statement_index_record(
             "proof_line_regions_json",
         ),
         equations=statement.equations or [],
-        references=_stored_pointer_indices(statement.references),
-        used_by=_stored_pointer_indices(statement.used_by),
+        references=_stored_pointer_indices(
+            statement.references,
+            field_name="references",
+            statement=statement,
+        ),
+        used_by=_stored_pointer_indices(
+            statement.used_by,
+            field_name="used_by",
+            statement=statement,
+        ),
     )
 
 
@@ -558,6 +609,25 @@ def serialize_statement_index_records(
     statements: Sequence[DocumentStatement],
 ) -> list[StatementIndexRecord]:
     return [serialize_statement_index_record(statement) for statement in statements]
+
+
+def _offset_span_payload(
+    *,
+    start_field: str,
+    start_offset: int | None,
+    end_field: str,
+    end_offset: int | None,
+    statement: DocumentStatement,
+) -> dict[str, int]:
+    if start_offset is None and end_offset is None:
+        return {}
+    if start_offset is None or end_offset is None:
+        raise StatementIndexContractError(
+            f"DocumentStatement offset span requires both {start_field} and "
+            f"{end_field} for document_id={statement.document_id!s}, "
+            f"statement_index={statement.statement_index}."
+        )
+    return {start_field: start_offset, end_field: end_offset}
 
 
 def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
@@ -568,26 +638,44 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
         "system_number": statement.system_number,
         "statement": statement.statement_text,
         "proof": statement.proof_text,
-        "markdown_start_offset": statement.markdown_start_offset,
-        "markdown_end_offset": statement.markdown_end_offset,
+        **_offset_span_payload(
+            start_field="markdown_start_offset",
+            start_offset=statement.markdown_start_offset,
+            end_field="markdown_end_offset",
+            end_offset=statement.markdown_end_offset,
+            statement=statement,
+        ),
         "markdown_start_line": statement.markdown_start_line,
         "markdown_end_line": statement.markdown_end_line,
         "page_start_index": statement.page_start_index,
         "page_end_index": statement.page_end_index,
-        "page_indices": _list_of_ints(statement.page_indices_json),
+        "page_indices": _list_of_ints(
+            statement.page_indices_json,
+            field_name="page_indices_json",
+            statement=statement,
+        ),
         "pdf_regions": pdf_regions_to_payload(
             _pdf_regions_for_statement(statement, "pdf_regions_json")
         ),
         "line_regions": line_regions_to_payload(
             _line_regions_for_statement(statement, "line_regions_json")
         ),
-        "proof_markdown_start_offset": statement.proof_markdown_start_offset,
-        "proof_markdown_end_offset": statement.proof_markdown_end_offset,
+        **_offset_span_payload(
+            start_field="proof_markdown_start_offset",
+            start_offset=statement.proof_markdown_start_offset,
+            end_field="proof_markdown_end_offset",
+            end_offset=statement.proof_markdown_end_offset,
+            statement=statement,
+        ),
         "proof_markdown_start_line": statement.proof_markdown_start_line,
         "proof_markdown_end_line": statement.proof_markdown_end_line,
         "proof_page_start_index": statement.proof_page_start_index,
         "proof_page_end_index": statement.proof_page_end_index,
-        "proof_page_indices": _list_of_ints(statement.proof_page_indices_json),
+        "proof_page_indices": _list_of_ints(
+            statement.proof_page_indices_json,
+            field_name="proof_page_indices_json",
+            statement=statement,
+        ),
         "proof_pdf_regions": pdf_regions_to_payload(
             _pdf_regions_for_statement(statement, "proof_pdf_regions_json")
         ),
@@ -595,8 +683,16 @@ def serialize_statement_payload(statement: DocumentStatement) -> dict[str, Any]:
             _line_regions_for_statement(statement, "proof_line_regions_json")
         ),
         "equations": statement.equations or [],
-        "references": _stored_pointer_indices(statement.references),
-        "used_by": _stored_pointer_indices(statement.used_by),
+        "references": _stored_pointer_indices(
+            statement.references,
+            field_name="references",
+            statement=statement,
+        ),
+        "used_by": _stored_pointer_indices(
+            statement.used_by,
+            field_name="used_by",
+            statement=statement,
+        ),
     }
 
 

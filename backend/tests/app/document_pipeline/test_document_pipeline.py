@@ -241,8 +241,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                         "type": "The\x00orem",
                         "author_label": "1\x00",
                         "statement": "Statement\x00 text.",
-                        "references": [{"raw": "Bad\x00 ref"}],
-                        "used_by": [{"note": "Used\x00 later"}],
+                        "references": [{"raw": "Bad\x00 ref", "resolved_index": 0}],
+                        "used_by": [{"statement_index": 0, "note": "Used\x00 later"}],
                         "source_offsets": {"start": 0, "end": "bad\x00"},
                         "debug_note": "Bad\x00 debug",
                     }
@@ -266,8 +266,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
             document_id=document_id
         )
         assert stored["statements"][0]["statement"] == "Statement text."
-        assert stored["statements"][0]["references"] == []
-        assert stored["statements"][0]["used_by"] == []
+        assert stored["statements"][0]["references"] == [0]
+        assert stored["statements"][0]["used_by"] == [0]
         assert "source_offsets" not in stored["statements"][0]
         assert "debug_note" not in stored["statements"][0]
         statement_row = await session.scalar(
@@ -286,8 +286,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                             "type": "Theorem",
                             "author_label": "1",
                             "statement": "Statement text.",
-                            "references": [],
-                            "used_by": [],
+                            "references": [0],
+                            "used_by": [0],
                         }
                     ]
                 }

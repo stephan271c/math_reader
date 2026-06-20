@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
 from app.statement_index.normalization import (
     normalize_statement_label_candidates,
@@ -273,8 +274,18 @@ def _mentioned_statement_context(
         "document_title": record.document_title,
         "statement_index": statement.statement_index,
         "name": statement_display_name(statement),
-        "reference_names": _relationship_names(statement.references, by_index=by_index),
-        "used_by_names": _relationship_names(statement.used_by, by_index=by_index),
+        "reference_names": _relationship_names(
+            statement.references,
+            by_index=by_index,
+            source_statement=statement,
+            field_name="references",
+        ),
+        "used_by_names": _relationship_names(
+            statement.used_by,
+            by_index=by_index,
+            source_statement=statement,
+            field_name="used_by",
+        ),
         "markdown_start_line": statement.markdown_start_line,
         "markdown_end_line": statement.markdown_end_line,
         "proof_markdown_start_line": statement.proof_markdown_start_line,
@@ -286,11 +297,18 @@ def _relationship_names(
     statement_indices: Sequence[int],
     *,
     by_index: dict[int, StatementIndexRecord],
+    source_statement: StatementIndexRecord,
+    field_name: str,
 ) -> list[str]:
     names: list[str] = []
     for statement_index in statement_indices:
         statement = by_index.get(statement_index)
         if statement is None:
-            continue
+            raise StatementIndexContractError(
+                "Statement relationship pointer does not resolve for "
+                f"document_id={source_statement.document_id!s}, "
+                f"statement_index={source_statement.statement_index}, "
+                f"field={field_name}, target_statement_index={statement_index}."
+            )
         names.append(statement_display_name(statement))
     return names

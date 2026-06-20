@@ -114,13 +114,6 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     "author_label": "0",
                     "statement": "Theorem 0.",
                     "references": [],
-                    "used_by": [],
-                },
-                {
-                    "index": 2,
-                    "statement": "Unlabeled intermediate statement.",
-                    "references": [],
-                    "used_by": [],
                 },
                 {
                     "index": 3,
@@ -150,8 +143,7 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                             "bbox_2d": [0, 20, 100, 40],
                         }
                     ],
-                    "references": [0, 2],
-                    "used_by": [{"statement_index": 4}],
+                    "references": [0],
                 },
                 {
                     "index": 4,
@@ -159,7 +151,6 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
                     "author_label": "4",
                     "statement": "Corollary 4.",
                     "references": [3],
-                    "used_by": [],
                 },
             ]
         },

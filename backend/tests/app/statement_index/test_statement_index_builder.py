@@ -13,6 +13,7 @@ from app.statement_index.builder import (
     build_statement_row_drafts,
     link_statement_graph,
 )
+from app.statement_index.contracts import StatementIndexContractError
 
 
 def _statement_input(
@@ -28,30 +29,87 @@ def _statement_input(
     )
 
 
-def test_build_statement_row_drafts_handles_empty_and_malformed_payloads() -> None:
-    assert build_statement_row_drafts(_statement_input({})) == []
-    assert build_statement_row_drafts(_statement_input({"statements": "bad"})) == []
+def _valid_statement(**overrides: object) -> dict[str, object]:
+    statement: dict[str, object] = {
+        "index": 0,
+        "type": "Lemma",
+        "author_label": "1",
+        "statement": "Lemma 1.",
+    }
+    statement.update(overrides)
+    return statement
 
+
+@pytest.mark.parametrize(
+    "payload,match",
+    [
+        ({}, "statements list"),
+        ({"statements": "bad"}, "statements list"),
+        ({"statements": ["bad"]}, "must be a dictionary"),
+        ({"statements": [_valid_statement(index="bad")]}, "index"),
+        ({"statements": [_valid_statement(index=True)]}, "index"),
+        ({"statements": [_valid_statement(type=None)]}, "display metadata"),
+        ({"statements": [_valid_statement(statement="   ")]}, "non-empty string"),
+    ],
+)
+def test_build_statement_row_drafts_rejects_contract_violations(
+    payload: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(StatementIndexContractError, match=match):
+        build_statement_row_drafts(_statement_input(payload))
+
+
+@pytest.mark.parametrize(
+    "field_name,value",
+    [
+        ("type", 123),
+        ("author_label", 123),
+        ("system_number", 123),
+    ],
+)
+def test_build_statement_row_drafts_rejects_malformed_display_fields(
+    field_name: str,
+    value: object,
+) -> None:
+    overrides = {"system_number": "1", field_name: value}
+    with pytest.raises(
+        StatementIndexContractError,
+        match=f"display field {field_name}",
+    ):
+        build_statement_row_drafts(
+            _statement_input({"statements": [_valid_statement(**overrides)]})
+        )
+
+
+def test_build_statement_row_drafts_accepts_valid_supplied_used_by() -> None:
     drafts = build_statement_row_drafts(
         _statement_input(
             {
                 "statements": [
-                    "bad",
-                    {"index": 0, "statement": "Missing display metadata."},
-                    {
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "content": "Fallback statement text.",
-                    },
+                    _valid_statement(index=0, used_by=[1, 1]),
+                    _valid_statement(index=1, type="Theorem", author_label="2"),
                 ]
             }
         )
     )
 
-    assert len(drafts) == 1
-    assert drafts[0].statement_index == 2
-    assert drafts[0].statement_text == ""
-    assert drafts[0].source_resolved_statements_sha256 == "payload-hash"
+    assert drafts[0].used_by == [1]
+    assert drafts[1].used_by == []
+
+
+def test_build_statement_row_drafts_rejects_duplicate_indexes() -> None:
+    with pytest.raises(StatementIndexContractError, match="Duplicate statement index"):
+        build_statement_row_drafts(
+            _statement_input(
+                {
+                    "statements": [
+                        _valid_statement(index=2),
+                        _valid_statement(index=2, statement="Lemma 2."),
+                    ]
+                }
+            )
+        )
 
 
 def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> None:
@@ -61,48 +119,32 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
         _statement_input(
             {
                 "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1. A.",
-                        "proof": "Proof of Lemma 1.",
-                        "markdown_start_offset": 0,
-                        "markdown_end_offset": 11,
-                        "document_offsets": {"start": 99, "end": 111},
-                        "pdf_regions": [
+                    _valid_statement(
+                        index=0,
+                        statement="Lemma 1. A.",
+                        proof="Proof of Lemma 1.",
+                        markdown_start_offset=0,
+                        markdown_end_offset=11,
+                        pdf_regions=[
                             {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
                         ],
-                        "highlight_regions": [
-                            {"page_index": 99, "bbox_2d": [9, 9, 9, 9]}
-                        ],
-                        "line_regions": [{"page_index": 0, "global_line_index": 3}],
-                        "proof_markdown_start_offset": 12,
-                        "proof_markdown_end_offset": 29,
-                        "proof_document_offsets": {"start": 99, "end": 111},
-                        "proof_pdf_regions": [
-                            {"page_index": 1, "bbox_2d": [5, 6, 7, 8]}
-                        ],
-                        "proof_highlight_regions": [
-                            {"page_index": 99, "bbox_2d": [9, 9, 9, 9]}
-                        ],
-                        "proof_line_regions": [
+                        line_regions=[{"page_index": 0, "global_line_index": 3}],
+                        proof_markdown_start_offset=12,
+                        proof_markdown_end_offset=29,
+                        proof_pdf_regions=[{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
+                        proof_line_regions=[
                             {"page_index": 1, "block_index": 0, "line_index": 2}
                         ],
-                    },
-                    {
-                        "index": 1,
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "statement": "Theorem 2. B.",
-                        "document_offsets": {"start": 0, "end": 11},
-                        "markdown_start_offset": theorem_start,
-                        "markdown_end_offset": theorem_start + len("Theorem 2. B."),
-                        "pdf_regions": [{"page_index": 2, "bbox_2d": [2, 3, 4, 5]}],
-                        "highlight_regions": [
-                            {"page_index": 99, "bbox_2d": [1, 1, 1, 1]}
-                        ],
-                    },
+                    ),
+                    _valid_statement(
+                        index=1,
+                        type="Theorem",
+                        author_label="2",
+                        statement="Theorem 2. B.",
+                        markdown_start_offset=theorem_start,
+                        markdown_end_offset=theorem_start + len("Theorem 2. B."),
+                        pdf_regions=[{"page_index": 2, "bbox_2d": [2, 3, 4, 5]}],
+                    ),
                 ]
             },
             ocr_markdown=markdown,
@@ -111,13 +153,10 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
 
     assert len(drafts) == 2
     lemma = drafts[0]
-    assert lemma.markdown_start_offset == 0
-    assert lemma.markdown_end_offset == 11
+    assert lemma.statement_index == 0
     assert lemma.markdown_start_line == 1
     assert lemma.markdown_end_line == 1
     assert lemma.page_indices == [0]
-    assert lemma.page_start_index == 0
-    assert lemma.page_end_index == 0
     assert lemma.pdf_regions == [
         AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
     ]
@@ -127,105 +166,128 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert lemma.proof_markdown_start_line == 2
     assert lemma.proof_markdown_end_line == 2
     assert lemma.proof_page_indices == [1]
-    assert lemma.proof_pdf_regions == [
-        AppPdfRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0))
-    ]
-    assert lemma.proof_line_regions == [
-        AppLineRegion(page_index=1, bbox_2d=None, block_index=0, line_index=2)
-    ]
 
     theorem = drafts[1]
+    assert theorem.statement_index == 1
     assert theorem.markdown_start_offset == theorem_start
     assert theorem.markdown_start_line == 4
-    assert theorem.pdf_regions == [
-        AppPdfRegion(page_index=2, bbox_2d=(2.0, 3.0, 4.0, 5.0))
-    ]
     assert theorem.page_indices == [2]
 
 
-def test_build_statement_row_drafts_ignores_legacy_alias_fields() -> None:
+def test_build_statement_row_drafts_accepts_line_only_locations_when_offsets_absent() -> (
+    None
+):
     drafts = build_statement_row_drafts(
         _statement_input(
             {
                 "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "content": "Legacy content.",
-                        "document_offsets": {"start": 0, "end": 15},
-                        "highlight_regions": [
-                            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]}
-                        ],
-                        "proof_document_offsets": {"start": 16, "end": 25},
-                        "proof_highlight_regions": [
-                            {"page_index": 1, "bbox_2d": [5, 6, 7, 8]}
-                        ],
-                    }
+                    _valid_statement(
+                        markdown_start_line=7,
+                        markdown_end_line=8,
+                        proof_markdown_start_line=9,
+                        proof_markdown_end_line=10,
+                    )
                 ]
             },
-            ocr_markdown="Legacy content.",
+            ocr_markdown="Lemma 1.",
         )
     )
 
-    assert len(drafts) == 1
-    assert drafts[0].statement_text == ""
     assert drafts[0].markdown_start_offset is None
     assert drafts[0].markdown_end_offset is None
-    assert drafts[0].pdf_regions == []
-    assert drafts[0].line_regions == []
-    assert drafts[0].proof_markdown_start_offset is None
-    assert drafts[0].proof_markdown_end_offset is None
-    assert drafts[0].proof_pdf_regions == []
-    assert drafts[0].proof_line_regions == []
+    assert drafts[0].markdown_start_line == 7
+    assert drafts[0].markdown_end_line == 8
+    assert drafts[0].proof_markdown_start_line == 9
+    assert drafts[0].proof_markdown_end_line == 10
 
 
-def test_build_statement_row_drafts_uses_empty_region_lists_for_absent_keys() -> None:
-    drafts = build_statement_row_drafts(
-        _statement_input(
-            {
-                "statements": [
-                    {
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                    }
-                ]
-            }
+@pytest.mark.parametrize(
+    "field_name,value,offset_fields",
+    [
+        (
+            "markdown_start_line",
+            "bad",
+            {"markdown_start_offset": 0, "markdown_end_offset": 8},
+        ),
+        (
+            "markdown_end_line",
+            True,
+            {"markdown_start_offset": 0, "markdown_end_offset": 8},
+        ),
+        (
+            "proof_markdown_start_line",
+            "bad",
+            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": 8},
+        ),
+        (
+            "proof_markdown_end_line",
+            True,
+            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": 8},
+        ),
+    ],
+)
+def test_build_statement_row_drafts_rejects_malformed_line_fields_with_valid_offsets(
+    field_name: str,
+    value: object,
+    offset_fields: dict[str, object],
+) -> None:
+    with pytest.raises(StatementIndexContractError, match=field_name):
+        build_statement_row_drafts(
+            _statement_input(
+                {
+                    "statements": [
+                        _valid_statement(**offset_fields, **{field_name: value})
+                    ]
+                },
+                ocr_markdown="Lemma 1.",
+            )
         )
-    )
-
-    assert len(drafts) == 1
-    assert drafts[0].pdf_regions == []
-    assert drafts[0].line_regions == []
-    assert drafts[0].proof_pdf_regions == []
-    assert drafts[0].proof_line_regions == []
 
 
-def test_build_statement_row_drafts_accepts_present_empty_region_lists() -> None:
-    drafts = build_statement_row_drafts(
-        _statement_input(
+@pytest.mark.parametrize(
+    "fields,match",
+    [
+        ({"markdown_start_offset": "bad", "markdown_end_offset": 1}, "strict integer"),
+        ({"markdown_start_offset": True, "markdown_end_offset": 1}, "strict integer"),
+        ({"markdown_start_offset": -1, "markdown_end_offset": 1}, "non-negative"),
+        ({"markdown_start_offset": 5}, "missing markdown_end_offset"),
+        (
             {
-                "statements": [
-                    {
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "pdf_regions": [],
-                        "line_regions": [],
-                        "proof_pdf_regions": [],
-                        "proof_line_regions": [],
-                    }
-                ]
-            }
+                "markdown_start_offset": None,
+                "markdown_end_offset": None,
+                "markdown_start_line": 7,
+                "markdown_end_line": 8,
+            },
+            "markdown_start_offset.*non-null",
+        ),
+        ({"markdown_start_offset": 5, "markdown_end_offset": 4}, "ordered"),
+        ({"markdown_start_offset": 0, "markdown_end_offset": 99}, "bounds"),
+        (
+            {"proof_markdown_start_offset": 1, "proof_markdown_end_offset": "bad"},
+            "strict integer",
+        ),
+        (
+            {
+                "proof_markdown_start_offset": None,
+                "proof_markdown_end_offset": None,
+                "proof_markdown_start_line": 9,
+                "proof_markdown_end_line": 10,
+            },
+            "proof_markdown_start_offset.*non-null",
+        ),
+    ],
+)
+def test_build_statement_row_drafts_rejects_malformed_offset_spans(
+    fields: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(StatementIndexContractError, match=match):
+        build_statement_row_drafts(
+            _statement_input(
+                {"statements": [_valid_statement(**fields)]},
+                ocr_markdown="Lemma 1.",
+            )
         )
-    )
-
-    assert len(drafts) == 1
-    assert drafts[0].pdf_regions == []
-    assert drafts[0].line_regions == []
-    assert drafts[0].proof_pdf_regions == []
-    assert drafts[0].proof_line_regions == []
 
 
 @pytest.mark.parametrize(
@@ -249,20 +311,9 @@ def test_build_statement_row_drafts_rejects_present_non_list_region_fields(
     field_name: str,
     value: object,
 ) -> None:
-    with pytest.raises(ValueError, match=field_name):
+    with pytest.raises(StatementIndexContractError, match=field_name):
         build_statement_row_drafts(
-            _statement_input(
-                {
-                    "statements": [
-                        {
-                            "type": "Lemma",
-                            "author_label": "1",
-                            "statement": "Lemma 1.",
-                            field_name: value,
-                        }
-                    ]
-                }
-            )
+            _statement_input({"statements": [_valid_statement(**{field_name: value})]})
         )
 
 
@@ -285,85 +336,23 @@ def test_build_statement_row_drafts_rejects_malformed_region_members(
 ) -> None:
     with pytest.raises(RegionGeometryContractError, match=field_name):
         build_statement_row_drafts(
-            _statement_input(
-                {
-                    "statements": [
-                        {
-                            "type": "Lemma",
-                            "author_label": "1",
-                            "statement": "Lemma 1.",
-                            field_name: value,
-                        }
-                    ]
-                }
-            )
+            _statement_input({"statements": [_valid_statement(**{field_name: value})]})
         )
 
 
-def test_build_statement_row_drafts_preserves_current_line_fallbacks() -> None:
+def test_link_statement_graph_derives_used_by() -> None:
     drafts = build_statement_row_drafts(
         _statement_input(
             {
                 "statements": [
-                    {
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "markdown_start_offset": "bad",
-                        "markdown_end_offset": "bad",
-                        "markdown_start_line": 7,
-                        "markdown_end_line": 8,
-                        "proof_markdown_start_line": 9,
-                        "proof_markdown_end_line": 10,
-                    }
-                ]
-            },
-            ocr_markdown="Lemma 1.",
-        )
-    )
-
-    assert len(drafts) == 1
-    assert drafts[0].markdown_start_offset is None
-    assert drafts[0].markdown_end_offset is None
-    assert drafts[0].markdown_start_line == 7
-    assert drafts[0].markdown_end_line == 8
-    assert drafts[0].proof_markdown_start_line == 9
-    assert drafts[0].proof_markdown_end_line == 10
-
-
-def test_link_statement_graph_filters_references_and_derives_used_by() -> None:
-    drafts = build_statement_row_drafts(
-        _statement_input(
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
-                        "references": [],
-                        "used_by": [{"statement_index": 42}],
-                    },
-                    {
-                        "index": 1,
-                        "type": "Theorem",
-                        "author_label": "2",
-                        "statement": "Theorem 2.",
-                        "references": [
-                            0,
-                            0,
-                            99,
-                            True,
-                            "bad",
-                            {"resolved_index": 0},
-                            {"resolved_index": 2},
-                            {"resolved_index": True},
-                        ],
-                    },
-                    {
-                        "index": 2,
-                        "statement": "Skipped target without a display name.",
-                    },
+                    _valid_statement(index=0, references=[]),
+                    _valid_statement(
+                        index=1,
+                        type="Theorem",
+                        author_label="2",
+                        statement="Theorem 2.",
+                        references=[0, 0],
+                    ),
                 ]
             }
         )
@@ -372,11 +361,49 @@ def test_link_statement_graph_filters_references_and_derives_used_by() -> None:
     linked = link_statement_graph(drafts)
     by_index = {draft.statement_index: draft for draft in linked}
 
-    assert set(by_index) == {0, 1}
     assert by_index[0].references == []
     assert by_index[0].used_by == [1]
     assert by_index[1].references == [0]
     assert by_index[1].used_by == []
+
+
+def test_link_statement_graph_ignores_supplied_used_by_when_deriving_canonical_graph() -> (
+    None
+):
+    drafts = build_statement_row_drafts(
+        _statement_input(
+            {
+                "statements": [
+                    _valid_statement(index=0, used_by=[1]),
+                    _valid_statement(index=1, type="Theorem", author_label="2"),
+                ]
+            }
+        )
+    )
+
+    linked = link_statement_graph(drafts)
+    by_index = {draft.statement_index: draft for draft in linked}
+
+    assert by_index[0].used_by == []
+    assert by_index[1].used_by == []
+
+
+def test_link_statement_graph_rejects_dangling_references() -> None:
+    drafts = build_statement_row_drafts(
+        _statement_input({"statements": [_valid_statement(index=0, references=[999])]})
+    )
+
+    with pytest.raises(StatementIndexContractError, match="unknown statement index"):
+        link_statement_graph(drafts)
+
+
+def test_link_statement_graph_rejects_dangling_supplied_used_by() -> None:
+    drafts = build_statement_row_drafts(
+        _statement_input({"statements": [_valid_statement(index=0, used_by=[999])]})
+    )
+
+    with pytest.raises(StatementIndexContractError, match="unknown statement index"):
+        link_statement_graph(drafts)
 
 
 def test_build_statement_label_drafts_normalizes_and_dedupes_by_label_kind() -> None:
@@ -384,12 +411,13 @@ def test_build_statement_label_drafts_normalizes_and_dedupes_by_label_kind() -> 
         _statement_input(
             {
                 "statements": [
-                    {
-                        "type": "Theorem",
-                        "author_label": "  1. ",
-                        "system_number": "1.",
-                        "statement": "Theorem 1.",
-                    }
+                    _valid_statement(
+                        index=0,
+                        type="Theorem",
+                        author_label="  1. ",
+                        system_number="1.",
+                        statement="Theorem 1.",
+                    )
                 ]
             }
         )

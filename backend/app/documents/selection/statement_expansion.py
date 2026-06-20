@@ -15,6 +15,7 @@ from app.documents.selection.response_drafts import (
     SelectionStatementDraft,
 )
 from app.region_geometry import AppLineRegion
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 from app.statement_index.service import StatementIndexService
@@ -97,10 +98,14 @@ async def add_statement_context_to_selection(
                 reference_names=_relationship_names(
                     list(item.statement.references),
                     statement_names_by_index=statement_names_by_index,
+                    source_statement=item.statement,
+                    field_name="references",
                 ),
                 used_by_names=_relationship_names(
                     list(item.statement.used_by),
                     statement_names_by_index=statement_names_by_index,
+                    source_statement=item.statement,
+                    field_name="used_by",
                 ),
                 matched_parts=item.matched_parts,
                 coverage=item.coverage,
@@ -194,12 +199,21 @@ def _relationship_names(
     pointers: list[int],
     *,
     statement_names_by_index: dict[int, str],
+    source_statement: StatementIndexRecord,
+    field_name: str,
 ) -> list[str]:
     output: list[str] = []
     seen: set[str] = set()
     for pointer in pointers:
         name = statement_names_by_index.get(pointer)
-        if not name or name in seen:
+        if not name:
+            raise StatementIndexContractError(
+                "Statement relationship pointer does not resolve for "
+                f"document_id={source_statement.document_id!s}, "
+                f"statement_index={source_statement.statement_index}, "
+                f"field={field_name}, target_statement_index={pointer}."
+            )
+        if name in seen:
             continue
         seen.add(name)
         output.append(name)
