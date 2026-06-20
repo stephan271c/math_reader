@@ -89,6 +89,22 @@ class RagChunkingTests(unittest.TestCase):
                 self.assertLessEqual(chunk_start, start)
                 self.assertGreaterEqual(chunk_end, end)
 
+    def _build_single_statement_chunks(
+        self,
+        statement_payload: dict,
+        markdown: str,
+        *,
+        max_chars: int = 200,
+    ) -> list[dict]:
+        resolved = {"statements": [statement_payload]}
+        return build_rag_chunks(
+            markdown,
+            resolved,
+            layout_context=self._layout_context(markdown),
+            max_chars=max_chars,
+            min_chunk_chars=0,
+        )
+
     def test_build_rag_chunks_keeps_statement_atomic(self) -> None:
         statement = (
             "Theorem 2.1. Suppose alpha beta gamma delta epsilon zeta eta theta iota "
@@ -471,46 +487,279 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(chunks[0]["statements"][0]["statement"], statement)
         self.assertEqual(chunks[0]["statements"][0]["proof"], proof)
 
-    def test_build_rag_chunks_ignores_invalid_proof_offsets(self) -> None:
-        statement = "Proposition 3.4. The statement is still atomic."
-        proof = "Proof. Invalid proof offsets should not be trusted."
-        markdown = "\n\n".join([statement, proof, "Tail text after the proof."])
-        resolved = {
-            "statements": [
-                {
-                    "index": 34,
-                    "type": "Proposition",
-                    "author_label": "3.4",
-                    "statement": statement,
-                    "markdown_start_offset": 0,
-                    "markdown_end_offset": len(statement),
-                    "proof": proof,
-                    "proof_markdown_start_offset": True,
-                    "proof_markdown_end_offset": len(markdown) + 100,
-                }
-            ]
-        }
-
-        chunks = build_rag_chunks(
+    def test_build_rag_chunks_preserves_strict_statement_metadata_lists(self) -> None:
+        statement = "Proposition 3.4. The statement metadata is strict."
+        proof = "Proof. The proof metadata is strict too."
+        markdown = "\n\n".join([statement, proof])
+        proof_start = markdown.index(proof)
+        chunks = self._build_single_statement_chunks(
+            {
+                "index": 34,
+                "type": "Proposition",
+                "author_label": "3.4",
+                "statement": statement,
+                "markdown_start_offset": 0,
+                "markdown_end_offset": len(statement),
+                "proof": proof,
+                "proof_markdown_start_offset": proof_start,
+                "proof_markdown_end_offset": proof_start + len(proof),
+                "references": [1, 2],
+                "used_by": [5],
+                "page_indices": [0, 1],
+                "proof_page_indices": [1],
+            },
             markdown,
-            resolved,
-            layout_context=self._layout_context(markdown),
-            max_chars=70,
-            min_chunk_chars=0,
         )
 
-        self._assert_atomic(chunks, 0, len(statement))
         statement_chunk = next(
             chunk for chunk in chunks if 34 in chunk["statement_indices"]
         )
-        self.assertEqual(statement_chunk["text"], statement)
-        self.assertEqual(
-            sum(1 for chunk in chunks if 34 in chunk["statement_indices"]), 1
-        )
-        self.assertIsNone(
-            statement_chunk["statements"][0]["proof_markdown_start_offset"]
-        )
-        self.assertIsNone(statement_chunk["statements"][0]["proof_markdown_end_offset"])
+        context = statement_chunk["statements"][0]
+        self.assertEqual(context["references"], [1, 2])
+        self.assertEqual(context["used_by"], [5])
+        self.assertEqual(context["page_indices"], [0, 1])
+        self.assertEqual(context["proof_page_indices"], [1])
+
+    def test_build_rag_chunks_defaults_missing_or_null_statement_metadata_lists(
+        self,
+    ) -> None:
+        cases = [
+            {},
+            {
+                "references": None,
+                "used_by": None,
+                "page_indices": None,
+                "proof_page_indices": None,
+            },
+        ]
+        for extra_fields in cases:
+            with self.subTest(extra_fields=extra_fields):
+                statement = "Lemma 6. Optional metadata may be absent."
+                payload = {
+                    "index": 6,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    **extra_fields,
+                }
+
+                chunks = self._build_single_statement_chunks(payload, statement)
+
+                statement_chunk = next(
+                    chunk for chunk in chunks if 6 in chunk["statement_indices"]
+                )
+                context = statement_chunk["statements"][0]
+                self.assertEqual(context["references"], [])
+                self.assertEqual(context["used_by"], [])
+                self.assertEqual(context["page_indices"], [])
+                self.assertEqual(context["proof_page_indices"], [])
+                self.assertIsNone(context["proof_markdown_start_offset"])
+                self.assertIsNone(context["proof_markdown_end_offset"])
+
+    def test_build_rag_chunks_rejects_non_list_statement_metadata(self) -> None:
+        statement = "Lemma 7. Reference metadata must be a list."
+        with self.assertRaisesRegex(ValueError, r"references must be a list"):
+            self._build_single_statement_chunks(
+                {
+                    "index": 7,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "references": "1",
+                },
+                statement,
+            )
+
+    def test_build_rag_chunks_rejects_blank_markdown_non_list_statement_metadata(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(ValueError, r"references must be a list"):
+            self._build_single_statement_chunks(
+                {
+                    "index": 70,
+                    "statement": "Lemma 70. Blank markdown still validates metadata.",
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": 1,
+                    "references": "1",
+                },
+                "   ",
+            )
+
+    def test_build_rag_chunks_rejects_invalid_statement_metadata_list_items(
+        self,
+    ) -> None:
+        cases = [
+            ("references", [True], r"references\[0\] must be an integer"),
+            ("references", ["1"], r"references\[0\] must be an integer"),
+            (
+                "proof_page_indices",
+                [{}],
+                r"proof_page_indices\[0\] must be an integer",
+            ),
+        ]
+        for field_name, value, expected_message in cases:
+            with self.subTest(field_name=field_name, value=value):
+                statement = f"Lemma 8. {field_name} metadata must be strict."
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    self._build_single_statement_chunks(
+                        {
+                            "index": 8,
+                            "statement": statement,
+                            "markdown_start_offset": 0,
+                            "markdown_end_offset": len(statement),
+                            field_name: value,
+                        },
+                        statement,
+                    )
+
+    def test_build_rag_chunks_rejects_duplicate_statement_metadata_list_items(
+        self,
+    ) -> None:
+        statement = "Lemma 9. Duplicate references reveal bad upstream metadata."
+        with self.assertRaisesRegex(
+            ValueError, r"references contains duplicate value 2"
+        ):
+            self._build_single_statement_chunks(
+                {
+                    "index": 9,
+                    "statement": statement,
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": len(statement),
+                    "references": [2, 2],
+                },
+                statement,
+            )
+
+    def test_build_rag_chunks_rejects_invalid_proof_offsets(self) -> None:
+        statement = "Proposition 3.4. The statement is still atomic."
+        proof = "Proof. Invalid proof offsets should fail fast."
+        markdown = "\n\n".join([statement, proof, "Tail text after the proof."])
+        proof_start = markdown.index(proof)
+        base_payload = {
+            "index": 34,
+            "type": "Proposition",
+            "author_label": "3.4",
+            "statement": statement,
+            "markdown_start_offset": 0,
+            "markdown_end_offset": len(statement),
+            "proof": proof,
+        }
+        cases = [
+            (
+                {"proof_markdown_start_offset": True},
+                r"proof offsets must include both",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": True,
+                    "proof_markdown_end_offset": proof_start + len(proof),
+                },
+                r"proof_markdown_start_offset must be an integer",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": proof_start,
+                    "proof_markdown_end_offset": "end",
+                },
+                r"proof_markdown_end_offset must be an integer",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": proof_start,
+                },
+                r"proof offsets must include both",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": None,
+                },
+                r"proof offsets must include both",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": proof_start + len(proof),
+                    "proof_markdown_end_offset": proof_start,
+                },
+                r"proof offsets must satisfy",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": -1,
+                    "proof_markdown_end_offset": proof_start + len(proof),
+                },
+                r"proof_markdown_start_offset must be non-negative",
+            ),
+            (
+                {
+                    "proof_markdown_start_offset": proof_start,
+                    "proof_markdown_end_offset": len(markdown) + 100,
+                },
+                r"proof_markdown_end_offset is out of range",
+            ),
+        ]
+
+        for extra_fields, expected_message in cases:
+            with self.subTest(extra_fields=extra_fields):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    self._build_single_statement_chunks(
+                        {
+                            **base_payload,
+                            **extra_fields,
+                        },
+                        markdown,
+                        max_chars=70,
+                    )
+
+    def test_build_rag_chunks_rejects_blank_markdown_invalid_proof_offsets(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            ValueError, r"proof_markdown_end_offset is out of range"
+        ):
+            self._build_single_statement_chunks(
+                {
+                    "index": 71,
+                    "statement": "Lemma 71. Blank markdown still validates proofs.",
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": 1,
+                    "proof": "Proof. The offset pair cannot fit blank markdown.",
+                    "proof_markdown_start_offset": 0,
+                    "proof_markdown_end_offset": 1,
+                },
+                "",
+            )
+
+    def test_build_rag_chunks_allows_missing_proof_offsets(self) -> None:
+        statement = "Proposition 3.5. Missing proof offsets mean no proof span."
+        cases = [
+            {},
+            {
+                "proof_markdown_start_offset": None,
+                "proof_markdown_end_offset": None,
+            },
+        ]
+        for extra_fields in cases:
+            with self.subTest(extra_fields=extra_fields):
+                chunks = self._build_single_statement_chunks(
+                    {
+                        "index": 35,
+                        "type": "Proposition",
+                        "author_label": "3.5",
+                        "statement": statement,
+                        "markdown_start_offset": 0,
+                        "markdown_end_offset": len(statement),
+                        "proof": "Proof. This proof has no trusted offsets.",
+                        **extra_fields,
+                    },
+                    statement,
+                )
+
+                statement_chunk = next(
+                    chunk for chunk in chunks if 35 in chunk["statement_indices"]
+                )
+                context = statement_chunk["statements"][0]
+                self.assertIsNone(context["proof_markdown_start_offset"])
+                self.assertIsNone(context["proof_markdown_end_offset"])
 
     def test_build_rag_chunks_accepts_compact_whitespace_statement_span(self) -> None:
         ocr_statement = "Lemma 1. Let x be fixed.\n\n$$\nx=1\n$$"

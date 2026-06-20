@@ -118,14 +118,26 @@ def _validated_statement_items(
     return items
 
 
-def _strict_int_list(value: Any) -> list[int]:
-    if not isinstance(value, list):
+def _optional_strict_int_list(
+    value: Any, *, field_name: str, statement_index: int
+) -> list[int]:
+    if value is None:
         return []
+    if not isinstance(value, list):
+        raise ValueError(f"RAG statement {statement_index} {field_name} must be a list")
     output: list[int] = []
     seen: set[int] = set()
-    for item in value:
-        if not isinstance(item, int) or isinstance(item, bool) or item in seen:
-            continue
+    for item_index, item in enumerate(value):
+        if not isinstance(item, int) or isinstance(item, bool):
+            raise ValueError(
+                f"RAG statement {statement_index} "
+                f"{field_name}[{item_index}] must be an integer"
+            )
+        if item in seen:
+            raise ValueError(
+                f"RAG statement {statement_index} {field_name} contains "
+                f"duplicate value {item}"
+            )
         seen.add(item)
         output.append(item)
     return output
@@ -179,6 +191,58 @@ def _bounded_span_or_none(
     return TextSpan(start, end)
 
 
+def _optional_proof_span_from_payload(
+    statement: dict[str, Any],
+    *,
+    statement_index: int,
+    text_length: int | None,
+) -> TextSpan | None:
+    start_field = "proof_markdown_start_offset"
+    end_field = "proof_markdown_end_offset"
+    start_present = start_field in statement
+    end_present = end_field in statement
+    if not start_present and not end_present:
+        return None
+    if start_present != end_present:
+        raise ValueError(
+            f"RAG statement {statement_index} proof offsets must include both "
+            f"{start_field} and {end_field}"
+        )
+    start_value = statement.get(start_field)
+    end_value = statement.get(end_field)
+    if start_value is None and end_value is None:
+        return None
+    if start_value is None or end_value is None:
+        raise ValueError(
+            f"RAG statement {statement_index} proof offsets must include both "
+            f"{start_field} and {end_field}"
+        )
+    if not isinstance(start_value, int) or isinstance(start_value, bool):
+        raise ValueError(
+            f"RAG statement {statement_index} {start_field} must be an integer"
+        )
+    if not isinstance(end_value, int) or isinstance(end_value, bool):
+        raise ValueError(
+            f"RAG statement {statement_index} {end_field} must be an integer"
+        )
+    if start_value < 0:
+        raise ValueError(
+            f"RAG statement {statement_index} {start_field} must be non-negative"
+        )
+    if end_value < 0:
+        raise ValueError(
+            f"RAG statement {statement_index} {end_field} must be non-negative"
+        )
+    if start_value >= end_value:
+        raise ValueError(
+            f"RAG statement {statement_index} proof offsets must satisfy "
+            f"{start_field} < {end_field}"
+        )
+    if text_length is not None and end_value > text_length:
+        raise ValueError(f"RAG statement {statement_index} {end_field} is out of range")
+    return TextSpan(start_value, end_value)
+
+
 def _statement_display_name(statement: dict[str, Any], fallback_index: int) -> str:
     statement_type = statement.get("type")
     label = statement.get("author_label") or statement.get("system_number")
@@ -198,10 +262,12 @@ def _statement_context_from_payload(
 ) -> dict[str, Any]:
     statement_start = _strict_int_or_none(statement.get("markdown_start_offset"))
     statement_end = _strict_int_or_none(statement.get("markdown_end_offset"))
-    proof_start = _strict_int_or_none(statement.get("proof_markdown_start_offset"))
-    proof_end = _strict_int_or_none(statement.get("proof_markdown_end_offset"))
     statement_span = _bounded_span_or_none(statement_start, statement_end, text_length)
-    proof_span = _bounded_span_or_none(proof_start, proof_end, text_length)
+    proof_span = _optional_proof_span_from_payload(
+        statement,
+        statement_index=statement_index,
+        text_length=text_length,
+    )
     statement_start_line = _strict_int_or_none(statement.get("markdown_start_line"))
     statement_end_line = _strict_int_or_none(statement.get("markdown_end_line"))
     proof_start_line = _strict_int_or_none(statement.get("proof_markdown_start_line"))
@@ -229,14 +295,26 @@ def _statement_context_from_payload(
         "author_label": statement.get("author_label"),
         "system_number": statement.get("system_number"),
         "labels": _list_field(statement.get("labels")),
-        "references": _strict_int_list(statement.get("references")),
-        "used_by": _strict_int_list(statement.get("used_by")),
+        "references": _optional_strict_int_list(
+            statement.get("references"),
+            field_name="references",
+            statement_index=statement_index,
+        ),
+        "used_by": _optional_strict_int_list(
+            statement.get("used_by"),
+            field_name="used_by",
+            statement_index=statement_index,
+        ),
         "statement": statement.get("statement"),
         "markdown_start_offset": statement_span.start if statement_span else None,
         "markdown_end_offset": statement_span.end if statement_span else None,
         "markdown_start_line": statement_start_line,
         "markdown_end_line": statement_end_line,
-        "page_indices": _strict_int_list(statement.get("page_indices")),
+        "page_indices": _optional_strict_int_list(
+            statement.get("page_indices"),
+            field_name="page_indices",
+            statement_index=statement_index,
+        ),
         "pdf_regions": _pdf_region_list(
             statement.get("pdf_regions"),
             field_name="pdf_regions",
@@ -250,7 +328,11 @@ def _statement_context_from_payload(
         "proof_markdown_end_offset": proof_span.end if proof_span else None,
         "proof_markdown_start_line": proof_start_line,
         "proof_markdown_end_line": proof_end_line,
-        "proof_page_indices": _strict_int_list(statement.get("proof_page_indices")),
+        "proof_page_indices": _optional_strict_int_list(
+            statement.get("proof_page_indices"),
+            field_name="proof_page_indices",
+            statement_index=statement_index,
+        ),
         "proof_pdf_regions": _pdf_region_list(
             statement.get("proof_pdf_regions"),
             field_name="proof_pdf_regions",
@@ -260,6 +342,31 @@ def _statement_context_from_payload(
             field_name="proof_line_regions",
         ),
     }
+
+
+def _preflight_statement_metadata(
+    statement_items: list[StatementPayloadItem],
+    *,
+    text_length: int,
+) -> None:
+    for item in statement_items:
+        statement = item.statement
+        for field_name in (
+            "references",
+            "used_by",
+            "page_indices",
+            "proof_page_indices",
+        ):
+            _optional_strict_int_list(
+                statement.get(field_name),
+                field_name=field_name,
+                statement_index=item.index,
+            )
+        _optional_proof_span_from_payload(
+            statement,
+            statement_index=item.index,
+            text_length=text_length,
+        )
 
 
 def _line_starts(text: str) -> list[int]:
@@ -366,10 +473,10 @@ def _statement_intervals(
         )
         assert statement_span is not None
 
-        proof_span = _valid_span_from_offsets(
-            text,
-            statement.get("proof_markdown_start_offset"),
-            statement.get("proof_markdown_end_offset"),
+        proof_span = _optional_proof_span_from_payload(
+            statement,
+            statement_index=item.index,
+            text_length=len(text),
         )
         protected_span = statement_span
         if proof_span is not None:
@@ -412,6 +519,7 @@ def _build_rag_chunks_with_diagnostics(
     if min_chunk_chars < 0:
         raise ValueError("min_chunk_chars must be non-negative")
     statement_items = _validated_statement_items(resolved_payload)
+    _preflight_statement_metadata(statement_items, text_length=len(text))
     interval_result = _statement_intervals(text, statement_items)
     statement_intervals = interval_result.intervals
     statement_span_validation = _statement_span_validation_manifest(
