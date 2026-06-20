@@ -10,13 +10,16 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.references.identity import (
     ReferenceIdentity,
-    ReferenceIdentityCategory,
     equation_identities,
     parsed_statement_identity,
     reference_identity_to_dict,
     semantic_locator_identity,
 )
 from doc_processing.references.structured_payloads import (
+    REFERENCE_IDENTITY_CATEGORIES,
+    StructuredReferenceIdentityPayload,
+    validate_reference_identity_payload,
+    validate_reference_identity_payloads,
     validate_structured_reference_fields,
 )
 
@@ -33,11 +36,6 @@ StructuredReferenceValidationState = Literal[
     "linked_ref_object",
 ]
 
-REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
-    "statement",
-    "equation",
-    "semantic_locator",
-}
 PROGRAMMATIC_REFERENCE_KINDS: set[ProgrammaticReferenceKind] = {
     "absolute",
     "relative",
@@ -49,12 +47,7 @@ PROGRAMMATIC_REFERENCE_SOURCE_FIELDS: set[ProgrammaticReferenceSourceField] = {
 }
 
 
-class ReferenceIdentityPayload(TypedDict, total=False):
-    category: Required[ReferenceIdentityCategory]
-    signature: Required[str]
-    statement_type: str
-    locator: str
-    citation_items: list[str]
+ReferenceIdentityPayload = StructuredReferenceIdentityPayload
 
 
 class ProgrammaticReferencePayload(TypedDict, total=False):
@@ -191,180 +184,6 @@ def comparable_reference_identities(ref: dict[str, Any]) -> list[ReferenceIdenti
 
     statement_identity = _statement_identity_from_comparable_ref(ref)
     return [statement_identity] if statement_identity is not None else []
-
-
-def _required_non_empty_string(
-    payload: Mapping[str, Any],
-    key: str,
-    *,
-    context: str,
-) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{context} {key} must be a non-empty string")
-    return value.strip()
-
-
-def _absent(payload: Mapping[str, Any], key: str, *, context: str) -> None:
-    if key in payload:
-        raise ValueError(f"{context} {key} must be absent")
-
-
-def _required_non_empty_string_list(
-    payload: Mapping[str, Any],
-    key: str,
-    *,
-    context: str,
-) -> list[str]:
-    value = payload.get(key)
-    if not isinstance(value, list) or not value:
-        raise ValueError(f"{context} {key} must be a non-empty string list")
-
-    items: list[str] = []
-    for item_index, item in enumerate(value):
-        if not isinstance(item, str) or not item.strip():
-            raise ValueError(
-                f"{context} {key}[{item_index}] must be a non-empty string"
-            )
-        items.append(item.strip())
-    return items
-
-
-def _signature_with_prefix(
-    identity: Mapping[str, Any],
-    *,
-    category: ReferenceIdentityCategory,
-    context: str,
-) -> str:
-    signature = identity.get("signature")
-    prefix = f"{category}:"
-    if (
-        not isinstance(signature, str)
-        or not signature
-        or not signature.startswith(prefix)
-        or not signature.removeprefix(prefix)
-    ):
-        raise ValueError(
-            f"{context} signature must be a non-empty string with {prefix!r} prefix"
-        )
-    return signature
-
-
-def _validated_identity_dict(
-    identity_obj: ReferenceIdentity,
-    *,
-    supplied_signature: str,
-    context: str,
-) -> ReferenceIdentityPayload:
-    expected_signature = identity_obj.signature
-    if supplied_signature != expected_signature:
-        raise ValueError(
-            f"{context} signature must match canonical identity {expected_signature!r}"
-        )
-    return cast(ReferenceIdentityPayload, reference_identity_to_dict(identity_obj))
-
-
-def validate_reference_identity_payload(
-    identity: Mapping[str, Any],
-    *,
-    context: str,
-) -> ReferenceIdentityPayload:
-    allowed_keys = {
-        "category",
-        "signature",
-        "statement_type",
-        "locator",
-        "citation_items",
-    }
-    unexpected_keys = set(identity) - allowed_keys
-    if unexpected_keys:
-        raise ValueError(
-            f"{context} has unexpected identity key(s): {sorted(unexpected_keys)}"
-        )
-
-    category = identity.get("category")
-    if not isinstance(category, str) or category not in REFERENCE_IDENTITY_CATEGORIES:
-        raise ValueError(
-            f"{context} category must be one of {sorted(REFERENCE_IDENTITY_CATEGORIES)}"
-        )
-    category = cast(ReferenceIdentityCategory, category)
-
-    signature = _signature_with_prefix(identity, category=category, context=context)
-
-    if category == "statement":
-        statement_type = _required_non_empty_string(
-            identity, "statement_type", context=context
-        )
-        locator = _required_non_empty_string(identity, "locator", context=context)
-        _absent(identity, "citation_items", context=context)
-        return _validated_identity_dict(
-            ReferenceIdentity(
-                category=category,
-                signature=f"statement:{statement_type}|{locator}",
-                statement_type=statement_type,
-                locator=locator,
-            ),
-            supplied_signature=signature,
-            context=context,
-        )
-
-    if category == "equation":
-        locator = _required_non_empty_string(identity, "locator", context=context)
-        _absent(identity, "statement_type", context=context)
-        _absent(identity, "citation_items", context=context)
-        return _validated_identity_dict(
-            ReferenceIdentity(
-                category=category,
-                signature=f"equation:{locator}",
-                locator=locator,
-            ),
-            supplied_signature=signature,
-            context=context,
-        )
-
-    statement_type = _required_non_empty_string(
-        identity, "statement_type", context=context
-    )
-    locator = _required_non_empty_string(identity, "locator", context=context)
-    citation_items = _required_non_empty_string_list(
-        identity, "citation_items", context=context
-    )
-    return _validated_identity_dict(
-        ReferenceIdentity(
-            category=category,
-            signature=(
-                f"semantic_locator:{statement_type}|{locator}|"
-                f"{','.join(citation_items)}"
-            ),
-            statement_type=statement_type,
-            locator=locator,
-            citation_items=tuple(citation_items),
-        ),
-        supplied_signature=signature,
-        context=context,
-    )
-
-
-def validate_reference_identity_payloads(
-    identities: object,
-    *,
-    context: str,
-) -> list[ReferenceIdentityPayload]:
-    if not isinstance(identities, list):
-        raise ValueError(f"{context} comparison_identities must be a list")
-
-    validated: list[ReferenceIdentityPayload] = []
-    for identity_index, identity in enumerate(identities):
-        identity_context = f"{context} comparison_identities[{identity_index}]"
-        if not isinstance(identity, Mapping):
-            raise ValueError(f"{identity_context} must be an object")
-        validated.append(
-            validate_reference_identity_payload(
-                identity,
-                context=identity_context,
-            )
-        )
-    return validated
 
 
 def _optional_string_field(
@@ -646,13 +465,11 @@ def to_identity_comparable_entries(
 def to_structured_comparable_entries(
     refs: list[Mapping[str, Any]],
 ) -> list[ComparableReferenceEntryPayload]:
-    entries: list[ComparableReferenceEntryPayload] = []
-    for ref in refs:
-        for identity in _structured_comparable_identities(ref):
-            entries.append(
-                _comparison_entry(ref=ref, identity=identity, origin="structured")
-            )
-    return _sorted_comparable_entries(entries)
+    validations = validate_structured_references_for_audit(
+        refs,
+        context="structured reference",
+    )
+    return structured_comparable_entries_from_validations(validations)
 
 
 def _has_non_empty_string(payload: Mapping[str, Any], field_name: str) -> bool:

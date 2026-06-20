@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import inspect
 from collections import UserDict
 from typing import Any
 
 import pytest
 
+from doc_processing.references import contracts
 from doc_processing.references.contracts import ReferenceResolverStatementPayload
 from doc_processing.references.resolver import attach_used_by_links, resolve_references
 
@@ -117,6 +119,46 @@ def test_resolve_references_rejects_malformed_reference_kind() -> None:
         )
 
 
+def test_resolve_references_rejects_malformed_kind_before_identity_check() -> None:
+    statement = _resolver_statement(references=[{"kind": 3}])
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 field 'kind' "
+            "must be a string"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_unsupported_reference_kind() -> None:
+    statement = _resolver_statement(references=[{"raw": "Lemma 1", "kind": "nonsense"}])
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 field 'kind' "
+            "must be one of"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
 def test_resolve_references_rejects_unsupported_reference_root_key() -> None:
     statement = _resolver_statement(
         references=[{"raw": "Lemma 1", "unexpected": object()}]
@@ -175,6 +217,40 @@ def test_resolve_references_rejects_malformed_equation_link_field() -> None:
         )
 
 
+def test_resolve_references_rejects_malformed_comparison_identity() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "raw": "Lemma 1",
+                "comparison_identities": [
+                    {
+                        "category": "statement",
+                        "signature": "statement:lemma|2",
+                        "statement_type": "lemma",
+                        "locator": "1",
+                    }
+                ],
+            }
+        ]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"comparison_identities\[0\] signature must match canonical "
+            r"identity 'statement:lemma\|1'"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
 def test_resolve_references_accepts_mapping_like_reference_items() -> None:
     statements = [
         _resolver_statement(index=10, author_label="1", system_number="1"),
@@ -210,6 +286,54 @@ def test_resolve_references_accepts_mapping_like_reference_items() -> None:
     assert resolved_ref["resolved_index"] == 10
 
 
+def test_resolve_references_keeps_no_kind_raw_text_as_domain_outcome() -> None:
+    statement = _resolver_statement(references=[{"raw": "unclassified reference"}])
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["raw"] == "unclassified reference"
+    assert resolved_ref["resolution_method"] == "non_absolute_unresolved"
+
+
+def test_resolve_references_keeps_valid_candidate_reference_as_domain_outcome() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "kind": "candidate",
+                "candidate_resolutions": [
+                    {
+                        "index": 12,
+                        "type": "Lemma",
+                        "labels": ["1"],
+                    }
+                ],
+            }
+        ]
+    )
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["kind"] == "candidate"
+    assert resolved_ref["candidate_resolutions"][0]["index"] == 12
+    assert resolved_ref["resolution_method"] == "non_absolute_unresolved"
+
+
 def test_resolve_references_keeps_structured_unresolved_references_as_domain_outcome() -> (
     None
 ):
@@ -237,6 +361,13 @@ def test_resolve_references_keeps_structured_unresolved_references_as_domain_out
     assert resolved_ref["raw"] == "Lemma 99"
     assert resolved_ref["resolved_index"] is None
     assert result.unresolved
+
+
+def test_resolver_reference_boundary_returns_canonical_validation_result() -> None:
+    source = inspect.getsource(contracts._validate_resolver_reference_payload)
+
+    assert "validate_structured_reference_fields" in source
+    assert "return cast(" not in source
 
 
 def test_attach_used_by_links_rejects_missing_source_statement_index() -> None:

@@ -577,6 +577,23 @@ def test_attach_reference_audits_rejects_malformed_present_structured_field() ->
         attach_reference_audits_to_statements(statements)
 
 
+def test_attach_reference_audits_rejects_unsupported_structured_kind() -> None:
+    statements = [
+        _statement(
+            references=[
+                {
+                    "raw": "Lemma 1",
+                    "kind": "nonsense",
+                    "target": "1",
+                }
+            ]
+        )
+    ]
+
+    with pytest.raises(ValueError, match="kind must be one of"):
+        attach_reference_audits_to_statements(statements)
+
+
 def test_structured_reference_audit_rejects_unsupported_reference_root_key() -> None:
     with pytest.raises(
         ValueError,
@@ -607,6 +624,39 @@ def test_structured_reference_audit_rejects_malformed_nested_resolver_fields() -
         audit_references_for_statement(
             _statement(),
             [{"raw": "Lemma 1", "equation_link": {"status": 3}}],
+        )
+
+
+def test_structured_reference_audit_rejects_malformed_comparison_identity() -> None:
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"structured_refs\[0\] comparison_identities\[0\] signature "
+            r"must match canonical identity 'statement:lemma\|1'"
+        ),
+    ):
+        audit_references_for_statement(
+            _statement(),
+            [
+                {
+                    "raw": "Lemma 1",
+                    "comparison_identities": [
+                        {
+                            "category": "statement",
+                            "signature": "statement:lemma|2",
+                            "statement_type": "lemma",
+                            "locator": "1",
+                        }
+                    ],
+                }
+            ],
+        )
+
+
+def test_structured_comparable_expansion_uses_canonical_validation() -> None:
+    with pytest.raises(ValueError, match="kind must be one of"):
+        to_structured_comparable_entries(
+            [{"raw": "Lemma 1", "kind": "nonsense", "target": "1"}]
         )
 
 
