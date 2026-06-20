@@ -25,6 +25,7 @@ async def test_read_file_reads_default_window(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     markdown = "\n".join(f"Line {index}" for index in range(1, 602))
@@ -61,11 +62,13 @@ async def test_read_file_allows_project_document(
     await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "first.pdf"},
     )
     second_document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "second.pdf"},
         )
     ).json()
     await _seed_ready_document(
@@ -96,6 +99,7 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     await _seed_ready_document(
@@ -137,6 +141,7 @@ async def test_read_file_reports_line_limit_truncation(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     await _seed_ready_document(
@@ -171,6 +176,7 @@ async def test_read_file_reports_total_char_truncation(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     await _seed_ready_document(
@@ -207,6 +213,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     await _seed_ready_document(
@@ -245,6 +252,7 @@ async def test_read_file_clamps_limit(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     markdown = "\n".join(f"Line {index}" for index in range(1, 2102))
@@ -279,6 +287,7 @@ async def test_read_file_rejects_unlinked_document(
         await client.post(
             f"/api/v1/projects/{first_project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     await _seed_ready_document(session_factory, document["id"])
@@ -301,6 +310,7 @@ async def test_read_file_rejects_document_without_ocr(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
 
@@ -324,6 +334,7 @@ async def test_read_file_rejects_offset_beyond_document(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
     await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta")

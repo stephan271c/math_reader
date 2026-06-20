@@ -49,7 +49,6 @@ async def _seed_document(
             id=document_id,
             title="Doc",
             original_filename="doc.pdf",
-            content_type="application/pdf",
             file_size=15,
             checksum_sha256="a" * 64,
             status=status,

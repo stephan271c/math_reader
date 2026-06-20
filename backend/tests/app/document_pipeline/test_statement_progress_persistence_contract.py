@@ -26,7 +26,6 @@ async def _seed_ocr_ready_document(session_factory, document_id) -> None:
                 id=document_id,
                 title="Doc",
                 original_filename="doc.pdf",
-                content_type="application/pdf",
                 file_size=15,
                 checksum_sha256="a" * 64,
                 status=DocumentStatus.ocr_ready,

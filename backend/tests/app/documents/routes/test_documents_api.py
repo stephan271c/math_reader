@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import inspect, select
+from sqlalchemy import func, inspect, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -40,6 +40,7 @@ from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
 )
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.ocr_source_fixtures import one_page_pdf_with_text
 
 
 _EXTRACTION_MODEL = "openrouter/owl-alpha"
@@ -56,6 +57,20 @@ def _upload_extraction_form(api_key: str) -> dict[str, str]:
         "extraction_base_url": _EXTRACTION_BASE_URL,
         "extraction_chunk_limit": str(_EXTRACTION_CHUNK_LIMIT),
     }
+
+
+async def _document_persistence_counts(session_factory) -> tuple[int, int, int]:
+    async with session_factory() as session:
+        document_count = await session.scalar(
+            select(func.count()).select_from(Document)
+        )
+        artifact_count = await session.scalar(
+            select(func.count()).select_from(DocumentArtifact)
+        )
+        link_count = await session.scalar(
+            select(func.count()).select_from(ProjectDocument)
+        )
+    return document_count or 0, artifact_count or 0, link_count or 0
 
 
 @pytest.mark.parametrize(
@@ -183,6 +198,9 @@ async def test_upload_persists_document_and_artifact(
     assert response.status_code == 201
     document = response.json()
     assert document["title"] == "Paper Title"
+    assert "content_type" not in document
+    assert document["file_size"] == len(pdf_bytes)
+    assert document["checksum_sha256"] == hashlib.sha256(pdf_bytes).hexdigest()
     assert document["status"] == "ocr_pending"
     assert project["id"] in document["project_ids"]
     assert len(captured_document_tasks.ocr_calls) == 1
@@ -192,16 +210,76 @@ async def test_upload_persists_document_and_artifact(
     assert captured_document_tasks.ocr_payloads() == [(document["id"], config_id)]
 
     async with session_factory() as session:
+        stored = await session.get(Document, UUID(document["id"]))
         artifact = await session.scalar(
             select(DocumentArtifact).where(
                 DocumentArtifact.document_id == UUID(document["id"])
             )
         )
+        assert stored is not None
+        assert stored.title == "Paper Title"
+        assert stored.original_filename == "paper.pdf"
+        assert stored.file_size == len(pdf_bytes)
+        assert stored.checksum_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact is not None
         assert artifact.source_pdf == pdf_bytes
+        assert artifact.source_pdf_sha256 == hashlib.sha256(pdf_bytes).hexdigest()
         assert artifact.annotated_pdf is None
         assert artifact.annotated_pdf_sha256 is None
         assert artifact.annotation_revision == 0
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        (b"", "empty_pdf_upload"),
+        (b"not a pdf", "invalid_pdf_signature"),
+        (b"%PDF-1.4 not readable", "unreadable_pdf"),
+    ],
+)
+async def test_upload_rejects_invalid_source_pdf_before_persistence(
+    client,
+    session_factory,
+    payload: bytes,
+    reason: str,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": f"P {reason}"})
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", payload, "application/pdf")},
+        data={"title": "Paper Title"},
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "invalid_pdf_upload"
+    assert error["details"]["reason"] == reason
+    assert await _document_persistence_counts(session_factory) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("data", [{}, {"title": "   "}])
+async def test_upload_rejects_missing_or_blank_title_before_persistence(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    data: dict[str, str],
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": f"P {uuid4()}"})
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data=data,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "request_validation_failed"
+    assert await _document_persistence_counts(session_factory) == (0, 0, 0)
 
 
 async def test_project_document_listing_does_not_load_large_artifact_fields(
@@ -242,7 +320,6 @@ async def test_list_document_statement_catalog_returns_lightweight_items(
         document = Document(
             title="Statement Document",
             original_filename="statements.pdf",
-            content_type="application/pdf",
             file_size=8,
             checksum_sha256="1" * 64,
             status=DocumentStatus.statements_ready,
@@ -357,7 +434,6 @@ async def test_get_document_statement_detail_returns_rich_context(
         document = Document(
             title="Statement Detail",
             original_filename="detail.pdf",
-            content_type="application/pdf",
             file_size=8,
             checksum_sha256="4" * 64,
             status=DocumentStatus.statements_ready,
@@ -492,6 +568,7 @@ async def test_link_existing_document_into_new_project(
     upload = await client.post(
         f"/api/v1/projects/{first_project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
 
@@ -519,7 +596,6 @@ async def test_link_existing_documents_service_does_not_commit_caller_session(
         document = Document(
             title="Uncommitted Link",
             original_filename="uncommitted.pdf",
-            content_type="application/pdf",
             file_size=8,
             checksum_sha256="9" * 64,
             status=DocumentStatus.uploaded,
@@ -554,7 +630,6 @@ async def test_project_document_listing_includes_processing_progress(
         document = Document(
             title="Processing Document",
             original_filename="processing.pdf",
-            content_type="application/pdf",
             file_size=8,
             checksum_sha256="1" * 64,
             status=DocumentStatus.statements_pending,
@@ -596,6 +671,7 @@ async def test_remove_project_document_unlinks_only_from_target_project(
     upload = await client.post(
         f"/api/v1/projects/{first_project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
 
@@ -634,6 +710,7 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     upload = await client.post(
         f"/api/v1/projects/{first_project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
     thread = (
@@ -739,6 +816,7 @@ async def test_document_chat_anchor_create_rejects_empty_rects(
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
     thread = (
@@ -779,6 +857,7 @@ async def test_document_chat_anchor_create_rejects_coerced_numeric_values(
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
     thread = (
@@ -818,6 +897,7 @@ async def test_document_chat_anchor_create_rejects_malformed_source_offsets(
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
     thread = (
@@ -854,6 +934,7 @@ async def test_document_chat_anchor_list_serializes_legacy_empty_pages_and_rects
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
     thread = (
@@ -899,11 +980,13 @@ async def test_document_chat_anchor_delete_requires_matching_document(
     first_upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper-a.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper-a.pdf"},
     )
     first_document = first_upload.json()
     second_upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper-b.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper-b.pdf"},
     )
     second_document = second_upload.json()
     thread = (
@@ -951,6 +1034,7 @@ async def test_get_document_pdf_returns_source_bytes(client, pdf_bytes: bytes) -
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
 
@@ -967,11 +1051,12 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
     pdf_bytes: bytes,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
-    annotated_pdf = b"%PDF-1.4 annotated display copy"
+    annotated_pdf = one_page_pdf_with_text("Annotated display copy.")
 
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
     document_id = UUID(document["id"])
@@ -1030,14 +1115,20 @@ async def test_annotated_pdf_save_serves_display_copy_and_preserves_originals(
     assert fallback.content == pdf_bytes
 
 
-async def test_annotated_pdf_save_rejects_non_pdf(client, pdf_bytes: bytes) -> None:
+async def test_annotated_pdf_save_rejects_non_pdf(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
 
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     document = upload.json()
+    document_id = UUID(document["id"])
 
     response = await client.put(
         f"/api/v1/documents/{document['id']}/pdf/annotated",
@@ -1046,14 +1137,24 @@ async def test_annotated_pdf_save_rejects_non_pdf(client, pdf_bytes: bytes) -> N
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_pdf_upload"
 
-    unsupported = await client.put(
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.annotated_pdf is None
+        assert artifact.annotated_pdf_sha256 is None
+        assert artifact.annotation_revision == 0
+
+    accepted = await client.put(
         f"/api/v1/documents/{document['id']}/pdf/annotated",
-        files={"file": ("paper.txt", b"%PDF-1.4", "text/plain")},
+        files={
+            "file": (
+                "paper.txt",
+                one_page_pdf_with_text("Content type is ignored."),
+                "text/plain",
+            )
+        },
     )
-    assert unsupported.status_code == 415
-    unsupported_error = unsupported.json()["error"]
-    assert unsupported_error["code"] == "invalid_pdf_upload"
-    assert unsupported_error["details"]["reason"] == "unsupported_media_type"
+    assert accepted.status_code == 200
 
 
 async def test_get_document_pdf_returns_404_when_artifact_is_missing(
@@ -1326,7 +1427,6 @@ async def test_selection_resolve_returns_ocr_not_ready_when_artifact_is_missing(
         document = Document(
             title="Missing OCR Artifact",
             original_filename="missing-ocr-artifact.pdf",
-            content_type="application/pdf",
             file_size=8,
             checksum_sha256="4" * 64,
             status=DocumentStatus.ocr_ready,
@@ -1363,7 +1463,6 @@ async def test_selection_resolve_returns_ocr_not_ready_when_ocr_markdown_is_inva
         document = Document(
             title="Invalid OCR Markdown",
             original_filename="invalid-ocr-markdown.pdf",
-            content_type="application/pdf",
             file_size=8,
             checksum_sha256="5" * 64,
             status=DocumentStatus.ocr_ready,

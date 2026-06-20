@@ -117,7 +117,7 @@ export type BodyUploadProjectDocument = {
     /**
      * Title
      */
-    title?: string | null;
+    title: string;
 };
 
 /**
@@ -500,10 +500,6 @@ export type DocumentRead = {
      * Checksum Sha256
      */
     checksum_sha256: string;
-    /**
-     * Content Type
-     */
-    content_type: string | null;
     /**
      * Created At
      */

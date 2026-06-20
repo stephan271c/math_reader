@@ -6,11 +6,12 @@ from fastapi import APIRouter, Depends, File, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
+from app.core.config import get_settings
+from app.documents.pdf_uploads import ValidatedAnnotatedPdfUpload
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.routes.pdf_helpers import (
     annotation_metadata,
     pdf_response,
-    validate_pdf_upload,
 )
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import (
@@ -84,8 +85,11 @@ async def save_annotated_document_pdf(
     artifacts = DocumentArtifactRepository(session)
     await require_source_pdf_document(repository, document_id)
 
-    payload = await file.read()
-    validate_pdf_upload(file, payload)
+    validated_upload = await ValidatedAnnotatedPdfUpload.from_upload(
+        file,
+        max_size_bytes=get_settings().pdf_upload_max_bytes,
+    )
+    payload = validated_upload.payload
     artifact = await artifacts.store_annotated_pdf(
         document_id=document_id,
         annotated_pdf=payload,

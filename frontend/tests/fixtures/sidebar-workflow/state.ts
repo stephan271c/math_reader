@@ -76,7 +76,6 @@ export function documentFixture(
 ): DocumentRead {
   return {
     checksum_sha256: `${id}-sha256`,
-    content_type: "application/pdf",
     created_at: now,
     file_size: 1234,
     id,

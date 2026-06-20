@@ -61,7 +61,6 @@ async def test_get_current_page_summary_returns_none_without_alignment_build_or_
         id=uuid4(),
         title="Missing Summary",
         original_filename="missing-summary.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="0" * 64,
         status=DocumentStatus.ocr_ready,
@@ -91,7 +90,6 @@ async def test_get_current_page_summary_returns_none_for_valid_unmapped_current_
         document = Document(
             title="Unmapped Summary",
             original_filename="unmapped-summary.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
@@ -131,7 +129,6 @@ async def test_get_current_page_summary_uses_materialized_columns_without_shard_
         document = Document(
             title="Summary Ignores Line JSON",
             original_filename="summary-ignores-line-json.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
@@ -200,7 +197,6 @@ async def test_get_current_page_summary_raises_for_corrupt_current_summary(
         document = Document(
             title="Corrupt Summary",
             original_filename="corrupt-summary.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,
@@ -244,7 +240,6 @@ async def test_get_current_page_summary_preserves_builder_confidence(
         document = Document(
             title="Mapped Summary",
             original_filename="mapped-summary.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,

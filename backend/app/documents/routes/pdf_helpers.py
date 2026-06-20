@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-from http import HTTPStatus
 from uuid import UUID
 
-from fastapi import Response, UploadFile
+from fastapi import Response
 
-from app.documents.exceptions import (
-    DocumentSelectionInvariantError,
-    InvalidPdfUploadError,
-)
+from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import DocumentAnnotationMetadata
 
 
@@ -44,30 +40,11 @@ def original_pdf_content(document) -> bytes | None:
 def pdf_response(*, document, content: bytes) -> Response:
     return Response(
         content=content,
-        media_type=document.content_type or "application/pdf",
+        media_type="application/pdf",
         headers={
             "Content-Disposition": f'inline; filename="{document.original_filename}"',
         },
     )
-
-
-def validate_pdf_upload(upload: UploadFile, payload: bytes) -> None:
-    content_type = (upload.content_type or "").lower()
-    filename = (upload.filename or "").lower()
-    if content_type not in {"application/pdf", "application/octet-stream"} and not (
-        filename.endswith(".pdf")
-    ):
-        raise InvalidPdfUploadError(
-            "Annotated PDF upload must be a PDF file.",
-            reason="unsupported_media_type",
-            status_code=int(HTTPStatus.UNSUPPORTED_MEDIA_TYPE),
-        )
-    if not payload.startswith(b"%PDF"):
-        raise InvalidPdfUploadError(
-            "Annotated PDF upload does not look like a PDF.",
-            reason="invalid_pdf_signature",
-            status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
-        )
 
 
 def _validate_persisted_pdf_bytes(

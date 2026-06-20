@@ -328,6 +328,7 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper"},
         )
     ).json()
     await _seed_ready_document(session_factory, document["id"])
@@ -503,12 +504,14 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "current"},
         )
     ).json()
     other_document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "other"},
         )
     ).json()
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
@@ -593,6 +596,7 @@ async def test_agent_can_read_file_before_answering(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper"},
         )
     ).json()
     await _seed_ready_document(
@@ -651,6 +655,7 @@ async def test_agent_read_file_defaults_to_current_pdf_document(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper"},
         )
     ).json()
     await _seed_ready_document(session_factory, document["id"], markdown="Alpha\nBeta")
@@ -703,6 +708,7 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper"},
         )
     ).json()
     await _seed_ready_document(session_factory, document["id"])
@@ -817,6 +823,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper"},
         )
     ).json()
     await _seed_ready_document(session_factory, document["id"])

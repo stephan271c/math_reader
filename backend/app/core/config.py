@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     app_extraction_concurrency: int = Field(default=1, ge=1)
     app_extraction_delay_seconds: float = Field(default=0.0, ge=0.0)
     app_extraction_delay_after_request: float = Field(default=0.0, ge=0.0)
+    pdf_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
     app_extraction_llm_provider: str | None = "openai"

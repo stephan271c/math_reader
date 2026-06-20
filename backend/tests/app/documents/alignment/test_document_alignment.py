@@ -246,7 +246,6 @@ def test_selection_read_source_requires_loaded_artifact() -> None:
         id=uuid4(),
         title="Missing Artifact",
         original_filename="missing-artifact.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="b" * 64,
         status=DocumentStatus.ocr_ready,
@@ -263,7 +262,6 @@ def test_selection_read_source_requires_ocr_markdown(ocr_markdown: object) -> No
         id=uuid4(),
         title="Missing OCR Markdown",
         original_filename="missing-ocr-markdown.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="d" * 64,
         status=DocumentStatus.ocr_ready,
@@ -286,7 +284,6 @@ def test_page_summary_read_source_requires_loaded_artifact() -> None:
         id=uuid4(),
         title="Missing Artifact",
         original_filename="missing-artifact.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="e" * 64,
         status=DocumentStatus.ocr_ready,
@@ -304,7 +301,6 @@ async def test_read_source_requires_artifact_relationship_loaded_without_lazy_lo
         document = Document(
             title="Unloaded Artifact",
             original_filename="unloaded-artifact.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="2" * 64,
             status=DocumentStatus.ocr_ready,
@@ -342,7 +338,6 @@ async def test_read_source_requires_hash_fields_loaded_without_lazy_load(
         document = Document(
             title="Unloaded Hashes",
             original_filename="unloaded-hashes.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="5" * 64,
             status=DocumentStatus.ocr_ready,
@@ -381,7 +376,6 @@ def test_selection_read_source_copies_explicit_source_hashes() -> None:
         id=uuid4(),
         title="Loaded Artifact",
         original_filename="loaded-artifact.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="6" * 64,
         status=DocumentStatus.ocr_ready,
@@ -415,7 +409,6 @@ def test_read_sources_require_ocr_currentness_hashes(
         id=uuid4(),
         title="Missing Source Hash",
         original_filename="missing-source-hash.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="9" * 64,
         status=DocumentStatus.ocr_ready,
@@ -452,7 +445,6 @@ async def test_repository_selection_read_source_returns_loaded_dto(
         document = Document(
             title="Selection Source",
             original_filename="selection-source.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_ready,
@@ -493,7 +485,6 @@ async def test_repository_selection_read_source_raises_for_missing_artifact(
         document = Document(
             title="No Artifact",
             original_filename="no-artifact.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
@@ -515,7 +506,6 @@ async def test_repository_selection_read_source_raises_for_missing_ocr_markdown(
         document = Document(
             title="Missing OCR Markdown",
             original_filename="missing-ocr-markdown.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
@@ -560,7 +550,6 @@ async def test_repository_alignment_page_build_source_returns_loaded_dto(
         document = Document(
             title="Build Source",
             original_filename="build-source.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
@@ -614,7 +603,6 @@ async def test_repository_alignment_page_build_source_raises_without_ocr_source(
         document = Document(
             title="Incomplete Build Source",
             original_filename="incomplete-build-source.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="1" * 64,
             status=DocumentStatus.ocr_ready,
@@ -646,7 +634,6 @@ async def test_repository_alignment_page_build_source_raises_for_missing_artifac
         document = Document(
             title="No Build Artifact",
             original_filename="no-build-artifact.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="2" * 64,
             status=DocumentStatus.ocr_ready,
@@ -682,7 +669,6 @@ async def test_repository_page_summary_read_source_returns_loaded_hashes(
         document = Document(
             title="Page Summary Source",
             original_filename="page-summary-source.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,

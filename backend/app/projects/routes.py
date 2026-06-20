@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from pydantic import StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -176,8 +178,12 @@ async def list_project_documents(
 async def upload_project_document(
     project_id: UUID,
     request: Request,
+    title: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+        Form(),
+    ],
     file: UploadFile = File(...),
-    title: str | None = Form(default=None),
     extraction_api_key: str | None = Form(default=None),
     extraction_model: str | None = Form(default=None),
     extraction_provider: str | None = Form(default=None),

@@ -173,7 +173,7 @@ export async function uploadProjectDocument(
   apiUrl: string,
   projectId: string,
   file: File,
-  title?: string,
+  title: string,
   extractionSettings?: ExtractionPipelineSettings,
 ): Promise<DocumentRead> {
   const extractionPayload = completeExtractionSettings(extractionSettings);
@@ -182,7 +182,7 @@ export async function uploadProjectDocument(
       baseUrl: apiUrl,
       body: {
         file,
-        ...(title ? { title } : {}),
+        title,
         ...(extractionPayload
           ? {
               ...(extractionPayload.api_key

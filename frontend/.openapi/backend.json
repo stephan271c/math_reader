@@ -225,18 +225,14 @@
             "type": "string"
           },
           "title": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
           }
         },
         "required": [
+          "title",
           "file"
         ],
         "title": "Body_uploadProjectDocument",
@@ -1045,17 +1041,6 @@
             "title": "Checksum Sha256",
             "type": "string"
           },
-          "content_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Content Type"
-          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -1109,7 +1094,6 @@
           "id",
           "title",
           "original_filename",
-          "content_type",
           "file_size",
           "checksum_sha256",
           "status",

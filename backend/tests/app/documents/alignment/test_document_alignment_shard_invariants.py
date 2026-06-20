@@ -165,7 +165,6 @@ async def test_get_current_page_shards_raises_for_malformed_current_shards(
         document = Document(
             title="Malformed Alignment",
             original_filename="malformed-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_ready,
@@ -199,7 +198,6 @@ async def test_get_current_page_shards_does_not_validate_stale_malformed_shard(
         document = Document(
             title="Stale Malformed Alignment",
             original_filename="stale-malformed-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="b" * 64,
             status=DocumentStatus.ocr_ready,
@@ -235,7 +233,6 @@ async def test_get_current_page_shards_validates_current_rows_before_partial_mis
         document = Document(
             title="Partial Corrupt Alignment",
             original_filename="partial-corrupt-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,
@@ -277,7 +274,6 @@ async def test_get_current_page_shards_returns_valid_current_shard_unchanged(
         document = Document(
             title="Valid Alignment",
             original_filename="valid-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
@@ -327,7 +323,6 @@ async def test_get_current_page_shards_returns_empty_without_alignment_build_or_
         id=uuid4(),
         title="Missing Shards",
         original_filename="missing-shards.pdf",
-        content_type="application/pdf",
         file_size=3,
         checksum_sha256="f" * 64,
         status=DocumentStatus.ocr_ready,

@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 import threading
 
+import pymupdf
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -137,7 +138,12 @@ def app_factory(
 
 @pytest.fixture
 def pdf_bytes() -> bytes:
-    return b"%PDF-1.4 scaffold test file"
+    document = pymupdf.open()
+    try:
+        document.new_page(width=360, height=400)
+        return document.tobytes()
+    finally:
+        document.close()
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection, connection_record) -> None:

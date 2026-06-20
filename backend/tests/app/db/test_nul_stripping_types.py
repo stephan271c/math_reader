@@ -45,7 +45,6 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
             id=document_id,
             title="Doc\x00 title",
             original_filename="doc\x00.pdf",
-            content_type="application/\x00pdf",
             file_size=10,
             checksum_sha256="a" * 64,
             status=DocumentStatus.ocr_ready,
@@ -114,7 +113,6 @@ async def test_document_models_strip_nul_chars_on_persist(session_factory) -> No
         assert statement is not None
         assert document.title == "Doc title"
         assert document.original_filename == "doc.pdf"
-        assert document.content_type == "application/pdf"
         assert artifact.ocr_markdown == "OCR markdown"
         assert artifact.ocr_blocks_json == [
             [

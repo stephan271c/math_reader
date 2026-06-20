@@ -165,7 +165,6 @@ class DocumentRead(ORMModel):
     id: UUID
     title: str
     original_filename: str
-    content_type: str | None
     file_size: int
     checksum_sha256: str
     status: DocumentStatus

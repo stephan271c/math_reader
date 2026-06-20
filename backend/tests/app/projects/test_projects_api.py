@@ -90,7 +90,7 @@ async def test_upload_project_document_returns_422_for_partial_extraction_config
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents/upload",
         files={"file": ("sample.pdf", b"%PDF-1.4\n", "application/pdf")},
-        data={"extraction_api_key": "request-key"},
+        data={"title": "Sample", "extraction_api_key": "request-key"},
     )
 
     assert response.status_code == 422
@@ -327,7 +327,6 @@ async def _add_document_with_metadata(session, document_id: UUID, title: str) ->
         id=document_id,
         title=title,
         original_filename=f"{title.lower()}.pdf",
-        content_type="application/pdf",
         file_size=15,
         checksum_sha256=str(document_id).replace("-", "")[:64].ljust(64, "0"),
         status=DocumentStatus.indexed,

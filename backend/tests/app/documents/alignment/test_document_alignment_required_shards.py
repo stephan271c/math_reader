@@ -77,7 +77,6 @@ async def test_require_current_page_shards_raises_for_partial_coverage(
         document = Document(
             title="Partial Alignment",
             original_filename="partial-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,
@@ -116,7 +115,6 @@ async def test_require_current_page_shards_validates_current_rows_before_partial
         document = Document(
             title="Partial Corrupt Alignment",
             original_filename="partial-corrupt-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="9" * 64,
             status=DocumentStatus.ocr_ready,
@@ -158,7 +156,6 @@ async def test_require_current_page_shards_raises_for_stale_pages(
         document = Document(
             title="Stale Alignment",
             original_filename="stale-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
@@ -202,7 +199,6 @@ async def test_require_current_page_shards_returns_current_page_json(
         document = Document(
             title="Current Alignment",
             original_filename="current-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="e" * 64,
             status=DocumentStatus.ocr_ready,
@@ -236,7 +232,6 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
         document = Document(
             title="Corrupt Current Alignment",
             original_filename="corrupt-current-alignment.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="f" * 64,
             status=DocumentStatus.ocr_ready,

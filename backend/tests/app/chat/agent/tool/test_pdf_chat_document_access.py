@@ -19,6 +19,7 @@ async def test_require_project_document_returns_uuid_for_linked_document(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
 
@@ -47,6 +48,7 @@ async def test_require_project_document_rejects_unlinked_document(
         await client.post(
             f"/api/v1/projects/{linked_project['id']}/documents/upload",
             files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "paper.pdf"},
         )
     ).json()
 

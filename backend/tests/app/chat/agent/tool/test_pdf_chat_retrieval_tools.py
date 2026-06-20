@@ -27,12 +27,14 @@ async def test_list_project_documents_returns_project_documents(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "first"},
         )
     ).json()
     second_document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "second"},
         )
     ).json()
     async with session_factory() as session:
@@ -69,12 +71,14 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("first.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "first"},
         )
     ).json()
     second_document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("second.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "second"},
         )
     ).json()
     other_project = (
@@ -84,6 +88,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         await client.post(
             f"/api/v1/projects/{other_project['id']}/documents/upload",
             files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "other"},
         )
     ).json()
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
@@ -344,6 +349,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("relationships.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "relationships.pdf"},
         )
     ).json()
     monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
@@ -441,12 +447,14 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("current.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "current"},
         )
     ).json()
     other_document = (
         await client.post(
             f"/api/v1/projects/{project['id']}/documents/upload",
             files={"file": ("other.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "other"},
         )
     ).json()
     external_project = (
@@ -456,6 +464,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         await client.post(
             f"/api/v1/projects/{external_project['id']}/documents/upload",
             files={"file": ("external.pdf", pdf_bytes, "application/pdf")},
+            data={"title": "external"},
         )
     ).json()
 

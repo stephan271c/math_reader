@@ -75,7 +75,6 @@ class AppTestFactory:
         document = await DocumentsRepository(session).create_document(
             title=title,
             original_filename=original_filename,
-            content_type="application/pdf",
             file_size=1,
             checksum_sha256=uuid4().hex,
             status=status,

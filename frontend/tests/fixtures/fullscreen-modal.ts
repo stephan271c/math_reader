@@ -28,7 +28,6 @@ function createFullscreenModalState(): FullscreenModalState {
       [PROJECT_ALPHA_ID]: [
         {
           checksum_sha256: `${DOC_INDEXED_ID}-sha256`,
-          content_type: "application/pdf",
           created_at: now,
           file_size: 1234,
           id: DOC_INDEXED_ID,

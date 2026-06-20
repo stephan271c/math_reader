@@ -104,6 +104,7 @@ test("uploadProjectDocument sends extraction settings in multipart payload", asy
     assert.equal(calls[0].method, "POST");
     const body = calls[0].formData;
     assert.ok(body instanceof FormData);
+    assert.equal(body.get("title"), "Paper");
     assert.equal(body.get("extraction_api_key"), "frontend-key");
     assert.equal(body.get("extraction_model"), "openrouter/owl-alpha");
     assert.equal(body.get("extraction_provider"), "openrouter");

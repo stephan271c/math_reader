@@ -40,7 +40,6 @@ class DocumentsRepository:
         *,
         title: str,
         original_filename: str,
-        content_type: str | None,
         file_size: int,
         checksum_sha256: str,
         status: DocumentStatus,
@@ -48,7 +47,6 @@ class DocumentsRepository:
         document = Document(
             title=title,
             original_filename=original_filename,
-            content_type=content_type,
             file_size=file_size,
             checksum_sha256=checksum_sha256,
             status=status,

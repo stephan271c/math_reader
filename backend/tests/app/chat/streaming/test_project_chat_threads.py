@@ -55,6 +55,7 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
     upload = await client.post(
         f"/api/v1/projects/{project['id']}/documents/upload",
         files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
     )
     assert upload.status_code == 201
     document = upload.json()

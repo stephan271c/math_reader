@@ -32,9 +32,6 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     original_filename: Mapped[str] = mapped_column(
         NulStrippingString(255), nullable=False
     )
-    content_type: Mapped[str | None] = mapped_column(
-        NulStrippingString(255), nullable=True
-    )
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     # SHA-256 of the immutable original upload. Display/annotation copies must
     # not update this value because OCR/RAG provenance and duplicate detection

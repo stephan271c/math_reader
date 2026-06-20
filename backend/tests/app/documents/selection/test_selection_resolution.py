@@ -71,7 +71,6 @@ async def _seed_statement_document(
                 id=document_id,
                 title="Selection Doc",
                 original_filename="selection.pdf",
-                content_type="application/pdf",
                 file_size=10,
                 checksum_sha256="d" * 64,
                 status=DocumentStatus.statements_ready,

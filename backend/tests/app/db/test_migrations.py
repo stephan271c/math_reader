@@ -1778,7 +1778,6 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                             id,
                             title,
                             original_filename,
-                            content_type,
                             file_size,
                             checksum_sha256,
                             status,
@@ -1789,7 +1788,6 @@ def test_extraction_pipeline_config_fk_cascades_on_document_delete(
                             :document_id,
                             'Cascade Doc',
                             'cascade.pdf',
-                            'application/pdf',
                             10,
                             :checksum,
                             'uploaded',
@@ -1998,6 +1996,7 @@ def test_extraction_pipeline_config_fk_added_after_old_0034_shape(
         command.upgrade(config, "head")
 
         engine.dispose()
+
         engine = create_engine(f"sqlite:///{database_path}")
         inspector = inspect(engine)
         extraction_config_foreign_keys = inspector.get_foreign_keys(
@@ -2033,5 +2032,36 @@ def test_extraction_pipeline_config_fk_added_after_old_0034_shape(
                 )
 
         assert remaining_count == 0
+    finally:
+        engine.dispose()
+
+
+def test_document_content_type_migration_drops_column(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    database_path = tmp_path / "migration-drop-document-content-type.sqlite3"
+    monkeypatch.setenv("SYNC_DATABASE_URL", f"sqlite:///{database_path}")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    get_settings.cache_clear()
+
+    config = Config("alembic.ini")
+    command.upgrade(config, "0035_harden_extraction_config_document_fk")
+
+    engine = create_engine(f"sqlite:///{database_path}")
+    try:
+        assert "content_type" in {
+            column["name"] for column in inspect(engine).get_columns("documents")
+        }
+
+        command.upgrade(config, "0036_drop_document_content_type")
+        assert "content_type" not in {
+            column["name"] for column in inspect(engine).get_columns("documents")
+        }
+
+        command.downgrade(config, "0035_harden_extraction_config_document_fk")
+        assert "content_type" in {
+            column["name"] for column in inspect(engine).get_columns("documents")
+        }
     finally:
         engine.dispose()

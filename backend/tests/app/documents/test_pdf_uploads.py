@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from http import HTTPStatus
+from io import BytesIO
+
+from fastapi import UploadFile
+import pymupdf
+import pytest
+from starlette.datastructures import Headers
+
+from app.documents.exceptions import InvalidPdfUploadError
+from app.documents.pdf_uploads import (
+    ValidatedAnnotatedPdfUpload,
+    ValidatedSourcePdfUpload,
+)
+
+
+def _one_page_pdf() -> bytes:
+    document = pymupdf.open()
+    try:
+        document.new_page(width=360, height=400)
+        return document.tobytes()
+    finally:
+        document.close()
+
+
+def _zero_page_pdf() -> bytes:
+    return (
+        b"%PDF-1.4\n"
+        b"1 0 obj\n"
+        b"<< /Type /Catalog /Pages 2 0 R >>\n"
+        b"endobj\n"
+        b"2 0 obj\n"
+        b"<< /Type /Pages /Kids [] /Count 0 >>\n"
+        b"endobj\n"
+        b"xref\n"
+        b"0 3\n"
+        b"0000000000 65535 f \n"
+        b"0000000009 00000 n \n"
+        b"0000000058 00000 n \n"
+        b"trailer\n"
+        b"<< /Size 3 /Root 1 0 R >>\n"
+        b"startxref\n"
+        b"110\n"
+        b"%%EOF\n"
+    )
+
+
+def _upload(
+    payload: bytes,
+    *,
+    filename: str | None = "paper.pdf",
+    content_type: str = "application/pdf",
+) -> UploadFile:
+    return UploadFile(
+        file=BytesIO(payload),
+        filename=filename,
+        headers=Headers({"content-type": content_type}),
+    )
+
+
+async def test_source_pdf_upload_accepts_valid_pdf() -> None:
+    payload = _one_page_pdf()
+
+    upload = await ValidatedSourcePdfUpload.from_upload(
+        _upload(payload),
+        title=" Paper Title ",
+        max_size_bytes=len(payload),
+    )
+
+    assert upload.filename == "paper.pdf"
+    assert upload.title == "Paper Title"
+    assert upload.payload == payload
+    assert upload.page_count == 1
+
+
+async def test_pdf_upload_accepts_valid_pdf_regardless_of_content_type() -> None:
+    payload = _one_page_pdf()
+
+    upload = await ValidatedAnnotatedPdfUpload.from_upload(
+        _upload(payload, content_type="text/plain"),
+        max_size_bytes=len(payload),
+    )
+
+    assert upload.payload == payload
+    assert upload.page_count == 1
+
+
+async def test_pdf_upload_normalizes_blank_filename() -> None:
+    payload = _one_page_pdf()
+
+    upload = await ValidatedAnnotatedPdfUpload.from_upload(
+        _upload(payload, filename="  "),
+        max_size_bytes=len(payload),
+    )
+
+    assert upload.filename == "document.pdf"
+
+
+@pytest.mark.parametrize(
+    ("payload", "max_size_bytes", "reason", "status_code"),
+    [
+        (b"", 100, "empty_pdf_upload", int(HTTPStatus.UNPROCESSABLE_ENTITY)),
+        (
+            b"not a pdf",
+            100,
+            "invalid_pdf_signature",
+            int(HTTPStatus.UNPROCESSABLE_ENTITY),
+        ),
+        (
+            b"%PDF-1.4 not readable",
+            100,
+            "unreadable_pdf",
+            int(HTTPStatus.UNPROCESSABLE_ENTITY),
+        ),
+        (
+            _zero_page_pdf(),
+            1_000,
+            "empty_pdf_document",
+            int(HTTPStatus.UNPROCESSABLE_ENTITY),
+        ),
+    ],
+)
+async def test_pdf_upload_rejects_invalid_payloads(
+    payload: bytes,
+    max_size_bytes: int,
+    reason: str,
+    status_code: int,
+) -> None:
+    with pytest.raises(InvalidPdfUploadError) as exc_info:
+        await ValidatedAnnotatedPdfUpload.from_upload(
+            _upload(payload),
+            max_size_bytes=max_size_bytes,
+        )
+
+    assert exc_info.value.details == {"reason": reason}
+    assert exc_info.value.status_code == status_code
+
+
+async def test_pdf_upload_rejects_oversized_payload() -> None:
+    payload = _one_page_pdf()
+
+    with pytest.raises(InvalidPdfUploadError) as exc_info:
+        await ValidatedSourcePdfUpload.from_upload(
+            _upload(payload),
+            title="Paper",
+            max_size_bytes=len(payload) - 1,
+        )
+
+    assert exc_info.value.details == {"reason": "pdf_upload_too_large"}
+    assert exc_info.value.status_code == int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)

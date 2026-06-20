@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import UploadFile
@@ -20,6 +19,7 @@ from app.documents.exceptions import (
     DocumentStatementExtractionNotResumableError,
 )
 from app.documents.models import Document
+from app.documents.pdf_uploads import ValidatedSourcePdfUpload
 from app.documents.repositories.artifacts import (
     DocumentArtifactRepository,
     require_ocr_source_artifact,
@@ -78,20 +78,23 @@ class DocumentIngestService:
         *,
         project_id: UUID,
         upload: UploadFile,
-        title: str | None = None,
+        title: str,
     ) -> Document:
-        payload = await upload.read()
+        validated_upload = await ValidatedSourcePdfUpload.from_upload(
+            upload,
+            title=title,
+            max_size_bytes=self.settings.pdf_upload_max_bytes,
+        )
+        payload = validated_upload.payload
         checksum = hashlib.sha256(payload).hexdigest()
-        inferred_title = title or Path(upload.filename or "document.pdf").stem
         initial_status = (
             DocumentStatus.ocr_pending
             if self.settings.ocr_auto_process_on_upload
             else DocumentStatus.uploaded
         )
         document = await self.documents.create_document(
-            title=inferred_title,
-            original_filename=upload.filename or "document.pdf",
-            content_type=upload.content_type,
+            title=validated_upload.title,
+            original_filename=validated_upload.filename,
             file_size=len(payload),
             checksum_sha256=checksum,
             status=initial_status,

@@ -105,7 +105,6 @@ async def _create_document_artifact_with_stale_alignment_page(
         document = Document(
             title=title,
             original_filename=original_filename,
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256=checksum_sha256,
             status=DocumentStatus.ocr_ready,
@@ -362,7 +361,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_replaces_stale_p
         document = Document(
             title="Source Build",
             original_filename="source-build.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="1" * 64,
             status=DocumentStatus.ocr_ready,
@@ -452,7 +450,6 @@ async def test_build_or_replace_all_alignment_pages_for_document_uses_loaded_sou
         document = Document(
             title="Wrapper Build",
             original_filename="wrapper-build.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="2" * 64,
             status=DocumentStatus.ocr_ready,
@@ -683,7 +680,6 @@ async def test_build_or_replace_all_alignment_pages_for_document_rolls_back_arti
         document = Document(
             title="Artifact Hash Failure",
             original_filename="artifact-hash-failure.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="4" * 64,
             status=DocumentStatus.ocr_ready,
@@ -835,7 +831,6 @@ async def test_build_or_replace_all_alignment_pages_from_source_rolls_back_owned
         document = Document(
             title="Commit Failure",
             original_filename="commit-failure.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="d" * 64,
             status=DocumentStatus.ocr_ready,
@@ -909,7 +904,6 @@ async def test_build_or_replace_all_alignment_pages_stops_producer_on_cancellati
         document = Document(
             title="Cancellation Test",
             original_filename="cancel.pdf",
-            content_type="application/pdf",
             file_size=3,
             checksum_sha256="c" * 64,
             status=DocumentStatus.ocr_ready,

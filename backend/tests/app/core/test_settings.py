@@ -29,6 +29,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
         "APP_EXTRACTION_CONCURRENCY",
         "APP_EXTRACTION_DELAY_SECONDS",
         "APP_EXTRACTION_DELAY_AFTER_REQUEST",
+        "PDF_UPLOAD_MAX_BYTES",
         "APP_EXTRACTION_LLM_API_KEY",
         "APP_EXTRACTION_LLM_MODEL",
         "APP_EXTRACTION_LLM_PROVIDER",
@@ -45,6 +46,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_extraction_concurrency == 1
     assert settings.app_extraction_delay_seconds == 0.0
     assert settings.app_extraction_delay_after_request == 0.0
+    assert settings.pdf_upload_max_bytes == 50 * 1024 * 1024
     assert settings.app_extraction_llm_api_key is None
     assert settings.app_extraction_llm_model is None
     assert settings.app_extraction_llm_provider == "openai"
@@ -106,6 +108,7 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_EXTRACTION_CONCURRENCY", "2")
     monkeypatch.setenv("APP_EXTRACTION_DELAY_SECONDS", "1.5")
     monkeypatch.setenv("APP_EXTRACTION_DELAY_AFTER_REQUEST", "0.25")
+    monkeypatch.setenv("PDF_UPLOAD_MAX_BYTES", "2048")
     monkeypatch.setenv("APP_EXTRACTION_LLM_API_KEY", "env-key")
     monkeypatch.setenv("APP_EXTRACTION_LLM_MODEL", "env-model")
     monkeypatch.setenv("APP_EXTRACTION_LLM_PROVIDER", "openrouter")
@@ -120,6 +123,7 @@ def test_app_pipeline_settings_use_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.app_extraction_concurrency == 2
     assert settings.app_extraction_delay_seconds == 1.5
     assert settings.app_extraction_delay_after_request == 0.25
+    assert settings.pdf_upload_max_bytes == 2048
     assert settings.app_extraction_llm_api_key == "env-key"
     assert settings.app_extraction_llm_model == "env-model"
     assert settings.app_extraction_llm_provider == "openrouter"
