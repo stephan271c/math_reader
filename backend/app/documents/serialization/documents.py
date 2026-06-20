@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from collections.abc import Mapping
 from math import isfinite
-from typing import Any
+from typing import Self
 from uuid import UUID
 
+from pydantic import BaseModel
+from pydantic import ConfigDict
+from pydantic import Field
+from pydantic import TypeAdapter
 from pydantic import ValidationError
+from pydantic import field_validator
+from pydantic import model_validator
 
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import (
@@ -16,6 +21,51 @@ from app.documents.schemas import (
     SelectionPageRead,
     SelectionRectRead,
 )
+
+
+class _PersistedChatAnchorRect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    @field_validator("x0", "y0", "x1", "y1", mode="before")
+    @classmethod
+    def reject_coerced_coordinates(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("persisted anchor coordinates must be numeric")
+        return value
+
+    @model_validator(mode="after")
+    def validate_persisted_area(self) -> Self:
+        if not all(isfinite(value) for value in (self.x0, self.y0, self.x1, self.y1)):
+            raise ValueError("persisted anchor coordinates must be finite")
+        if self.x1 <= self.x0 or self.y1 <= self.y0:
+            raise ValueError(
+                "persisted anchor rect must have positive non-reversed area"
+            )
+        return self
+
+    def to_read_model(self) -> SelectionRectRead:
+        return SelectionRectRead(x0=self.x0, y0=self.y0, x1=self.x1, y1=self.y1)
+
+
+class _PersistedChatAnchorPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page_index: int = Field(strict=True, ge=0)
+    rects: list[_PersistedChatAnchorRect]
+
+    def to_read_model(self) -> SelectionPageRead:
+        return SelectionPageRead(
+            page_index=self.page_index,
+            rects=[rect.to_read_model() for rect in self.rects],
+        )
+
+
+_PERSISTED_CHAT_ANCHOR_PAGES = TypeAdapter(list[_PersistedChatAnchorPage])
 
 
 def serialize_document(
@@ -60,123 +110,14 @@ def _anchor_pages_from_persisted_json(
     *,
     anchor,
 ) -> list[SelectionPageRead]:
-    if not isinstance(value, list):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"pages_json must be a list; got {type(value).__name__}."
-        )
-
-    pages: list[SelectionPageRead] = []
-    for page_index, raw_page in enumerate(value):
-        pages.append(
-            _anchor_page_from_persisted_json(
-                raw_page,
-                anchor=anchor,
-                page_position=page_index,
-            )
-        )
-    return pages
-
-
-def _anchor_page_from_persisted_json(
-    value: object,
-    *,
-    anchor,
-    page_position: int,
-) -> SelectionPageRead:
-    field_path = f"pages_json[{page_position}]"
-    if not isinstance(value, Mapping):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path} must be a mapping; got {type(value).__name__}."
-        )
-
-    page_index = value.get("page_index")
-    rects = value.get("rects")
-    if (
-        isinstance(page_index, bool)
-        or not isinstance(page_index, int)
-        or page_index < 0
-    ):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path}.page_index must be a strict non-negative integer."
-        )
-    if not isinstance(rects, list):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path}.rects must be a list; got {type(rects).__name__}."
-        )
-
-    clean_rects: list[SelectionRectRead] = []
-    for rect_index, raw_rect in enumerate(rects):
-        clean_rects.append(
-            _anchor_rect_from_persisted_json(
-                raw_rect,
-                anchor=anchor,
-                field_path=f"{field_path}.rects[{rect_index}]",
-            )
-        )
-    return SelectionPageRead(page_index=page_index, rects=clean_rects)
-
-
-def _anchor_rect_from_persisted_json(
-    value: object,
-    *,
-    anchor,
-    field_path: str,
-) -> SelectionRectRead:
-    if not isinstance(value, Mapping):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path} must be a mapping; got {type(value).__name__}."
-        )
-
-    coordinates: dict[str, float] = {}
-    for key in ("x0", "y0", "x1", "y1"):
-        coordinate = _persisted_anchor_coordinate(
-            value.get(key),
-            anchor=anchor,
-            field_path=f"{field_path}.{key}",
-        )
-        coordinates[key] = coordinate
-
-    x0 = coordinates["x0"]
-    y0 = coordinates["y0"]
-    x1 = coordinates["x1"]
-    y1 = coordinates["y1"]
-    if x1 <= x0 or y1 <= y0:
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path} must have positive non-reversed area."
-        )
-    return SelectionRectRead(x0=x0, y0=y0, x1=x1, y1=y1)
-
-
-def _persisted_anchor_coordinate(
-    value: Any,
-    *,
-    anchor,
-    field_path: str,
-) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path} must be a finite numeric coordinate."
-        )
     try:
-        coordinate = float(value)
-    except (OverflowError, ValueError):
+        pages = _PERSISTED_CHAT_ANCHOR_PAGES.validate_python(value)
+    except ValidationError as exc:
         raise DocumentSelectionInvariantError(
             f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path} must be a finite numeric coordinate."
-        ) from None
-    if not isfinite(coordinate):
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for {_anchor_context(anchor)}: "
-            f"{field_path} must be finite."
-        )
-    return coordinate
+            f"{_validation_error_paths(exc, root='pages_json')}."
+        ) from exc
+    return [page.to_read_model() for page in pages]
 
 
 def _anchor_source_offsets_from_persisted_json(
@@ -190,8 +131,30 @@ def _anchor_source_offsets_from_persisted_json(
         offsets = SelectionOffsetRange.model_validate(value)
     except ValidationError as exc:
         raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor source_offsets_json for {_anchor_context(anchor)}."
+            f"Malformed chat anchor source_offsets_json for {_anchor_context(anchor)}: "
+            f"{_validation_error_paths(exc, root='source_offsets_json')}."
         ) from exc
     if not offsets.has_known_span:
         return None
     return offsets
+
+
+def _validation_error_paths(exc: ValidationError, *, root: str) -> str:
+    paths = [
+        _format_validation_path(error.get("loc", ()), root=root)
+        for error in exc.errors()
+    ]
+    unique_paths = list(dict.fromkeys(paths))
+    if not unique_paths:
+        return root
+    return ", ".join(unique_paths)
+
+
+def _format_validation_path(location: tuple[object, ...], *, root: str) -> str:
+    path = root
+    for part in location:
+        if isinstance(part, int):
+            path += f"[{part}]"
+        else:
+            path += f".{part}"
+    return path
