@@ -45,6 +45,10 @@ class DocumentSelectionUnresolvableError(UnprocessableEntityError):
     message = "Document selection could not be resolved."
 
 
+class DocumentSelectionInvariantError(ValueError):
+    """Current app-owned document selection data is malformed."""
+
+
 class DocumentAlignmentUnavailableError(ConflictError):
     code = "document_alignment_unavailable"
     message = "Document alignment is not yet available."

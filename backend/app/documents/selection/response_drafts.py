@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
+from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import ResolvedSelectionResponse
 from app.region_geometry import AppLineRegion, line_regions_to_payload
 from app.statement_index.schemas import StatementIndexRecord
@@ -273,9 +274,8 @@ class ResolvedSelectionDraft:
             source_offsets=result.source_offsets,
             matched_page_indices=list(result.matched_page_indices),
             line_regions=[
-                app_region
+                _app_line_region_from_selection(region)
                 for region in result.line_regions
-                if (app_region := _app_line_region_from_selection(region)) is not None
             ],
             matched_blocks_by_page=list(result.matched_blocks_by_page),
             text_match_score=result.text_match_score,
@@ -367,9 +367,11 @@ def _offsets_payload(offsets: SelectionOffsets) -> dict[str, int | None]:
 
 def _app_line_region_from_selection(
     region: SelectionLineRegion,
-) -> AppLineRegion | None:
+) -> AppLineRegion:
     if region.page_index is None:
-        return None
+        raise DocumentSelectionInvariantError(
+            "Resolved selection line region is missing page_index."
+        )
     return AppLineRegion(
         page_index=region.page_index,
         bbox_2d=region.bbox_2d,

@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.selection.response_drafts import (
     ResolvedSelectionDraft,
     SelectionExpansionDraft,
@@ -213,31 +214,58 @@ def _statement_part_spans(
     statement: StatementIndexRecord,
 ) -> list[tuple[str, int, int]]:
     spans: list[tuple[str, int, int]] = []
-    if (
-        isinstance(statement.markdown_start_offset, int)
-        and isinstance(statement.markdown_end_offset, int)
-        and statement.markdown_start_offset < statement.markdown_end_offset
-    ):
-        spans.append(
-            (
-                "statement",
-                statement.markdown_start_offset,
-                statement.markdown_end_offset,
-            )
-        )
-    if (
-        isinstance(statement.proof_markdown_start_offset, int)
-        and isinstance(statement.proof_markdown_end_offset, int)
-        and statement.proof_markdown_start_offset < statement.proof_markdown_end_offset
-    ):
-        spans.append(
-            (
-                "proof",
-                statement.proof_markdown_start_offset,
-                statement.proof_markdown_end_offset,
-            )
-        )
+    statement_span = _statement_part_span(
+        statement,
+        part_name="statement",
+        start=statement.markdown_start_offset,
+        end=statement.markdown_end_offset,
+    )
+    if statement_span is not None:
+        spans.append(statement_span)
+    proof_span = _statement_part_span(
+        statement,
+        part_name="proof",
+        start=statement.proof_markdown_start_offset,
+        end=statement.proof_markdown_end_offset,
+    )
+    if proof_span is not None:
+        spans.append(proof_span)
     return spans
+
+
+def _statement_part_span(
+    statement: StatementIndexRecord,
+    *,
+    part_name: str,
+    start: object,
+    end: object,
+) -> tuple[str, int, int] | None:
+    if start is None and end is None:
+        return None
+    field_prefix = (
+        f"statement_index={statement.statement_index} {part_name} markdown span"
+    )
+    if start is None or end is None:
+        raise DocumentSelectionInvariantError(
+            f"Malformed {field_prefix}: start and end must both be present or absent."
+        )
+    if isinstance(start, bool) or not isinstance(start, int):
+        raise DocumentSelectionInvariantError(
+            f"Malformed {field_prefix}: start must be a strict non-negative integer."
+        )
+    if isinstance(end, bool) or not isinstance(end, int):
+        raise DocumentSelectionInvariantError(
+            f"Malformed {field_prefix}: end must be a strict non-negative integer."
+        )
+    if start < 0 or end < 0:
+        raise DocumentSelectionInvariantError(
+            f"Malformed {field_prefix}: offsets must be non-negative."
+        )
+    if end <= start:
+        raise DocumentSelectionInvariantError(
+            f"Malformed {field_prefix}: end must be greater than start."
+        )
+    return part_name, start, end
 
 
 def _expanded_offsets(spans: list[tuple[str, int, int]]) -> SelectionOffsets:
@@ -282,6 +310,7 @@ def _score_statement_by_line_regions(
     *,
     selection_line_regions: list[AppLineRegion],
 ) -> _ScoredStatement | None:
+    spans = _statement_part_spans(statement)
     statement_regions = statement.line_regions
     proof_regions = statement.proof_line_regions
     all_regions = [*statement_regions, *proof_regions]
@@ -310,7 +339,7 @@ def _score_statement_by_line_regions(
         statement=statement,
         coverage=covered / len(all_regions),
         matched_parts=matched_parts,
-        expanded_offsets=_expanded_offsets(_statement_part_spans(statement)),
+        expanded_offsets=_expanded_offsets(spans),
     )
 
 

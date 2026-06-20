@@ -5,7 +5,10 @@ from uuid import UUID
 
 from fastapi import Response, UploadFile
 
-from app.documents.exceptions import InvalidPdfUploadError
+from app.documents.exceptions import (
+    DocumentSelectionInvariantError,
+    InvalidPdfUploadError,
+)
 from app.documents.schemas import DocumentAnnotationMetadata
 
 
@@ -21,7 +24,15 @@ def annotation_metadata(document_id: UUID, artifact) -> DocumentAnnotationMetada
 def current_pdf_content(document) -> bytes | None:
     if document.artifact is None:
         return None
-    return document.artifact.annotated_pdf or document.artifact.source_pdf
+    annotated_pdf = document.artifact.annotated_pdf
+    if annotated_pdf is not None:
+        _validate_persisted_pdf_bytes(
+            annotated_pdf,
+            document_id=document.id,
+            field_name="annotated_pdf",
+        )
+        return annotated_pdf
+    return document.artifact.source_pdf
 
 
 def original_pdf_content(document) -> bytes | None:
@@ -56,4 +67,17 @@ def validate_pdf_upload(upload: UploadFile, payload: bytes) -> None:
             "Annotated PDF upload does not look like a PDF.",
             reason="invalid_pdf_signature",
             status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
+        )
+
+
+def _validate_persisted_pdf_bytes(
+    payload: bytes,
+    *,
+    document_id: UUID,
+    field_name: str,
+) -> None:
+    if not payload.startswith(b"%PDF"):
+        raise DocumentSelectionInvariantError(
+            f"Malformed persisted PDF artifact for document_id={document_id}: "
+            f"{field_name} does not look like a PDF."
         )

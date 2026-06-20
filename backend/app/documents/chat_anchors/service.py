@@ -53,13 +53,19 @@ class DocumentChatAnchorService:
             thread_id=payload.thread_id,
             message_id=payload.message_id,
         )
+        source_offsets_json = (
+            payload.source_offsets.model_dump(mode="json")
+            if payload.source_offsets is not None
+            and payload.source_offsets.has_known_span
+            else None
+        )
         return await self.chat_anchors.create_chat_anchor(
             document_id=document_id,
             thread_id=payload.thread_id,
             message_id=payload.message_id,
             selected_text=payload.selected_text,
             pages_json=[page.model_dump(mode="json") for page in payload.pages],
-            source_offsets_json=payload.source_offsets,
+            source_offsets_json=source_offsets_json,
             sentence_indices_json=payload.sentence_indices,
         )
 

@@ -5,12 +5,17 @@ from __future__ import annotations
 from uuid import UUID
 from uuid import uuid4
 
+import pytest
+
 from app.documents.enums import DocumentStatus
+from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
+    _statement_part_spans,
     add_statement_context_to_selection,
 )
+from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.selection.resolution import (
@@ -77,6 +82,87 @@ def _typed_selection_result(
         resolution_method=resolution_method,
         debug_metrics=debug_metrics,
     )
+
+
+def _statement_record(**overrides: object) -> StatementIndexRecord:
+    values = {
+        "id": object(),
+        "document_id": uuid4(),
+        "statement_index": 3,
+        "statement_type": "Lemma",
+        "author_label": "3",
+        "system_number": None,
+        "statement_text": "Lemma 3. A statement.",
+        "proof_text": None,
+        "labels": [],
+        "markdown_start_offset": 0,
+        "markdown_end_offset": 20,
+        "markdown_start_line": 1,
+        "markdown_end_line": 1,
+        "page_start_index": None,
+        "page_end_index": None,
+        "page_indices": [],
+        "pdf_regions": [],
+        "line_regions": [],
+        "proof_markdown_start_offset": None,
+        "proof_markdown_end_offset": None,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+        "proof_page_start_index": None,
+        "proof_page_end_index": None,
+        "proof_page_indices": [],
+        "proof_pdf_regions": [],
+        "proof_line_regions": [],
+        "equations": [],
+        "references": [],
+        "used_by": [],
+    }
+    values.update(overrides)
+    return StatementIndexRecord(**values)
+
+
+def test_statement_part_spans_treats_fully_absent_parts_as_absent() -> None:
+    statement = _statement_record(
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        proof_markdown_start_offset=None,
+        proof_markdown_end_offset=None,
+    )
+
+    assert _statement_part_spans(statement) == []
+
+
+def test_statement_part_spans_keeps_independent_optional_parts() -> None:
+    statement = _statement_record(
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        proof_markdown_start_offset=21,
+        proof_markdown_end_offset=40,
+    )
+
+    assert _statement_part_spans(statement) == [("proof", 21, 40)]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"markdown_start_offset": 10, "markdown_end_offset": None},
+        {"proof_markdown_start_offset": 10, "proof_markdown_end_offset": None},
+        {"markdown_start_offset": True, "markdown_end_offset": 20},
+        {"markdown_start_offset": "0", "markdown_end_offset": 20},
+        {"markdown_start_offset": -1, "markdown_end_offset": 20},
+        {"markdown_start_offset": 20, "markdown_end_offset": 20},
+        {"markdown_start_offset": 21, "markdown_end_offset": 20},
+        {"proof_markdown_start_offset": False, "proof_markdown_end_offset": 20},
+        {"proof_markdown_start_offset": -1, "proof_markdown_end_offset": 20},
+        {"proof_markdown_start_offset": 21, "proof_markdown_end_offset": 20},
+    ],
+)
+def test_statement_part_spans_rejects_malformed_present_spans(
+    overrides: dict[str, object],
+) -> None:
+    with pytest.raises(DocumentSelectionInvariantError):
+        _statement_part_spans(_statement_record(**overrides))
 
 
 async def _seed_statement_document(

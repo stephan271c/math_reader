@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus
@@ -100,8 +100,35 @@ class SelectionStatementContext(BaseModel):
 
 
 class SelectionOffsetRange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     start: int | None
     end: int | None
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def reject_coerced_offsets(cls, value: object) -> object:
+        if value is None:
+            return value
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("selection offsets must be strict integers or null")
+        if value < 0:
+            raise ValueError("selection offsets must be non-negative")
+        return value
+
+    @model_validator(mode="after")
+    def validate_offset_range(self) -> "SelectionOffsetRange":
+        if self.start is None and self.end is None:
+            return self
+        if self.start is None or self.end is None:
+            raise ValueError("selection offsets must include both start and end")
+        if self.end <= self.start:
+            raise ValueError("selection offsets must satisfy start < end")
+        return self
+
+    @property
+    def has_known_span(self) -> bool:
+        return self.start is not None and self.end is not None
 
 
 class MatchedBlocksByPagePayload(BaseModel):
@@ -196,7 +223,7 @@ class DocumentChatAnchorCreate(BaseModel):
     message_id: UUID | None = None
     selected_text: str | None = None
     pages: list[DocumentChatAnchorPageCreate] = Field(min_length=1)
-    source_offsets: dict[str, Any] | None = None
+    source_offsets: SelectionOffsetRange | None = None
     sentence_indices: list[int] | None = None
 
 
@@ -207,7 +234,7 @@ class DocumentChatAnchorRead(ORMModel):
     message_id: UUID | None
     selected_text: str | None
     pages: list[SelectionPageRead]
-    source_offsets: dict[str, Any] | None = None
+    source_offsets: SelectionOffsetRange | None = None
     sentence_indices: list[int] | None = None
     created_at: datetime
     updated_at: datetime

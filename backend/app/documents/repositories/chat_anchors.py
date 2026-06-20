@@ -35,7 +35,7 @@ class DocumentChatAnchorRepository:
         message_id: UUID | None,
         selected_text: str | None,
         pages_json: list[dict[str, Any]],
-        source_offsets_json: dict[str, Any] | None,
+        source_offsets_json: dict[str, int | None] | None,
         sentence_indices_json: list[int] | None,
     ) -> DocumentChatAnchor:
         anchor = DocumentChatAnchor(
