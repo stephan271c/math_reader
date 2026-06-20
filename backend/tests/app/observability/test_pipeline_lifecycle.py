@@ -627,24 +627,29 @@ async def test_lifecycle_records_started_and_skipped_events(session_factory) -> 
     }
 
 
-async def test_lifecycle_treats_none_outcome_as_completed(session_factory) -> None:
+async def test_lifecycle_rejects_none_outcome_records_failed_and_propagates(
+    session_factory,
+) -> None:
     document_id = uuid4()
-    request = _request(task_id="implicit-completed-task", retries=0)
+    request = _request(task_id="invalid-none-outcome-task", retries=0)
 
-    async def operation(_correlation: CorrelationSnapshot) -> None:
-        return None
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        return None  # type: ignore[return-value]
 
-    outcome = await run_pipeline_task_lifecycle(
-        document_id=document_id,
-        pipeline_phase="ocr",
-        celery_request=request,
-        operation=operation,
-    )
+    with pytest.raises(TypeError, match="Pipeline lifecycle operation"):
+        await run_pipeline_task_lifecycle(
+            document_id=document_id,
+            pipeline_phase="ocr",
+            celery_request=request,
+            operation=operation,
+        )
 
-    assert outcome == PipelineTaskOutcome.COMPLETED
     events = await _events_for_document(session_factory, document_id)
-    statuses = {event.status for event in events}
-    assert statuses == {"started", "completed"}
+    statuses = {event.status: event for event in events}
+    assert set(statuses) == {"started", "failed"}
+    assert statuses["failed"].level == "error"
+    assert statuses["failed"].error_type == "TypeError"
+    assert "Pipeline lifecycle operation" in statuses["failed"].error_message
 
 
 async def test_lifecycle_completed_duration_contract_failure_propagates(

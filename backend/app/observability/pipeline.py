@@ -51,15 +51,11 @@ class PipelineTaskOutcome(StrEnum):
 
 
 def _pipeline_task_outcome_status(
-    outcome: PipelineTaskOutcome | None,
+    outcome: PipelineTaskOutcome,
 ) -> PipelineTaskOutcome:
-    if outcome is None:
-        return PipelineTaskOutcome.COMPLETED
     if isinstance(outcome, PipelineTaskOutcome):
         return outcome
-    raise TypeError(
-        "Pipeline lifecycle operation must return PipelineTaskOutcome or None."
-    )
+    raise TypeError("Pipeline lifecycle operation must return PipelineTaskOutcome.")
 
 
 def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
@@ -192,7 +188,7 @@ async def run_pipeline_task_lifecycle(
     document_id: UUID | str,
     pipeline_phase: str,
     celery_request: object | None,
-    operation: Callable[[CorrelationSnapshot], Awaitable[PipelineTaskOutcome | None]],
+    operation: Callable[[CorrelationSnapshot], Awaitable[PipelineTaskOutcome]],
     settings: Settings | None = None,
 ) -> PipelineTaskOutcome:
     resolved_settings = settings or get_settings()

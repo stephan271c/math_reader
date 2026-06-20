@@ -53,6 +53,17 @@ def test_safe_payload_fields_use_named_policy_functions() -> None:
             ["chunk_a", "raw prompt"],
         ),
     ],
+    ids=[
+        "boolean",
+        "non-negative-int",
+        "non-negative-float",
+        "token-string",
+        "token-uuid",
+        "token-decimal",
+        "path",
+        "hash",
+        "token-list",
+    ],
 )
 def test_safe_payload_named_policies_accept_only_expected_shapes(
     policy,

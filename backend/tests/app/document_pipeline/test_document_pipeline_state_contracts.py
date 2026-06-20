@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import ValidationError
+
+import app.document_pipeline.state as pipeline_state
+from app.document_pipeline.state import (
+    DocumentPipelineStateInvariantError,
+    DocumentPipelineStateService,
+    statement_extraction_progress,
+)
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
+
+
+def test_statement_extraction_progress_rejects_negative_completed() -> None:
+    with pytest.raises(ValidationError):
+        statement_extraction_progress(completed=-1, total=3)
+
+
+def test_statement_extraction_progress_rejects_negative_total() -> None:
+    with pytest.raises(ValidationError):
+        statement_extraction_progress(completed=1, total=-3)
+
+
+def test_statement_extraction_progress_allows_unknown_total() -> None:
+    progress = statement_extraction_progress(completed=0, total=None)
+
+    assert progress.model_dump(mode="json") == {
+        "phase": "statement_extraction",
+        "completed": 0,
+        "total": None,
+        "unit": "parts",
+        "message": None,
+    }
+
+
+def test_statement_extraction_progress_preserves_valid_counters() -> None:
+    progress = statement_extraction_progress(
+        completed=2,
+        total=3,
+        message="Processing statement parts.",
+    )
+
+    assert progress.model_dump(mode="json") == {
+        "phase": "statement_extraction",
+        "completed": 2,
+        "total": 3,
+        "unit": "parts",
+        "message": "Processing statement parts.",
+    }
+
+
+async def test_mark_statement_pending_if_failed_rowcount_zero_returns_none_without_reload(
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+
+    class _Session:
+        async def execute(self, statement):
+            return object()
+
+        async def get(self, model, key):
+            raise AssertionError("rowcount-zero transition should not reload")
+
+    monkeypatch.setattr(pipeline_state, "dml_rowcount", lambda result: 0)
+
+    result = await DocumentPipelineStateService(
+        _Session()  # type: ignore[arg-type]
+    ).mark_statement_extraction_pending_if_failed(document_id)
+
+    assert result is None
+
+
+async def test_mark_statement_pending_if_failed_nonzero_missing_reload_raises(
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+
+    class _Session:
+        async def execute(self, statement):
+            return object()
+
+        async def get(self, model, key):
+            assert model is Document
+            assert key == document_id
+            return None
+
+        async def refresh(self, document):
+            raise AssertionError("missing reload should fail before refresh")
+
+    monkeypatch.setattr(pipeline_state, "dml_rowcount", lambda result: 1)
+
+    with pytest.raises(DocumentPipelineStateInvariantError, match=str(document_id)):
+        await DocumentPipelineStateService(
+            _Session()  # type: ignore[arg-type]
+        ).mark_statement_extraction_pending_if_failed(document_id)
+
+
+async def test_mark_statement_pending_if_failed_updates_failed_document(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id: UUID = await app_factory.create_document(
+        status=DocumentStatus.statement_failed
+    )
+
+    async with session_factory() as session:
+        document = await DocumentPipelineStateService(
+            session
+        ).mark_statement_extraction_pending_if_failed(document_id)
+        await session.commit()
+
+    assert document is not None
+    assert document.status == DocumentStatus.statements_pending
+    assert document.processing_progress_json is None
+
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+    assert stored is not None
+    assert stored.status == DocumentStatus.statements_pending
+    assert stored.processing_progress_json is None

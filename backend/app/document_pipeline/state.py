@@ -21,6 +21,10 @@ class DocumentPipelineDocumentMissing(ValueError):
     """Raised when a queued pipeline task finds its document was deleted."""
 
 
+class DocumentPipelineStateInvariantError(RuntimeError):
+    """Raised when an internal document pipeline state invariant is violated."""
+
+
 def statement_extraction_progress(
     *,
     completed: int,
@@ -29,8 +33,8 @@ def statement_extraction_progress(
 ) -> DocumentProcessingProgress:
     return DocumentProcessingProgress(
         phase="statement_extraction",
-        completed=max(0, completed),
-        total=total if total is None else max(0, total),
+        completed=completed,
+        total=total,
         unit="parts",
         message=message,
     )
@@ -94,11 +98,16 @@ class DocumentPipelineStateService:
                 processing_progress_json=None,
             )
         )
-        if dml_rowcount(result) == 0:
+        rowcount = dml_rowcount(result)
+        if rowcount == 0:
             return None
         document = await self.session.get(Document, document_id)
-        if document is not None:
-            await self.session.refresh(document)
+        if document is None:
+            raise DocumentPipelineStateInvariantError(
+                f"Document {document_id} was updated from statement_failed to "
+                "statements_pending but could not be reloaded."
+            )
+        await self.session.refresh(document)
         return document
 
     async def update_statement_progress(
