@@ -50,26 +50,6 @@ def _snippet(text: str | None) -> str | None:
     return f"{normalized[: SNIPPET_MAX_CHARS - 3].rstrip()}..."
 
 
-def _statement_page_indices(statement: StatementIndexRecord) -> list[int]:
-    return statement.page_indices
-
-
-def _statement_pdf_regions(statement: StatementIndexRecord) -> list[AppPdfRegion]:
-    return statement.pdf_regions
-
-
-def _statement_line_regions(statement: StatementIndexRecord) -> list[AppLineRegion]:
-    return statement.line_regions
-
-
-def _statement_markdown_start_line(statement: StatementIndexRecord) -> int | None:
-    return statement.markdown_start_line
-
-
-def _statement_markdown_end_line(statement: StatementIndexRecord) -> int | None:
-    return statement.markdown_end_line
-
-
 def _aliases(statement: StatementIndexRecord) -> list[str]:
     aliases: list[str] = []
     for value in (
@@ -109,11 +89,11 @@ def statement_context(
         "proof": statement.proof_text,
         "markdown_start_offset": statement.markdown_start_offset,
         "markdown_end_offset": statement.markdown_end_offset,
-        "markdown_start_line": _statement_markdown_start_line(statement),
-        "markdown_end_line": _statement_markdown_end_line(statement),
-        "page_indices": _statement_page_indices(statement),
-        "pdf_regions": pdf_regions_to_payload(_statement_pdf_regions(statement)),
-        "line_regions": line_regions_to_payload(_statement_line_regions(statement)),
+        "markdown_start_line": statement.markdown_start_line,
+        "markdown_end_line": statement.markdown_end_line,
+        "page_indices": statement.page_indices,
+        "pdf_regions": pdf_regions_to_payload(statement.pdf_regions),
+        "line_regions": line_regions_to_payload(statement.line_regions),
         "proof_markdown_start_offset": statement.proof_markdown_start_offset,
         "proof_markdown_end_offset": statement.proof_markdown_end_offset,
         "proof_markdown_start_line": statement.proof_markdown_start_line,

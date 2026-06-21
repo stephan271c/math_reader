@@ -129,13 +129,19 @@ class DocumentIngestService:
         if document.artifact is None or document.artifact.source_pdf is None:
             raise DocumentPdfNotFoundError()
 
-        document = await self.document_state.mark_ocr_pending(document_id)
+        document = await self.document_state.update_status(
+            document_id,
+            DocumentStatus.ocr_pending,
+        )
         return document
 
     async def record_ocr_enqueue_failure(self, document_id: UUID) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create an observability database row.
-        document = await self.document_state.mark_ocr_failed(document_id)
+        document = await self.document_state.update_status(
+            document_id,
+            DocumentStatus.failed,
+        )
         logger.exception(
             "Document %s was saved, but OCR could not be queued.", document_id
         )
@@ -214,7 +220,10 @@ class DocumentIngestService:
     ) -> Document:
         # Domain failure recording: update document state and write a normal log.
         # This does not create an observability database row.
-        document = await self.document_state.mark_statement_failed(document_id)
+        document = await self.document_state.update_status(
+            document_id,
+            DocumentStatus.statement_failed,
+        )
         logger.exception(
             "Statement extraction for document %s could not be queued.",
             document_id,

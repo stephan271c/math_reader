@@ -24,6 +24,7 @@ from app.documents.alignment.sources import (
     AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
 )
+from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ocr_observability import ocr_stage_recorder
 from app.ingestion.runtime import OcrRuntimeManager
@@ -346,7 +347,10 @@ class DocumentOcrService:
     async def _mark_failed(self, document_id: UUID) -> None:
         async with self.session_factory() as session:
             try:
-                await DocumentPipelineStateService(session).mark_ocr_failed(document_id)
+                await DocumentPipelineStateService(session).update_status(
+                    document_id,
+                    DocumentStatus.failed,
+                )
             except DocumentPipelineDocumentMissing:
                 return
             await session.commit()

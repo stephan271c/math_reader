@@ -243,17 +243,6 @@ def _document_statement_from_draft(
     return statement
 
 
-def _document_statement_rows_from_drafts(
-    *,
-    document_id: UUID,
-    drafts: Sequence[StatementRowDraft],
-) -> list[DocumentStatement]:
-    return [
-        _document_statement_from_draft(document_id=document_id, draft=draft)
-        for draft in drafts
-    ]
-
-
 class StatementIndexRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -289,10 +278,10 @@ class StatementIndexRepository:
             )
         )
         linked_drafts = link_statement_graph(drafts)
-        rows = _document_statement_rows_from_drafts(
-            document_id=document_id,
-            drafts=linked_drafts,
-        )
+        rows = [
+            _document_statement_from_draft(document_id=document_id, draft=draft)
+            for draft in linked_drafts
+        ]
 
         await self.session.execute(
             delete(DocumentStatementLabel).where(

@@ -7,19 +7,16 @@ from sentence_transformers import SentenceTransformer
 from app.core.config import get_settings
 
 
-def _normalize_model_name(model_name: str | None = None) -> str:
-    if model_name is None:
-        return get_settings().embedding_model_name
-    return model_name
-
-
 @lru_cache(maxsize=1)
 def _load_model_cached(model_name: str) -> SentenceTransformer:
     return SentenceTransformer(model_name)
 
 
 def _load_model(model_name: str | None = None) -> SentenceTransformer:
-    return _load_model_cached(_normalize_model_name(model_name))
+    resolved_model_name = (
+        get_settings().embedding_model_name if model_name is None else model_name
+    )
+    return _load_model_cached(resolved_model_name)
 
 
 def embed_texts(

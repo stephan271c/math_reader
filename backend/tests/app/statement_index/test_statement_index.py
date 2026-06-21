@@ -1314,7 +1314,10 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
 
     async with session_factory() as session:
         service = StatementIndexService(session)
-        lemma = await service.get_statement(document_id=document_id, statement_index=0)
+        lemma = await service.get_statement_detail(
+            document_id=document_id,
+            statement_index=0,
+        )
         assert lemma is not None
         assert lemma.statement_text == "Lemma 1. A."
         assert lemma.proof_text == "Proof of Lemma 1."
@@ -1433,7 +1436,7 @@ async def test_statement_index_serialization_raises_for_malformed_pdf_regions_js
 
     async with session_factory() as session:
         with pytest.raises(RegionGeometryContractError) as exc_info:
-            await StatementIndexService(session).get_statement(
+            await StatementIndexService(session).get_statement_detail(
                 document_id=document_id,
                 statement_index=0,
             )
@@ -1467,7 +1470,7 @@ async def test_statement_index_serialization_raises_for_malformed_line_regions_j
 
     async with session_factory() as session:
         with pytest.raises(RegionGeometryContractError) as exc_info:
-            await StatementIndexService(session).get_statement(
+            await StatementIndexService(session).get_statement_detail(
                 document_id=document_id,
                 statement_index=0,
             )

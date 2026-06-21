@@ -58,9 +58,7 @@ async def add_statement_context_to_selection(
         if not line_regions:
             return result.with_updated_debug_metrics()
         service = StatementIndexService(session)
-        candidates = await service.list_statement_details_by_document(
-            document_id=document_id
-        )
+        candidates = await service.list_by_document(document_id=document_id)
         scored = [
             _score_statement_by_line_regions(
                 statement,

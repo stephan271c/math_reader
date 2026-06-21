@@ -57,17 +57,6 @@ class StatementIndexService:
     async def delete_for_document(self, *, document_id: UUID) -> None:
         await self.repository.delete_for_document(document_id=document_id)
 
-    async def get_statement(
-        self,
-        *,
-        document_id: UUID,
-        statement_index: int,
-    ) -> StatementIndexRecord | None:
-        return await self.get_statement_detail(
-            document_id=document_id,
-            statement_index=statement_index,
-        )
-
     async def get_statement_detail(
         self,
         *,
@@ -142,7 +131,7 @@ class StatementIndexService:
             return []
         return serialize_statement_index_records(statements)
 
-    async def list_statement_details_by_document(
+    async def list_by_document(
         self,
         *,
         document_id: UUID,
@@ -151,13 +140,6 @@ class StatementIndexService:
         if not statements:
             return []
         return serialize_statement_index_records(statements)
-
-    async def list_by_document(
-        self,
-        *,
-        document_id: UUID,
-    ) -> list[StatementIndexRecord]:
-        return await self.list_statement_details_by_document(document_id=document_id)
 
     async def search_document_statement(
         self,

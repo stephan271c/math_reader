@@ -46,12 +46,6 @@ def _has_extraction_config(
     return context.extraction_config_reference is not None
 
 
-def _always_continue(
-    context: PipelineTransitionContext,
-) -> bool:
-    return True
-
-
 DOCUMENT_PIPELINE_TRANSITIONS = (
     PipelineTransition(
         source=PipelinePhase.OCR,
@@ -62,7 +56,7 @@ DOCUMENT_PIPELINE_TRANSITIONS = (
     PipelineTransition(
         source=PipelinePhase.STATEMENT_EXTRACTION,
         target=PipelinePhase.RAG,
-        condition=_always_continue,
+        condition=lambda _context: True,
         enqueue_failure_status=DocumentStatus.indexing_failed,
     ),
 )
@@ -86,7 +80,11 @@ class DocumentPipelineFlow:
             extraction_config_reference=extraction_config_reference,
             correlation=correlation,
         )
-        transitions = self._eligible_transitions(resolved_phase, context)
+        transitions = [
+            transition
+            for transition in DOCUMENT_PIPELINE_TRANSITIONS
+            if transition.source == resolved_phase and transition.condition(context)
+        ]
         if not transitions:
             return PipelineTaskOutcome.COMPLETED
         if len(transitions) > 1:
@@ -113,17 +111,6 @@ class DocumentPipelineFlow:
                 return PipelineTaskOutcome.SKIPPED
             raise
         return PipelineTaskOutcome.COMPLETED
-
-    def _eligible_transitions(
-        self,
-        phase: PipelinePhase,
-        context: PipelineTransitionContext,
-    ) -> list[PipelineTransition]:
-        return [
-            transition
-            for transition in DOCUMENT_PIPELINE_TRANSITIONS
-            if transition.source == phase and transition.condition(context)
-        ]
 
     async def _mark_failed(
         self,

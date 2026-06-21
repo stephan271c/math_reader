@@ -63,27 +63,6 @@ class DocumentPipelineStateService:
         await self.session.refresh(document)
         return document
 
-    async def mark_ocr_pending(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.ocr_pending)
-
-    async def mark_ocr_failed(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.failed)
-
-    async def mark_statement_pending(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.statements_pending)
-
-    async def mark_statement_failed(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.statement_failed)
-
-    async def mark_indexing_pending(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.indexing_pending)
-
-    async def mark_indexing_failed(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.indexing_failed)
-
-    async def store_indexing_success(self, document_id: UUID) -> Document:
-        return await self.update_status(document_id, DocumentStatus.indexed)
-
     async def mark_statement_extraction_pending_if_failed(
         self, document_id: UUID
     ) -> Document | None:

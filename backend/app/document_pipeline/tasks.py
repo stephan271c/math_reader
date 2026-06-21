@@ -18,6 +18,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
+from app.documents.enums import DocumentStatus
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
     ExtractionConfigResolver,
@@ -48,8 +49,9 @@ async def _mark_current_statement_phase_failed(
 ) -> bool:
     async with session_factory() as session:
         try:
-            await DocumentPipelineStateService(session).mark_statement_failed(
-                document_id
+            await DocumentPipelineStateService(session).update_status(
+                document_id,
+                DocumentStatus.statement_failed,
             )
         except DocumentPipelineDocumentMissing:
             return False
@@ -158,8 +160,9 @@ async def process_document_statements(
     )
     try:
         async with resolved_session_factory() as session:
-            await DocumentPipelineStateService(session).mark_statement_pending(
-                document_uuid
+            await DocumentPipelineStateService(session).update_status(
+                document_uuid,
+                DocumentStatus.statements_pending,
             )
             await session.commit()
         parsed_config = await ExtractionConfigResolver(
@@ -252,8 +255,9 @@ async def process_document_rag(
     )
     try:
         async with resolved_session_factory() as session:
-            await DocumentPipelineStateService(session).mark_indexing_pending(
-                document_uuid
+            await DocumentPipelineStateService(session).update_status(
+                document_uuid,
+                DocumentStatus.indexing_pending,
             )
             await session.commit()
         await RAGIndexingService(resolved_session_factory).run_rag_chunking(
@@ -266,8 +270,9 @@ async def process_document_rag(
     except Exception:
         async with resolved_session_factory() as session:
             try:
-                await DocumentPipelineStateService(session).mark_indexing_failed(
-                    document_uuid
+                await DocumentPipelineStateService(session).update_status(
+                    document_uuid,
+                    DocumentStatus.indexing_failed,
                 )
             except DocumentPipelineDocumentMissing:
                 return PipelineTaskOutcome.SKIPPED

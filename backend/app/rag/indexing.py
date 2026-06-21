@@ -13,6 +13,7 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
+from app.documents.enums import DocumentStatus
 from app.documents.ocr_source import (
     PdfBackedOcrLayoutSource,
     build_pdf_backed_ocr_layout_source,
@@ -264,8 +265,9 @@ class RAGIndexingService:
                 result=result,
                 embeddings=embeddings,
             )
-            await DocumentPipelineStateService(session).store_indexing_success(
-                document_id
+            await DocumentPipelineStateService(session).update_status(
+                document_id,
+                DocumentStatus.indexed,
             )
             await session.commit()
 
