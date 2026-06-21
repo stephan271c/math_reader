@@ -49,20 +49,10 @@ async def query_usage_group(
     limit: int,
 ) -> list[dict[str, Any]]:
     spec = USAGE_GROUPS[group_by]
-    rows = await _execute_usage_group_query(session, spec, where, limit)
-    return [spec.response_mapper(row) for row in rows]
-
-
-async def _execute_usage_group_query(
-    session: AsyncSession,
-    spec: UsageGroupSpec,
-    where: list[Any],
-    limit: int,
-) -> list[Any]:
     rows = (
         await session.execute(build_usage_group_query(session, spec, where, limit))
     ).all()
-    return list(rows)
+    return [spec.response_mapper(row) for row in rows]
 
 
 def build_usage_group_query(

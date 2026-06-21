@@ -21,23 +21,6 @@ from app.observability.middleware import PROCESS_TIME_HEADER
 logger = logging.getLogger(__name__)
 
 
-def _error_content(
-    *,
-    code: str,
-    message: str,
-    details: dict[str, Any],
-    request_id: str,
-) -> dict[str, Any]:
-    return {
-        "error": {
-            "code": code,
-            "message": message,
-            "details": details,
-            "request_id": request_id,
-        }
-    }
-
-
 def _error_response(
     *,
     status_code: int,
@@ -52,12 +35,14 @@ def _error_response(
     return JSONResponse(
         status_code=status_code,
         content=jsonable_encoder(
-            _error_content(
-                code=code,
-                message=message,
-                details=details,
-                request_id=request_id,
-            )
+            {
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "details": details,
+                    "request_id": request_id,
+                }
+            }
         ),
         headers=response_headers,
     )

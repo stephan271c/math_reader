@@ -88,7 +88,7 @@ class CorrelationSnapshot:
         values = {
             field: getattr(self, field)
             for field in allowed_fields
-            if include_none or _has_value(getattr(self, field))
+            if include_none or getattr(self, field) is not None
         }
         return values
 
@@ -180,10 +180,6 @@ class LlmUsageObserver(Protocol):
     def operation(self) -> str: ...
 
     async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None: ...
-
-
-def _has_value(value: Any) -> bool:
-    return value is not None
 
 
 def _correlation_override_values(

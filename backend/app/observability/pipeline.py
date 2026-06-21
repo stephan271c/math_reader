@@ -134,7 +134,13 @@ class PipelineTaskDispatcher:
             args=args,
             parent_request_id=parent_request_id,
         )
-        await async_record_enqueued_pipeline_task(dispatch, settings=settings)
+        await async_record_pipeline_enqueue_event(
+            pipeline_phase=dispatch.pipeline_phase,
+            document_id=dispatch.document_id,
+            celery_task_id=dispatch.celery_task_id,
+            parent_request_id=dispatch.parent_request_id,
+            settings=settings,
+        )
         return dispatch
 
     def dispatch_and_record_sync(
@@ -154,7 +160,13 @@ class PipelineTaskDispatcher:
             args=args,
             parent_request_id=parent_request_id,
         )
-        record_enqueued_pipeline_task(dispatch, settings=settings)
+        record_pipeline_enqueue_event(
+            pipeline_phase=dispatch.pipeline_phase,
+            document_id=dispatch.document_id,
+            celery_task_id=dispatch.celery_task_id,
+            parent_request_id=dispatch.parent_request_id,
+            settings=settings,
+        )
         return dispatch
 
 
@@ -217,7 +229,7 @@ async def run_pipeline_task_lifecycle(
             message=f"{pipeline_phase} task failed.",
             level="error",
             correlation=correlation,
-            duration_ms=_duration_ms(start),
+            duration_ms=duration_ms_since(start),
             error_type=type(exc).__name__,
             error_message=str(exc),
             retry_attempt=retry_attempt,
@@ -230,7 +242,7 @@ async def run_pipeline_task_lifecycle(
         status=status.value,
         message=f"{pipeline_phase} task {status.value}.",
         correlation=correlation,
-        duration_ms=_duration_ms(start),
+        duration_ms=duration_ms_since(start),
         retry_attempt=retry_attempt,
         settings=resolved_settings,
     )
@@ -314,32 +326,20 @@ async def async_record_pipeline_enqueue_event(
         },
     )
     try:
-        await _record_enqueue_event(
+        record = PipelineEventFactory(logger_name=__name__).enqueue_record(
             pipeline_phase=pipeline_phase,
             message=message,
             correlation=correlation,
-            parent_request_id=parent_request_id,
             retry_attempt=retry_attempt,
-            settings=settings or get_settings(),
+            parent_request_id=parent_request_id,
         )
+        async with task_session_factory_context() as session_factory:
+            await ObservabilityService(
+                session_factory,
+                settings or get_settings(),
+            ).record_event_record(record)
     except Exception:
         logger.warning("Failed to record pipeline observability event.", exc_info=True)
-
-
-async def async_record_enqueued_pipeline_task(
-    dispatch: EnqueuedPipelineTask,
-    *,
-    retry_attempt: int | None = None,
-    settings: Settings | None = None,
-) -> None:
-    await async_record_pipeline_enqueue_event(
-        pipeline_phase=dispatch.pipeline_phase,
-        document_id=dispatch.document_id,
-        celery_task_id=dispatch.celery_task_id,
-        parent_request_id=dispatch.parent_request_id,
-        retry_attempt=retry_attempt,
-        settings=settings,
-    )
 
 
 def record_pipeline_enqueue_event(
@@ -368,22 +368,6 @@ def record_pipeline_enqueue_event(
     raise RuntimeError(
         "record_pipeline_enqueue_event() cannot be used inside a running event loop; "
         "await async_record_pipeline_enqueue_event() instead."
-    )
-
-
-def record_enqueued_pipeline_task(
-    dispatch: EnqueuedPipelineTask,
-    *,
-    retry_attempt: int | None = None,
-    settings: Settings | None = None,
-) -> None:
-    record_pipeline_enqueue_event(
-        pipeline_phase=dispatch.pipeline_phase,
-        document_id=dispatch.document_id,
-        celery_task_id=dispatch.celery_task_id,
-        parent_request_id=dispatch.parent_request_id,
-        retry_attempt=retry_attempt,
-        settings=settings,
     )
 
 
@@ -436,32 +420,6 @@ def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:
             "pipeline_phase",
         )
     )
-
-
-async def _record_enqueue_event(
-    *,
-    pipeline_phase: str,
-    message: str,
-    correlation: CorrelationSnapshot,
-    parent_request_id: str | None,
-    retry_attempt: int | None,
-    settings: Settings,
-) -> None:
-    record = PipelineEventFactory(logger_name=__name__).enqueue_record(
-        pipeline_phase=pipeline_phase,
-        message=message,
-        correlation=correlation,
-        retry_attempt=retry_attempt,
-        parent_request_id=parent_request_id,
-    )
-    async with task_session_factory_context() as session_factory:
-        await ObservabilityService(session_factory, settings).record_event_record(
-            record
-        )
-
-
-def _duration_ms(start: float) -> int:
-    return duration_ms_since(start)
 
 
 def _log_message(

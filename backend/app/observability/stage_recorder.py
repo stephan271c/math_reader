@@ -98,7 +98,7 @@ class PipelineStageRecorder:
         session: AsyncSession | None = None,
     ) -> None:
         python_log_level = _log_level(level)
-        correlation = self._correlation()
+        correlation = self.correlation
         record = self.event_factory.record(
             stage=stage,
             status=status,
@@ -131,9 +131,6 @@ class PipelineStageRecorder:
             await service.record_event_record(record)
         except Exception:
             self.logger.warning(self.config.db_failure_message, exc_info=True)
-
-    def _correlation(self) -> CorrelationSnapshot:
-        return self.correlation
 
 
 T = TypeVar("T")
@@ -216,7 +213,7 @@ async def run_observed_stage(
             _log_level(policy.level)
             message = _policy_message(policy, exc)
             payload_json = _policy_payload(policy, exc)
-            elapsed_ms = duration_ms(started_at)
+            elapsed_ms = duration_ms_since(started_at)
             try:
                 await recorder.record(
                     stage=stage,
@@ -238,7 +235,7 @@ async def run_observed_stage(
             message=failed_message
             or f"{started_message.removesuffix(' started.')} failed.",
             level="error",
-            duration_ms=duration_ms(started_at),
+            duration_ms=duration_ms_since(started_at),
             error_type=type(exc).__name__,
             error_message=str(exc),
             payload_json=_payload_snapshot(failed_payload),
@@ -250,14 +247,10 @@ async def run_observed_stage(
         stage=stage,
         status=completed_status,
         message=completed_message,
-        duration_ms=duration_ms(started_at),
+        duration_ms=duration_ms_since(started_at),
         payload_json=payload,
     )
     return result
-
-
-def duration_ms(started_at: float) -> int:
-    return duration_ms_since(started_at)
 
 
 def _completed_payload(

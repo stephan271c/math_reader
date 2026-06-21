@@ -75,7 +75,7 @@ def test_enqueue_document_ocr_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
+        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
@@ -107,7 +107,7 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
         process_document_statements_task, "apply_async", fake_apply_async
     )
     monkeypatch.setattr(
-        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
+        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
@@ -144,7 +144,7 @@ def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> 
         capture_statement_task,
     )
     monkeypatch.setattr(
-        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
+        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
@@ -178,7 +178,7 @@ def test_enqueue_document_rag_uses_named_queue(monkeypatch) -> None:
 
     monkeypatch.setattr(process_document_rag_task, "apply_async", fake_apply_async)
     monkeypatch.setattr(
-        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
+        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()
@@ -212,7 +212,7 @@ async def test_async_enqueue_pipeline_phase_delegates_by_phase(monkeypatch) -> N
         captured["rag_headers"] = headers
         return SimpleNamespace(id="rag-task-id")
 
-    async def fake_record_enqueued_pipeline_task(*args, **kwargs) -> None:
+    async def fake_record_pipeline_enqueue_event(*args, **kwargs) -> None:
         return None
 
     monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
@@ -224,8 +224,8 @@ async def test_async_enqueue_pipeline_phase_delegates_by_phase(monkeypatch) -> N
     monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
     monkeypatch.setattr(
         pipeline,
-        "async_record_enqueued_pipeline_task",
-        fake_record_enqueued_pipeline_task,
+        "async_record_pipeline_enqueue_event",
+        fake_record_pipeline_enqueue_event,
     )
 
     document_id = uuid4()
@@ -359,7 +359,7 @@ def test_imported_task_modules_ignore_queue_env_vars(
         pipeline_tasks.process_document_rag_task, "apply_async", capture_rag_task
     )
     monkeypatch.setattr(
-        pipeline, "record_enqueued_pipeline_task", lambda *args, **kwargs: None
+        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
     )
 
     document_id = uuid4()

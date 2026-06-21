@@ -174,32 +174,6 @@ class ObservabilityService:
                 raise
             logger.warning("Failed to record observability event.", exc_info=True)
 
-    async def record_pipeline_event(
-        self,
-        *,
-        pipeline_phase: str,
-        event_type: str,
-        message: str,
-        level: str = "info",
-        correlation: CorrelationSnapshot,
-        **kwargs: Any,
-    ) -> None:
-        await self.record_event_record(
-            ObservabilityEventRecord(
-                event_type=event_type,
-                message=message,
-                level=level,
-                correlation=correlation.merge(pipeline_phase=pipeline_phase),
-                logger_name=kwargs.pop("logger_name", None),
-                status=kwargs.pop("status", None),
-                duration_ms=kwargs.pop("duration_ms", None),
-                error_type=kwargs.pop("error_type", None),
-                error_message=kwargs.pop("error_message", None),
-                payload_json=kwargs.pop("payload_json", None),
-            ),
-            **kwargs,
-        )
-
     async def record_request_timing(
         self,
         *,
