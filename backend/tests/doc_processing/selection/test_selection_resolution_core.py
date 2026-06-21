@@ -37,8 +37,6 @@ def test_resolve_from_alignment_index_returns_typed_result() -> None:
             alignment_line(
                 "Raw Line",
                 global_line_index=0,
-                block_index=None,
-                line_index=None,
             ),
         ]
     )
@@ -113,8 +111,6 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> Non
             alignment_line(
                 "Unmapped Line 0",
                 global_line_index=0,
-                block_index=None,
-                line_index=None,
             ),
         ]
     )

@@ -121,7 +121,7 @@ def _pdf_backed_layout_context(
         document_id=document_id,
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
-        source_pdf=_build_pdf([markdown_text]),
+        pdf_line_index=build_pdf_line_index(_build_pdf([markdown_text])),
     )
 
 
@@ -1201,7 +1201,7 @@ async def test_statement_pipeline_does_not_recover_partial_statement_across_chun
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(extraction_chunk_limit=chunk_limit),
         extraction_payloads=[
@@ -1434,7 +1434,7 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=pdf_bytes,
+            pdf_line_index=build_pdf_line_index(pdf_bytes),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1490,7 +1490,7 @@ async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_an
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1550,7 +1550,7 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_latex_prime_drif
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1612,7 +1612,7 @@ async def test_statement_pipeline_recovers_prefix_fallback_with_tolerant_suffix_
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1685,7 +1685,7 @@ async def test_statement_pipeline_tries_later_suffix_candidate_after_validation_
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1743,7 +1743,7 @@ async def test_statement_pipeline_accepts_compact_whitespace_display_math_drift(
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1792,7 +1792,7 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1865,7 +1865,7 @@ async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_a
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1914,7 +1914,7 @@ async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anch
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -1985,7 +1985,7 @@ async def test_statement_pipeline_rejects_far_away_tolerant_suffix_anchor() -> N
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2039,7 +2039,7 @@ async def test_statement_pipeline_never_persists_tiny_prefix_for_long_statement(
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2162,7 +2162,7 @@ async def test_statement_pipeline_rejects_partial_statement_infill_over_half_pag
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2219,7 +2219,7 @@ async def test_statement_pipeline_allows_cross_page_infill_under_half_page() -> 
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2276,7 +2276,7 @@ async def test_statement_pipeline_does_not_recover_past_next_statement_without_p
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2335,7 +2335,7 @@ async def test_statement_pipeline_does_not_recover_when_next_statement_is_unloca
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2396,7 +2396,7 @@ async def test_statement_pipeline_recovers_without_located_proof_before_next_sta
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[
@@ -2465,7 +2465,7 @@ async def test_statement_pipeline_rejects_infill_across_blank_intermediate_page(
             document_id="doc",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         ),
         config=StatementPipelineConfig(),
         extraction_payloads=[

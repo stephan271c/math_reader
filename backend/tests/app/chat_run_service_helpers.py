@@ -74,6 +74,7 @@ def _page_alignment_json(
         "source_alignment_version": ALIGNMENT_VERSION,
         "document_id": str(document_id),
         "page_index": page_index,
+        "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         "source_hashes": dict(source_hashes),
         "lines": lines,
         "build_summary": {

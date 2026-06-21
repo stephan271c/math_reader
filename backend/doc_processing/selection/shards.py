@@ -5,13 +5,14 @@ from dataclasses import dataclass
 import math
 from typing import Any, NotRequired, TypeGuard, TypedDict, cast
 
+from doc_processing.layout.pdf_line_index import PdfPageMetaPayload
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     AlignmentSourceHashesJson,
 )
 
-ALIGNMENT_VERSION = 7
-ALIGNMENT_SHARD_VERSION = 2
+ALIGNMENT_VERSION = 8
+ALIGNMENT_SHARD_VERSION = 3
 
 
 class AlignmentShardInvariantError(ValueError):
@@ -32,11 +33,10 @@ class AlignmentFragmentJson(TypedDict):
 class AlignmentLineJson(TypedDict):
     page_index: int
     bbox_2d: list[float]
-    global_line_index: NotRequired[int]
-    block_index: NotRequired[int]
-    line_index: NotRequired[int]
-    text: NotRequired[str]
-    text_excerpt: NotRequired[str]
+    global_line_index: int
+    block_index: int
+    line_index: int
+    text: str
     markdown_fragments: NotRequired[list[AlignmentFragmentJson]]
     match_modes: NotRequired[list[str]]
 
@@ -50,6 +50,7 @@ class AlignmentPageShardJson(TypedDict):
     source_alignment_version: int
     source_hashes: AlignmentSourceHashesJson
     page_index: int
+    page: PdfPageMetaPayload
     lines: list[AlignmentLineJson]
     version: NotRequired[int]
     document_id: NotRequired[str]
@@ -66,10 +67,10 @@ class AlignmentFragmentReadModel:
 
 @dataclass(frozen=True, slots=True)
 class AlignmentLineReadModel:
-    global_line_index: int | None
+    global_line_index: int
     page_index: int
-    block_index: int | None
-    line_index: int | None
+    block_index: int
+    line_index: int
     bbox_2d: tuple[float, float, float, float]
     text: str
     text_excerpt: str
@@ -320,6 +321,7 @@ def _validate_current_page_shard(
             f"current alignment page {page_index} alignment_json.page_index "
             "must match row page_index"
         )
+    _validate_alignment_page_meta(shard.get("page"), page_index=page_index)
     actual_mapped_line_count = 0
     for line_offset, line in enumerate(lines):
         if _validate_alignment_line(
@@ -338,6 +340,28 @@ def _validate_current_page_shard(
             f"current alignment page {page_index} mapped_line_count must match "
             "alignment_json.lines"
         )
+
+
+def _validate_alignment_page_meta(page: object, *, page_index: int) -> None:
+    context = f"current alignment page {page_index} alignment_json.page"
+    if not isinstance(page, dict):
+        raise AlignmentShardInvariantError(f"{context} must be a mapping")
+    page_meta_index = page.get("page_index")
+    _require_non_bool_int(page_meta_index, f"{context}.page_index")
+    if page_meta_index != page_index:
+        raise AlignmentShardInvariantError(
+            f"{context}.page_index must match row page_index"
+        )
+    for field_name in ("width", "height"):
+        value = page.get(field_name)
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(float(value))
+        ):
+            raise AlignmentShardInvariantError(
+                f"{context}.{field_name} must be a finite number"
+            )
 
 
 def _validate_alignment_line(
@@ -405,39 +429,28 @@ def parse_alignment_line_read_model(
         error_cls=error_cls,
     )
     text = value.get("text")
-    text_excerpt = value.get("text_excerpt")
-    if "text" in value and not isinstance(text, str):
+    if not isinstance(text, str):
         raise error_cls(f"{line_context}.text must be a string.")
-    if "text_excerpt" in value and not isinstance(text_excerpt, str):
-        raise error_cls(f"{line_context}.text_excerpt must be a string.")
-    if not isinstance(text, str) and not isinstance(text_excerpt, str):
-        raise error_cls(f"{line_context} requires a string text or text_excerpt.")
-    line_text = text if isinstance(text, str) else text_excerpt
-    assert isinstance(line_text, str)
-    excerpt = text_excerpt if isinstance(text_excerpt, str) else line_text
     return AlignmentLineReadModel(
-        global_line_index=_optional_read_model_int(
-            value,
-            "global_line_index",
-            line_context,
+        global_line_index=_required_read_model_int(
+            value.get("global_line_index"),
+            f"{line_context}.global_line_index",
             error_cls=error_cls,
         ),
         page_index=page_index,
-        block_index=_optional_read_model_int(
-            value,
-            "block_index",
-            line_context,
+        block_index=_required_read_model_int(
+            value.get("block_index"),
+            f"{line_context}.block_index",
             error_cls=error_cls,
         ),
-        line_index=_optional_read_model_int(
-            value,
-            "line_index",
-            line_context,
+        line_index=_required_read_model_int(
+            value.get("line_index"),
+            f"{line_context}.line_index",
             error_cls=error_cls,
         ),
         bbox_2d=bbox,
-        text=line_text,
-        text_excerpt=excerpt,
+        text=text,
+        text_excerpt=text,
         markdown_fragments=_parse_alignment_fragment_read_models(
             value.get("markdown_fragments", []),
             line_context=line_context,
@@ -528,22 +541,6 @@ def _required_read_model_int(
     if not _is_non_bool_int(value):
         raise error_cls(f"{context} must be an integer.")
     return value
-
-
-def _optional_read_model_int(
-    mapping: dict[str, Any],
-    field: str,
-    context: str,
-    *,
-    error_cls: type[ValueError],
-) -> int | None:
-    if field not in mapping:
-        return None
-    return _required_read_model_int(
-        mapping[field],
-        f"{context}.{field}",
-        error_cls=error_cls,
-    )
 
 
 def _required_read_model_bbox(

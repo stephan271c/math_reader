@@ -12,7 +12,11 @@ from doc_processing.layout.bbox_index import (
 
 from .layout_region_types import LineRegion, PdfRegion
 from .layout_regions import LayoutRegionResolver, TextLayoutRegionResolver
-from .pdf_line_index import PdfLineIndexBuildError, build_required_pdf_line_index
+from .pdf_line_index import PdfLineIndex, PdfLineIndexBuildError, build_pdf_line_index
+
+
+class DocumentLayoutSourcePdfError(ValueError):
+    """Source PDF bytes are required and must be readable for PDF-backed layout."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,22 +36,14 @@ DocumentLayoutContext: TypeAlias = (
 )
 
 
-class DocumentLayoutSourcePdfError(ValueError):
-    """Source PDF bytes are required and must be readable for PDF-backed layout."""
-
-
 def build_document_layout_context(
     *,
     document_id: str,
     markdown_text: str,
     ocr_blocks: OcrBlocksPayload | None,
-    source_pdf: bytes,
+    pdf_line_index: PdfLineIndex,
 ) -> PdfBackedDocumentLayoutContext:
     bbox_index = _build_bbox_index(document_id=document_id, ocr_blocks=ocr_blocks)
-    try:
-        pdf_line_index = build_required_pdf_line_index(source_pdf)
-    except PdfLineIndexBuildError as exc:
-        raise DocumentLayoutSourcePdfError(str(exc)) from exc
 
     return PdfBackedDocumentLayoutContext(
         bbox_index=bbox_index,
@@ -56,6 +52,26 @@ def build_document_layout_context(
             bbox_index=bbox_index,
             pdf_line_index=pdf_line_index,
         ),
+    )
+
+
+def build_pdf_backed_document_layout_context(
+    *,
+    document_id: str,
+    markdown_text: str,
+    ocr_blocks: OcrBlocksPayload | None,
+    source_pdf: bytes,
+) -> PdfBackedDocumentLayoutContext:
+    try:
+        pdf_line_index = build_pdf_line_index(source_pdf)
+    except PdfLineIndexBuildError as exc:
+        raise DocumentLayoutSourcePdfError(str(exc)) from exc
+
+    return build_document_layout_context(
+        document_id=document_id,
+        markdown_text=markdown_text,
+        ocr_blocks=ocr_blocks,
+        pdf_line_index=pdf_line_index,
     )
 
 

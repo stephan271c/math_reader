@@ -258,6 +258,41 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
             )
 
 
+async def test_require_current_page_shards_requires_pdf_line_identity_fields(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Incomplete Current Alignment Line",
+            original_filename="incomplete-current-alignment-line.pdf",
+            file_size=3,
+            checksum_sha256="7" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        line = valid_alignment_line_json()
+        del line["global_line_index"]
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=0,
+                source_hashes=source.source_hashes,
+                alignment_json={"lines": [line]},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentInvariantError, match="global_line_index"):
+            await AlignmentIndexService().require_current_page_shards(
+                source=source,
+                page_indices={0},
+                session=session,
+            )
+
+
 def _selection_read_source(
     document_id: Any,
     *,

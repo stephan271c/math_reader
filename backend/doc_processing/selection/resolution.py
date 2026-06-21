@@ -176,8 +176,7 @@ class _PartsAccumulator:
 
     def add_line_metadata(self, line: AlignmentLineReadModel) -> None:
         self.page_indices.add(line.page_index)
-        if line.block_index is not None:
-            self.blocks_by_page.setdefault(line.page_index, set()).add(line.block_index)
+        self.blocks_by_page.setdefault(line.page_index, set()).add(line.block_index)
         self.line_regions.append(
             SelectionLineRegion(
                 page_index=line.page_index,
@@ -454,7 +453,7 @@ def _select_alignment_lines(
     selected_lines.sort(
         key=lambda line: (
             line.page_index,
-            line.global_line_index if line.global_line_index is not None else -1,
+            line.global_line_index,
         )
     )
     return tuple(selected_lines)
@@ -559,7 +558,7 @@ def _partial_line_expansion_candidate(
 
     candidates: list[tuple[AlignmentLineReadModel, AlignmentFragmentReadModel]] = []
     for line in selected_lines:
-        line_compact = _compact_normalized_text(line.text or line.text_excerpt)
+        line_compact = _compact_normalized_text(line.text)
         if not line_compact or len(raw_compact) >= len(line_compact):
             continue
 
@@ -587,9 +586,7 @@ def _grouped_selected_lines(
             continue
         previous = groups[-1][-1]
         if (
-            line.global_line_index is not None
-            and previous.global_line_index is not None
-            and line.page_index == previous.page_index
+            line.page_index == previous.page_index
             and line.global_line_index == previous.global_line_index + 1
         ):
             groups[-1].append(line)

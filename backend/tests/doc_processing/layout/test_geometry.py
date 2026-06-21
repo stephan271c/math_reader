@@ -11,7 +11,6 @@ def _pdf_line_index(*, page_height: float = 400.0) -> PdfLineIndex:
     return PdfLineIndex(
         pages=[PdfPageMeta(page_index=0, width=300.0, height=page_height)],
         lines=[],
-        page_to_lines={0: []},
     )
 
 
@@ -45,7 +44,7 @@ def test_line_regions_within_page_ratio_uses_pdf_page_height() -> None:
 
 def test_line_regions_within_page_ratio_returns_false_for_valid_empty_index() -> None:
     assert not line_regions_within_page_ratio(
-        pdf_line_index=PdfLineIndex(pages=[], lines=[], page_to_lines={}),
+        pdf_line_index=PdfLineIndex(pages=[], lines=[]),
         line_regions=[
             {
                 "page_index": 0,

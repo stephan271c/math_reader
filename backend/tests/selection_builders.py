@@ -25,22 +25,20 @@ def alignment_line(
     *,
     global_line_index: int,
     page_index: int = 0,
-    block_index: int | None = 0,
-    line_index: int | None = 0,
+    block_index: int = 0,
+    line_index: int = 0,
     bbox_2d: Sequence[float] = (0, 0, 100, 20),
     markdown_fragments: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     line: dict[str, Any] = {
         "global_line_index": global_line_index,
         "page_index": page_index,
+        "block_index": block_index,
+        "line_index": line_index,
         "bbox_2d": list(bbox_2d),
         "text": text,
         "markdown_fragments": list(markdown_fragments),
     }
-    if block_index is not None:
-        line["block_index"] = block_index
-    if line_index is not None:
-        line["line_index"] = line_index
     return line
 
 

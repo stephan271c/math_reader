@@ -8,8 +8,10 @@ from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
     TextDocumentLayoutContext,
     build_document_layout_context,
+    build_pdf_backed_document_layout_context,
     build_text_document_layout_context,
 )
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
 
 
 def _pdf_with_text(text: str = "PDF backed theorem.") -> bytes:
@@ -46,31 +48,8 @@ def test_document_layout_context_builds_bbox_index_for_empty_ocr_payload() -> No
     assert context.bbox_index["blocks"] == []
 
 
-@pytest.mark.parametrize("source_pdf", [None, b""])
-def test_pdf_backed_layout_context_rejects_missing_source_pdf(
-    source_pdf: bytes | None,
-) -> None:
-    with pytest.raises(DocumentLayoutSourcePdfError, match="source_pdf"):
-        build_document_layout_context(
-            document_id="doc-1",
-            markdown_text="",
-            ocr_blocks=[],
-            source_pdf=source_pdf,  # type: ignore[arg-type]
-        )
-
-
-def test_pdf_backed_layout_context_rejects_malformed_source_pdf() -> None:
-    with pytest.raises(DocumentLayoutSourcePdfError, match="opened as a PDF"):
-        build_document_layout_context(
-            document_id="doc-1",
-            markdown_text="",
-            ocr_blocks=[],
-            source_pdf=b"not a pdf",
-        )
-
-
 def test_pdf_backed_layout_context_builds_required_pdf_line_index() -> None:
-    context = build_document_layout_context(
+    context = build_pdf_backed_document_layout_context(
         document_id="doc-1",
         markdown_text="PDF backed theorem.",
         ocr_blocks=[],
@@ -78,9 +57,32 @@ def test_pdf_backed_layout_context_builds_required_pdf_line_index() -> None:
     )
 
     assert isinstance(context, PdfBackedDocumentLayoutContext)
-    assert context.region_resolver.pdf_line_index is not None
     assert context.region_resolver.pdf_line_index.pages
     assert context.region_resolver.pdf_line_index.lines
+
+
+def test_pdf_backed_layout_context_rejects_malformed_source_pdf() -> None:
+    with pytest.raises(DocumentLayoutSourcePdfError, match="opened as a PDF"):
+        build_pdf_backed_document_layout_context(
+            document_id="doc-1",
+            markdown_text="",
+            ocr_blocks=[],
+            source_pdf=b"not a pdf",
+        )
+
+
+def test_document_layout_context_accepts_prebuilt_pdf_line_index() -> None:
+    pdf_line_index = build_pdf_line_index(_pdf_with_text())
+
+    context = build_document_layout_context(
+        document_id="doc-1",
+        markdown_text="PDF backed theorem.",
+        ocr_blocks=[],
+        pdf_line_index=pdf_line_index,
+    )
+
+    assert isinstance(context, PdfBackedDocumentLayoutContext)
+    assert context.region_resolver.pdf_line_index is pdf_line_index
 
 
 def test_text_layout_context_exposes_only_ocr_span_regions() -> None:

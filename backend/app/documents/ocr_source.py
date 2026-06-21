@@ -13,7 +13,7 @@ from app.documents.repositories.documents import DocumentsRepository
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.document_layout import (
     PdfBackedDocumentLayoutContext,
-    build_document_layout_context,
+    build_pdf_backed_document_layout_context,
 )
 
 
@@ -121,7 +121,7 @@ def build_pdf_backed_ocr_layout_source(
 ) -> PdfBackedOcrLayoutSource:
     return PdfBackedOcrLayoutSource(
         ocr_source=ocr_source,
-        layout_context=build_document_layout_context(
+        layout_context=build_pdf_backed_document_layout_context(
             document_id=str(ocr_source.document_id),
             markdown_text=ocr_source.ocr_markdown,
             ocr_blocks=ocr_source.ocr_blocks,

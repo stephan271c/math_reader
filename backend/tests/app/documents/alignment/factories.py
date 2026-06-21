@@ -55,6 +55,7 @@ def valid_alignment_shard_json(
         "source_alignment_version": alignment_version,
         "source_hashes": source_hashes.as_alignment_json(),
         "page_index": page_index,
+        "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         "lines": [line],
     }
 
@@ -119,5 +120,6 @@ def _alignment_json_with_current_metadata(
         "source_alignment_version": alignment_version,
         "source_hashes": source_hashes.as_alignment_json(),
         "page_index": page_index,
+        "page": {"page_index": page_index, "width": 360.0, "height": 400.0},
         **alignment_json,
     }

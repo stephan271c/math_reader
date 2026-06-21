@@ -42,6 +42,7 @@ from doc_processing.matching.tokens import TokenizedText
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
+    AlignmentBuildInvariantError,
     build_alignment_page_shard_from_fragments,
     iter_alignment_page_shards,
     split_markdown_sentences,
@@ -237,7 +238,6 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
         pdf_line_index=PdfLineIndex(
             pages=[PdfPageMeta(page_index=0, width=100.0, height=20.0)],
             lines=[line],
-            page_to_lines={0: [0]},
         ),
         fragment_spans=[fragment],
     )
@@ -347,11 +347,25 @@ def _build_page_alignment_for_fragment_lines(
         pdf_line_index=PdfLineIndex(
             pages=[PdfPageMeta(page_index=0, width=100.0, height=100.0)],
             lines=lines,
-            page_to_lines={0: list(range(len(lines)))},
         ),
         fragment_spans=[fragment],
     )
     return shard.alignment_json
+
+
+def test_build_alignment_page_shard_rejects_mismatched_pdf_page_meta() -> None:
+    with pytest.raises(AlignmentBuildInvariantError, match="mismatched page_index"):
+        build_alignment_page_shard_from_fragments(
+            document_id="test-doc",
+            page_index=0,
+            source_hashes=_SYNTHETIC_SOURCE_HASHES,
+            markdown_text="",
+            pdf_line_index=PdfLineIndex(
+                pages=[PdfPageMeta(page_index=1, width=100.0, height=100.0)],
+                lines=[],
+            ),
+            fragment_spans=[],
+        )
 
 
 # ---------------------------------------------------------------------------

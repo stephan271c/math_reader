@@ -68,7 +68,6 @@ def _pdf_line_index(*lines: PdfLine) -> PdfLineIndex:
     return PdfLineIndex(
         pages=[PdfPageMeta(page_index=0, width=100.0, height=100.0)],
         lines=list(lines),
-        page_to_lines={0: list(range(len(lines)))},
     )
 
 

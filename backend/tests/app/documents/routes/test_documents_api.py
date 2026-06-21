@@ -1226,6 +1226,7 @@ async def test_selection_resolve_returns_alignment_unavailable_for_partial_shard
                 "ocr_blocks_sha256": artifact.ocr_blocks_sha256,
                 "source_pdf_sha256": artifact.source_pdf_sha256,
             },
+            "page": {"page_index": 0, "width": 360.0, "height": 400.0},
             "lines": [],
             "build_summary": {
                 "line_count": 0,

@@ -30,7 +30,7 @@ class RagChunkingTests(unittest.TestCase):
             document_id="doc-1",
             markdown_text=markdown,
             ocr_blocks=ocr_blocks,
-            source_pdf=source_pdf,
+            pdf_line_index=build_pdf_line_index(source_pdf),
         )
 
     def _ocr_1000_bbox_from_pdf_bbox(

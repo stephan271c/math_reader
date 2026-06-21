@@ -93,7 +93,7 @@ def _selection_source(
                     }
                 ],
             },
-            "text or text_excerpt",
+            "text must be a string",
         ),
         (
             {

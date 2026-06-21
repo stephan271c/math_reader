@@ -150,6 +150,7 @@ def _test_alignment_shard(
             "source_alignment_version": ALIGNMENT_VERSION,
             "source_hashes": source_hashes.as_alignment_json(),
             "page_index": 0,
+            "page": {"page_index": 0, "width": 360.0, "height": 400.0},
             "lines": [],
         },
         source_hashes=source_hashes,

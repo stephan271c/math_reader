@@ -213,7 +213,7 @@ def test_pdf_backed_fragment_builder_without_page_meta_does_not_use_ocr_bbox_as_
     fragments = build_pdf_backed_document_fragment_spans(
         markdown,
         bbox_index,
-        PdfLineIndex(pages=[], lines=[], page_to_lines={}),
+        PdfLineIndex(pages=[], lines=[]),
     )
 
     assert len(fragments) == 1

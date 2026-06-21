@@ -678,22 +678,6 @@ def _open_required_pdf_document(
     return document
 
 
-def _required_pdf_page_index(
-    page_meta: PdfPageMeta,
-    *,
-    expected_page_index: int,
-    document_id: str,
-) -> int:
-    page_index = page_meta.page_index
-    if not _is_non_bool_int(page_index) or page_index != expected_page_index:
-        raise AlignmentBuildInvariantError(
-            "Alignment PDF page payload has mismatched page_index "
-            f"for document_id={document_id!r}: expected={expected_page_index}, "
-            f"actual={page_index!r}."
-        )
-    return page_index
-
-
 def _iter_required_pdf_line_index_pages(
     *,
     document_id: str,
@@ -706,13 +690,8 @@ def _iter_required_pdf_line_index_pages(
             page=page,
             global_line_start=global_line_index,
         )
-        page_meta = _required_pdf_page_meta(
+        _required_pdf_page_meta(
             page_line_index,
-            expected_page_index=page_index,
-            document_id=document_id,
-        )
-        _required_pdf_page_index(
-            page_meta,
             expected_page_index=page_index,
             document_id=document_id,
         )
@@ -731,7 +710,15 @@ def _required_pdf_page_meta(
             "Alignment PDF page payload must contain exactly one page "
             f"for document_id={document_id!r}, page_index={expected_page_index}."
         )
-    return pages[0]
+    page_meta = pages[0]
+    page_index = page_meta.page_index
+    if not _is_non_bool_int(page_index) or page_index != expected_page_index:
+        raise AlignmentBuildInvariantError(
+            "Alignment PDF page payload has mismatched page_index "
+            f"for document_id={document_id!r}: expected={expected_page_index}, "
+            f"actual={page_index!r}."
+        )
+    return page_meta
 
 
 def _raise_if_blank_pdf_page_has_ocr_blocks(
@@ -895,11 +882,17 @@ def build_alignment_page_shard_from_fragments(
     )
     lines = _finalize_line_records(line_records_by_index)
     page_window = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
+    page_meta = _required_pdf_page_meta(
+        pdf_line_index,
+        expected_page_index=page_index,
+        document_id=document_id,
+    )
     alignment_json: AlignmentPageShardJson = {
         "version": ALIGNMENT_SHARD_VERSION,
         "source_alignment_version": ALIGNMENT_VERSION,
         "document_id": document_id,
         "page_index": page_index,
+        "page": page_meta.to_dict(),
         "source_hashes": source_hashes.as_alignment_json(),
         "lines": lines,
         "build_summary": {

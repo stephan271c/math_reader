@@ -25,6 +25,7 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.llm_io.jobs import LLMJobResult
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
+from doc_processing.layout.pdf_line_index import build_pdf_line_index
 
 
 def _statement_payload(
@@ -107,7 +108,7 @@ def _pdf_backed_layout_context(
         document_id=document_id,
         markdown_text=markdown_text,
         ocr_blocks=ocr_blocks,
-        source_pdf=_build_pdf([markdown_text]),
+        pdf_line_index=build_pdf_line_index(_build_pdf([markdown_text])),
     )
 
 

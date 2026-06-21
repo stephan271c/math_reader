@@ -15,8 +15,8 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
 from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
