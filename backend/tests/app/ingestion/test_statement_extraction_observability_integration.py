@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import cast
 from uuid import uuid4
 
 import pytest
@@ -13,9 +14,10 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig,
 )
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
 from tests.app.factories import default_ocr_source_pdf
-from tests.ocr_fixtures import canonical_ocr_payload
+from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 
 async def _seed_document(
@@ -121,6 +123,40 @@ def _persisted_payload_text(
     values.extend(event.payload_json for event in stage_events)
     values.extend(event.error_message for event in stage_events)
     return " ".join(str(value) for value in values)
+
+
+async def test_statement_extraction_source_load_trusts_persisted_ocr_blocks_without_provider_reparse(
+    session_factory,
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    source_text = "Theorem 1. Every test document has a statement."
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        markdown=source_text,
+        blocks=_provider_rejected_persisted_blocks(source_text),
+    )
+
+    def fail_provider_parse(payload):
+        raise AssertionError("persisted OCR blocks should not be provider-parsed")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.bbox_index.parse_glm_ocr_blocks_payload",
+        fail_provider_parse,
+    )
+
+    result = await StatementExtractionService(session_factory).run_statement_extraction(
+        document_id=document_id,
+        config=StatementPipelineConfig(),
+        extraction_payloads=[_empty_normalized_extraction_payload()],
+    )
+
+    assert result["resolved_statements"]["statements"] == []
+    events = await _statement_observability_events(session_factory, document_id)
+    event_by_type = {event.event_type: event for event in events}
+    assert "document_pipeline.statement_extraction.source_ocr.loaded" in event_by_type
+    assert not [event for event in events if event.status == "failed"]
 
 
 async def test_statement_extraction_service_persists_joinable_observability(
@@ -258,3 +294,21 @@ async def test_statement_extraction_rejects_unopenable_source_pdf_at_input_bound
         "document_pipeline.statement_extraction.extraction_pipeline.started"
         not in event_by_type
     )
+
+
+def _provider_rejected_persisted_blocks(content: str) -> OcrBlocksPayload:
+    block = dict(canonical_ocr_block(content))
+    block["persisted_app_metadata"] = {"trusted_artifact": True}
+    return cast(OcrBlocksPayload, [[block]])
+
+
+def _empty_normalized_extraction_payload() -> dict[str, object]:
+    return {
+        "source_file": "chunk_001.md",
+        "model": "test-model",
+        "usage": {},
+        "finish_reason": "stop",
+        "reasoning": [],
+        "raw_response_chars": 2,
+        "response": [],
+    }

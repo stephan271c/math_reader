@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib
+from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,7 +13,10 @@ from app.documents.ocr_source import (
     build_pdf_backed_ocr_layout_source,
     load_document_ocr_source,
 )
-from doc_processing.layout.bbox_index import OcrBlocksPayload
+from doc_processing.layout.bbox_index import (
+    OcrBlocksPayload,
+    parse_glm_ocr_blocks_payload,
+)
 from tests.app.factories import default_ocr_source_pdf
 from tests.ocr_fixtures import canonical_ocr_block
 
@@ -75,6 +80,55 @@ async def test_pdf_backed_layout_source_accepts_empty_ocr_page_blocks(
     assert layout_source.layout_context.bbox_index["blocks"] == []
 
 
+async def test_pdf_backed_layout_source_trusts_provider_rejected_persisted_blocks(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    blocks = _provider_rejected_persisted_blocks("Document text.")
+    with pytest.raises(ValueError, match="extra keys"):
+        parse_glm_ocr_blocks_payload(blocks)
+
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        blocks=blocks,
+    )
+
+    async with session_factory() as session:
+        source = await load_document_ocr_source(session, document_id=document_id)
+
+    layout_source = build_pdf_backed_ocr_layout_source(source)
+
+    assert source.ocr_blocks == blocks
+    assert layout_source.page_count == 1
+    assert layout_source.block_count == 1
+    assert layout_source.layout_context.bbox_index is not None
+    assert [
+        block["content"] for block in layout_source.layout_context.bbox_index["blocks"]
+    ] == ["Document text."]
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "app.ingestion.statements",
+        "app.rag.indexing",
+        "app.documents.ocr_source",
+    ],
+)
+def test_app_ocr_source_consumers_do_not_expose_provider_parser(
+    module_name: str,
+) -> None:
+    module = importlib.import_module(module_name)
+    offending_names = [
+        name
+        for name, value in vars(module).items()
+        if value is parse_glm_ocr_blocks_payload
+    ]
+
+    assert offending_names == []
+
+
 async def test_load_document_ocr_source_missing_document_raises_pipeline_missing(
     session_factory,
 ) -> None:
@@ -121,3 +175,9 @@ async def _seed_document(
             )
         )
         await session.commit()
+
+
+def _provider_rejected_persisted_blocks(content: str) -> OcrBlocksPayload:
+    block = dict(canonical_ocr_block(content))
+    block["persisted_app_metadata"] = {"trusted_artifact": True}
+    return cast(OcrBlocksPayload, [[block]])

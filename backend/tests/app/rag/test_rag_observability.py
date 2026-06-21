@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,9 +16,10 @@ from app.rag.models import DocumentChunk
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.layout.document_layout import DocumentLayoutSourcePdfError
+from doc_processing.layout.bbox_index import OcrBlocksPayload
 from doc_processing.retrieval.contracts import RAGChunkingConfig
 from tests.app.factories import default_ocr_source_pdf
-from tests.ocr_fixtures import canonical_ocr_payload
+from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 
 _DEFAULT_BLOCKS = object()
@@ -194,11 +196,12 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
     monkeypatch,
 ) -> None:
     document_id = uuid4()
+    source_text = "Theorem 1. A compact statement."
     await _seed_document(
         session_factory,
         document_id=document_id,
-        markdown="Theorem 1. A compact statement.",
-        blocks=[[]],
+        markdown=source_text,
+        blocks=_provider_rejected_persisted_blocks(source_text),
         index_statements=True,
     )
 
@@ -538,6 +541,12 @@ def _rag_chunking_result(*, document_id: UUID) -> dict[str, object]:
             },
         ],
     }
+
+
+def _provider_rejected_persisted_blocks(content: str) -> OcrBlocksPayload:
+    block = dict(canonical_ocr_block(content))
+    block["persisted_app_metadata"] = {"trusted_artifact": True}
+    return cast(OcrBlocksPayload, [[block]])
 
 
 async def _events_for_document(
