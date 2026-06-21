@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent } from "react";
+import { useId, type FormEvent } from "react";
 import { LoaderCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -20,30 +20,31 @@ interface ChatComposerProps {
 }
 
 export function ChatComposer(props: ChatComposerProps) {
+  const formId = useId();
+
   return (
     <div className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
-      <form
-        onSubmit={props.onSubmit}
-        className="grid min-w-0 grid-rows-[1fr_auto] gap-2"
-      >
-        <textarea
-          value={props.input}
-          onChange={(event) => props.onInputChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              !event.shiftKey &&
-              !event.metaKey &&
-              !event.nativeEvent.isComposing
-            ) {
-              event.preventDefault();
-              const element = event.target as HTMLElement | undefined;
-              element?.closest("form")?.requestSubmit();
-            }
-          }}
-          placeholder="Ask about the open PDFs..."
-          className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
-        />
+      <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
+        <form id={formId} onSubmit={props.onSubmit}>
+          <textarea
+            value={props.input}
+            onChange={(event) => props.onInputChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.metaKey &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                const element = event.target as HTMLElement | undefined;
+                element?.closest("form")?.requestSubmit();
+              }
+            }}
+            placeholder="Ask about the open PDFs..."
+            className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
+          />
+        </form>
 
         <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
           <div className="flex min-w-0 items-center space-x-2">
@@ -74,12 +75,13 @@ export function ChatComposer(props: ChatComposerProps) {
           </div>
 
           {props.isLoading ? (
-            <Button onClick={props.onCancel}>
+            <Button type="button" onClick={props.onCancel}>
               <LoaderCircle className="h-4 w-4 animate-spin" />
               Cancel
             </Button>
           ) : (
             <Button
+              form={formId}
               type="submit"
               disabled={props.isLoading || !props.input.trim()}
             >
@@ -87,7 +89,7 @@ export function ChatComposer(props: ChatComposerProps) {
             </Button>
           )}
         </div>
-      </form>
+      </div>
     </div>
   );
 }
