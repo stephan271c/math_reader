@@ -15,13 +15,6 @@ from doc_processing.text_spans import TextSpan
 
 
 @dataclass(frozen=True, slots=True)
-class StatementRecordItem:
-    position: int
-    index: int
-    statement: StatementIndexRecord
-
-
-@dataclass(frozen=True, slots=True)
 class ParsedStatementMetadata:
     position: int
     index: int
@@ -54,17 +47,128 @@ def parse_statement_metadata_from_records(
     *,
     document_markdown: str,
 ) -> list[ParsedStatementMetadata]:
-    return _parse_statement_metadata(
-        [
-            StatementRecordItem(
-                position=position,
-                index=statement.statement_index,
-                statement=statement,
+    parsed: list[ParsedStatementMetadata] = []
+    for position, statement in enumerate(statement_records):
+        statement_index = statement.statement_index
+        statement_type = statement.statement_type
+        author_label = statement.author_label
+        system_number = statement.system_number
+        statement_text = statement.statement_text
+        span_validation = classify_statement_span_offsets(
+            document_markdown=document_markdown,
+            statement_text=statement_text,
+            start=statement.markdown_start_offset,
+            end=statement.markdown_end_offset,
+        )
+        statement_span = (
+            _valid_span_from_offsets(
+                document_markdown,
+                statement.markdown_start_offset,
+                statement.markdown_end_offset,
             )
-            for position, statement in enumerate(statement_records)
-        ],
-        document_markdown=document_markdown,
-    )
+            if span_validation.accepted
+            else None
+        )
+        if span_validation.accepted:
+            assert statement_span is not None
+        markdown_start_line = _optional_line_hint(
+            statement.markdown_start_line,
+            field_name="markdown_start_line",
+            statement_index=statement_index,
+        )
+        markdown_end_line = _optional_line_hint(
+            statement.markdown_end_line,
+            field_name="markdown_end_line",
+            statement_index=statement_index,
+        )
+        _validate_line_hint_pair(
+            markdown_start_line,
+            markdown_end_line,
+            start_field_name="markdown_start_line",
+            end_field_name="markdown_end_line",
+            statement_index=statement_index,
+        )
+        proof_markdown_start_line = _optional_line_hint(
+            statement.proof_markdown_start_line,
+            field_name="proof_markdown_start_line",
+            statement_index=statement_index,
+        )
+        proof_markdown_end_line = _optional_line_hint(
+            statement.proof_markdown_end_line,
+            field_name="proof_markdown_end_line",
+            statement_index=statement_index,
+        )
+        _validate_line_hint_pair(
+            proof_markdown_start_line,
+            proof_markdown_end_line,
+            start_field_name="proof_markdown_start_line",
+            end_field_name="proof_markdown_end_line",
+            statement_index=statement_index,
+        )
+        _validate_page_index_hint_pair(
+            statement.page_start_index,
+            statement.page_end_index,
+            start_field_name="page_start_index",
+            end_field_name="page_end_index",
+            statement_index=statement_index,
+        )
+        _validate_page_index_hint_pair(
+            statement.proof_page_start_index,
+            statement.proof_page_end_index,
+            start_field_name="proof_page_start_index",
+            end_field_name="proof_page_end_index",
+            statement_index=statement_index,
+        )
+        parsed.append(
+            ParsedStatementMetadata(
+                position=position,
+                index=statement_index,
+                name=_statement_display_name(
+                    statement_type=statement_type,
+                    author_label=author_label,
+                    system_number=system_number,
+                    fallback_index=statement_index,
+                ),
+                statement_type=statement_type,
+                author_label=author_label,
+                system_number=system_number,
+                labels=list(statement.labels),
+                statement_text=statement_text,
+                statement_span=statement_span,
+                statement_span_validation=span_validation,
+                markdown_start_line=markdown_start_line,
+                markdown_end_line=markdown_end_line,
+                pdf_regions=_rag_pdf_regions_from_app_regions(statement.pdf_regions),
+                line_regions=_rag_line_regions_from_app_regions(statement.line_regions),
+                proof_text=statement.proof_text,
+                proof_span=_optional_proof_span_from_record(
+                    statement,
+                    statement_index=statement_index,
+                    text_length=len(document_markdown),
+                ),
+                proof_markdown_start_line=proof_markdown_start_line,
+                proof_markdown_end_line=proof_markdown_end_line,
+                proof_pdf_regions=_rag_pdf_regions_from_app_regions(
+                    statement.proof_pdf_regions
+                ),
+                proof_line_regions=_rag_line_regions_from_app_regions(
+                    statement.proof_line_regions
+                ),
+                references=list(statement.references),
+                used_by=list(statement.used_by),
+                page_indices=_rag_page_indices_from_typed_record(
+                    statement.page_indices,
+                    field_name="page_indices",
+                    statement_index=statement_index,
+                ),
+                proof_page_indices=_rag_page_indices_from_typed_record(
+                    statement.proof_page_indices,
+                    field_name="proof_page_indices",
+                    statement_index=statement_index,
+                ),
+            )
+        )
+    return parsed
 
 
 def _rag_page_indices_from_typed_record(
@@ -261,132 +365,3 @@ def _statement_display_name(
     if statement_type:
         return f"{statement_type} {fallback_index}"
     return f"Statement {fallback_index}"
-
-
-def _parse_statement_metadata(
-    statement_items: list[StatementRecordItem],
-    *,
-    document_markdown: str,
-) -> list[ParsedStatementMetadata]:
-    parsed: list[ParsedStatementMetadata] = []
-    for item in statement_items:
-        statement = item.statement
-        statement_type = statement.statement_type
-        author_label = statement.author_label
-        system_number = statement.system_number
-        statement_text = statement.statement_text
-        span_validation = classify_statement_span_offsets(
-            document_markdown=document_markdown,
-            statement_text=statement_text,
-            start=statement.markdown_start_offset,
-            end=statement.markdown_end_offset,
-        )
-        statement_span = (
-            _valid_span_from_offsets(
-                document_markdown,
-                statement.markdown_start_offset,
-                statement.markdown_end_offset,
-            )
-            if span_validation.accepted
-            else None
-        )
-        if span_validation.accepted:
-            assert statement_span is not None
-        markdown_start_line = _optional_line_hint(
-            statement.markdown_start_line,
-            field_name="markdown_start_line",
-            statement_index=item.index,
-        )
-        markdown_end_line = _optional_line_hint(
-            statement.markdown_end_line,
-            field_name="markdown_end_line",
-            statement_index=item.index,
-        )
-        _validate_line_hint_pair(
-            markdown_start_line,
-            markdown_end_line,
-            start_field_name="markdown_start_line",
-            end_field_name="markdown_end_line",
-            statement_index=item.index,
-        )
-        proof_markdown_start_line = _optional_line_hint(
-            statement.proof_markdown_start_line,
-            field_name="proof_markdown_start_line",
-            statement_index=item.index,
-        )
-        proof_markdown_end_line = _optional_line_hint(
-            statement.proof_markdown_end_line,
-            field_name="proof_markdown_end_line",
-            statement_index=item.index,
-        )
-        _validate_line_hint_pair(
-            proof_markdown_start_line,
-            proof_markdown_end_line,
-            start_field_name="proof_markdown_start_line",
-            end_field_name="proof_markdown_end_line",
-            statement_index=item.index,
-        )
-        _validate_page_index_hint_pair(
-            statement.page_start_index,
-            statement.page_end_index,
-            start_field_name="page_start_index",
-            end_field_name="page_end_index",
-            statement_index=item.index,
-        )
-        _validate_page_index_hint_pair(
-            statement.proof_page_start_index,
-            statement.proof_page_end_index,
-            start_field_name="proof_page_start_index",
-            end_field_name="proof_page_end_index",
-            statement_index=item.index,
-        )
-        parsed.append(
-            ParsedStatementMetadata(
-                position=item.position,
-                index=item.index,
-                name=_statement_display_name(
-                    statement_type=statement_type,
-                    author_label=author_label,
-                    system_number=system_number,
-                    fallback_index=item.index,
-                ),
-                statement_type=statement_type,
-                author_label=author_label,
-                system_number=system_number,
-                labels=list(statement.labels),
-                statement_text=statement_text,
-                statement_span=statement_span,
-                statement_span_validation=span_validation,
-                markdown_start_line=markdown_start_line,
-                markdown_end_line=markdown_end_line,
-                pdf_regions=_rag_pdf_regions_from_app_regions(statement.pdf_regions),
-                line_regions=_rag_line_regions_from_app_regions(statement.line_regions),
-                proof_text=statement.proof_text,
-                proof_span=_optional_proof_span_from_record(
-                    statement,
-                    statement_index=item.index,
-                    text_length=len(document_markdown),
-                ),
-                proof_markdown_start_line=proof_markdown_start_line,
-                proof_markdown_end_line=proof_markdown_end_line,
-                proof_pdf_regions=_rag_pdf_regions_from_app_regions(
-                    statement.proof_pdf_regions
-                ),
-                proof_line_regions=_rag_line_regions_from_app_regions(
-                    statement.proof_line_regions
-                ),
-                references=list(statement.references),
-                used_by=list(statement.used_by),
-                page_indices=_rag_page_indices_from_typed_record(
-                    statement.page_indices,
-                    field_name="page_indices",
-                    statement_index=item.index,
-                ),
-                proof_page_indices=_rag_page_indices_from_typed_record(
-                    statement.proof_page_indices,
-                    field_name="proof_page_indices",
-                    statement_index=item.index,
-                ),
-            )
-        )
-    return parsed

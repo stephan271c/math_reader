@@ -292,25 +292,6 @@ def attach_used_by_links(
         )
 
 
-def _resolve_non_absolute_reference(
-    ref_copy: dict[str, Any],
-    *,
-    statement: InternalReferenceResolverStatementPayload,
-    context: ResolutionContext,
-    kind_key: str,
-) -> None:
-    if kind_key == "semantic":
-        _resolve_semantic_reference(
-            ref_copy,
-            statement=statement,
-            context=context,
-        )
-        return
-
-    ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
-    ref_copy.setdefault("resolution_confidence", "low")
-
-
 def _resolve_absolute_reference_and_record(
     ref_copy: dict[str, Any],
     *,
@@ -369,12 +350,15 @@ def _resolve_statement_references(
             kind_key = materialized_ref.kind_key
 
             if kind_key != "absolute":
-                _resolve_non_absolute_reference(
-                    ref_copy,
-                    statement=statement,
-                    context=context,
-                    kind_key=kind_key,
-                )
+                if kind_key == "semantic":
+                    _resolve_semantic_reference(
+                        ref_copy,
+                        statement=statement,
+                        context=context,
+                    )
+                else:
+                    ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
+                    ref_copy.setdefault("resolution_confidence", "low")
                 stats.record_resolution_method(
                     ref_copy,
                     unresolved=not normalize_resolved_indices(ref_copy),

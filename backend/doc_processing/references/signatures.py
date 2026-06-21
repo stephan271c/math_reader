@@ -147,6 +147,7 @@ def statement_surface_signature(
 def equation_signatures_from_display_labels(
     labels: list[str], kind: str
 ) -> list[ReferenceSignature]:
+    # Kept as a public compatibility surface for research verifier analysis.
     return [
         ReferenceSignature(
             category="target_equation", key=f"display:{label}", kind=kind
@@ -158,6 +159,7 @@ def equation_signatures_from_display_labels(
 def equation_signatures_from_command_labels(
     labels: list[str], kind: str
 ) -> list[ReferenceSignature]:
+    # Kept as a public compatibility surface for research verifier analysis.
     return [
         ReferenceSignature(category="target_equation", key=f"label:{label}", kind=kind)
         for label in labels
@@ -190,11 +192,25 @@ def reference_signatures_from_payload(
 
     display_labels = equation_display_labels(ref)
     if display_labels:
-        return tuple(equation_signatures_from_display_labels(display_labels, kind))
+        return tuple(
+            ReferenceSignature(
+                category="target_equation",
+                key=f"display:{label}",
+                kind=kind,
+            )
+            for label in display_labels
+        )
 
     command_labels = equation_command_labels(ref.get("raw"))
     if command_labels:
-        return tuple(equation_signatures_from_command_labels(command_labels, kind))
+        return tuple(
+            ReferenceSignature(
+                category="target_equation",
+                key=f"label:{label}",
+                kind=kind,
+            )
+            for label in command_labels
+        )
 
     statement_signature = statement_surface_signature(ref, kind)
     if statement_signature is not None:
