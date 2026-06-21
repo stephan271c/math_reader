@@ -92,27 +92,16 @@ def _reference_pointer_indices(raw_references: Any) -> list[int]:
             f"got {type(raw_references).__name__}."
         )
     indices: list[int] = []
-    for member_index, reference in enumerate(raw_references):
+    for reference in raw_references:
         direct_index = strict_int_or_none(reference)
         if direct_index is not None:
             indices.append(direct_index)
             continue
         if not isinstance(reference, dict):
-            raise StatementIndexContractError(
-                f"Statement references[{member_index}] must be a strict integer "
-                f"or pointer dictionary; got {type(reference).__name__}."
-            )
-        if "resolved_index" not in reference:
-            raise StatementIndexContractError(
-                f"Statement references[{member_index}] pointer dictionary must "
-                "contain resolved_index."
-            )
-        resolved_index = reference["resolved_index"]
-        if strict_int_or_none(resolved_index) is None:
-            raise StatementIndexContractError(
-                f"Statement references[{member_index}].resolved_index must be a "
-                f"strict integer; got {type(resolved_index).__name__}."
-            )
+            continue
+        resolved_index = strict_int_or_none(reference.get("resolved_index"))
+        if resolved_index is None:
+            continue
         indices.append(resolved_index)
     return ordered_unique_ints(indices)
 

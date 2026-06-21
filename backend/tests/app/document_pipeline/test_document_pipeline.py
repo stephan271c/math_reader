@@ -254,7 +254,7 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                         "used_by": [{"statement_index": 0, "note": "Used\x00 later"}],
                         "source_offsets": {"start": 0, "end": "bad\x00"},
                         "debug_note": "Bad\x00 debug",
-                    }
+                    },
                 ],
                 "summary": {"note": "bad\x00char"},
             },
@@ -296,8 +296,8 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                             "author_label": "1",
                             "statement": "Statement text.",
                             "references": [0],
-                        }
-                    ]
+                        },
+                    ],
                 }
             )
         )

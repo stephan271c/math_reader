@@ -674,20 +674,6 @@ def test_app_resolved_statements_rejects_non_dict_pipeline_payload() -> None:
                         "type": "Lemma",
                         "author_label": "1",
                         "statement": "Lemma 1.",
-                        "references": [{"raw": "Lemma 2"}],
-                    }
-                ]
-            },
-            "resolved_index",
-        ),
-        (
-            {
-                "statements": [
-                    {
-                        "index": 0,
-                        "type": "Lemma",
-                        "author_label": "1",
-                        "statement": "Lemma 1.",
                         "markdown_start_offset": "bad",
                         "markdown_end_offset": 1,
                     }
@@ -1594,7 +1580,7 @@ async def test_statement_index_round_trips_valid_pointer_payload(
     assert second_export[1].used_by == [0]
 
 
-def test_statement_index_rejects_malformed_pointer_payloads() -> None:
+def test_statement_index_projects_reference_pointer_losses() -> None:
     payload = {
         "statements": [
             {
@@ -1602,12 +1588,49 @@ def test_statement_index_rejects_malformed_pointer_payloads() -> None:
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "Lemma 1.",
-                "references": [True],
+                "references": [
+                    2,
+                    2,
+                    {"resolved_index": 3},
+                    {"raw": "Theorem 9", "resolved_index": None},
+                    {"raw": "Lemma 2"},
+                    True,
+                    {"resolved_index": True},
+                    {"resolved_index": "4"},
+                    {"resolved_index": ["bad"]},
+                    {"resolved_index": {"bad": 1}},
+                    {"resolved_index": SimpleNamespace(value=5)},
+                    "3",
+                    ["nested"],
+                    None,
+                    4.5,
+                    {"resolved_index": 2},
+                    1,
+                ],
             }
         ]
     }
 
-    with pytest.raises(StatementIndexContractError, match="references"):
+    resolved = _app_resolved(payload)
+
+    assert resolved.as_dict()["statements"][0]["references"] == [2, 3, 1]
+    assert resolved.statement_rows()[0].references == (2, 3, 1)
+
+
+def test_statement_index_rejects_non_list_references_payload() -> None:
+    payload = {
+        "statements": [
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "references": {"resolved_index": 1},
+            }
+        ]
+    }
+
+    with pytest.raises(StatementIndexContractError, match="references must be a list"):
         _app_resolved(payload)
 
 
