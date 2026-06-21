@@ -129,6 +129,11 @@ class RagChunkDraft(BaseModel):
     def _validate_strict_optional_nonnegative_int(cls, value: object) -> object:
         return _strict_optional_nonnegative_int(value)
 
+    @field_validator("markdown_start_line", "markdown_end_line", mode="before")
+    @classmethod
+    def _validate_strict_optional_positive_line(cls, value: object) -> object:
+        return _strict_optional_positive_int(value)
+
     @field_validator("page_indices", "statement_indices", mode="before")
     @classmethod
     def _validate_strict_optional_index_list(cls, value: object) -> object:
@@ -154,6 +159,14 @@ class RagChunkDraft(BaseModel):
         ):
             raise ValueError(
                 "page_start_index must be less than or equal to page_end_index."
+            )
+        if (
+            self.markdown_start_line is not None
+            and self.markdown_end_line is not None
+            and self.markdown_start_line > self.markdown_end_line
+        ):
+            raise ValueError(
+                "markdown_start_line must be less than or equal to markdown_end_line."
             )
         return self
 
@@ -359,6 +372,15 @@ def _strict_optional_nonnegative_int(value: object) -> int | None:
     if value is None:
         return value
     return _strict_nonnegative_int(value)
+
+
+def _strict_optional_positive_int(value: object) -> int | None:
+    if value is None:
+        return value
+    value = _strict_int(value)
+    if value <= 0:
+        raise ValueError("Value must be a positive integer.")
+    return value
 
 
 def _strict_optional_nonnegative_int_list(value: object) -> list[int] | None:

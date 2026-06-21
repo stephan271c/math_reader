@@ -205,6 +205,37 @@ def test_rag_chunk_draft_rejects_coerced_or_negative_integer_fields(
 
 
 @pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("markdown_start_line", "3"),
+        ("markdown_start_line", True),
+        ("markdown_start_line", 3.0),
+        ("markdown_start_line", 0),
+        ("markdown_start_line", -1),
+        ("markdown_end_line", "3"),
+        ("markdown_end_line", True),
+        ("markdown_end_line", 3.0),
+        ("markdown_end_line", 0),
+        ("markdown_end_line", -1),
+    ],
+)
+def test_rag_chunk_draft_rejects_invalid_markdown_line_fields(
+    field_name: str,
+    value: object,
+) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "A chunk.",
+        "pdf_regions": [],
+        "line_regions": [],
+        field_name: value,
+    }
+
+    with pytest.raises(ValidationError):
+        RagChunkDraft.model_validate(chunk)
+
+
+@pytest.mark.parametrize(
     "source_offsets",
     [
         {"start": "0", "end": 1},
@@ -273,6 +304,21 @@ def test_rag_chunk_draft_rejects_inverted_page_bounds() -> None:
             text="A chunk.",
             page_start_index=2,
             page_end_index=1,
+            pdf_regions=[],
+            line_regions=[],
+        )
+
+
+def test_rag_chunk_draft_rejects_inverted_markdown_line_bounds() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="markdown_start_line must be less than or equal to markdown_end_line",
+    ):
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            markdown_start_line=4,
+            markdown_end_line=3,
             pdf_regions=[],
             line_regions=[],
         )
@@ -357,6 +403,8 @@ def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> 
         source_offsets={"start": 0, "end": 10},
         markdown_start_offset=0,
         markdown_end_offset=10,
+        markdown_start_line=3,
+        markdown_end_line=3,
         page_start_index=1,
         page_end_index=1,
         page_indices=[1],
@@ -367,6 +415,8 @@ def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> 
     )
 
     assert chunk.source_offsets == RagSourceOffsets(start=0, end=10)
+    assert chunk.markdown_start_line == 3
+    assert chunk.markdown_end_line == 3
     assert chunk.page_indices == [1]
     assert chunk.statement_indices == [0, 2]
     assert chunk.pdf_regions[0].model_dump(mode="json") == {
