@@ -31,7 +31,6 @@ from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.replacement import ChatMessageUpdatePlan, ChatReplacementPlan
 from app.chat.repository import ChatRepository
 from app.chat.schemas import (
-    ActiveSelectionRequest,
     ChatEditRequest,
     ChatRerunRequest,
     ChatRunRequest,
@@ -94,7 +93,11 @@ class ChatRunService:
         loaded = await _load_thread(self.repository, thread_id)
         human_message_id = payload.message_id or uuid4()
         turn_id = uuid4()
-        request_selection = _request_selection_to_input(payload.selection)
+        request_selection = (
+            None
+            if payload.selection is None
+            else payload.selection.to_selection_input()
+        )
         selection = _selection_without_debug_metrics(request_selection)
         _log_selection_debug_metrics(
             selection=request_selection,
@@ -131,7 +134,7 @@ class ChatRunService:
             turn_id=turn_id,
             generated_context_drafts=resolved_context.generated_context_drafts,
         )
-        await self._commit_prepared_state()
+        await self.session.commit()
 
         return PreparedChatRun(
             thread_id=thread_id,
@@ -326,7 +329,7 @@ class ChatRunService:
                 project_id=loaded.project_id,
             ),
         )
-        await self._commit_prepared_state()
+        await self.session.commit()
         return _ReplayPreparation(
             human_message_id=human_message_id,
             turn_id=turn_id,
@@ -334,9 +337,6 @@ class ChatRunService:
             is_initial_turn=is_initial_turn,
             resolved_context=resolved_context,
         )
-
-    async def _commit_prepared_state(self) -> None:
-        await self.session.commit()
 
 
 async def require_thread(repository: ChatRepository, thread_id: UUID) -> ChatThread:
@@ -374,14 +374,6 @@ def _require_latest_human_message(
     if latest_human is None or UUID(str(latest_human.id)) != message_id:
         raise InvalidChatEditError("Only the latest user message can be edited.")
     return target
-
-
-def _request_selection_to_input(
-    payload_selection: ActiveSelectionRequest | None,
-) -> SelectionInput | None:
-    if payload_selection is None:
-        return None
-    return payload_selection.to_selection_input()
 
 
 def _request_selection_state(

@@ -50,11 +50,6 @@ class GeneratedContextRecord:
         return str(self.human_message_id)
 
 
-def generated_context_human_message_id(message: "ChatMessage") -> str | None:
-    record = GeneratedContextRecord.from_message(message)
-    return record.human_message_id_str() if record is not None else None
-
-
 def is_generated_context_message(message: "ChatMessage") -> bool:
     return GeneratedContextRecord.from_message(message) is not None
 

@@ -12,10 +12,10 @@ from app.chat.context.page_context import (
 )
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.events.reading_position import (
-    current_pdf_record_from_context_message,
+    current_pdf_from_generated_context_record,
 )
 from app.chat.context.generated_records import (
-    generated_context_human_message_id,
+    GeneratedContextRecord,
 )
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
@@ -205,11 +205,11 @@ def current_pdf_from_existing_context(
     messages: Sequence[ChatMessage],
     human_message_id: UUID,
 ) -> CurrentPdfContext | None:
-    human_message_id_text = str(human_message_id)
     for message in messages:
-        if generated_context_human_message_id(message) != human_message_id_text:
+        record = GeneratedContextRecord.from_message(message)
+        if record is None or record.human_message_id != human_message_id:
             continue
-        current_pdf = current_pdf_record_from_context_message(message)
+        current_pdf = current_pdf_from_generated_context_record(record)
         if current_pdf is not None:
             return CurrentPdfContext(
                 name=current_pdf.name,

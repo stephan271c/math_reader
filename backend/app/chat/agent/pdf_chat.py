@@ -267,10 +267,6 @@ class RecordPdfChatModelCallMiddleware(
         return response
 
 
-def get_pdf_chat_agent() -> PdfChatAgent:
-    return create_pdf_chat_agent()
-
-
 def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel | None:
     if model is None:
         return None
@@ -384,6 +380,5 @@ def _require_base_tool(tool_like: object, *, source: str) -> BaseTool:
 
 __all__ = [
     "create_pdf_chat_agent",
-    "get_pdf_chat_agent",
     "PdfChatAgent",
 ]

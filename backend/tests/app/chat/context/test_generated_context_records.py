@@ -44,7 +44,6 @@ from app.chat.context.events.reading_position import (
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
     context_event,
-    generated_context_human_message_id,
     generated_context_record_sort_key,
     is_generated_context_message,
 )
@@ -470,7 +469,7 @@ def test_generated_context_record_uses_projected_identity_with_payload_metadata(
         },
         "current_pdf_page": page,
     }
-    assert generated_context_human_message_id(message) == str(human_id)
+    assert record.human_message_id_str() == str(human_id)
     assert is_generated_context_message(message) is True
     assert context_event(message) == "reading_position"
     assert current_pdf_page_from_context_message(message) == page

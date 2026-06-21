@@ -8,7 +8,12 @@ from langchain_core.tools import BaseTool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
-from app.chat.agent.tool.document_target import RetrievalTarget
+from app.chat.agent.tool.document_target import (
+    RetrievalTarget,
+    resolve_read_file_document_id,
+    resolve_retrieval_document_id,
+    resolve_statement_search_document_id,
+)
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.read_file import read_file_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
@@ -72,9 +77,10 @@ def build_pdf_chat_tools(
             runtime,
             session_factory_provider=session_factory_provider,
         )
-        resolved_document_id = tool_runtime.retrieval_document_id(
-            target=scope,
-            document_id=document_id,
+        resolved_document_id = resolve_retrieval_document_id(
+            tool_runtime.context,
+            scope,
+            document_id,
         )
         model_result, artifact = await retrieve_project_context_impl(
             session_factory=tool_runtime.session_factory,
@@ -104,7 +110,10 @@ def build_pdf_chat_tools(
             runtime,
             session_factory_provider=session_factory_provider,
         )
-        resolved_document_id = tool_runtime.statement_search_document_id(document_id)
+        resolved_document_id = resolve_statement_search_document_id(
+            tool_runtime.context,
+            document_id,
+        )
         result = await statement_search_impl(
             session_factory=tool_runtime.session_factory,
             scope=tool_runtime.scope,
@@ -129,7 +138,10 @@ def build_pdf_chat_tools(
             runtime,
             session_factory_provider=session_factory_provider,
         )
-        resolved_document_id = tool_runtime.read_file_document_id(document_id)
+        resolved_document_id = resolve_read_file_document_id(
+            tool_runtime.context,
+            document_id,
+        )
         return await read_file_impl(
             session_factory=tool_runtime.session_factory,
             scope=tool_runtime.scope,
