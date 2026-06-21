@@ -95,6 +95,106 @@ def test_resolve_references_rejects_empty_reference_payload() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"candidate_resolutions": [{"index": 12}]},
+        {"kind": "candidate", "candidate_resolutions": [{"index": 12}]},
+        {
+            "comparison_identities": [
+                {
+                    "category": "statement",
+                    "signature": "statement:lemma|1",
+                    "statement_type": "lemma",
+                    "locator": "1",
+                }
+            ]
+        },
+        {"equation_link": {"status": "linked_bbox_only"}},
+        {"unexpected": {"audit": "metadata"}},
+    ],
+)
+def test_resolve_references_rejects_provenance_only_reference_payloads(
+    reference: dict[str, Any],
+) -> None:
+    statement = _resolver_statement(references=[reference])
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 reference 0 must contain a "
+        "supported reference identity field",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"citation_statement_type": "Theorem"},
+        {"citation_statement_number": "2.1"},
+        {"citation_locator": "2.1"},
+    ],
+)
+def test_resolve_references_rejects_lone_citation_locator_fields(
+    reference: dict[str, Any],
+) -> None:
+    statement = _resolver_statement(references=[reference])
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 reference 0 must contain a "
+        "supported reference identity field",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {
+            "kind": "semantic",
+            "citation_statement_type": "Theorem",
+            "citation_statement_number": "2.1",
+        },
+        {
+            "kind": "semantic",
+            "citation_statement_type": "Theorem",
+            "citation_locator": "2.1",
+        },
+    ],
+)
+def test_resolve_references_accepts_complete_semantic_locator_identity(
+    reference: dict[str, Any],
+) -> None:
+    statement = _resolver_statement(references=[reference])
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["resolution_method"] == "semantic_locator_deferred"
+
+
 def test_resolve_references_rejects_malformed_reference_kind() -> None:
     statement = _resolver_statement(references=[{"raw": "Lemma 1", "kind": 3}])
 
@@ -205,6 +305,7 @@ def test_resolve_references_preserves_nested_reference_provenance() -> None:
     statement = _resolver_statement(
         references=[
             {
+                "raw": "candidate from audit",
                 "kind": "candidate",
                 "candidate_resolutions": [{"index": True}],
             },
@@ -295,10 +396,11 @@ def test_resolve_references_keeps_no_kind_raw_text_as_domain_outcome() -> None:
     assert resolved_ref["resolution_method"] == "non_absolute_unresolved"
 
 
-def test_resolve_references_keeps_valid_candidate_reference_as_domain_outcome() -> None:
+def test_resolve_references_keeps_candidate_provenance_with_identity() -> None:
     statement = _resolver_statement(
         references=[
             {
+                "raw": "candidate reference",
                 "kind": "candidate",
                 "candidate_resolutions": [
                     {
@@ -321,6 +423,7 @@ def test_resolve_references_keeps_valid_candidate_reference_as_domain_outcome() 
     )
 
     resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["raw"] == "candidate reference"
     assert resolved_ref["kind"] == "candidate"
     assert resolved_ref["candidate_resolutions"][0]["index"] == 12
     assert resolved_ref["resolution_method"] == "non_absolute_unresolved"

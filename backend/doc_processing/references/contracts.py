@@ -23,8 +23,6 @@ class UsedByStatementPayload(TypedDict):
     references: list[UsedByReferencePayload]
 
 
-ResolverCandidateResolutionPayload = dict[str, Any]
-ResolverEquationLinkPayload = dict[str, Any]
 ResolverReferencePayload = dict[str, Any]
 
 RESOLVER_REFERENCE_KINDS = frozenset(
@@ -307,23 +305,25 @@ def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bo
         "raw",
         "citation",
         "target",
-        "citation_statement_type",
-        "citation_statement_number",
-        "citation_locator",
     ):
         value = reference.get(field_name)
         if isinstance(value, str) and value.strip():
             return True
 
+    citation_statement_type = reference.get("citation_statement_type")
+    if isinstance(citation_statement_type, str) and citation_statement_type.strip():
+        for field_name in ("citation_statement_number", "citation_locator"):
+            value = reference.get(field_name)
+            if isinstance(value, str) and value.strip():
+                return True
+
     for field_name in (
         "citation_items",
         "equation_labels",
         "resolved_indices",
-        "candidate_resolutions",
-        "comparison_identities",
     ):
         value = reference.get(field_name)
-        if isinstance(value, list) and value:
+        if isinstance(value, list) and len(value) > 0:
             return True
 
     if _is_strict_int(reference.get("resolved_index")):
