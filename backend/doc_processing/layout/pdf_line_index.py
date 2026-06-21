@@ -528,14 +528,29 @@ def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
     ``build_required_pdf_line_index`` or their own explicit validation so
     missing or malformed source bytes fail fast.
     """
-    if not source_pdf:
+    try:
+        return build_required_pdf_line_index(source_pdf)  # type: ignore[arg-type]
+    except PdfLineIndexBuildError:
+        if isinstance(source_pdf, bytes) and source_pdf:
+            logger.warning(
+                "Could not open source PDF for line indexing.", exc_info=True
+            )
         return None
+
+
+def build_required_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
+    """Build a required full-document PDF line index or raise a contract error."""
+    if not isinstance(source_pdf, bytes):
+        raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
+    if not source_pdf:
+        raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
 
     try:
         document = pymupdf.open(stream=source_pdf, filetype="pdf")
-    except Exception:  # pragma: no cover - defensive guard around malformed PDFs
-        logger.warning("Could not open source PDF for line indexing.", exc_info=True)
-        return None
+    except Exception as exc:
+        raise PdfLineIndexBuildError(
+            "source_pdf could not be opened as a PDF for layout indexing."
+        ) from exc
 
     pages: list[PdfPageMeta] = []
     lines: list[PdfLine] = []
@@ -561,21 +576,6 @@ def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
         lines=lines,
         page_to_lines=page_to_lines,
     )
-
-
-def build_required_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
-    """Build a required full-document PDF line index or raise a contract error."""
-    if not isinstance(source_pdf, bytes):
-        raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
-    if not source_pdf:
-        raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
-
-    pdf_line_index = build_pdf_line_index(source_pdf)
-    if pdf_line_index is None:
-        raise PdfLineIndexBuildError(
-            "source_pdf could not be opened as a PDF for layout indexing."
-        )
-    return pdf_line_index
 
 
 __all__ = [
