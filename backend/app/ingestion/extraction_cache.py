@@ -17,6 +17,15 @@ from doc_processing.extraction.normalization import as_normalized_extraction_pay
 
 
 class DocumentStatementExtractionCache:
+    """Cache normalized per-chunk LLM extraction outputs for a document.
+
+    Parts are keyed by run key and chunk id, then guarded by source offsets and
+    the source text hash. Loaded payloads are revalidated as
+    ``NormalizedExtractionPayload`` values. They are not guaranteed to satisfy
+    final app statement-index validation; that happens after all chunks are
+    collected, enriched, and reference-resolved.
+    """
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],

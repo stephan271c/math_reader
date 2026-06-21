@@ -38,6 +38,13 @@ EXTRACTION_CACHE_SCHEMA_VERSION = 1
 
 
 class StatementExtractionCache(Protocol):
+    """Stage cache for normalized chunk-level LLM extraction payloads.
+
+    Implementations cache ``NormalizedExtractionPayload`` parts, not final
+    app-valid statement-index data. Final app validation belongs downstream
+    after chunk collection, enrichment, and reference resolution.
+    """
+
     async def load_parts(
         self,
         *,
@@ -252,6 +259,9 @@ async def _extract_markdown_chunk(
     )
     payload["source_file"] = f"{chunk.chunk_id}.md"
     if extraction_cache is not None and run_key is not None:
+        # Cache the normalized LLM output for this source chunk before
+        # cross-chunk enrichment, reference resolution, and final app
+        # statement-index validation.
         cache_payload = _llm_post_provider_payload(
             chunk=chunk,
             idx=idx,

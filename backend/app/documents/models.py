@@ -117,6 +117,14 @@ class DocumentArtifact(TimestampMixin, Base):
 
 
 class DocumentStatementExtractionPart(TimestampMixin, Base):
+    """Stage-specific cache row for one normalized LLM extraction chunk.
+
+    These rows store the per-chunk ``NormalizedExtractionPayload`` produced
+    immediately after LLM completion normalization. They are not final
+    app-valid statement-index payloads; app validation happens downstream only
+    after all chunks are collected, enriched, and reference-resolved.
+    """
+
     __tablename__ = "document_statement_extraction_parts"
     __table_args__ = (
         Index(
