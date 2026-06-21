@@ -64,18 +64,6 @@ def _required_pdf_region_for_block(
     return region
 
 
-def _window_markdown_text(
-    document_markdown: str, block_spans: list[MarkdownBlockSpan]
-) -> str:
-    if not block_spans:
-        return ""
-    return document_markdown[block_spans[0].start : block_spans[-1].end]
-
-
-def _window_region_bounds(block_spans: list[MarkdownBlockSpan]) -> tuple[int, int]:
-    return block_spans[0].start, block_spans[-1].end
-
-
 def _window_alignment_is_weak(fragments: list[DocumentFragmentSpan]) -> bool:
     if not fragments:
         return True
@@ -108,8 +96,9 @@ def _align_block_line_fragments(
     if not block_spans:
         return []
 
-    window_start, window_end = _window_region_bounds(block_spans)
-    block_text = _window_markdown_text(document_markdown, block_spans)
+    window_start = block_spans[0].start
+    window_end = block_spans[-1].end
+    block_text = document_markdown[window_start:window_end]
     block_regions = _window_block_regions(block_spans, page_meta)
     if block_regions is None:
         return []

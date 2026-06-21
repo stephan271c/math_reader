@@ -123,18 +123,3 @@ def find_strict_full_text_span(
         end_at=end_at,
     )
     return match.span if match is not None else None
-
-
-def find_strict_full_text_span_in_window(
-    markdown_text: str,
-    text: str,
-    *,
-    start_at: int,
-    end_at: int,
-) -> tuple[int, int] | None:
-    return find_strict_full_text_span(
-        markdown_text,
-        text,
-        start_at=start_at,
-        end_at=end_at,
-    )

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from doc_processing.matching.text_spans import (
     find_strict_full_text_span,
-    find_strict_full_text_span_in_window,
     find_strict_full_text_span_match,
 )
 
@@ -72,7 +71,7 @@ def test_strict_full_text_span_in_window_rejects_partial_prefix_match() -> None:
     markdown = " ".join(statement_words[:24])
 
     assert (
-        find_strict_full_text_span_in_window(
+        find_strict_full_text_span(
             markdown,
             " ".join(statement_words),
             start_at=0,
@@ -84,7 +83,7 @@ def test_strict_full_text_span_in_window_rejects_partial_prefix_match() -> None:
 
 def test_strict_full_text_span_in_window_rejects_left_window_edge_boundary() -> None:
     assert (
-        find_strict_full_text_span_in_window(
+        find_strict_full_text_span(
             "xalpha beta",
             "alpha beta",
             start_at=1,
@@ -119,7 +118,7 @@ def test_strict_full_text_span_in_window_rejects_normalized_window_edges() -> No
 
 
 def test_strict_full_text_span_in_window_accepts_real_text_boundaries() -> None:
-    assert find_strict_full_text_span_in_window(
+    assert find_strict_full_text_span(
         "x alpha beta y",
         "alpha beta",
         start_at=2,
@@ -129,7 +128,7 @@ def test_strict_full_text_span_in_window_accepts_real_text_boundaries() -> None:
 
 def test_strict_full_text_span_in_window_rejects_embedded_token_inside_window() -> None:
     assert (
-        find_strict_full_text_span_in_window(
+        find_strict_full_text_span(
             "xalpha betamaxz",
             "alpha beta",
             start_at=1,

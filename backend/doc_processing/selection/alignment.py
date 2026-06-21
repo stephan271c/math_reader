@@ -619,16 +619,6 @@ def _page_window_from_lines(
 # ---------------------------------------------------------------------------
 
 
-def _line_region_matcher(
-    pdf_line_index: PdfLineIndex,
-):
-    return lambda text, bbox_regions: line_span_matcher(
-        text,
-        pdf_line_index,
-        bbox_regions=bbox_regions,
-    )
-
-
 def line_span_matcher(
     text: str,
     pdf_line_index: PdfLineIndex,
@@ -757,8 +747,19 @@ def _build_alignment_shard_for_page(
         page_index=page_index,
         global_block_start=global_block_start,
     )
+
     # Fragment-span construction owns the OCR-block/window line-alignment
     # policy; this layer attaches those spans to stable page-shard records.
+    def page_line_region_matcher(
+        text: str,
+        bbox_regions: Sequence[PdfRegion],
+    ) -> list[LineRegion]:
+        return line_span_matcher(
+            text,
+            pdf_line_index,
+            bbox_regions=bbox_regions,
+        )
+
     fragment_spans, next_markdown_cursor = build_pdf_backed_page_fragment_spans(
         document_markdown=markdown_text,
         bbox_index=bbox_index,
@@ -766,7 +767,7 @@ def _build_alignment_shard_for_page(
         page_index=page_index,
         start_cursor=markdown_cursor,
         fallback_start=markdown_fallback_start,
-        line_region_matcher=_line_region_matcher(pdf_line_index),
+        line_region_matcher=page_line_region_matcher,
     )
     return (
         build_alignment_page_shard_from_fragments(
