@@ -369,6 +369,9 @@ def _sanitize_statement(
     *,
     statement_member_index: int,
 ) -> dict[str, Any]:
+    # Project richer pipeline/resolver payloads to app-owned statement-index
+    # fields; unsupported keys are intentionally ignored here, while required
+    # supported keys and values are validated below.
     sanitized_statement = {
         key: value for key, value in statement.items() if key in APP_STATEMENT_FIELDS
     }
