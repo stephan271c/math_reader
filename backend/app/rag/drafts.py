@@ -17,6 +17,21 @@ class RagSourceOffsets(BaseModel):
     start: int | None = None
     end: int | None = None
 
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _validate_strict_optional_offset(cls, value: object) -> object:
+        return _strict_optional_nonnegative_int(value)
+
+    @model_validator(mode="after")
+    def _validate_offset_ordering(self) -> Self:
+        _validate_half_open_range(
+            self.start,
+            self.end,
+            start_field="start",
+            end_field="end",
+        )
+        return self
+
 
 class RagPdfRegionDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -102,6 +117,45 @@ class RagChunkDraft(BaseModel):
     source_pdf_sha256: str | None = None
     chunker_version: str | None = None
     chunker_config: dict[str, Any] | None = None
+
+    @field_validator(
+        "markdown_start_offset",
+        "markdown_end_offset",
+        "page_start_index",
+        "page_end_index",
+        mode="before",
+    )
+    @classmethod
+    def _validate_strict_optional_nonnegative_int(cls, value: object) -> object:
+        return _strict_optional_nonnegative_int(value)
+
+    @field_validator("page_indices", "statement_indices", mode="before")
+    @classmethod
+    def _validate_strict_optional_index_list(cls, value: object) -> object:
+        return _strict_optional_nonnegative_int_list(value)
+
+    @field_validator("oversized", mode="before")
+    @classmethod
+    def _validate_strict_oversized(cls, value: object) -> object:
+        return _strict_bool(value)
+
+    @model_validator(mode="after")
+    def _validate_chunk_span_ordering(self) -> Self:
+        _validate_half_open_range(
+            self.markdown_start_offset,
+            self.markdown_end_offset,
+            start_field="markdown_start_offset",
+            end_field="markdown_end_offset",
+        )
+        if (
+            self.page_start_index is not None
+            and self.page_end_index is not None
+            and self.page_start_index > self.page_end_index
+        ):
+            raise ValueError(
+                "page_start_index must be less than or equal to page_end_index."
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -292,6 +346,44 @@ def _strict_int(value: object) -> int:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     raise ValueError("Value must be a strict integer.")
+
+
+def _strict_nonnegative_int(value: object) -> int:
+    value = _strict_int(value)
+    if value < 0:
+        raise ValueError("Value must be a nonnegative integer.")
+    return value
+
+
+def _strict_optional_nonnegative_int(value: object) -> int | None:
+    if value is None:
+        return value
+    return _strict_nonnegative_int(value)
+
+
+def _strict_optional_nonnegative_int_list(value: object) -> list[int] | None:
+    if value is None:
+        return value
+    if not isinstance(value, list):
+        raise ValueError("Value must be a list of nonnegative integers.")
+    return [_strict_nonnegative_int(item) for item in value]
+
+
+def _strict_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise ValueError("Value must be a strict boolean.")
+
+
+def _validate_half_open_range(
+    start: int | None,
+    end: int | None,
+    *,
+    start_field: str,
+    end_field: str,
+) -> None:
+    if start is not None and end is not None and start >= end:
+        raise ValueError(f"{start_field} must be less than {end_field}.")
 
 
 def _bbox_2d(value: object) -> object:

@@ -7,6 +7,7 @@ from app.rag.drafts import (
     RagChunkDraft,
     RagIndexingDraft,
     RagLineRegionDraft,
+    RagSourceOffsets,
     rag_indexing_draft_from_chunking_result,
     rag_line_regions_to_payload,
 )
@@ -164,6 +165,214 @@ def test_rag_chunk_draft_accepts_explicit_empty_region_lists() -> None:
 
     assert chunk.pdf_regions == []
     assert chunk.line_regions == []
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("markdown_start_offset", "1"),
+        ("markdown_start_offset", True),
+        ("markdown_start_offset", 1.0),
+        ("markdown_start_offset", -1),
+        ("markdown_end_offset", "1"),
+        ("markdown_end_offset", True),
+        ("markdown_end_offset", 1.0),
+        ("markdown_end_offset", -1),
+        ("page_start_index", "1"),
+        ("page_start_index", True),
+        ("page_start_index", 1.0),
+        ("page_start_index", -1),
+        ("page_end_index", "1"),
+        ("page_end_index", True),
+        ("page_end_index", 1.0),
+        ("page_end_index", -1),
+    ],
+)
+def test_rag_chunk_draft_rejects_coerced_or_negative_integer_fields(
+    field_name: str,
+    value: object,
+) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "A chunk.",
+        "pdf_regions": [],
+        "line_regions": [],
+        field_name: value,
+    }
+
+    with pytest.raises(ValidationError):
+        RagChunkDraft.model_validate(chunk)
+
+
+@pytest.mark.parametrize(
+    "source_offsets",
+    [
+        {"start": "0", "end": 1},
+        {"start": True, "end": 1},
+        {"start": 0.0, "end": 1},
+        {"start": -1, "end": 1},
+        {"start": 1, "end": "2"},
+        {"start": 1, "end": True},
+        {"start": 1, "end": 2.0},
+        {"start": 1, "end": -2},
+    ],
+)
+def test_rag_source_offsets_rejects_coerced_or_negative_offsets(
+    source_offsets: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        RagSourceOffsets.model_validate(source_offsets)
+
+
+@pytest.mark.parametrize(
+    "source_offsets",
+    [
+        {"start": 1, "end": 1},
+        {"start": 2, "end": 1},
+    ],
+)
+def test_rag_source_offsets_rejects_empty_or_inverted_ranges(
+    source_offsets: dict[str, int],
+) -> None:
+    with pytest.raises(ValidationError, match="start must be less than end"):
+        RagSourceOffsets.model_validate(source_offsets)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (1, 1),
+        (2, 1),
+    ],
+)
+def test_rag_chunk_draft_rejects_empty_or_inverted_markdown_ranges(
+    start: int,
+    end: int,
+) -> None:
+    with pytest.raises(
+        ValidationError,
+        match="markdown_start_offset must be less than markdown_end_offset",
+    ):
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            markdown_start_offset=start,
+            markdown_end_offset=end,
+            pdf_regions=[],
+            line_regions=[],
+        )
+
+
+def test_rag_chunk_draft_rejects_inverted_page_bounds() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="page_start_index must be less than or equal to page_end_index",
+    ):
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            page_start_index=2,
+            page_end_index=1,
+            pdf_regions=[],
+            line_regions=[],
+        )
+
+
+def test_rag_chunk_draft_accepts_equal_page_bounds() -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        page_start_index=1,
+        page_end_index=1,
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    assert chunk.page_start_index == 1
+    assert chunk.page_end_index == 1
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("page_indices", "1"),
+        ("page_indices", (1,)),
+        ("page_indices", [1, "2"]),
+        ("page_indices", [1, True]),
+        ("page_indices", [1, 2.0]),
+        ("page_indices", [1, -2]),
+        ("statement_indices", "1"),
+        ("statement_indices", (1,)),
+        ("statement_indices", [1, "2"]),
+        ("statement_indices", [1, True]),
+        ("statement_indices", [1, 2.0]),
+        ("statement_indices", [1, -2]),
+    ],
+)
+def test_rag_chunk_draft_rejects_malformed_index_lists(
+    field_name: str,
+    value: object,
+) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "A chunk.",
+        "pdf_regions": [],
+        "line_regions": [],
+        field_name: value,
+    }
+
+    with pytest.raises(ValidationError):
+        RagChunkDraft.model_validate(chunk)
+
+
+@pytest.mark.parametrize("oversized", ["true", "False", 1, 0, None])
+def test_rag_chunk_draft_rejects_non_bool_oversized(oversized: object) -> None:
+    with pytest.raises(ValidationError, match="strict boolean"):
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A chunk.",
+            oversized=oversized,
+            pdf_regions=[],
+            line_regions=[],
+        )
+
+
+@pytest.mark.parametrize("oversized", [True, False])
+def test_rag_chunk_draft_accepts_bool_oversized(oversized: bool) -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        oversized=oversized,
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    assert chunk.oversized is oversized
+
+
+def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        source_offsets={"start": 0, "end": 10},
+        markdown_start_offset=0,
+        markdown_end_offset=10,
+        page_start_index=1,
+        page_end_index=1,
+        page_indices=[1],
+        pdf_regions=[{"page_index": 1, "bbox_2d": [1, 2, 3, 4]}],
+        line_regions=[],
+        statement_indices=[0, 2],
+        oversized=True,
+    )
+
+    assert chunk.source_offsets == RagSourceOffsets(start=0, end=10)
+    assert chunk.page_indices == [1]
+    assert chunk.statement_indices == [0, 2]
+    assert chunk.pdf_regions[0].model_dump(mode="json") == {
+        "page_index": 1,
+        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+    }
 
 
 def test_rag_indexing_draft_adapter_requires_chunk_id_and_text() -> None:
