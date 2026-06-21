@@ -552,15 +552,17 @@ class AppResolvedStatements:
     _payload: Mapping[str, Any]
     _statement_rows: tuple[AppStatementRow, ...]
 
-    def __init__(self, *, _payload: dict[str, Any], _trusted: bool = False) -> None:
-        if not _trusted:
-            raise TypeError(
-                "Use AppResolvedStatements.from_pipeline_payload to create app "
-                "resolved statement payloads."
-            )
-        if not isinstance(_payload, dict):
+    def __init__(self) -> None:
+        raise TypeError(
+            "Use AppResolvedStatements.from_pipeline_payload to create app "
+            "resolved statement payloads."
+        )
+
+    @classmethod
+    def _from_app_payload(cls, app_payload: dict[str, Any]) -> AppResolvedStatements:
+        if not isinstance(app_payload, dict):
             raise TypeError("AppResolvedStatements payload must be a dictionary.")
-        payload = deepcopy(_payload)
+        payload = deepcopy(app_payload)
         statements = payload.get("statements", [])
         if not isinstance(statements, list):
             raise TypeError("AppResolvedStatements payload statements must be a list.")
@@ -571,17 +573,16 @@ class AppResolvedStatements:
         )
         if len(rows) != len(statements):
             raise TypeError("AppResolvedStatements statements must be dictionaries.")
+        instance = object.__new__(cls)
         object.__setattr__(
-            self, "_payload", cast(Mapping[str, Any], _frozen_json(payload))
+            instance, "_payload", cast(Mapping[str, Any], _frozen_json(payload))
         )
-        object.__setattr__(self, "_statement_rows", rows)
+        object.__setattr__(instance, "_statement_rows", rows)
+        return instance
 
     @classmethod
     def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
-        return cls(
-            _payload=_sanitize_resolved_statements_for_app(raw_payload),
-            _trusted=True,
-        )
+        return cls._from_app_payload(_sanitize_resolved_statements_for_app(raw_payload))
 
     def as_dict(self) -> dict[str, Any]:
         return cast(dict[str, Any], _mutable_json(self._payload))

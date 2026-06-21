@@ -948,7 +948,7 @@ def test_app_resolved_statements_strips_supplied_used_by(used_by: object) -> Non
 
 def test_app_resolved_statements_requires_factory() -> None:
     with pytest.raises(TypeError, match="from_pipeline_payload"):
-        AppResolvedStatements(_payload={})
+        AppResolvedStatements()
 
 
 async def test_statement_index_replacement_preserves_rows_when_validation_fails(
