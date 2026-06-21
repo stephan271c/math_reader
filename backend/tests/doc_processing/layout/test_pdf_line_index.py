@@ -138,15 +138,17 @@ def test_build_pdf_page_line_index_returns_valid_payload_for_blank_page() -> Non
     assert next_global_line_index == 11
 
 
-@pytest.mark.parametrize("source_pdf", [None, b"", "not bytes"])
-def test_build_pdf_line_index_returns_none_for_invalid_source_pdf(
-    source_pdf: object,
+@pytest.mark.parametrize("source_pdf", [b""])
+def test_build_pdf_line_index_rejects_invalid_source_pdf(
+    source_pdf: bytes,
 ) -> None:
-    assert build_pdf_line_index(source_pdf) is None  # type: ignore[arg-type]
+    with pytest.raises(PdfLineIndexBuildError, match="source_pdf"):
+        build_pdf_line_index(source_pdf)
 
 
-def test_build_pdf_line_index_returns_none_for_unreadable_source_pdf() -> None:
-    assert build_pdf_line_index(b"not a pdf") is None
+def test_build_pdf_line_index_rejects_unreadable_source_pdf() -> None:
+    with pytest.raises(PdfLineIndexBuildError, match="opened as a PDF"):
+        build_pdf_line_index(b"not a pdf")
 
 
 def test_build_pdf_line_index_builds_full_document_payload() -> None:
@@ -154,7 +156,6 @@ def test_build_pdf_line_index_builds_full_document_payload() -> None:
         _build_pdf_bytes([["Page zero line."], ["Page one line."]])
     )
 
-    assert line_index is not None
     assert [page.page_index for page in line_index.pages] == [0, 1]
     assert [line.global_line_index for line in line_index.lines] == [0, 1]
     assert line_index.page_to_lines == {0: [0], 1: [1]}

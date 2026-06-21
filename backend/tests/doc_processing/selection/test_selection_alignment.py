@@ -256,7 +256,6 @@ def test_page_shard_summary_ignores_zero_length_markdown_fragment() -> None:
 
 def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload:
     line_index = build_pdf_line_index(pdf_bytes)
-    assert line_index is not None
     page: OcrPageBlocks = [
         _ocr_block(
             index=0,
@@ -272,7 +271,6 @@ def _ocr_blocks_for_pdf_text(pdf_bytes: bytes, content: str) -> OcrBlocksPayload
 
 def _bbox_as_ocr_1000_units(pdf_bytes: bytes, line_index: int) -> list[int]:
     pdf_line_index = build_pdf_line_index(pdf_bytes)
-    assert pdf_line_index is not None
     page = pdf_line_index.pages[0]
     bbox = pdf_line_index.lines[line_index].bbox_2d
     values = bbox.to_list()
@@ -621,7 +619,6 @@ class TestIterAlignmentPageShards:
             [["Earlier retained block."], ["Target page line."]]
         )
         pdf_line_index = build_pdf_line_index(pdf_bytes)
-        assert pdf_line_index is not None
         md = "Earlier retained block.\nTarget page line."
         ocr_blocks: OcrBlocksPayload = [
             [

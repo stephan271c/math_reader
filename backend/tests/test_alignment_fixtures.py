@@ -12,7 +12,6 @@ from tests.ocr_source_fixtures import ocr_1000_bbox_from_pdf_bbox
 
 def _pdf_line_index(source_fixture: AlignmentSourceFixture) -> PdfLineIndex:
     pdf_line_index = build_pdf_line_index(source_fixture.source_pdf)
-    assert pdf_line_index is not None
     return pdf_line_index
 
 

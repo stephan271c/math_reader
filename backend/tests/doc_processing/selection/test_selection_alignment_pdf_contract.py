@@ -143,7 +143,6 @@ def test_blank_middle_pdf_page_uses_empty_ocr_page_without_fallback_records() ->
     page_two = "Third page aligned."
     pdf_bytes = _build_multi_page_pdf_bytes([[page_zero], [], [page_two]])
     pdf_line_index = build_pdf_line_index(pdf_bytes)
-    assert pdf_line_index is not None
     md = f"{page_zero}\n{page_two}"
     blocks: OcrBlocksPayload = [
         [

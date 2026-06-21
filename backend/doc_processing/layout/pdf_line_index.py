@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -10,8 +9,6 @@ import pymupdf
 
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
-
-logger = logging.getLogger(__name__)
 
 _RENDERED_CHAR_TRANSLATIONS = str.maketrans(
     {
@@ -520,26 +517,8 @@ def iter_pdf_document_pages(
         yield page_index, document[page_index]
 
 
-def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
-    """Best-effort full-document PDF line index builder.
-
-    This convenience helper returns ``None`` when source PDF bytes are missing
-    or unreadable. Production paths that require a readable source PDF must use
-    ``build_required_pdf_line_index`` or their own explicit validation so
-    missing or malformed source bytes fail fast.
-    """
-    try:
-        return build_required_pdf_line_index(source_pdf)  # type: ignore[arg-type]
-    except PdfLineIndexBuildError:
-        if isinstance(source_pdf, bytes) and source_pdf:
-            logger.warning(
-                "Could not open source PDF for line indexing.", exc_info=True
-            )
-        return None
-
-
-def build_required_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
-    """Build a required full-document PDF line index or raise a contract error."""
+def build_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
+    """Build a full-document PDF line index or raise a contract error."""
     if not isinstance(source_pdf, bytes):
         raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
     if not source_pdf:
@@ -576,6 +555,11 @@ def build_required_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
         lines=lines,
         page_to_lines=page_to_lines,
     )
+
+
+def build_required_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
+    """Build a required full-document PDF line index or raise a contract error."""
+    return build_pdf_line_index(source_pdf)
 
 
 __all__ = [

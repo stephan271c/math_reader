@@ -79,8 +79,6 @@ class RagChunkingTests(unittest.TestCase):
         document.close()
 
         line_index = build_pdf_line_index(pdf_bytes)
-        self.assertIsNotNone(line_index)
-        assert line_index is not None
         return pdf_bytes, line_index
 
     def _assert_atomic(self, chunks: list[dict], start: int, end: int) -> None:

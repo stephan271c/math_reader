@@ -29,7 +29,6 @@ def rag_chunking_source_fixture(
 ) -> RagChunkingSourceFixture:
     source_pdf = one_page_pdf_with_text(statement)
     line_index = build_pdf_line_index(source_pdf)
-    assert line_index is not None
     assert line_index.lines
     statement_line = line_index.lines[0]
     statement_bbox = ocr_1000_bbox_from_pdf_bbox(

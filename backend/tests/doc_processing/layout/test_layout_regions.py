@@ -118,7 +118,6 @@ def _build_pdf(lines: list[str]) -> PdfLineIndex:
     document.close()
 
     line_index = build_pdf_line_index(pdf_bytes)
-    assert line_index is not None
     return line_index
 
 

@@ -192,7 +192,6 @@ def _ocr_blocks_from_lines(
     source_pdf: bytes,
 ) -> OcrBlocksPayload:
     line_index = build_pdf_line_index(source_pdf)
-    assert line_index is not None
 
     pages: OcrBlocksPayload = []
     for page_index, lines in enumerate(page_lines):
@@ -1404,7 +1403,6 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     markdown = "\n".join([statement_text, proof_text])
     pdf_bytes = _build_pdf([statement_text, proof_text])
     line_index = build_pdf_line_index(pdf_bytes)
-    assert line_index is not None
     statement_line, proof_line = line_index.lines
     ocr_blocks = [
         [

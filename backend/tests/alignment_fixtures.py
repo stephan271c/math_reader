@@ -32,7 +32,6 @@ def alignment_source_fixture(
 ) -> AlignmentSourceFixture:
     source_pdf = ocr_source_fixtures.one_page_pdf_with_text(markdown_text)
     pdf_line_index = build_pdf_line_index(source_pdf)
-    assert pdf_line_index is not None
     assert pdf_line_index.lines, (
         "alignment_source_fixture requires text that renders at least one PDF line"
     )
@@ -62,7 +61,6 @@ def rag_chunking_source_fixture(
 ) -> RagChunkingSourceFixture:
     source_pdf = ocr_source_fixtures.one_page_pdf_with_text(statement)
     line_index = build_pdf_line_index(source_pdf)
-    assert line_index is not None
     assert line_index.lines
     statement_line = line_index.lines[0]
     statement_bbox = ocr_source_fixtures.ocr_1000_bbox_from_pdf_bbox(
