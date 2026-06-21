@@ -8,6 +8,7 @@ from doc_processing.layout.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )
+from doc_processing.references.identity import semantic_locator_parts
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -300,7 +301,19 @@ def _validate_resolver_reference_list_fields(
             )
 
 
-def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bool:
+def _validate_resolver_reference_bool_fields(
+    reference: Mapping[str, Any],
+    *,
+    context: str,
+) -> None:
+    if "equation_reference" not in reference:
+        return
+    value = reference["equation_reference"]
+    if not isinstance(value, bool):
+        raise ValueError(f"{context} field 'equation_reference' must be a boolean")
+
+
+def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> bool:
     for field_name in (
         "raw",
         "citation",
@@ -309,22 +322,35 @@ def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bo
         value = reference.get(field_name)
         if isinstance(value, str) and value.strip():
             return True
+    return False
 
-    citation_statement_type = reference.get("citation_statement_type")
-    if isinstance(citation_statement_type, str) and citation_statement_type.strip():
-        for field_name in ("citation_statement_number", "citation_locator"):
-            value = reference.get(field_name)
-            if isinstance(value, str) and value.strip():
-                return True
 
-    for field_name in (
-        "citation_items",
-        "equation_labels",
-        "resolved_indices",
-    ):
-        value = reference.get(field_name)
-        if isinstance(value, list) and len(value) > 0:
-            return True
+def _has_semantic_locator_identity(reference: Mapping[str, Any]) -> bool:
+    if reference.get("kind") != "semantic":
+        return False
+
+    return semantic_locator_parts(dict(reference)) is not None
+
+
+def _has_equation_reference_identity(reference: Mapping[str, Any]) -> bool:
+    if reference.get("kind") != "absolute":
+        return False
+    if reference.get("equation_reference") is not True:
+        return False
+
+    equation_labels = reference.get("equation_labels")
+    return isinstance(equation_labels, list) and len(equation_labels) > 0
+
+
+def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bool:
+    if _has_resolver_reference_scalar_identity(reference):
+        return True
+
+    if _has_semantic_locator_identity(reference):
+        return True
+
+    if _has_equation_reference_identity(reference):
+        return True
 
     if _is_strict_int(reference.get("resolved_index")):
         return True
@@ -351,6 +377,7 @@ def _validate_resolver_reference_payload(
 
     _validate_resolver_reference_scalar_fields(reference, context=context)
     _validate_resolver_reference_list_fields(reference, context=context)
+    _validate_resolver_reference_bool_fields(reference, context=context)
     if not _has_meaningful_resolver_reference_field(reference):
         raise ValueError(f"{context} must contain a supported reference identity field")
     return dict(reference)

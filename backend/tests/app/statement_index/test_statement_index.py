@@ -937,6 +937,10 @@ def test_app_resolved_statements_requires_factory() -> None:
         AppResolvedStatements()
 
 
+def test_app_resolved_statements_has_no_raw_dict_bypass_factory() -> None:
+    assert not hasattr(AppResolvedStatements, "_from_app_payload")
+
+
 async def test_statement_index_replacement_preserves_rows_when_validation_fails(
     session_factory,
 ) -> None:

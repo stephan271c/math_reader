@@ -100,6 +100,16 @@ def test_resolve_references_rejects_empty_reference_payload() -> None:
     [
         {"candidate_resolutions": [{"index": 12}]},
         {"kind": "candidate", "candidate_resolutions": [{"index": 12}]},
+        {"resolved_indices": [12]},
+        {"citation_items": ["AB12"]},
+        {"kind": "semantic", "citation_items": ["AB12"]},
+        {"equation_labels": ["eq:main"]},
+        {"kind": "absolute", "equation_labels": ["eq:main"]},
+        {
+            "kind": "absolute",
+            "equation_reference": False,
+            "equation_labels": ["eq:main"],
+        },
         {
             "comparison_identities": [
                 {
@@ -193,6 +203,143 @@ def test_resolve_references_accepts_complete_semantic_locator_identity(
 
     resolved_ref = result.statements[0]["references"][0]
     assert resolved_ref["resolution_method"] == "semantic_locator_deferred"
+
+
+def test_resolve_references_accepts_semantic_locator_with_citation_items() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "kind": "semantic",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "2.1",
+                "citation_items": ["AB12"],
+            }
+        ]
+    )
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["citation_items"] == ["AB12"]
+    assert resolved_ref["resolution_method"] == "semantic_locator_deferred"
+
+
+def test_resolve_references_rejects_non_normalizable_semantic_locator_type() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "kind": "semantic",
+                "citation_statement_type": "???",
+                "citation_statement_number": "!!!",
+                "citation_items": ["AB12"],
+            }
+        ]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 reference 0 must contain a "
+        "supported reference identity field",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_rejects_non_semantic_locator_identity() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "kind": "absolute",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "2.1",
+                "citation_items": ["AB12"],
+            }
+        ]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"resolver statement at position 0 reference 0 must contain a "
+        "supported reference identity field",
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
+
+
+def test_resolve_references_accepts_strict_equation_reference_identity() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "kind": "absolute",
+                "equation_reference": True,
+                "equation_labels": ["eq:main"],
+            }
+        ]
+    )
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["equation_reference"] is True
+    assert resolved_ref["equation_labels"] == ["eq:main"]
+
+
+@pytest.mark.parametrize("equation_reference", [1, "true", None])
+def test_resolve_references_rejects_non_bool_equation_reference(
+    equation_reference: object,
+) -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "raw": "Equation (1)",
+                "kind": "absolute",
+                "equation_reference": equation_reference,
+                "equation_labels": ["eq:main"],
+            }
+        ]
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 0 reference 0 field "
+            r"'equation_reference' must be a boolean"
+        ),
+    ):
+        resolve_references(
+            [statement],
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )
 
 
 def test_resolve_references_rejects_malformed_reference_kind() -> None:

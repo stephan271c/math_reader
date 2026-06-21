@@ -551,10 +551,8 @@ class AppResolvedStatements:
         )
 
     @classmethod
-    def _from_app_payload(cls, app_payload: dict[str, Any]) -> AppResolvedStatements:
-        if not isinstance(app_payload, dict):
-            raise TypeError("AppResolvedStatements payload must be a dictionary.")
-        payload = deepcopy(app_payload)
+    def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
+        payload = deepcopy(_sanitize_resolved_statements_for_app(raw_payload))
         statements = payload.get("statements", [])
         if not isinstance(statements, list):
             raise TypeError("AppResolvedStatements payload statements must be a list.")
@@ -571,10 +569,6 @@ class AppResolvedStatements:
         )
         object.__setattr__(instance, "_statement_rows", rows)
         return instance
-
-    @classmethod
-    def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
-        return cls._from_app_payload(_sanitize_resolved_statements_for_app(raw_payload))
 
     def as_dict(self) -> dict[str, Any]:
         return cast(dict[str, Any], _mutable_json(self._payload))
