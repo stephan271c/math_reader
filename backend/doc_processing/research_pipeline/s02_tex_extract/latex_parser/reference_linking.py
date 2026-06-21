@@ -443,15 +443,6 @@ def _result_with_legacy_target(
     return result
 
 
-def _project_resolution_to_ref(
-    ref: dict[str, Any],
-    result: ReferenceResolutionResult,
-) -> None:
-    projected = reference_resolution_to_legacy_payload(result, base_payload=ref)
-    ref.clear()
-    ref.update(projected)
-
-
 def _apply_canonical_resolution(
     ref: dict[str, Any],
     result: ReferenceResolutionResult,
@@ -462,17 +453,19 @@ def _apply_canonical_resolution(
     non_math_object_index: dict[tuple[str, str, str, str, int], int],
     label_object_index: dict[tuple[str, str, str, int], int],
 ) -> None:
-    _project_resolution_to_ref(
-        ref,
-        _result_with_legacy_target(
-            result,
-            ref_objects=ref_objects,
-            eq_object_index=eq_object_index,
-            bib_object_index=bib_object_index,
-            non_math_object_index=non_math_object_index,
-            label_object_index=label_object_index,
-        ),
+    projected_result = _result_with_legacy_target(
+        result,
+        ref_objects=ref_objects,
+        eq_object_index=eq_object_index,
+        bib_object_index=bib_object_index,
+        non_math_object_index=non_math_object_index,
+        label_object_index=label_object_index,
     )
+    projected = reference_resolution_to_legacy_payload(
+        projected_result, base_payload=ref
+    )
+    ref.clear()
+    ref.update(projected)
 
 
 def _should_suppress_ref(

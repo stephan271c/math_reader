@@ -350,32 +350,6 @@ def build_statement_result(
     }
 
 
-def _extract_references_from_batched_item(
-    item: dict[str, Any],
-) -> tuple[list[dict[str, Any]] | None, str | None]:
-    references = item.get("references")
-    if references is None:
-        return [], None
-    if not isinstance(references, list):
-        return None, "batched_response_references_not_list"
-    if not all(isinstance(ref, dict) for ref in references):
-        return None, "batched_response_references_contains_non_object_items"
-    return [dict(ref) for ref in references], None
-
-
-def _extract_equations_from_batched_item(
-    item: dict[str, Any],
-) -> tuple[list[str] | None, str | None]:
-    equations = item.get("equations")
-    if equations is None:
-        return [], None
-    if not isinstance(equations, list):
-        return None, "batched_response_equations_not_list"
-    if not all(isinstance(equation, str) for equation in equations):
-        return None, "batched_response_equations_contains_non_string_items"
-    return normalize_string_list(equations), None
-
-
 def extract_audited_fields_from_item(
     item: dict[str, Any],
     *,
@@ -384,26 +358,30 @@ def extract_audited_fields_from_item(
     references = item.get("references")
     if references is None:
         normalized_references: list[dict[str, Any]] = []
-    elif isinstance(references, list) and all(
-        isinstance(ref, dict) for ref in references
-    ):
-        normalized_references = [dict(ref) for ref in references]
-    elif context == "batched_item":
-        return None, None, "batched_response_references_not_list"
-    else:
+    elif not isinstance(references, list):
+        if context == "batched_item":
+            return None, None, "batched_response_references_not_list"
         return None, None, "response_references_not_list"
+    elif not all(isinstance(ref, dict) for ref in references):
+        if context == "batched_item":
+            return None, None, "batched_response_references_contains_non_object_items"
+        return None, None, "response_references_not_list"
+    else:
+        normalized_references = [dict(ref) for ref in references]
 
     equations = item.get("equations")
     if equations is None:
         normalized_equations: list[str] = []
-    elif isinstance(equations, list) and all(
-        isinstance(equation, str) for equation in equations
-    ):
-        normalized_equations = normalize_string_list(equations)
-    elif context == "batched_item":
-        return None, None, "batched_response_equations_not_list"
-    else:
+    elif not isinstance(equations, list):
+        if context == "batched_item":
+            return None, None, "batched_response_equations_not_list"
         return None, None, "response_equations_not_list"
+    elif not all(isinstance(equation, str) for equation in equations):
+        if context == "batched_item":
+            return None, None, "batched_response_equations_contains_non_string_items"
+        return None, None, "response_equations_not_list"
+    else:
+        normalized_equations = normalize_string_list(equations)
 
     return normalized_references, normalized_equations, None
 
@@ -442,10 +420,9 @@ def parse_batched_statement_results(
         parsed_by_index: dict[int, dict[str, Any]] = {}
         for item in parsed_response:
             statement_index = item["statement_index"]
-            references, error = _extract_references_from_batched_item(item)
-            if error is not None:
-                return None, error
-            equations, error = _extract_equations_from_batched_item(item)
+            references, equations, error = extract_audited_fields_from_item(
+                item, context="batched_item"
+            )
             if error is not None:
                 return None, error
             parsed_by_index[statement_index] = {
@@ -461,10 +438,9 @@ def parse_batched_statement_results(
     for statement_job, item in zip(
         batch_job.statement_jobs, parsed_response, strict=True
     ):
-        references, error = _extract_references_from_batched_item(item)
-        if error is not None:
-            return None, error
-        equations, error = _extract_equations_from_batched_item(item)
+        references, equations, error = extract_audited_fields_from_item(
+            item, context="batched_item"
+        )
         if error is not None:
             return None, error
         parsed_by_index[statement_job.statement_index] = {

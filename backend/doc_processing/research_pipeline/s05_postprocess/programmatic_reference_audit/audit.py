@@ -250,14 +250,6 @@ def fold_reference_audit_totals(
         )
 
 
-def _validated_structured_reference_list(
-    refs: list[Mapping[str, Any]],
-    *,
-    context: str,
-) -> list[StructuredReferenceValidationPayload]:
-    return validate_structured_references_for_audit(refs, context=context)
-
-
 def _validated_structured_references(
     statement: Mapping[str, Any],
     *,
@@ -276,7 +268,7 @@ def _validated_structured_references(
         if not isinstance(ref, Mapping):
             raise ValueError(f"{context}[{ref_index}] must be a mapping")
         structured_refs.append(ref)
-    return _validated_structured_reference_list(structured_refs, context=context)
+    return validate_structured_references_for_audit(structured_refs, context=context)
 
 
 def attach_reference_audits_to_statements(

@@ -32,145 +32,6 @@ from .types import (
 logger = logging.getLogger(__name__)
 
 
-class Verifier:
-    def __init__(self, config: VerifierConfig) -> None:
-        self.config = config
-
-    def compare_paper(self, gold: list, candidates: list) -> list:
-        return compare_paper(
-            gold,
-            candidates,
-            self.config.thresholds,
-            self.config.lookahead,
-            selection=self.config.selection_mode,
-            reorder_recovery_enabled=self.config.reorder_recovery,
-            accept_covered=self.config.accept_covered,
-            include_diagnostics=self.config.include_diagnostics,
-        )
-
-    def verify_paper(
-        self,
-        paper_id: str,
-        statements_path: Path,
-        processed_dir: Path,
-        report_name: str,
-        strictness: str = "balanced",
-        model: str | None = None,
-    ) -> VerificationReport:
-        gold_paper = load_gold_paper(statements_path)
-        gold = list(gold_paper.statements)
-        if model:
-            model_dir = find_llm_model_dir(processed_dir, paper_id, model)
-            if model_dir is None:
-                raise ParseabilityError(
-                    [
-                        {
-                            "file": str(processed_dir),
-                            "error": f"Model directory {model} not found for {paper_id}",
-                        }
-                    ]
-                )
-            llm_output_dirs = [model_dir]
-        else:
-            llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
-            llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
-
-        candidates, parse_errors, file_count, parse_warnings = load_candidates(
-            llm_output_dirs
-        )
-
-        if parse_errors:
-            raise ParseabilityError([issue.to_dict() for issue in parse_errors])
-
-        matches = self.compare_paper(gold, candidates)
-
-        if self.config.reference_analysis:
-            resolved_data, unavailable_reason = load_resolved_reference_data(
-                llm_output_dirs=llm_output_dirs,
-                candidates=candidates,
-                resolved_report_name=self.config.resolved_report_name,
-            )
-            reference_analysis, per_statement_ref_diff = analyze_references(
-                gold_paper=gold_paper,
-                matches=matches,
-                resolved_data=resolved_data,
-                unavailable_reason=unavailable_reason,
-                include_diagnostics=self.config.include_diagnostics,
-            )
-            for match in matches:
-                match.reference_comparison = per_statement_ref_diff.get(
-                    match.gold_index
-                )
-        else:
-            reference_analysis = ReferenceAnalysisReport(
-                enabled=False,
-                status="unavailable",
-                reason="disabled",
-                summary=None,
-                by_kind={},
-                by_result_bucket={},
-            )
-
-        summary = summarize_matches(
-            matches,
-            output_total=len(candidates),
-            output_files=file_count,
-            parse_errors=len(parse_errors),
-            skipped_candidates=len(parse_warnings),
-        )
-        status_strict, status_coverage = compute_verification_statuses(
-            summary,
-            accept_covered=self.config.accept_covered,
-        )
-
-        report_path = resolve_report_path(
-            paper_id, statements_path, processed_dir, llm_output_dirs, report_name
-        )
-        report = VerificationReport(
-            paper_id=paper_id,
-            status=status_strict,
-            status_strict=status_strict,
-            status_coverage=status_coverage,
-            summary=summary,
-            config={
-                "strictness_thresholds": strictness_thresholds(self.config.thresholds),
-                "coverage_thresholds": coverage_thresholds(self.config.thresholds),
-                "lookahead": self.config.lookahead,
-                "in_window_selection": self.config.selection_mode,
-                "strictness": strictness,
-                "accept_covered": self.config.accept_covered,
-                "reorder_recovery": self.config.reorder_recovery,
-                "include_diagnostics": self.config.include_diagnostics,
-                "reference_analysis": self.config.reference_analysis,
-                "resolved_report_name": self.config.resolved_report_name,
-            },
-            parse_errors=[issue.to_dict() for issue in parse_errors],
-            parse_warnings=[warning.to_dict() for warning in parse_warnings],
-            matches=matches,
-            report_path=str(report_path),
-            reference_analysis=reference_analysis,
-        )
-
-        report_path.write_text(
-            json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-        )
-
-        logger.debug("Verification report written to %s", report_path)
-        if status_strict == "pass":
-            print(
-                f"PASS {paper_id} matched_exact={summary.matched_exact}/{summary.gold_total} "
-                f"matched_covered={summary.matched_covered}"
-            )
-        else:
-            print(
-                f"FAIL {paper_id} missing={summary.missing} truncated={summary.truncated_like} "
-                f"type_mismatch={summary.type_mismatch_only} covered={summary.matched_covered} "
-                f"parse_errors={summary.parse_errors}"
-            )
-
-        return report
-
-
 def verify_paper(
     paper_id: str,
     statements_path: Path,
@@ -192,24 +53,133 @@ def verify_paper(
         (strictness == "lenient") if reorder_recovery is None else reorder_recovery
     )
 
-    verifier = Verifier(
-        VerifierConfig(
-            thresholds=cfg,
-            lookahead=lookahead,
-            selection_mode=selection,
-            reorder_recovery=do_reorder,
-            accept_covered=accept_cov,
-            include_diagnostics=include_diagnostics,
-            reference_analysis=reference_analysis,
-            resolved_report_name=resolved_report_name,
+    config = VerifierConfig(
+        thresholds=cfg,
+        lookahead=lookahead,
+        selection_mode=selection,
+        reorder_recovery=do_reorder,
+        accept_covered=accept_cov,
+        include_diagnostics=include_diagnostics,
+        reference_analysis=reference_analysis,
+        resolved_report_name=resolved_report_name,
+    )
+
+    gold_paper = load_gold_paper(statements_path)
+    gold = list(gold_paper.statements)
+    if model:
+        model_dir = find_llm_model_dir(processed_dir, paper_id, model)
+        if model_dir is None:
+            raise ParseabilityError(
+                [
+                    {
+                        "file": str(processed_dir),
+                        "error": f"Model directory {model} not found for {paper_id}",
+                    }
+                ]
+            )
+        llm_output_dirs = [model_dir]
+    else:
+        llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
+        llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
+
+    candidates, parse_errors, file_count, parse_warnings = load_candidates(
+        llm_output_dirs
+    )
+
+    if parse_errors:
+        raise ParseabilityError([issue.to_dict() for issue in parse_errors])
+
+    matches = compare_paper(
+        gold,
+        candidates,
+        config.thresholds,
+        config.lookahead,
+        selection=config.selection_mode,
+        reorder_recovery_enabled=config.reorder_recovery,
+        accept_covered=config.accept_covered,
+        include_diagnostics=config.include_diagnostics,
+    )
+
+    if config.reference_analysis:
+        resolved_data, unavailable_reason = load_resolved_reference_data(
+            llm_output_dirs=llm_output_dirs,
+            candidates=candidates,
+            resolved_report_name=config.resolved_report_name,
         )
+        reference_analysis, per_statement_ref_diff = analyze_references(
+            gold_paper=gold_paper,
+            matches=matches,
+            resolved_data=resolved_data,
+            unavailable_reason=unavailable_reason,
+            include_diagnostics=config.include_diagnostics,
+        )
+        for match in matches:
+            match.reference_comparison = per_statement_ref_diff.get(match.gold_index)
+    else:
+        reference_analysis = ReferenceAnalysisReport(
+            enabled=False,
+            status="unavailable",
+            reason="disabled",
+            summary=None,
+            by_kind={},
+            by_result_bucket={},
+        )
+
+    summary = summarize_matches(
+        matches,
+        output_total=len(candidates),
+        output_files=file_count,
+        parse_errors=len(parse_errors),
+        skipped_candidates=len(parse_warnings),
     )
-    report = verifier.verify_paper(
+    status_strict, status_coverage = compute_verification_statuses(
+        summary,
+        accept_covered=config.accept_covered,
+    )
+
+    report_path = resolve_report_path(
+        paper_id, statements_path, processed_dir, llm_output_dirs, report_name
+    )
+    report = VerificationReport(
         paper_id=paper_id,
-        statements_path=statements_path,
-        processed_dir=processed_dir,
-        report_name=report_name,
-        strictness=strictness,
-        model=model,
+        status=status_strict,
+        status_strict=status_strict,
+        status_coverage=status_coverage,
+        summary=summary,
+        config={
+            "strictness_thresholds": strictness_thresholds(config.thresholds),
+            "coverage_thresholds": coverage_thresholds(config.thresholds),
+            "lookahead": config.lookahead,
+            "in_window_selection": config.selection_mode,
+            "strictness": strictness,
+            "accept_covered": config.accept_covered,
+            "reorder_recovery": config.reorder_recovery,
+            "include_diagnostics": config.include_diagnostics,
+            "reference_analysis": config.reference_analysis,
+            "resolved_report_name": config.resolved_report_name,
+        },
+        parse_errors=[issue.to_dict() for issue in parse_errors],
+        parse_warnings=[warning.to_dict() for warning in parse_warnings],
+        matches=matches,
+        report_path=str(report_path),
+        reference_analysis=reference_analysis,
     )
+
+    report_path.write_text(
+        json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+    logger.debug("Verification report written to %s", report_path)
+    if status_strict == "pass":
+        print(
+            f"PASS {paper_id} matched_exact={summary.matched_exact}/{summary.gold_total} "
+            f"matched_covered={summary.matched_covered}"
+        )
+    else:
+        print(
+            f"FAIL {paper_id} missing={summary.missing} truncated={summary.truncated_like} "
+            f"type_mismatch={summary.type_mismatch_only} covered={summary.matched_covered} "
+            f"parse_errors={summary.parse_errors}"
+        )
+
     return report.to_dict()
