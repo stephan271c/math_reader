@@ -12,10 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated import (
-    GeneratedContextMessageDraft,
-    build_turn_generated_context,
+from app.chat.context.events.registry import (
+    GeneratedContextBuildInputs,
+    build_generated_context_drafts,
 )
+from app.chat.context.generated import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -480,14 +481,16 @@ async def test_replace_context_messages_for_human_batches_context_creation(
         del args, kwargs
         raise AssertionError("context replacement should not call create_message")
 
-    drafts = build_turn_generated_context(
-        selection=selection,
-        current_pdf=CurrentPdfContext(
-            name="paper.pdf",
-            document_id=selection["document_id"],
-            page=page,
-        ),
-        include_reading_position=True,
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=selection,
+            current_pdf=CurrentPdfContext(
+                name="paper.pdf",
+                document_id=selection["document_id"],
+                page=page,
+            ),
+            include_reading_position=True,
+        )
     )
     monkeypatch.setattr(ChatRepository, "create_message", fail_create_message)
 
@@ -531,13 +534,15 @@ async def test_generated_context_rows_cascade_when_human_message_is_deleted(
     _, thread_id = await app_factory.create_thread()
     human_id = uuid4()
     turn_id = uuid4()
-    drafts = build_turn_generated_context(
-        selection={
-            "document_id": str(uuid4()),
-            "text": "selected text",
-            "pages": [{"page_index": 0, "rects": []}],
-        },
-        current_pdf=CurrentPdfContext(),
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection={
+                "document_id": str(uuid4()),
+                "text": "selected text",
+                "pages": [{"page_index": 0, "rects": []}],
+            },
+            current_pdf=CurrentPdfContext(),
+        )
     )
 
     async with session_factory() as session:

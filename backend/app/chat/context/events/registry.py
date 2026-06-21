@@ -53,69 +53,45 @@ class GeneratedContextEventDefinition:
     ]
 
 
-def _build_project_document_added_draft(
-    inputs: GeneratedContextBuildInputs,
-) -> GeneratedContextMessageDraft | None:
-    return project_document_added_draft(inputs.project_documents_added)
-
-
-def _build_project_document_changed_draft(
-    inputs: GeneratedContextBuildInputs,
-) -> GeneratedContextMessageDraft | None:
-    return project_document_changed_draft(inputs.project_documents_changed)
-
-
-def _build_reading_position_draft(
-    inputs: GeneratedContextBuildInputs,
-) -> GeneratedContextMessageDraft | None:
-    return reading_position_draft(
-        inputs.current_pdf,
-        include=inputs.include_reading_position,
-    )
-
-
-def _build_mentioned_statements_draft(
-    inputs: GeneratedContextBuildInputs,
-) -> GeneratedContextMessageDraft | None:
-    return mentioned_statements_draft(inputs.mentioned_statements)
-
-
-def _build_active_selection_draft(
-    inputs: GeneratedContextBuildInputs,
-) -> GeneratedContextMessageDraft | None:
-    return active_selection_draft(inputs.selection)
-
-
 _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
     "project_document_added": GeneratedContextEventDefinition(
         event="project_document_added",
         order=0,
         coerce_metadata=coerce_project_document_events_context_metadata,
-        build_draft=_build_project_document_added_draft,
+        build_draft=lambda inputs: project_document_added_draft(
+            inputs.project_documents_added
+        ),
     ),
     "project_document_changed": GeneratedContextEventDefinition(
         event="project_document_changed",
         order=1,
         coerce_metadata=coerce_project_document_events_context_metadata,
-        build_draft=_build_project_document_changed_draft,
+        build_draft=lambda inputs: project_document_changed_draft(
+            inputs.project_documents_changed
+        ),
     ),
     "reading_position": GeneratedContextEventDefinition(
         event="reading_position",
         order=2,
         coerce_metadata=coerce_reading_position_context_metadata,
-        build_draft=_build_reading_position_draft,
+        build_draft=lambda inputs: reading_position_draft(
+            inputs.current_pdf,
+            include=inputs.include_reading_position,
+        ),
     ),
     "mentioned_statements": GeneratedContextEventDefinition(
         event="mentioned_statements",
         order=3,
         coerce_metadata=coerce_mentioned_statements_context_metadata,
-        build_draft=_build_mentioned_statements_draft,
+        build_draft=lambda inputs: mentioned_statements_draft(
+            inputs.mentioned_statements
+        ),
     ),
     "active_selection": GeneratedContextEventDefinition(
         event="active_selection",
         order=4,
         coerce_metadata=coerce_active_selection_context_metadata,
-        build_draft=_build_active_selection_draft,
+        build_draft=lambda inputs: active_selection_draft(inputs.selection),
     ),
 }
 

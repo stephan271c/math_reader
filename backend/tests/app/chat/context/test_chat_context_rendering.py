@@ -10,10 +10,11 @@ from langchain_core.messages import (
 )
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated import (
-    GeneratedContextMessageDraft,
-    build_turn_generated_context,
+from app.chat.context.events.registry import (
+    GeneratedContextBuildInputs,
+    build_generated_context_drafts,
 )
+from app.chat.context.generated import GeneratedContextMessageDraft
 from app.chat.context.rendering import (
     render_active_selection_context,
     render_project_documents_context,
@@ -169,22 +170,24 @@ def test_generated_context_messages_precede_human_message() -> None:
         },
     }
 
-    drafts = build_turn_generated_context(
-        selection=selection,
-        current_pdf=CurrentPdfContext(
-            name="Active Paper.pdf",
-            document_id=selection["document_id"],
-            page={
-                "document_id": selection["document_id"],
-                "page_index": 0,
-                "page_number": 1,
-                "markdown_start_line": 10,
-                "markdown_end_line": 12,
-                "mapping_method": "alignment",
-                "confidence": "high",
-            },
-        ),
-        include_reading_position=True,
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=selection,
+            current_pdf=CurrentPdfContext(
+                name="Active Paper.pdf",
+                document_id=selection["document_id"],
+                page={
+                    "document_id": selection["document_id"],
+                    "page_index": 0,
+                    "page_number": 1,
+                    "markdown_start_line": 10,
+                    "markdown_end_line": 12,
+                    "mapping_method": "alignment",
+                    "confidence": "high",
+                },
+            ),
+            include_reading_position=True,
+        )
     )
     messages = build_current_turn_agent_messages_from_drafts(
         human_message_id=human_message_id,
@@ -230,48 +233,50 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
     added_ids = [str(uuid4()), str(uuid4())]
     changed_ids = [str(uuid4()), str(uuid4())]
 
-    drafts = build_turn_generated_context(
-        selection=None,
-        current_pdf=CurrentPdfContext(),
-        project_documents_added=tuple(
-            ProjectDocumentContextEvent(
-                item={
-                    "id": document_id,
-                    "title": f"Added {index}.pdf",
-                    "status": "uploaded",
-                    "is_current": False,
-                },
-                snapshot=ProjectDocumentSnapshot(
-                    id=document_id,
-                    title=f"Added {index}.pdf",
-                    status="uploaded",
-                    checksum_sha256=None,
-                    source_pdf_sha256=None,
-                    ocr_markdown_sha256=None,
-                    ocr_blocks_sha256=None,
-                ),
-            )
-            for index, document_id in enumerate(added_ids, start=1)
-        ),
-        project_documents_changed=tuple(
-            ProjectDocumentContextEvent(
-                item={
-                    "id": document_id,
-                    "title": f"Changed {index}.pdf",
-                    "status": "uploaded",
-                    "is_current": False,
-                },
-                snapshot=ProjectDocumentSnapshot(
-                    id=document_id,
-                    title=f"Changed {index}.pdf",
-                    status="uploaded",
-                    checksum_sha256=None,
-                    source_pdf_sha256=None,
-                    ocr_markdown_sha256="ocr",
-                    ocr_blocks_sha256=None,
-                ),
-            )
-            for index, document_id in enumerate(changed_ids, start=1)
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=None,
+            current_pdf=CurrentPdfContext(),
+            project_documents_added=tuple(
+                ProjectDocumentContextEvent(
+                    item={
+                        "id": document_id,
+                        "title": f"Added {index}.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    snapshot=ProjectDocumentSnapshot(
+                        id=document_id,
+                        title=f"Added {index}.pdf",
+                        status="uploaded",
+                        checksum_sha256=None,
+                        source_pdf_sha256=None,
+                        ocr_markdown_sha256=None,
+                        ocr_blocks_sha256=None,
+                    ),
+                )
+                for index, document_id in enumerate(added_ids, start=1)
+            ),
+            project_documents_changed=tuple(
+                ProjectDocumentContextEvent(
+                    item={
+                        "id": document_id,
+                        "title": f"Changed {index}.pdf",
+                        "status": "uploaded",
+                        "is_current": False,
+                    },
+                    snapshot=ProjectDocumentSnapshot(
+                        id=document_id,
+                        title=f"Changed {index}.pdf",
+                        status="uploaded",
+                        checksum_sha256=None,
+                        source_pdf_sha256=None,
+                        ocr_markdown_sha256="ocr",
+                        ocr_blocks_sha256=None,
+                    ),
+                )
+                for index, document_id in enumerate(changed_ids, start=1)
+            ),
         ),
     )
 
@@ -374,12 +379,14 @@ def test_active_selection_context_renders_partial_statement_locations() -> None:
 
 
 def test_generated_context_omits_reading_position_when_not_changed() -> None:
-    drafts = build_turn_generated_context(
-        selection=None,
-        current_pdf=CurrentPdfContext(
-            name="Active Paper.pdf",
-            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
-        ),
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=None,
+            current_pdf=CurrentPdfContext(
+                name="Active Paper.pdf",
+                document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+            ),
+        )
     )
 
     assert drafts == ()

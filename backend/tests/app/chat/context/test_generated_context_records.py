@@ -8,15 +8,14 @@ import pytest
 
 from app.chat.enums import ChatMessageRole
 from app.chat.context.events.registry import (
+    GeneratedContextBuildInputs,
+    build_generated_context_drafts,
     context_event_order,
     generated_context_event_definition,
     generated_context_event_definitions,
     is_context_event,
 )
-from app.chat.context.generated import (
-    build_turn_generated_context,
-    draft_from_persisted_context_message,
-)
+from app.chat.context.generated import draft_from_persisted_context_message
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
     active_selection_context_metadata,
@@ -184,7 +183,7 @@ def test_generated_context_builder_delegates_event_dispatch_to_registry() -> Non
     assert "mentioned_statements_draft" not in source
 
 
-def test_build_turn_generated_context_returns_registry_ordered_drafts() -> None:
+def test_build_generated_context_drafts_returns_registry_ordered_drafts() -> None:
     document_id = str(uuid4())
     added_event = ProjectDocumentContextEvent(
         item={
@@ -220,21 +219,23 @@ def test_build_turn_generated_context_returns_registry_ordered_drafts() -> None:
         "proof_markdown_end_line": None,
     }
 
-    drafts = build_turn_generated_context(
-        selection=_valid_selection(document_id),
-        current_pdf=CurrentPdfContext(
-            name="Paper.pdf",
-            document_id=document_id,
-            page={
-                "document_id": document_id,
-                "page_index": 0,
-                "page_number": 1,
-            },
-        ),
-        include_reading_position=True,
-        project_documents_added=[added_event],
-        project_documents_changed=[changed_event],
-        mentioned_statements=[mentioned_statement],
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=_valid_selection(document_id),
+            current_pdf=CurrentPdfContext(
+                name="Paper.pdf",
+                document_id=document_id,
+                page={
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            ),
+            include_reading_position=True,
+            project_documents_added=[added_event],
+            project_documents_changed=[changed_event],
+            mentioned_statements=[mentioned_statement],
+        )
     )
 
     assert [draft.event for draft in drafts] == [
@@ -304,7 +305,7 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     }
 
 
-def test_build_turn_generated_context_writes_project_document_events() -> None:
+def test_build_generated_context_drafts_writes_project_document_events() -> None:
     document_id = str(uuid4())
     event = ProjectDocumentContextEvent(
         item={
@@ -316,22 +317,26 @@ def test_build_turn_generated_context_writes_project_document_events() -> None:
         snapshot=_project_document_snapshot(document_id),
     )
 
-    drafts = build_turn_generated_context(
-        selection=None,
-        current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
-        project_documents_added=[event],
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=None,
+            current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
+            project_documents_added=[event],
+        )
     )
 
     assert len(drafts) == 1
     assert drafts[0].metadata_json == {"project_document_events": [event.to_metadata()]}
 
 
-def test_build_turn_generated_context_skips_empty_project_document_events() -> None:
-    drafts = build_turn_generated_context(
-        selection=None,
-        current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
-        project_documents_added=[],
-        project_documents_changed=[],
+def test_build_generated_context_drafts_skips_empty_project_document_events() -> None:
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=None,
+            current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
+            project_documents_added=[],
+            project_documents_changed=[],
+        )
     )
 
     assert all(

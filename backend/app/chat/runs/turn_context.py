@@ -7,10 +7,11 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated import (
-    GeneratedContextMessageDraft,
-    build_turn_generated_context,
+from app.chat.context.events.registry import (
+    GeneratedContextBuildInputs,
+    build_generated_context_drafts,
 )
+from app.chat.context.generated import GeneratedContextMessageDraft
 from app.chat.context.project_document_context_types import ProjectDocumentsContext
 from app.chat.context.project_documents import (
     project_document_context_diff,
@@ -149,19 +150,21 @@ async def resolve_new_turn_context(
         document_loader=document_loader,
         human_content=payload.message,
     )
-    generated_context_drafts = build_turn_generated_context(
-        selection=selection,
-        current_pdf=current_pdf,
-        include_reading_position=should_add_new_reading_position(
+    generated_context_drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=selection,
             current_pdf=current_pdf,
-            baseline=baseline,
-            latest_reading_position=await repository.get_latest_reading_position_context(
-                thread_id
+            include_reading_position=should_add_new_reading_position(
+                current_pdf=current_pdf,
+                baseline=baseline,
+                latest_reading_position=await repository.get_latest_reading_position_context(
+                    thread_id
+                ),
             ),
-        ),
-        project_documents_added=document_context_diff.added,
-        project_documents_changed=document_context_diff.changed,
-        mentioned_statements=mentioned_statements,
+            project_documents_added=document_context_diff.added,
+            project_documents_changed=document_context_diff.changed,
+            mentioned_statements=mentioned_statements,
+        )
     )
     return ResolvedTurnContext(
         selection=selection,
@@ -232,24 +235,26 @@ async def resolve_replay_turn_context(
             persisted_context_messages,
             human_message_id,
         )
-    generated_context_drafts = build_turn_generated_context(
-        selection=selection,
-        current_pdf=current_pdf,
-        include_reading_position=should_preserve_or_add_replay_reading_position(
+    generated_context_drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=selection,
             current_pdf=current_pdf,
-            baseline=baseline,
-        ),
-        project_documents_added=project_documents_from_turn(
-            persisted_context_messages,
-            human_message_id,
-            event="project_document_added",
-        ),
-        project_documents_changed=project_documents_from_turn(
-            persisted_context_messages,
-            human_message_id,
-            event="project_document_changed",
-        ),
-        mentioned_statements=mentioned_statements,
+            include_reading_position=should_preserve_or_add_replay_reading_position(
+                current_pdf=current_pdf,
+                baseline=baseline,
+            ),
+            project_documents_added=project_documents_from_turn(
+                persisted_context_messages,
+                human_message_id,
+                event="project_document_added",
+            ),
+            project_documents_changed=project_documents_from_turn(
+                persisted_context_messages,
+                human_message_id,
+                event="project_document_changed",
+            ),
+            mentioned_statements=mentioned_statements,
+        )
     )
     return ResolvedTurnContext(
         selection=selection,
