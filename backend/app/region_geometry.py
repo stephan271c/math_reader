@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any, NotRequired, TypedDict
 
 BBox2D = tuple[float, float, float, float]
@@ -102,8 +103,18 @@ def _bbox_2d(value: Any, *, field_path: str) -> BBox2D:
                 f"{field_path} must contain only numeric values; "
                 f"got {type(item).__name__}."
             )
-        bbox.append(float(item))
-    return bbox[0], bbox[1], bbox[2], bbox[3]
+        number = float(item)
+        if not isfinite(number):
+            raise RegionGeometryContractError(
+                f"{field_path} must contain only finite numeric values."
+            )
+        bbox.append(number)
+    x0, y0, x1, y1 = bbox
+    if x0 > x1 or y0 > y1:
+        raise RegionGeometryContractError(
+            f"{field_path} must satisfy x0 <= x1 and y0 <= y1."
+        )
+    return x0, y0, x1, y1
 
 
 def _optional_bbox_2d(

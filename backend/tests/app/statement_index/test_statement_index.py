@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -387,6 +388,9 @@ def test_app_resolved_statement_rows_expose_typed_regions() -> None:
         ("line_regions", {}),
         ("proof_pdf_regions", "bad"),
         ("proof_line_regions", [{"page_index": 0, "line_index": 1}]),
+        ("pdf_regions", [{"page_index": 0, "bbox_2d": [1, 2, math.inf, 4]}]),
+        ("proof_pdf_regions", [{"page_index": 0, "bbox_2d": [3, 2, 1, 4]}]),
+        ("proof_line_regions", [{"page_index": 0, "bbox_2d": [1, 5, 3, 4]}]),
     ],
 )
 def test_app_resolved_statements_rejects_malformed_region_fields(
