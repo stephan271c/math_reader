@@ -28,7 +28,11 @@ import {
   taskToPromise,
   type DocumentManagerCapability,
 } from "./embedpdf-capabilities";
-import type { OpenDocumentOptions } from "./types";
+import type {
+  LocalDocumentUploadCacheEntry,
+  LocalDocumentUploadRequest,
+  OpenDocumentOptions,
+} from "./types";
 
 interface UseDocumentOpenActionsOptions {
   apiUrl: string;
@@ -36,7 +40,6 @@ interface UseDocumentOpenActionsOptions {
   createProject: (name: string) => Promise<ProjectRead>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   extractionSettings: ExtractionPipelineSettings;
-  fileCacheRef: RefObject<Map<string, File>>;
   hasPendingAnnotationSave: (documentId: string) => boolean;
   idMapRef: RefObject<Map<string, string>>;
   openingRef: RefObject<Set<string>>;
@@ -48,19 +51,20 @@ interface UseDocumentOpenActionsOptions {
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   syncFromManager: () => void;
   syncResolvedDocumentSelection: () => void;
+  uploadCacheRef: RefObject<Map<string, LocalDocumentUploadCacheEntry>>;
   viewerOpenDocumentIds: string[];
 }
 
-function showUploadFinishedToast(fileName: string, document: DocumentRead) {
+function showUploadFinishedToast(documentTitle: string, document: DocumentRead) {
   if (isDocumentRetryableFailure(document)) {
     toast.warning("PDF saved, OCR could not be queued", {
-      description: `${fileName} is synced to the project. Retry OCR from the document list.`,
+      description: `${documentTitle} is synced to the project. Retry OCR from the document list.`,
     });
     return;
   }
 
   toast.success("Upload complete", {
-    description: `${fileName} is now synced to the project.`,
+    description: `${documentTitle} is now synced to the project.`,
   });
 }
 
@@ -70,7 +74,6 @@ export function useDocumentOpenActions({
   createProject,
   docManagerRef,
   extractionSettings,
-  fileCacheRef,
   hasPendingAnnotationSave,
   idMapRef,
   openingRef,
@@ -82,6 +85,7 @@ export function useDocumentOpenActions({
   setViewerState,
   syncFromManager,
   syncResolvedDocumentSelection,
+  uploadCacheRef,
   viewerOpenDocumentIds,
 }: UseDocumentOpenActionsOptions) {
   const openDocument = useCallback(
@@ -159,7 +163,14 @@ export function useDocumentOpenActions({
   );
 
   const openLocalDocument = useCallback(
-    async (file: File): Promise<string | null> => {
+    async (request: LocalDocumentUploadRequest): Promise<string | null> => {
+      const { file } = request;
+      const documentTitle = request.title.trim();
+      if (!documentTitle) {
+        toast.error("Document title is required.");
+        return null;
+      }
+
       const docManager = docManagerRef.current;
       if (!docManager) {
         toast.error("PDF viewer is still initializing.");
@@ -184,12 +195,12 @@ export function useDocumentOpenActions({
             apiUrl,
             project.id,
             file,
-            file.name,
+            documentTitle,
             extractionSettings,
           );
           refreshProjectDocuments(project.id);
           setSelectedDocumentIds([document.id]);
-          showUploadFinishedToast(file.name, document);
+          showUploadFinishedToast(documentTitle, document);
           return document.id;
         } catch (error) {
           logApiError("Failed to upload document", error);
@@ -207,13 +218,13 @@ export function useDocumentOpenActions({
       try {
         const buffer = await file.arrayBuffer();
         bufferCacheRef.current.set(tempId, buffer);
-        fileCacheRef.current.set(tempId, file);
+        uploadCacheRef.current.set(tempId, { file, title: documentTitle });
 
         const nextOrder = [...docManager.getDocumentOrder(), tempId];
         setViewerState((current) =>
           upsertViewerDocument(applyViewerDocumentOrder(current, nextOrder), {
             id: tempId,
-            name: file.name,
+            name: documentTitle,
             status: "loading",
             error: null,
             uploadStatus: "uploading",
@@ -224,7 +235,7 @@ export function useDocumentOpenActions({
         await taskToPromise(
           docManager.openDocumentBuffer({
             buffer,
-            name: file.name,
+            name: documentTitle,
             documentId: tempId,
             autoActivate: true,
           }),
@@ -237,7 +248,7 @@ export function useDocumentOpenActions({
           apiUrl,
           projectId,
           file,
-          file.name,
+          documentTitle,
           extractionSettings,
         )
           .then((doc) => {
@@ -245,14 +256,14 @@ export function useDocumentOpenActions({
             setViewerState((current) =>
               upsertViewerDocument(current, {
                 id: tempId,
-                name: current.documents[tempId]?.name ?? file.name,
+                name: current.documents[tempId]?.name ?? documentTitle,
                 status: current.documents[tempId]?.status ?? "loaded",
                 error: null,
                 uploadStatus: "synced",
               }),
             );
             refreshProjectDocuments(projectId);
-            showUploadFinishedToast(file.name, doc);
+            showUploadFinishedToast(documentTitle, doc);
             syncResolvedDocumentSelection();
             void refreshDocumentChatAnchors(tempId);
             if (hasPendingAnnotationSave(tempId)) {
@@ -266,7 +277,7 @@ export function useDocumentOpenActions({
             setViewerState((current) =>
               upsertViewerDocument(current, {
                 id: tempId,
-                name: current.documents[tempId]?.name ?? file.name,
+                name: current.documents[tempId]?.name ?? documentTitle,
                 status: current.documents[tempId]?.status ?? "loaded",
                 error: null,
                 uploadStatus: "error",
@@ -285,7 +296,7 @@ export function useDocumentOpenActions({
         setViewerState((current) =>
           upsertViewerDocument(current, {
             id: tempId,
-            name: file.name,
+            name: documentTitle,
             status: "error",
             error: message,
             uploadStatus: "error",
@@ -302,7 +313,6 @@ export function useDocumentOpenActions({
       createProject,
       docManagerRef,
       extractionSettings,
-      fileCacheRef,
       hasPendingAnnotationSave,
       idMapRef,
       projectId,
@@ -313,18 +323,20 @@ export function useDocumentOpenActions({
       setViewerState,
       syncFromManager,
       syncResolvedDocumentSelection,
+      uploadCacheRef,
     ],
   );
 
   const retryUpload = useCallback(
     (viewerDocumentId: string) => {
-      const file = fileCacheRef.current.get(viewerDocumentId);
-      if (!file || !projectId) return;
+      const upload = uploadCacheRef.current.get(viewerDocumentId);
+      const documentTitle = upload?.title.trim();
+      if (!upload || !projectId || !documentTitle) return;
 
       setViewerState((current) =>
         upsertViewerDocument(current, {
           id: viewerDocumentId,
-          name: current.documents[viewerDocumentId]?.name ?? file.name,
+          name: current.documents[viewerDocumentId]?.name ?? documentTitle,
           status: current.documents[viewerDocumentId]?.status ?? "loaded",
           error: null,
           uploadStatus: "uploading",
@@ -334,8 +346,8 @@ export function useDocumentOpenActions({
       void uploadProjectDocument(
         apiUrl,
         projectId,
-        file,
-        file.name,
+        upload.file,
+        documentTitle,
         extractionSettings,
       )
         .then((doc) => {
@@ -343,14 +355,14 @@ export function useDocumentOpenActions({
           setViewerState((current) =>
             upsertViewerDocument(current, {
               id: viewerDocumentId,
-              name: current.documents[viewerDocumentId]?.name ?? file.name,
+              name: current.documents[viewerDocumentId]?.name ?? documentTitle,
               status: current.documents[viewerDocumentId]?.status ?? "loaded",
               error: null,
               uploadStatus: "synced",
             }),
           );
           refreshProjectDocuments(projectId);
-          showUploadFinishedToast(file.name, doc);
+          showUploadFinishedToast(documentTitle, doc);
           syncResolvedDocumentSelection();
           void refreshDocumentChatAnchors(viewerDocumentId);
           if (hasPendingAnnotationSave(viewerDocumentId)) {
@@ -364,7 +376,7 @@ export function useDocumentOpenActions({
           setViewerState((current) =>
             upsertViewerDocument(current, {
               id: viewerDocumentId,
-              name: current.documents[viewerDocumentId]?.name ?? file.name,
+              name: current.documents[viewerDocumentId]?.name ?? documentTitle,
               status: current.documents[viewerDocumentId]?.status ?? "loaded",
               error: null,
               uploadStatus: "error",
@@ -379,7 +391,6 @@ export function useDocumentOpenActions({
     [
       apiUrl,
       extractionSettings,
-      fileCacheRef,
       hasPendingAnnotationSave,
       idMapRef,
       projectId,
@@ -388,6 +399,7 @@ export function useDocumentOpenActions({
       scheduleAnnotationAutosave,
       setViewerState,
       syncResolvedDocumentSelection,
+      uploadCacheRef,
     ],
   );
 
@@ -414,10 +426,16 @@ export function useDocumentOpenActions({
       await taskToPromise(docManager.closeDocument(documentId));
       idMapRef.current.delete(documentId);
       bufferCacheRef.current.delete(documentId);
-      fileCacheRef.current.delete(documentId);
+      uploadCacheRef.current.delete(documentId);
       syncFromManager();
     },
-    [bufferCacheRef, docManagerRef, fileCacheRef, idMapRef, syncFromManager],
+    [
+      bufferCacheRef,
+      docManagerRef,
+      idMapRef,
+      syncFromManager,
+      uploadCacheRef,
+    ],
   );
 
   const isDocumentOpen = useCallback(

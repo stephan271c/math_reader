@@ -25,8 +25,9 @@ export {
 
 export async function setupSidebarWorkflowMocks(
   page: Page,
+  options: { uploadFailuresRemaining?: number } = {},
 ): Promise<SidebarWorkflowRequestLog> {
-  const state = createSidebarWorkflowState();
+  const state = createSidebarWorkflowState(options);
 
   await installMockApi(page, [
     ...projectHandlers(state),

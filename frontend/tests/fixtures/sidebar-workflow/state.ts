@@ -38,7 +38,7 @@ export type SidebarWorkflowRequestLog = {
   resumeBodies: ExtractionPipelineConfig[];
   resumeRequests: string[];
   streamBodies: unknown[];
-  uploadedFiles: string[];
+  uploadedTitles: string[];
 };
 
 export type SidebarWorkflowState = {
@@ -47,6 +47,7 @@ export type SidebarWorkflowState = {
   log: SidebarWorkflowRequestLog;
   projects: ProjectRead[];
   threadsByProject: Partial<Record<string, ChatThreadRead[]>>;
+  uploadFailuresRemaining: number;
 };
 
 declare global {
@@ -124,7 +125,9 @@ export function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
   };
 }
 
-export function createSidebarWorkflowState(): SidebarWorkflowState {
+export function createSidebarWorkflowState(
+  options: { uploadFailuresRemaining?: number } = {},
+): SidebarWorkflowState {
   const documentsByProject: Partial<Record<string, DocumentRead[]>> = {
     [PROJECT_ALPHA_ID]: [
       documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed"),
@@ -153,7 +156,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       resumeBodies: [],
       resumeRequests: [],
       streamBodies: [],
-      uploadedFiles: [],
+      uploadedTitles: [],
     },
     projects: [
       { id: PROJECT_ALPHA_ID, name: "Alpha Project" },
@@ -166,6 +169,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       ],
       [PROJECT_BETA_ID]: [],
     },
+    uploadFailuresRemaining: options.uploadFailuresRemaining ?? 0,
   };
 }
 

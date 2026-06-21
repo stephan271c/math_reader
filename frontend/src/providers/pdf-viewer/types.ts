@@ -32,7 +32,9 @@ export interface PdfViewerContextType {
     document: DocumentRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
-  openLocalDocument: (file: File) => Promise<string | null>;
+  openLocalDocument: (
+    request: LocalDocumentUploadRequest,
+  ) => Promise<string | null>;
   retryUpload: (viewerDocumentId: string) => void;
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
@@ -62,6 +64,16 @@ export interface PdfViewerContextType {
 
 export interface OpenDocumentOptions {
   autoActivate?: boolean;
+}
+
+export interface LocalDocumentUploadRequest {
+  file: File;
+  title: string;
+}
+
+export interface LocalDocumentUploadCacheEntry {
+  file: File;
+  title: string;
 }
 
 export interface ViewerHighlightAnnotationRef {

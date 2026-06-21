@@ -7,6 +7,7 @@ import type {
   DocumentManagerCapability,
   ExportCapability,
 } from "./embedpdf-capabilities";
+import type { LocalDocumentUploadCacheEntry } from "./types";
 
 interface UseViewerResetOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
@@ -18,7 +19,6 @@ interface UseViewerResetOptions {
   clearSubscriptions: () => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
-  fileCacheRef: RefObject<Map<string, File>>;
   hydratedProjectRef: RefObject<string | null>;
   idMapRef: RefObject<Map<string, string>>;
   openingRef: RefObject<Set<string>>;
@@ -27,6 +27,7 @@ interface UseViewerResetOptions {
   scrollRef: RefObject<ScrollCapability | null>;
   setIsReady: (isReady: boolean) => void;
   setPendingSelection: (selection: null) => void;
+  uploadCacheRef: RefObject<Map<string, LocalDocumentUploadCacheEntry>>;
   viewportRef: RefObject<ViewportCapability | null>;
 }
 
@@ -40,7 +41,6 @@ export function useViewerReset({
   clearSubscriptions,
   docManagerRef,
   exportRef,
-  fileCacheRef,
   hydratedProjectRef,
   idMapRef,
   openingRef,
@@ -49,6 +49,7 @@ export function useViewerReset({
   scrollRef,
   setIsReady,
   setPendingSelection,
+  uploadCacheRef,
   viewportRef,
 }: UseViewerResetOptions) {
   useEffect(() => {
@@ -67,7 +68,7 @@ export function useViewerReset({
     clearHighlightState();
     idMapRef.current.clear();
     bufferCacheRef.current.clear();
-    fileCacheRef.current.clear();
+    uploadCacheRef.current.clear();
     clearChatAnchors();
     resetViewerDocuments();
   }, [
@@ -80,7 +81,6 @@ export function useViewerReset({
     clearSubscriptions,
     docManagerRef,
     exportRef,
-    fileCacheRef,
     hydratedProjectRef,
     idMapRef,
     openingRef,
@@ -89,6 +89,7 @@ export function useViewerReset({
     scrollRef,
     setIsReady,
     setPendingSelection,
+    uploadCacheRef,
     viewportRef,
   ]);
 }

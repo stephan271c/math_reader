@@ -35,7 +35,10 @@ import { useViewerDocuments } from "./pdf-viewer/use-viewer-documents";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 import { useViewerReset } from "./pdf-viewer/use-viewer-reset";
 import { useWorkspacePersistence } from "./pdf-viewer/use-workspace-persistence";
-import type { PdfViewerContextType } from "./pdf-viewer/types";
+import type {
+  LocalDocumentUploadCacheEntry,
+  PdfViewerContextType,
+} from "./pdf-viewer/types";
 
 export type { PdfViewportRect } from "./pdf-viewer/types";
 
@@ -54,7 +57,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const openingRef = useRef<Set<string>>(new Set());
   const idMapRef = useRef<Map<string, string>>(new Map());
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const fileCacheRef = useRef<Map<string, File>>(new Map());
+  const uploadCacheRef = useRef<Map<string, LocalDocumentUploadCacheEntry>>(
+    new Map(),
+  );
 
   const {
     apiUrl,
@@ -182,7 +187,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     createProject,
     docManagerRef,
     extractionSettings,
-    fileCacheRef,
     hasPendingAnnotationSave,
     idMapRef,
     openingRef,
@@ -194,6 +198,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     setViewerState,
     syncFromManager,
     syncResolvedDocumentSelection,
+    uploadCacheRef,
     viewerOpenDocumentIds: viewerState.openDocumentIds,
   });
 
@@ -240,7 +245,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearSubscriptions,
     docManagerRef,
     exportRef,
-    fileCacheRef,
     hydratedProjectRef,
     idMapRef,
     openingRef,
@@ -249,6 +253,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     scrollRef,
     setIsReady,
     setPendingSelection,
+    uploadCacheRef,
     viewportRef,
   });
 
