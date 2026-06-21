@@ -9,9 +9,12 @@ from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
+    PdfLineIndexBuildError,
     PdfPageMeta,
     _pdf_text_page_line_index,
+    build_pdf_line_index,
     build_pdf_page_line_index,
+    build_required_pdf_line_index,
 )
 
 
@@ -24,6 +27,14 @@ def _build_document(pages: list[list[str]]) -> pymupdf.Document:
             page.insert_text((48, y), line, fontsize=12)
             y += 18.0
     return document
+
+
+def _build_pdf_bytes(pages: list[list[str]]) -> bytes:
+    document = _build_document(pages)
+    try:
+        return document.tobytes()
+    finally:
+        document.close()
 
 
 def _line_index_payload() -> dict[str, object]:
@@ -125,6 +136,41 @@ def test_build_pdf_page_line_index_returns_valid_payload_for_blank_page() -> Non
     assert payload.lines == []
     assert payload.page_to_lines == {0: []}
     assert next_global_line_index == 11
+
+
+@pytest.mark.parametrize("source_pdf", [None, b""])
+def test_build_pdf_line_index_returns_none_for_missing_source_pdf(
+    source_pdf: bytes | None,
+) -> None:
+    assert build_pdf_line_index(source_pdf) is None
+
+
+def test_build_pdf_line_index_returns_none_for_unreadable_source_pdf() -> None:
+    assert build_pdf_line_index(b"not a pdf") is None
+
+
+def test_build_pdf_line_index_builds_full_document_payload() -> None:
+    line_index = build_pdf_line_index(
+        _build_pdf_bytes([["Page zero line."], ["Page one line."]])
+    )
+
+    assert line_index is not None
+    assert [page.page_index for page in line_index.pages] == [0, 1]
+    assert [line.global_line_index for line in line_index.lines] == [0, 1]
+    assert line_index.page_to_lines == {0: [0], 1: [1]}
+
+
+@pytest.mark.parametrize("source_pdf", [None, b""])
+def test_build_required_pdf_line_index_rejects_missing_source_pdf(
+    source_pdf: object,
+) -> None:
+    with pytest.raises(PdfLineIndexBuildError, match="source_pdf"):
+        build_required_pdf_line_index(source_pdf)  # type: ignore[arg-type]
+
+
+def test_build_required_pdf_line_index_rejects_unreadable_source_pdf() -> None:
+    with pytest.raises(PdfLineIndexBuildError, match="opened as a PDF"):
+        build_required_pdf_line_index(b"not a pdf")
 
 
 def test_pdf_text_page_line_index_preserves_whitespace_spans() -> None:

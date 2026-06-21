@@ -520,31 +520,14 @@ def iter_pdf_document_pages(
         yield page_index, document[page_index]
 
 
-def iter_pdf_line_index_pages(source_pdf: bytes | None) -> Iterator[PdfLineIndex]:
-    """Yield page-local line indexes while preserving global line ids."""
-    if not source_pdf:
-        return
-
-    try:
-        document = pymupdf.open(stream=source_pdf, filetype="pdf")
-    except Exception:  # pragma: no cover - defensive guard around malformed PDFs
-        logger.warning("Could not open source PDF for line indexing.", exc_info=True)
-        return
-
-    global_line_index = 0
-    try:
-        for page_index, page in iter_pdf_document_pages(document):
-            page_index_payload, global_line_index = build_pdf_page_line_index(
-                page_index=page_index,
-                page=page,
-                global_line_start=global_line_index,
-            )
-            yield page_index_payload
-    finally:
-        document.close()
-
-
 def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
+    """Best-effort full-document PDF line index builder.
+
+    This convenience helper returns ``None`` when source PDF bytes are missing
+    or unreadable. Production paths that require a readable source PDF must use
+    ``build_required_pdf_line_index`` or their own explicit validation so
+    missing or malformed source bytes fail fast.
+    """
     if not source_pdf:
         return None
 
@@ -581,6 +564,7 @@ def build_pdf_line_index(source_pdf: bytes | None) -> PdfLineIndex | None:
 
 
 def build_required_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
+    """Build a required full-document PDF line index or raise a contract error."""
     if not isinstance(source_pdf, bytes):
         raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
     if not source_pdf:
@@ -606,6 +590,5 @@ __all__ = [
     "build_pdf_page_line_index",
     "build_required_pdf_line_index",
     "iter_pdf_document_pages",
-    "iter_pdf_line_index_pages",
     "normalize_geometry_match_text",
 ]

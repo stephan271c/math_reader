@@ -7,7 +7,6 @@ import pytest
 from doc_processing.extraction.parts import (
     ExtractionPartPayloadError,
     attach_part_metadata,
-    flatten_statement_payloads_legacy_tolerant,
     flatten_statement_payloads_strict,
 )
 
@@ -34,7 +33,7 @@ def _statement(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
-def test_legacy_tolerant_flattening_assigns_indices_and_part_metadata() -> None:
+def test_strict_flattening_assigns_indices_and_part_metadata() -> None:
     statement_a = _statement(
         statement="Theorem 1. A.",
         type="Theorem",
@@ -54,17 +53,13 @@ def test_legacy_tolerant_flattening_assigns_indices_and_part_metadata() -> None:
         system_number="3",
     )
 
-    flattened = flatten_statement_payloads_legacy_tolerant(
+    flattened = flatten_statement_payloads_strict(
         [
             (
                 "part_001.json",
                 {
                     "source_file": "chapter1.md",
-                    "response": [
-                        statement_a,
-                        "not an object",
-                        statement_b,
-                    ],
+                    "response": [statement_a, statement_b],
                 },
             ),
             (
@@ -106,7 +101,7 @@ def test_legacy_tolerant_flattening_assigns_indices_and_part_metadata() -> None:
             **statement_b,
             "index": 1,
             "part_file": "part_001.json",
-            "part_statement_index": 2,
+            "part_statement_index": 1,
         },
         {
             **statement_c,
@@ -114,32 +109,6 @@ def test_legacy_tolerant_flattening_assigns_indices_and_part_metadata() -> None:
             "part_file": "part_002.json",
             "part_statement_index": 0,
         },
-    ]
-
-
-def test_legacy_tolerant_flattening_skips_missing_or_non_list_response() -> None:
-    flattened = flatten_statement_payloads_legacy_tolerant(
-        [
-            ("missing_response.json", {"source_file": "missing.md"}),
-            ("object_response.json", {"source_file": "object.md", "response": {}}),
-            (
-                "valid.json",
-                {"source_file": "valid.md", "response": [_statement()]},
-            ),
-        ]
-    )
-
-    assert flattened.processed == 1
-    assert flattened.skipped == 2
-    assert flattened.source_files == ["valid.md"]
-    assert flattened.valid_part_names == ["valid.json"]
-    assert flattened.statements == [
-        {
-            **_statement(),
-            "index": 0,
-            "part_file": "valid.json",
-            "part_statement_index": 0,
-        }
     ]
 
 
@@ -241,7 +210,7 @@ def test_attach_part_metadata_preserves_extracted_statement_payload() -> None:
         ),
     ],
 )
-def test_production_flattening_rejects_malformed_statement_payloads(
+def test_strict_flattening_rejects_malformed_statement_payloads(
     malformed_statement: dict[str, Any],
 ) -> None:
     with pytest.raises(ValueError):
@@ -252,8 +221,11 @@ def test_production_flattening_rejects_malformed_statement_payloads(
             part_statement_index=0,
         )
 
-    with pytest.raises(ValueError):
-        flatten_statement_payloads_legacy_tolerant(
+    with pytest.raises(
+        ExtractionPartPayloadError,
+        match="statement payload contract",
+    ) as exc_info:
+        flatten_statement_payloads_strict(
             [
                 (
                     "part_001.json",
@@ -261,6 +233,7 @@ def test_production_flattening_rejects_malformed_statement_payloads(
                 )
             ]
         )
+    assert isinstance(exc_info.value.__cause__, ValueError)
 
 
 def test_production_metadata_attachment_rejects_partial_fixture_payloads() -> None:
