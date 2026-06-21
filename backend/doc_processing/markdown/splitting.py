@@ -117,12 +117,6 @@ def _merge_chunk_metadata(
     return merged
 
 
-def split_markdown_structure_to_chunks(
-    structure: MarkdownStructure, limit: int = DEFAULT_CHUNK_LIMIT
-) -> List[SplitChunk]:
-    return _split_sections_to_chunks(structure, limit=limit)
-
-
 def _validate_section_source_offsets(
     section: Section,
     *,
@@ -155,10 +149,8 @@ def _validate_section_source_offsets(
         )
 
 
-def _split_sections_to_chunks(
-    structure: MarkdownStructure,
-    *,
-    limit: int = DEFAULT_CHUNK_LIMIT,
+def split_markdown_structure_to_chunks(
+    structure: MarkdownStructure, limit: int = DEFAULT_CHUNK_LIMIT
 ) -> List[SplitChunk]:
     if limit <= 0:
         raise ValueError("limit must be positive")

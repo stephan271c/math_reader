@@ -147,25 +147,6 @@ def attach_proof_location(
     statement["proof_line_regions"] = proof_line_regions
 
 
-def _span_regions(
-    *,
-    layout_context: PdfBackedDocumentLayoutContext,
-    span: tuple[int, int] | None,
-    fallback_text: str,
-    config: EnrichmentConfig,
-) -> tuple[list[PdfRegion], list[LineRegion]]:
-    start = span[0] if span is not None else None
-    end = span[1] if span is not None else None
-    return resolve_span_regions(
-        layout_context,
-        start=start,
-        end=end,
-        fallback_text=fallback_text,
-        max_block_span=config.highlight_max_block_span,
-        topk=config.highlight_window_topk,
-    )
-
-
 def _text_regions(
     *,
     layout_context: PdfBackedDocumentLayoutContext,
@@ -178,11 +159,13 @@ def _text_regions(
         return [], []
     if suppress_fallback and span is None:
         return [], []
-    return _span_regions(
-        layout_context=layout_context,
-        span=span,
+    return resolve_span_regions(
+        layout_context,
+        start=span[0] if span is not None else None,
+        end=span[1] if span is not None else None,
         fallback_text=text,
-        config=config,
+        max_block_span=config.highlight_max_block_span,
+        topk=config.highlight_window_topk,
     )
 
 

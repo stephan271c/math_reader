@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, cast
 
 from doc_processing.extraction.contracts import (
-    ExtractedReferencePayload,
     ExtractedStatementPayload,
     NormalizedExtractionPayload,
 )
@@ -119,32 +118,12 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
         )
 
 
-def _as_extracted_reference_payload(
-    item: Mapping[str, Any],
-    *,
-    statement_index: int,
-    reference_index: int,
-) -> ExtractedReferencePayload:
-    _validate_reference_item(
-        item, statement_index=statement_index, reference_index=reference_index
-    )
-    return cast(ExtractedReferencePayload, item)
-
-
 def as_extracted_statement_payload(
     item: Mapping[str, Any],
     *,
     statement_index: int,
 ) -> ExtractedStatementPayload:
     _validate_statement_item(item, statement_index=statement_index)
-    references = item.get("references")
-    if isinstance(references, list):
-        for reference_index, reference in enumerate(references):
-            _as_extracted_reference_payload(
-                reference,
-                statement_index=statement_index,
-                reference_index=reference_index,
-            )
     return cast(ExtractedStatementPayload, item)
 
 
