@@ -146,7 +146,6 @@ def link_references(
         bibliography_registry=bibliography_registry,
         non_math_label_scopes=non_math_label_scopes,
         non_math_label_objects=non_math_label_objects,
-        aux_label_to_number=aux_label_to_number,
         aux_bib_key_to_marker=aux_bib_key_to_marker,
         global_label_index=global_label_index or {},
     )

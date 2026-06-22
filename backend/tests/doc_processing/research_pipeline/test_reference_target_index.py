@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from inspect import signature
+
 import pytest
 
 from doc_processing.research_pipeline.s02_tex_extract.reference_linking.target_index import (
@@ -261,9 +263,24 @@ def test_statement_target_index_rejects_missing_statement_index() -> None:
         build_statement_reference_target_index(statements, aux_label_to_number={})
 
 
+def test_tex_enrichment_signature_has_no_aux_label_map_boundary() -> None:
+    assert (
+        "aux_label_to_number"
+        not in signature(enrich_tex_reference_target_index).parameters
+    )
+
+
 def test_tex_target_index_covers_objects_bibliography_and_aux_maps() -> None:
+    base_index = build_statement_reference_target_index(
+        [],
+        aux_label_to_number={
+            " EQ:AUX ": " { 9.9 } ",
+            " Eq:Second ": " ( 9.9 ) ",
+        },
+    )
+
     index = enrich_tex_reference_target_index(
-        build_statement_reference_target_index([], aux_label_to_number={}),
+        base_index,
         equation_candidates=[
             {
                 "latex_labels": ["eq:main"],
@@ -287,14 +304,18 @@ def test_tex_target_index_covers_objects_bibliography_and_aux_maps() -> None:
             "fig:main": [{"object_type": "figure", "latex_label": "fig:main"}]
         },
         global_label_index={"sec:intro": [{"latex_label": "sec:intro"}]},
-        aux_label_to_number={"eq:aux": "9.9"},
         aux_bib_key_to_marker={"Aux24": "13"},
     )
 
+    assert index is base_index
     assert index.equation_by_label["eq:main"][0].target_kind == "equation"
     assert index.equation_by_number["3.4"][0].target_kind == "equation"
     assert index.bibliography_by_key["Smith24"].target_kind == "bibliography"
     assert index.non_math_objects_by_label["fig:main"][0].target_kind == "non_math"
     assert index.label_objects_by_label["sec:intro"][0].target_kind == "label"
-    assert index.aux_label_to_number["eq:aux"] == "9.9"
+    assert index.aux_label_to_number == {
+        "eq:aux": "9.9",
+        "eq:second": "9.9",
+    }
+    assert index.aux_number_to_labels == {"9.9": ["eq:aux", "eq:second"]}
     assert index.aux_bibliography_by_key["Aux24"].target_kind == "bibliography"

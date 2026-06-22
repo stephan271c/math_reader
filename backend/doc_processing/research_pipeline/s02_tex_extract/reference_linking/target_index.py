@@ -493,7 +493,6 @@ def enrich_tex_reference_target_index(
     non_math_label_scopes: Mapping[str, str],
     non_math_label_objects: Mapping[str, Sequence[Mapping[str, Any]]],
     global_label_index: Mapping[str, Sequence[Mapping[str, Any]]],
-    aux_label_to_number: Mapping[str, str],
     aux_bib_key_to_marker: Mapping[str, str],
 ) -> ReferenceTargetIndex:
     equation_by_label: dict[str, list[ReferenceTarget]] = defaultdict(list)
@@ -578,7 +577,6 @@ def enrich_tex_reference_target_index(
             },
         )
 
-    aux_map = _normalized_aux_label_map(aux_label_to_number)
     index.equation_by_label = dict(equation_by_label)
     index.equation_by_number = dict(equation_by_number)
     index.label_objects_by_label = dict(label_objects_by_label)
@@ -587,8 +585,6 @@ def enrich_tex_reference_target_index(
     index.bibliography_by_key = bibliography_by_key
     index.aux_bibliography_by_key = aux_bibliography_by_key
     index.marker_to_bib_keys = dict(marker_to_bib_keys)
-    index.aux_label_to_number = aux_map
-    index.aux_number_to_labels = _aux_number_to_labels_from_normalized_aux(aux_map)
     return index
 
 

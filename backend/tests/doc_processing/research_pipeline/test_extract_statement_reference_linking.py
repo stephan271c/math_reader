@@ -70,6 +70,48 @@ def test_link_references_calls_resolver_without_source_statement_index() -> None
     assert statements[0]["references"][0]["resolution_status"] == "unlinked"
 
 
+def test_link_references_passes_aux_map_only_to_statement_index_builder() -> None:
+    calls = []
+
+    def fake_enrich_tex_reference_target_index(index, **kwargs):
+        calls.append((index, kwargs))
+        return index
+
+    statements = [
+        {
+            "index": 3,
+            "type": "remark",
+            "statement": "No refs.",
+            "proof": None,
+        }
+    ]
+
+    with patch.object(
+        reference_linking,
+        "enrich_tex_reference_target_index",
+        fake_enrich_tex_reference_target_index,
+    ):
+        ref_objects = reference_linking.link_references(
+            statements,
+            equation_candidates=[],
+            bibliography_registry={},
+            non_math_label_scopes={},
+            non_math_label_objects={},
+            aux_label_to_number={" Eq:Aux ": " { 3.14 } "},
+            aux_bib_key_to_marker={},
+            aux_compile_available=True,
+            reference_policy=ReferencePolicy(),
+            global_label_index={},
+        )
+
+    assert ref_objects == []
+    assert len(calls) == 1
+    target_index, enrich_kwargs = calls[0]
+    assert "aux_label_to_number" not in enrich_kwargs
+    assert target_index.aux_label_to_number == {"eq:aux": "3.14"}
+    assert target_index.aux_number_to_labels == {"3.14": ["eq:aux"]}
+
+
 def test_link_references_rejects_missing_statement_field_without_mutation() -> None:
     statements = [{"index": 3, "type": "remark", "proof": None}]
 

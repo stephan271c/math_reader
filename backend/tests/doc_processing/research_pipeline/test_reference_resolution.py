@@ -42,7 +42,6 @@ def _targets():
         non_math_label_scopes={"fig:main": "figure"},
         non_math_label_objects={"fig:main": [{"object_type": "figure"}]},
         global_label_index={"sec:intro": [{"latex_label": "sec:intro"}]},
-        aux_label_to_number={"thm:one": "1.1", "eq:aux": "3.14"},
         aux_bib_key_to_marker={"Aux24": "12"},
     )
 
@@ -101,6 +100,47 @@ def test_resolver_handles_aux_eqref_and_compile_unavailable() -> None:
     assert aux_result.target.payload["provenance"] == "aux_label"
     assert missing_result.status == "unlinked"
     assert missing_result.reason == "compile_unavailable"
+
+
+def test_resolver_uses_aux_number_to_labels_for_equation_number_resolution() -> None:
+    targets = enrich_tex_reference_target_index(
+        build_statement_reference_target_index(
+            [],
+            aux_label_to_number={" Eq:Aux ": " { 3.14 } "},
+        ),
+        equation_candidates=[
+            {
+                "latex_labels": ["eq:aux"],
+                "display_numbers": [],
+                "source_file": "paper.tex",
+                "source_file_rel": "paper.tex",
+                "line_number": 2,
+                "line_context": {"prev": "", "line": "", "next": ""},
+                "content_excerpt": "x=y",
+            }
+        ],
+        bibliography_registry={},
+        non_math_label_scopes={},
+        non_math_label_objects={},
+        global_label_index={},
+        aux_bib_key_to_marker={},
+    )
+
+    result = resolve_reference_mention(
+        ReferenceMention(
+            raw_text="(3.14)",
+            kind="absolute",
+            equation_labels=("3.14",),
+        ),
+        targets,
+    )
+
+    assert targets.aux_number_to_labels == {"3.14": ["eq:aux"]}
+    assert result.status == "linked"
+    assert result.target is not None
+    assert result.target.target_kind == "equation"
+    assert result.target.label == "eq:aux"
+    assert result.target.display_text == "3.14"
 
 
 def test_resolver_reports_ambiguous_and_out_of_scope() -> None:
@@ -259,7 +299,6 @@ def test_resolver_reports_duplicate_aux_bibliography_marker_candidate_count() ->
         non_math_label_scopes={},
         non_math_label_objects={},
         global_label_index={},
-        aux_label_to_number={},
         aux_bib_key_to_marker={"a": "12", "b": "12"},
     )
 
