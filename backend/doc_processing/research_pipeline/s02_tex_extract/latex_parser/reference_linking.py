@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -18,9 +19,7 @@ from ..reference_linking.mention_resolver import (
 )
 from ..reference_linking.ref_object_registry import ReferenceObjectRegistry
 from ..reference_linking.target_index import (
-    StatementReferenceFacts,
-    _normalized_aux_label_map,
-    build_statement_reference_target_index_from_facts,
+    build_statement_reference_target_index_from_payloads,
     enrich_tex_reference_target_index,
 )
 from ..latex_utils.references.mentions import extract_references_from_text
@@ -28,44 +27,33 @@ from ..latex_utils.syntax.environments import scan_latex_document
 from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
-def _statement_equation_scan_text(statement: dict[str, Any]) -> str:
-    text_parts = [statement["statement"], statement.get("proof") or ""]
-    return "\n".join(part for part in text_parts if part)
-
-
 def _extract_statement_equation_numbers(
-    statement: dict[str, Any],
-    aux_label_to_number: dict[str, str],
+    scan_text: str,
+    aux_label_to_number: Mapping[str, str],
 ) -> list[str]:
-    text = _statement_equation_scan_text(statement)
-
     numbers: list[str] = []
-    for raw_tag in TAG_RE.findall(text):
+    for raw_tag in TAG_RE.findall(scan_text):
         normalized = normalize_reference_label_canonical(raw_tag)
         if normalized and normalized not in numbers:
             numbers.append(normalized)
 
-    for raw_label in LABEL_RE.findall(text):
+    for raw_label in LABEL_RE.findall(scan_text):
         normalized_label = normalize_reference_label_canonical(raw_label)
         if not normalized_label:
             continue
-        mapped = normalize_reference_label_canonical(
-            aux_label_to_number.get(normalized_label)
-        )
+        mapped = aux_label_to_number.get(normalized_label)
         if mapped and mapped not in numbers:
             numbers.append(mapped)
 
     return numbers
 
 
-def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
-    text = _statement_equation_scan_text(statement)
-
+def _extract_statement_equation_labels(scan_text: str) -> list[str]:
     labels: list[str] = []
-    for env in scan_latex_document(text, EQUATION_ENV_NAMES).environments:
+    for env in scan_latex_document(scan_text, EQUATION_ENV_NAMES).environments:
         if env.base_name not in EQUATION_ENV_NAMES:
             continue
-        body = env.body(text)
+        body = env.body(scan_text)
         for raw_label in LABEL_RE.findall(body):
             normalized = normalize_reference_label_canonical(raw_label)
             if normalized and normalized not in labels:
@@ -75,12 +63,12 @@ def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
 
 
 def _statement_equation_facts(
-    statement: dict[str, Any],
-    aux_label_to_number: dict[str, str],
+    scan_text: str,
+    aux_label_to_number: Mapping[str, str],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return (
-        tuple(_extract_statement_equation_labels(statement)),
-        tuple(_extract_statement_equation_numbers(statement, aux_label_to_number)),
+        tuple(_extract_statement_equation_labels(scan_text)),
+        tuple(_extract_statement_equation_numbers(scan_text, aux_label_to_number)),
     )
 
 
@@ -94,19 +82,10 @@ def build_statement_registries(
     dict[str, list[int]],
     dict[str, list[int]],
 ]:
-    normalized_aux_label_to_number = _normalized_aux_label_map(aux_label_to_number)
-    facts = StatementReferenceFacts.from_payloads(
+    target_index = build_statement_reference_target_index_from_payloads(
         statements,
-        aux_label_to_number=normalized_aux_label_to_number,
-        equation_fact_provider=lambda statement: _statement_equation_facts(
-            dict(statement),
-            normalized_aux_label_to_number,
-        ),
-    )
-    target_index = build_statement_reference_target_index_from_facts(
-        statements,
-        facts,
-        aux_label_to_number=normalized_aux_label_to_number,
+        aux_label_to_number=aux_label_to_number,
+        equation_fact_provider=_statement_equation_facts,
     )
     return (
         {
@@ -157,20 +136,11 @@ def link_references(
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    normalized_aux_label_to_number = _normalized_aux_label_map(aux_label_to_number)
-    statement_facts = StatementReferenceFacts.from_payloads(
-        statements,
-        aux_label_to_number=normalized_aux_label_to_number,
-        equation_fact_provider=lambda statement: _statement_equation_facts(
-            dict(statement),
-            normalized_aux_label_to_number,
-        ),
-    )
     targets = enrich_tex_reference_target_index(
-        build_statement_reference_target_index_from_facts(
+        build_statement_reference_target_index_from_payloads(
             statements,
-            statement_facts,
-            aux_label_to_number=normalized_aux_label_to_number,
+            aux_label_to_number=aux_label_to_number,
+            equation_fact_provider=_statement_equation_facts,
         ),
         equation_candidates=equation_candidates,
         bibliography_registry=bibliography_registry,

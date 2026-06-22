@@ -6,6 +6,7 @@ from doc_processing.research_pipeline.s02_tex_extract.reference_linking.target_i
     StatementReferenceFacts,
     build_statement_reference_target_index,
     build_statement_reference_target_index_from_facts,
+    build_statement_reference_target_index_from_payloads,
     enrich_tex_reference_target_index,
 )
 
@@ -73,15 +74,21 @@ def test_statement_reference_facts_from_payloads_uses_equation_provider() -> Non
             "type": "lemma",
             "label": "lem:main",
             "statement": "A statement.",
+            "proof": "A proof.",
         }
     ]
+    provider_calls = []
 
     facts = StatementReferenceFacts.from_payloads(
         statements,
-        aux_label_to_number={"lem:main": "3"},
-        equation_fact_provider=lambda statement: (("eq:inside",), ("4",)),
+        aux_label_to_number={"LEM:MAIN": "3"},
+        equation_fact_provider=lambda scan_text, aux_map: (
+            provider_calls.append((scan_text, dict(aux_map)))
+            or (("eq:inside",), ("4",))
+        ),
     )
 
+    assert provider_calls == [("A statement.\nA proof.", {"lem:main": "3"})]
     assert facts == [
         StatementReferenceFacts(
             statement_index=0,
@@ -92,6 +99,46 @@ def test_statement_reference_facts_from_payloads_uses_equation_provider() -> Non
             equation_numbers=("4",),
         )
     ]
+
+
+def test_statement_payload_batch_builder_shares_normalized_aux_map() -> None:
+    statements = [
+        {
+            "index": 0,
+            "type": "lemma",
+            "label": "lem:main",
+            "statement": r"\begin{equation}\label{Eq.Inside}x=y\end{equation}",
+            "proof": r"\begin{equation}\label{Eq.Proof}a=b\end{equation}",
+        }
+    ]
+    provider_calls = []
+
+    index = build_statement_reference_target_index_from_payloads(
+        statements,
+        aux_label_to_number={
+            "LEM:MAIN": "3",
+            "EQ.INSIDE": "4",
+            "EQ.PROOF": "5",
+        },
+        equation_fact_provider=lambda scan_text, aux_map: (
+            provider_calls.append((scan_text, dict(aux_map)))
+            or (("Eq.Inside", "Eq.Proof"), ())
+        ),
+    )
+
+    assert provider_calls == [
+        (
+            (
+                r"\begin{equation}\label{Eq.Inside}x=y\end{equation}"
+                "\n"
+                r"\begin{equation}\label{Eq.Proof}a=b\end{equation}"
+            ),
+            {"lem:main": "3", "eq.inside": "4", "eq.proof": "5"},
+        )
+    ]
+    assert index.by_type_number[("lemma", "3")][0].index == 0
+    assert index.by_equation_number["4"][0].index == 0
+    assert index.by_equation_number["5"][0].index == 0
 
 
 def test_statement_target_index_does_not_scan_raw_latex() -> None:

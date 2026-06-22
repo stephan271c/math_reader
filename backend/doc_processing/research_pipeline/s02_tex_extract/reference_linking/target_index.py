@@ -14,6 +14,11 @@ from doc_processing.latex_utils.references.normalization import (
 from .contracts import ReferenceTarget
 
 
+StatementEquationFactProvider = Callable[
+    [str, Mapping[str, str]], tuple[Sequence[str], Sequence[str]]
+]
+
+
 @dataclass(frozen=True, slots=True)
 class StatementReferenceFacts:
     statement_index: int
@@ -46,34 +51,19 @@ class StatementReferenceFacts:
         statements: Sequence[Mapping[str, Any]],
         *,
         aux_label_to_number: Mapping[str, str] | None = None,
-        equation_fact_provider: Callable[
-            [Mapping[str, Any]], tuple[Sequence[str], Sequence[str]]
-        ]
-        | None = None,
+        equation_fact_provider: StatementEquationFactProvider | None = None,
     ) -> list[StatementReferenceFacts]:
-        normalized_aux_map = _normalized_aux_label_map(aux_label_to_number or {})
-        facts: list[StatementReferenceFacts] = []
-        for position, payload in enumerate(statements):
-            row = _ExtractedStatementRow.from_payload(payload, position=position)
-            equation_labels: Sequence[str] = ()
-            equation_numbers: Sequence[str] = ()
-            if equation_fact_provider is not None:
-                equation_labels, equation_numbers = equation_fact_provider(payload)
-            facts.append(
-                row.to_reference_facts(
-                    aux_label_to_number=normalized_aux_map,
-                    equation_labels=equation_labels,
-                    equation_numbers=equation_numbers,
-                )
-            )
-        return facts
+        return _StatementReferenceBatch.from_payloads(
+            statements,
+            aux_label_to_number=aux_label_to_number or {},
+        ).to_reference_facts(equation_fact_provider=equation_fact_provider)
 
 
 @dataclass(frozen=True, slots=True)
 class _ExtractedStatementRow:
     statement_index: int
     statement_type: str
-    full_text: str
+    scan_text: str
     raw_label: str | None
     labels: tuple[str, ...]
 
@@ -119,7 +109,7 @@ class _ExtractedStatementRow:
         return cls(
             statement_index=raw_index,
             statement_type=statement_type.strip(),
-            full_text="\n".join(part for part in text_parts if part),
+            scan_text="\n".join(part for part in text_parts if part),
             raw_label=primary_label,
             labels=tuple(_dedupe_normalized(raw_labels)),
         )
@@ -147,6 +137,52 @@ class _ExtractedStatementRow:
             equation_labels=tuple(_dedupe_normalized(equation_labels)),
             equation_numbers=tuple(_dedupe_normalized(equation_numbers)),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _StatementReferenceBatch:
+    rows: tuple[_ExtractedStatementRow, ...]
+    normalized_aux_label_to_number: dict[str, str]
+
+    @classmethod
+    def from_payloads(
+        cls,
+        statements: Sequence[Mapping[str, Any]],
+        *,
+        aux_label_to_number: Mapping[str, str],
+    ) -> _StatementReferenceBatch:
+        return cls(
+            rows=tuple(
+                _ExtractedStatementRow.from_payload(payload, position=position)
+                for position, payload in enumerate(statements)
+            ),
+            normalized_aux_label_to_number=_normalized_aux_label_map(
+                aux_label_to_number
+            ),
+        )
+
+    def to_reference_facts(
+        self,
+        *,
+        equation_fact_provider: StatementEquationFactProvider | None = None,
+    ) -> list[StatementReferenceFacts]:
+        facts: list[StatementReferenceFacts] = []
+        for row in self.rows:
+            equation_labels: Sequence[str] = ()
+            equation_numbers: Sequence[str] = ()
+            if equation_fact_provider is not None:
+                equation_labels, equation_numbers = equation_fact_provider(
+                    row.scan_text,
+                    self.normalized_aux_label_to_number,
+                )
+            facts.append(
+                row.to_reference_facts(
+                    aux_label_to_number=self.normalized_aux_label_to_number,
+                    equation_labels=equation_labels,
+                    equation_numbers=equation_numbers,
+                )
+            )
+        return facts
 
 
 @dataclass(slots=True)
@@ -184,14 +220,12 @@ def _normalized_aux_label_map(
     }
 
 
-def _aux_number_to_labels(aux_map: Mapping[str, str]) -> dict[str, list[str]]:
+def _aux_number_to_labels_from_normalized_aux(
+    aux_map: Mapping[str, str],
+) -> dict[str, list[str]]:
     aux_number_to_labels: dict[str, list[str]] = defaultdict(list)
     aux_number_to_label_set: dict[str, set[str]] = defaultdict(set)
-    for raw_label, raw_number in aux_map.items():
-        label_key = normalize_reference_label_canonical(raw_label)
-        number_key = normalize_reference_label_canonical(raw_number)
-        if not label_key or not number_key:
-            continue
+    for label_key, number_key in aux_map.items():
         seen_labels = aux_number_to_label_set[number_key]
         if label_key in seen_labels:
             continue
@@ -267,6 +301,20 @@ def build_statement_reference_target_index_from_facts(
     aux_label_to_number: Mapping[str, str] | None = None,
 ) -> ReferenceTargetIndex:
     aux_map = _normalized_aux_label_map(aux_label_to_number or {})
+    return _build_statement_reference_target_index_from_normalized_facts(
+        statements,
+        statement_facts,
+        normalized_aux_label_to_number=aux_map,
+    )
+
+
+def _build_statement_reference_target_index_from_normalized_facts(
+    statements: list[dict[str, Any]],
+    statement_facts: Sequence[StatementReferenceFacts],
+    *,
+    normalized_aux_label_to_number: Mapping[str, str],
+) -> ReferenceTargetIndex:
+    aux_map = normalized_aux_label_to_number
     statements_by_index = _statements_by_index(statements)
     by_label: dict[str, list[ReferenceTarget]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[ReferenceTarget]] = defaultdict(list)
@@ -364,7 +412,27 @@ def build_statement_reference_target_index_from_facts(
         by_equation_number=dict(by_equation_number),
         by_equation_label=dict(by_equation_label),
         aux_label_to_number={key: value for key, value in aux_map.items()},
-        aux_number_to_labels=_aux_number_to_labels(aux_map),
+        aux_number_to_labels=_aux_number_to_labels_from_normalized_aux(aux_map),
+    )
+
+
+def build_statement_reference_target_index_from_payloads(
+    statements: list[dict[str, Any]],
+    *,
+    aux_label_to_number: Mapping[str, str] | None = None,
+    equation_fact_provider: StatementEquationFactProvider | None = None,
+) -> ReferenceTargetIndex:
+    batch = _StatementReferenceBatch.from_payloads(
+        statements,
+        aux_label_to_number=aux_label_to_number or {},
+    )
+    statement_facts = batch.to_reference_facts(
+        equation_fact_provider=equation_fact_provider,
+    )
+    return _build_statement_reference_target_index_from_normalized_facts(
+        statements,
+        statement_facts,
+        normalized_aux_label_to_number=batch.normalized_aux_label_to_number,
     )
 
 
@@ -373,13 +441,8 @@ def build_statement_reference_target_index(
     *,
     aux_label_to_number: Mapping[str, str] | None = None,
 ) -> ReferenceTargetIndex:
-    statement_facts = StatementReferenceFacts.from_payloads(
+    return build_statement_reference_target_index_from_payloads(
         statements,
-        aux_label_to_number=aux_label_to_number,
-    )
-    return build_statement_reference_target_index_from_facts(
-        statements,
-        statement_facts,
         aux_label_to_number=aux_label_to_number,
     )
 
@@ -525,7 +588,7 @@ def enrich_tex_reference_target_index(
     index.aux_bibliography_by_key = aux_bibliography_by_key
     index.marker_to_bib_keys = dict(marker_to_bib_keys)
     index.aux_label_to_number = aux_map
-    index.aux_number_to_labels = _aux_number_to_labels(aux_map)
+    index.aux_number_to_labels = _aux_number_to_labels_from_normalized_aux(aux_map)
     return index
 
 
@@ -534,5 +597,6 @@ __all__ = [
     "StatementReferenceFacts",
     "build_statement_reference_target_index",
     "build_statement_reference_target_index_from_facts",
+    "build_statement_reference_target_index_from_payloads",
     "enrich_tex_reference_target_index",
 ]
