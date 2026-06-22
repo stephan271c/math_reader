@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections.abc import Sequence
-from math import isfinite
 from typing import Any
 
+from doc_processing.layout.geometry_types import parse_strict_bbox_2d
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 
 NormalizableRegion = PdfRegion | LineRegion
@@ -25,21 +25,7 @@ def _strict_page_index(value: Any, *, field_path: str) -> int:
 
 
 def _strict_bbox_2d(value: Any, *, field_path: str) -> list[float]:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        raise ValueError(f"{field_path} must contain exactly four numeric values")
-    numbers: list[float] = []
-    for item in value:
-        if not isinstance(item, (int, float)) or isinstance(item, bool):
-            raise ValueError(
-                f"{field_path} must contain exactly four finite numeric values"
-            )
-        number = float(item)
-        if not isfinite(number):
-            raise ValueError(
-                f"{field_path} must contain exactly four finite numeric values"
-            )
-        numbers.append(number)
-    return numbers
+    return list(parse_strict_bbox_2d(value, field_path=field_path))
 
 
 def normalize_region(

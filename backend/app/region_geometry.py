@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from math import isfinite
 from typing import Any, NotRequired, TypedDict
 
-BBox2D = tuple[float, float, float, float]
+from doc_processing.layout.geometry_types import BBox2D, parse_strict_bbox_2d
 
 
 class AppPdfRegionPayload(TypedDict):
@@ -92,29 +91,10 @@ def _optional_strict_non_negative_int(
 
 
 def _bbox_2d(value: Any, *, field_path: str) -> BBox2D:
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        raise RegionGeometryContractError(
-            f"{field_path} must be a list or tuple with exactly four numeric values."
-        )
-    bbox: list[float] = []
-    for item in value:
-        if not isinstance(item, (int, float)) or isinstance(item, bool):
-            raise RegionGeometryContractError(
-                f"{field_path} must contain only numeric values; "
-                f"got {type(item).__name__}."
-            )
-        number = float(item)
-        if not isfinite(number):
-            raise RegionGeometryContractError(
-                f"{field_path} must contain only finite numeric values."
-            )
-        bbox.append(number)
-    x0, y0, x1, y1 = bbox
-    if x0 > x1 or y0 > y1:
-        raise RegionGeometryContractError(
-            f"{field_path} must satisfy x0 <= x1 and y0 <= y1."
-        )
-    return x0, y0, x1, y1
+    try:
+        return parse_strict_bbox_2d(value, field_path=field_path)
+    except ValueError as exc:
+        raise RegionGeometryContractError(str(exc)) from exc
 
 
 def _optional_bbox_2d(

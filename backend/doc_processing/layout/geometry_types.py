@@ -4,6 +4,30 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
+BBox2D = tuple[float, float, float, float]
+
+
+def parse_strict_bbox_2d(value: Any, *, field_path: str) -> BBox2D:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise ValueError(
+            f"{field_path} must be a list or tuple with exactly four numeric values."
+        )
+    bbox: list[float] = []
+    for item in value:
+        if not isinstance(item, (int, float)) or isinstance(item, bool):
+            raise ValueError(
+                f"{field_path} must contain only numeric values; "
+                f"got {type(item).__name__}."
+            )
+        number = float(item)
+        if not isfinite(number):
+            raise ValueError(f"{field_path} must contain only finite numeric values.")
+        bbox.append(number)
+    x0, y0, x1, y1 = bbox
+    if x0 > x1 or y0 > y1:
+        raise ValueError(f"{field_path} must satisfy x0 <= x1 and y0 <= y1.")
+    return x0, y0, x1, y1
+
 
 @dataclass(frozen=True, slots=True)
 class PdfRect:

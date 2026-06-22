@@ -96,6 +96,8 @@ def test_region_serialization_rejects_invalid_page_index(
         {"page_index": 0, "bbox_2d": [1, 2, 3, float("nan")]},
         {"page_index": 0, "bbox_2d": [1, 2, 3, float("inf")]},
         {"page_index": 0, "bbox_2d": [1, 2, 3, float("-inf")]},
+        {"page_index": 0, "bbox_2d": [4, 1, 3, 2]},
+        {"page_index": 0, "bbox_2d": [1, 4, 2, 3]},
     ],
 )
 def test_region_serialization_rejects_invalid_bbox(
