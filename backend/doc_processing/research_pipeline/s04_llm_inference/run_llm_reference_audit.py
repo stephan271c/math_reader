@@ -177,13 +177,35 @@ class StatementBatchJob:
     ) -> StatementBatchJob:
         if not statement_jobs:
             raise ValueError("statement_jobs must not be empty")
-        first_job = statement_jobs[0]
+        copied_jobs = list(statement_jobs)
+        if not batched_request and len(copied_jobs) != 1:
+            raise ValueError(
+                "non-batched StatementBatchJob requires exactly one statement job"
+            )
+
+        first_job = copied_jobs[0]
+        for field_name in (
+            "source_part_path",
+            "output_path",
+            "part_file",
+            "paper_id",
+        ):
+            expected_value = getattr(first_job, field_name)
+            if any(getattr(job, field_name) != expected_value for job in copied_jobs):
+                raise ValueError(f"statement_jobs must share {field_name}")
+
+        statement_indices = [job.statement_index for job in copied_jobs]
+        if len(set(statement_indices)) != len(statement_indices):
+            raise ValueError(
+                "statement_jobs must not contain duplicate statement_index values"
+            )
+
         return cls(
             source_part_path=first_job.source_part_path,
             output_path=first_job.output_path,
             part_file=first_job.part_file,
             paper_id=first_job.paper_id,
-            statement_jobs=list(statement_jobs),
+            statement_jobs=copied_jobs,
             batched_request=batched_request,
         )
 

@@ -18,6 +18,7 @@ from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
     collect_source_part_files,
 )
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit import (
+    StatementBatchJob,
     StatementJob,
     parse_reference_response,
     process_files_async,
@@ -82,6 +83,31 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                 }
             ),
             encoding="utf-8",
+        )
+
+    def _statement_job(
+        self,
+        *,
+        source_part_path: Path | None = None,
+        output_path: Path | None = None,
+        part_file: str = "paper_part_001.json",
+        paper_id: str = "paper",
+        statement_index: int = 0,
+        statement: str = "A statement.",
+    ) -> StatementJob:
+        return StatementJob(
+            source_part_path=source_part_path or Path("paper_part_001.json"),
+            output_path=output_path or Path("paper_part_001.reference_audit.json"),
+            part_file=part_file,
+            paper_id=paper_id,
+            statement_index=statement_index,
+            statement_type="Remark",
+            author_label=None,
+            system_number=None,
+            statement=statement,
+            proof=None,
+            equations=[],
+            references=[],
         )
 
     def test_collect_source_part_files_discovers_supported_inputs(self) -> None:
@@ -177,6 +203,87 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         self.assertEqual(result["finish_reason"], "stop")
         self.assertEqual(result["raw_response_chars"], 42)
         self.assertIsNone(result["error"])
+
+    def test_statement_batch_job_rejects_empty_jobs(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "^statement_jobs must not be empty$",
+        ):
+            StatementBatchJob.from_jobs([], batched_request=True)
+
+    def test_statement_batch_job_rejects_multiple_non_batched_jobs(self) -> None:
+        job_a = self._statement_job(statement_index=0)
+        job_b = self._statement_job(statement_index=1)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "non-batched StatementBatchJob requires exactly one statement job",
+        ):
+            StatementBatchJob.from_jobs([job_a, job_b], batched_request=False)
+
+    def test_statement_batch_job_rejects_mixed_source_part_path(self) -> None:
+        job_a = self._statement_job(statement_index=0)
+        job_b = self._statement_job(
+            source_part_path=Path("other_part_001.json"),
+            statement_index=1,
+        )
+
+        with self.assertRaisesRegex(ValueError, "source_part_path"):
+            StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+
+    def test_statement_batch_job_rejects_mixed_output_path(self) -> None:
+        job_a = self._statement_job(statement_index=0)
+        job_b = self._statement_job(
+            output_path=Path("other.reference_audit.json"),
+            statement_index=1,
+        )
+
+        with self.assertRaisesRegex(ValueError, "output_path"):
+            StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+
+    def test_statement_batch_job_rejects_mixed_paper_id_or_part_file(self) -> None:
+        job_a = self._statement_job(statement_index=0)
+        cases = {
+            "paper_id": self._statement_job(
+                paper_id="other-paper",
+                statement_index=1,
+            ),
+            "part_file": self._statement_job(
+                part_file="other_part_001.json",
+                statement_index=1,
+            ),
+        }
+
+        for field_name, job_b in cases.items():
+            with self.subTest(field_name=field_name):
+                with self.assertRaisesRegex(ValueError, field_name):
+                    StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+
+    def test_statement_batch_job_rejects_duplicate_statement_indices(self) -> None:
+        job_a = self._statement_job(statement="First statement.", statement_index=0)
+        job_b = self._statement_job(statement="Second statement.", statement_index=0)
+
+        with self.assertRaisesRegex(ValueError, "duplicate statement_index"):
+            StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+
+    def test_statement_batch_job_single_non_batched_payload(self) -> None:
+        source_jobs = [self._statement_job(statement_index=2)]
+        batch_job = StatementBatchJob.from_jobs(source_jobs, batched_request=False)
+
+        self.assertEqual(batch_job.request_payload, source_jobs[0].request_payload)
+        source_jobs.append(self._statement_job(statement_index=3))
+        self.assertEqual(batch_job.batch_size, 1)
+
+    def test_statement_batch_job_multi_batched_payload(self) -> None:
+        job_a = self._statement_job(statement_index=0)
+        job_b = self._statement_job(statement_index=1)
+
+        batch_job = StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+
+        self.assertEqual(
+            batch_job.request_payload,
+            {"statements": [job_a.request_payload, job_b.request_payload]},
+        )
 
     def test_process_files_async_writes_aggregate_and_preserves_parse_failures(
         self,
