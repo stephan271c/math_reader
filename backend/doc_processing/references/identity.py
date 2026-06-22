@@ -51,13 +51,18 @@ class ReferenceIdentity:
         locator: str,
         citation_items: list[str] | tuple[str, ...],
     ) -> "ReferenceIdentity":
+        normalized_citation_items = _normalize_citation_items(citation_items)
+        if not normalized_citation_items:
+            raise ValueError(
+                "semantic locator identity requires at least one citation item"
+            )
         return cls(
             category="semantic_locator",
             signature=f"semantic_locator:{statement_type}|{locator}|"
-            f"{','.join(citation_items)}",
+            f"{','.join(normalized_citation_items)}",
             statement_type=statement_type,
             locator=locator,
-            citation_items=tuple(citation_items),
+            citation_items=normalized_citation_items,
         )
 
     @classmethod
@@ -75,10 +80,6 @@ class ReferenceIdentity:
             locator=locator,
             citation_items=citation_items,
         )
-
-    @classmethod
-    def has_semantic_locator_payload(cls, ref: Mapping[str, Any]) -> bool:
-        return _extract_semantic_locator_payload(ref) is not None
 
     @classmethod
     def equations_from_payload(
@@ -284,6 +285,12 @@ def _normalized_citation_items(ref: Mapping[str, Any]) -> tuple[str, ...]:
     citation_items = ref.get("citation_items")
     if not isinstance(citation_items, list):
         return ()
+    return _normalize_citation_items(citation_items)
+
+
+def _normalize_citation_items(
+    citation_items: list[str] | tuple[str, ...],
+) -> tuple[str, ...]:
     return tuple(
         sorted({str(item).strip() for item in citation_items if str(item).strip()})
     )

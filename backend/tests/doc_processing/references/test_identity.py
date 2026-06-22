@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.references.identity import (
     AbsoluteReferenceIdentity,
     ReferenceIdentity,
@@ -50,7 +52,6 @@ def test_semantic_locator_payload_identity_requires_citation_items() -> None:
 
     identity = ReferenceIdentity.semantic_locator_from_payload(ref)
 
-    assert ReferenceIdentity.has_semantic_locator_payload(ref)
     assert identity is not None
     assert identity.to_dict() == {
         "category": "semantic_locator",
@@ -59,6 +60,67 @@ def test_semantic_locator_payload_identity_requires_citation_items() -> None:
         "locator": "1.6",
         "citation_items": ["Other24", "Synth11"],
     }
+
+
+def test_semantic_locator_constructor_canonicalizes_citation_items() -> None:
+    identity = ReferenceIdentity.semantic_locator(
+        statement_type="theorem",
+        locator="1.6",
+        citation_items=["Fixture11", " Other24 ", "Fixture11"],
+    )
+
+    assert identity.to_dict() == {
+        "category": "semantic_locator",
+        "signature": "semantic_locator:theorem|1.6|Other24,Synth11",
+        "statement_type": "theorem",
+        "locator": "1.6",
+        "citation_items": ["Other24", "Synth11"],
+    }
+
+
+def test_semantic_locator_constructor_rejects_empty_citation_items() -> None:
+    with pytest.raises(
+        ValueError,
+        match="semantic locator identity requires at least one citation item",
+    ):
+        ReferenceIdentity.semantic_locator(
+            statement_type="theorem",
+            locator="1.6",
+            citation_items=[" ", ""],
+        )
+
+
+def test_semantic_locator_from_payload_drops_blank_citation_items() -> None:
+    assert (
+        ReferenceIdentity.semantic_locator_from_payload(
+            {
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "1.6",
+                "citation_items": [" ", ""],
+            }
+        )
+        is None
+    )
+
+
+def test_semantic_locator_identity_payload_requires_canonical_signature() -> None:
+    with pytest.raises(
+        ValueError,
+        match=(
+            "identity signature must match canonical identity "
+            "'semantic_locator:theorem|1.6|Other24,Synth11'"
+        ),
+    ):
+        ReferenceIdentity.from_payload(
+            {
+                "category": "semantic_locator",
+                "signature": "semantic_locator:theorem|1.6|Synth11,Other24",
+                "statement_type": "theorem",
+                "locator": "1.6",
+                "citation_items": ["Synth11", "Other24"],
+            },
+            context="identity",
+        )
 
 
 def test_equation_payload_identities_normalize_equation_labels() -> None:
@@ -97,6 +159,25 @@ def test_reference_signature_payload_builds_canonical_verifier_signature() -> No
         {
             "category": "target_equation",
             "key": "label:eq:main",
+            "kind": "absolute",
+        }
+    ]
+
+
+def test_reference_signature_payload_honors_structured_absolute_parse_fields() -> None:
+    signatures = ReferenceSignature.from_reference_payload(
+        {
+            "raw": "Theorem 9.9",
+            "kind": "absolute",
+            "_parsed_type": "Lemma",
+            "_parsed_label": "2.1",
+        }
+    )
+
+    assert [signature.to_dict() for signature in signatures] == [
+        {
+            "category": "target_statement",
+            "key": "lemma|2.1",
             "kind": "absolute",
         }
     ]

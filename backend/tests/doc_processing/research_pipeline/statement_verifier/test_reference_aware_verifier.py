@@ -151,6 +151,89 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self.assertEqual(ref_summary["missing_total"], 0)
             self.assertEqual(ref_summary["missing_link_total"], 0)
 
+    def test_reference_analysis_honors_structured_absolute_parse_fields(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.10011"
+            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(
+                data_dir,
+                paper_id,
+                [
+                    {
+                        "type": "lemma",
+                        "label": "L1",
+                        "statement": "Lemma target statement.",
+                        "line_number": 1,
+                        "references": [],
+                    },
+                    {
+                        "type": "theorem",
+                        "label": "T1",
+                        "statement": "Theorem referencing lemma target.",
+                        "line_number": 2,
+                        "references": [
+                            {
+                                "raw": "\\ref{lem:L1}",
+                                "kind": "absolute",
+                                "target": "1",
+                                "target_collection": "statements",
+                                "target_index": 0,
+                            }
+                        ],
+                    },
+                ],
+            )
+            part_file = self._write_part(
+                model_dir,
+                paper_id,
+                [
+                    {"type": "lemma", "statement": "Lemma target statement."},
+                    {
+                        "type": "theorem",
+                        "statement": "Theorem referencing lemma target.",
+                    },
+                ],
+            )
+            self._write_resolved(
+                model_dir,
+                [
+                    {
+                        "index": 0,
+                        "part_file": part_file.name,
+                        "part_statement_index": 0,
+                        "references": [],
+                    },
+                    {
+                        "index": 1,
+                        "part_file": part_file.name,
+                        "part_statement_index": 1,
+                        "references": [
+                            {
+                                "raw": "Theorem 9.9",
+                                "kind": "absolute",
+                                "_parsed_type": "Lemma",
+                                "_parsed_label": "1",
+                                "resolved_index": 0,
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            report = self._verify(
+                root=root, paper_id=paper_id, statements_path=statements_path
+            )
+
+            ref_summary = report["reference_analysis"]["summary"]
+            self.assertEqual(report["reference_analysis"]["status"], "ok")
+            self.assertEqual(ref_summary["found_total"], 1)
+            self.assertEqual(ref_summary["missing_total"], 0)
+            self.assertEqual(ref_summary["extra_total"], 0)
+            self.assertEqual(ref_summary["correct_link_total"], 1)
+
     def test_reference_analysis_detects_correct_mention_but_wrong_statement_link(
         self,
     ) -> None:

@@ -98,9 +98,7 @@ class ReferenceSignature:
             )
 
         statement_signature = cls.target_statement(
-            AbsoluteReferenceIdentity.from_reference_payload(
-                {"raw": ref.get("raw"), "target": ref.get("target")}
-            ),
+            AbsoluteReferenceIdentity.from_reference_payload(ref),
             kind=kind,
         )
         if statement_signature is not None:

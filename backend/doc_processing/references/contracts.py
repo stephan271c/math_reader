@@ -3,12 +3,15 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, NotRequired, TypedDict, cast
 
+from doc_processing.latex_utils.references.normalization import (
+    normalize_reference_label_canonical as normalize_reference_label,
+    normalize_type,
+)
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )
-from doc_processing.references.identity import ReferenceIdentity
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -309,11 +312,17 @@ def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> boo
     return False
 
 
-def _has_semantic_locator_payload(reference: Mapping[str, Any]) -> bool:
+def _has_semantic_locator_components_without_requiring_citations(
+    reference: Mapping[str, Any],
+) -> bool:
     if reference.get("kind") != "semantic":
         return False
 
-    return ReferenceIdentity.has_semantic_locator_payload(reference)
+    statement_type = normalize_type(reference.get("citation_statement_type"))
+    locator = normalize_reference_label(
+        reference.get("citation_statement_number") or reference.get("citation_locator")
+    )
+    return bool(statement_type and locator)
 
 
 def _has_equation_reference_payload(reference: Mapping[str, Any]) -> bool:
@@ -330,7 +339,7 @@ def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bo
     if _has_resolver_reference_scalar_identity(reference):
         return True
 
-    if _has_semantic_locator_payload(reference):
+    if _has_semantic_locator_components_without_requiring_citations(reference):
         return True
 
     if _has_equation_reference_payload(reference):

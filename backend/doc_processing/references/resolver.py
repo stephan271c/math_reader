@@ -30,7 +30,6 @@ from .contracts import (
     required_resolver_reference_list,
 )
 from .equations import load_bbox_index
-from .identity import ReferenceIdentity
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
 from .summary import build_reference_resolution_summary
@@ -278,6 +277,16 @@ def _resolve_absolute_reference_and_record(
     unresolved.append(UnresolvedReferenceRecord.from_payload(statement, ref_copy))
 
 
+def _has_semantic_locator_components_without_requiring_citations(
+    ref: Mapping[str, Any],
+) -> bool:
+    statement_type = normalize_type(ref.get("citation_statement_type"))
+    locator = normalize_label(
+        ref.get("citation_statement_number") or ref.get("citation_locator")
+    )
+    return bool(statement_type and locator)
+
+
 def _resolve_statement_references(
     statement: InternalReferenceResolverStatementPayload,
     *,
@@ -301,7 +310,9 @@ def _resolve_statement_references(
             if kind_key != "absolute":
                 if kind_key == "semantic":
                     has_semantic_locator = (
-                        ReferenceIdentity.has_semantic_locator_payload(ref_copy)
+                        _has_semantic_locator_components_without_requiring_citations(
+                            ref_copy
+                        )
                     )
                     sub_locator = parse_sub_locator(ref_copy.get("raw"))
                     if not has_semantic_locator:
