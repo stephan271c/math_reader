@@ -1,5 +1,6 @@
 import math
 import unittest
+from dataclasses import replace
 from uuid import UUID
 
 import pymupdf
@@ -13,7 +14,12 @@ from doc_processing.layout.document_layout import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
 from doc_processing.retrieval.contracts import RAGChunkingConfig
+from doc_processing.retrieval.parsed_statement_metadata import (
+    OneBasedLineRange,
+    ParsedStatementMetadata,
+)
 from doc_processing.retrieval.rag_chunking import build_rag_chunks, run_rag_chunking
+from doc_processing.text_spans import TextSpan
 
 
 class RagChunkingTests(unittest.TestCase):
@@ -168,6 +174,171 @@ class RagChunkingTests(unittest.TestCase):
             layout_context=self._layout_context(markdown),
             max_chars=max_chars,
             min_chunk_chars=0,
+        )
+
+    def test_one_based_line_range_accepts_missing_hints(self) -> None:
+        line_range = OneBasedLineRange.from_values(
+            None,
+            None,
+            start_field_name="markdown_start_line",
+            end_field_name="markdown_end_line",
+            statement_index=11,
+        )
+
+        self.assertIsNone(line_range.start)
+        self.assertIsNone(line_range.end)
+
+    def test_one_based_line_range_rejects_reversed_hints(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            r"line hints must satisfy markdown_start_line <= markdown_end_line",
+        ):
+            OneBasedLineRange.from_values(
+                3,
+                2,
+                start_field_name="markdown_start_line",
+                end_field_name="markdown_end_line",
+                statement_index=11,
+            )
+
+    def test_parsed_statement_metadata_uses_tuple_backed_collections(self) -> None:
+        statement = "Lemma 12. Parsed metadata owns trusted collections."
+        record = self.make_statement_record(
+            statement_index=12,
+            statement_text=statement,
+            labels=[{"label": "tuple"}],
+            markdown_start_offset=0,
+            markdown_end_offset=len(statement),
+            references=[1],
+            used_by=[2],
+            page_indices=[0],
+            pdf_regions=[AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))],
+            line_regions=[
+                AppLineRegion(page_index=0, bbox_2d=None, global_line_index=3)
+            ],
+        )
+
+        metadata = ParsedStatementMetadata.from_record(
+            record,
+            position=0,
+            document_markdown=statement,
+        )
+
+        self.assertIsInstance(metadata.labels, tuple)
+        self.assertIsInstance(metadata.pdf_regions, tuple)
+        self.assertIsInstance(metadata.line_regions, tuple)
+        self.assertIsInstance(metadata.references, tuple)
+        self.assertIsInstance(metadata.used_by, tuple)
+        self.assertIsInstance(metadata.page_indices, tuple)
+        with self.assertRaises(AttributeError):
+            metadata.references.append(3)  # type: ignore[attr-defined]
+
+    def test_parsed_statement_metadata_validates_retained_fields_directly(
+        self,
+    ) -> None:
+        statement = "Lemma 13. Parsed metadata owns retained field invariants."
+        metadata = ParsedStatementMetadata.from_record(
+            self.make_statement_record(
+                statement_index=13,
+                statement_text=statement,
+                markdown_start_offset=0,
+                markdown_end_offset=len(statement),
+                proof_text="Proof. Retained spans are validated.",
+                page_indices=[0],
+            ),
+            position=0,
+            document_markdown=statement,
+        )
+        cases = [
+            (
+                {"markdown_start_line": True},
+                r"markdown_start_line must be an integer",
+            ),
+            (
+                {"page_indices": [-1]},
+                r"page_indices\[0\] must be non-negative",
+            ),
+            (
+                {"proof_span": TextSpan(3, 3)},
+                r"proof_span must satisfy start < end",
+            ),
+            (
+                {"statement_span": None},
+                r"accepted statement span validation requires statement_span",
+            ),
+        ]
+        for updates, expected_message in cases:
+            with self.subTest(updates=updates):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    replace(metadata, **updates)
+
+        rejected_metadata = ParsedStatementMetadata.from_record(
+            self.make_statement_record(
+                statement_index=14,
+                statement_text=statement,
+                markdown_start_offset=None,
+                markdown_end_offset=None,
+            ),
+            position=0,
+            document_markdown=statement,
+        )
+        with self.assertRaisesRegex(
+            ValueError, r"rejected statement span validation must not retain"
+        ):
+            replace(rejected_metadata, statement_span=TextSpan(0, 1))
+
+    def test_parsed_statement_metadata_proof_span_bounds_are_factory_owned(
+        self,
+    ) -> None:
+        statement = "Lemma 15. Metadata retains proof spans but not document length."
+        metadata = ParsedStatementMetadata.from_record(
+            self.make_statement_record(
+                statement_index=15,
+                statement_text=statement,
+                markdown_start_offset=0,
+                markdown_end_offset=len(statement),
+            ),
+            position=0,
+            document_markdown=statement,
+        )
+        out_of_document_span = TextSpan(len(statement) + 10, len(statement) + 20)
+
+        updated = replace(metadata, proof_span=out_of_document_span)
+
+        self.assertEqual(updated.proof_span, out_of_document_span)
+
+    def test_rag_chunking_config_validates_values(self) -> None:
+        invalid_ranges = [
+            ("max_chars", {"max_chars": 0}, r"max_chars must be positive"),
+            ("max_chars", {"max_chars": -1}, r"max_chars must be positive"),
+            (
+                "min_chunk_chars",
+                {"min_chunk_chars": -1},
+                r"min_chunk_chars must be non-negative",
+            ),
+        ]
+        for field_name, kwargs, expected_message in invalid_ranges:
+            with self.subTest(field_name=field_name, value=kwargs[field_name]):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    RAGChunkingConfig(**kwargs)
+
+        invalid_types = [
+            ("max_chars", {"max_chars": True}),
+            ("max_chars", {"max_chars": "100"}),
+            ("min_chunk_chars", {"min_chunk_chars": False}),
+            ("min_chunk_chars", {"min_chunk_chars": 1.5}),
+        ]
+        for field_name, kwargs in invalid_types:
+            with self.subTest(field_name=field_name, value=kwargs[field_name]):
+                with self.assertRaisesRegex(TypeError, rf"{field_name} must be an int"):
+                    RAGChunkingConfig(**kwargs)
+
+    def test_rag_chunking_config_serializes_manifest_config(self) -> None:
+        config = RAGChunkingConfig(max_chars=250, min_chunk_chars=25)
+
+        self.assertEqual(
+            config.to_manifest_config(),
+            {"max_chars": 250, "min_chunk_chars": 25},
         )
 
     def test_build_rag_chunks_keeps_statement_atomic(self) -> None:
@@ -528,6 +699,10 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(context["used_by"], [5])
         self.assertEqual(context["page_indices"], [0, 1])
         self.assertEqual(context["proof_page_indices"], [1])
+        self.assertIsInstance(context["references"], list)
+        self.assertIsInstance(context["used_by"], list)
+        self.assertIsInstance(context["page_indices"], list)
+        self.assertIsInstance(context["proof_page_indices"], list)
         self.assertNotIn("page_start_index", context)
         self.assertNotIn("page_end_index", context)
         self.assertNotIn("proof_page_start_index", context)
@@ -587,6 +762,10 @@ class RagChunkingTests(unittest.TestCase):
     ) -> None:
         cases = [
             (
+                {"page_start_index": True},
+                r"RAG statement 9 page_start_index must be an integer or null",
+            ),
+            (
                 {"page_end_index": -2},
                 r"RAG statement 9 page_end_index must be non-negative",
             ),
@@ -594,6 +773,10 @@ class RagChunkingTests(unittest.TestCase):
                 {"page_start_index": 3, "page_end_index": 2},
                 r"RAG statement 9 page hints must satisfy "
                 r"page_start_index <= page_end_index",
+            ),
+            (
+                {"proof_page_end_index": False},
+                r"RAG statement 9 proof_page_end_index must be an integer or null",
             ),
             (
                 {"proof_page_start_index": 4, "proof_page_end_index": 3},
@@ -622,6 +805,17 @@ class RagChunkingTests(unittest.TestCase):
         statement = "Lemma 8. Boundary fields should be typed once."
         cases = [
             ("markdown_start_line", True, r"markdown_start_line must be an integer"),
+            ("markdown_end_line", True, r"markdown_end_line must be an integer"),
+            (
+                "proof_markdown_start_line",
+                False,
+                r"proof_markdown_start_line must be an integer",
+            ),
+            (
+                "proof_markdown_end_line",
+                False,
+                r"proof_markdown_end_line must be an integer",
+            ),
             (
                 "proof_markdown_end_line",
                 "7",

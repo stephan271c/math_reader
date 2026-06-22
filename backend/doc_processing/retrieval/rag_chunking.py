@@ -101,25 +101,25 @@ def _statement_context_from_payload(
         "statement_type": metadata.statement_type,
         "author_label": metadata.author_label,
         "system_number": metadata.system_number,
-        "labels": metadata.labels,
-        "references": metadata.references,
-        "used_by": metadata.used_by,
+        "labels": list(metadata.labels),
+        "references": list(metadata.references),
+        "used_by": list(metadata.used_by),
         "statement": metadata.statement_text,
         "markdown_start_offset": statement_span.start if statement_span else None,
         "markdown_end_offset": statement_span.end if statement_span else None,
         "markdown_start_line": statement_start_line,
         "markdown_end_line": statement_end_line,
-        "page_indices": metadata.page_indices,
-        "pdf_regions": metadata.pdf_regions,
-        "line_regions": metadata.line_regions,
+        "page_indices": list(metadata.page_indices),
+        "pdf_regions": list(metadata.pdf_regions),
+        "line_regions": list(metadata.line_regions),
         "proof": metadata.proof_text,
         "proof_markdown_start_offset": proof_span.start if proof_span else None,
         "proof_markdown_end_offset": proof_span.end if proof_span else None,
         "proof_markdown_start_line": proof_start_line,
         "proof_markdown_end_line": proof_end_line,
-        "proof_page_indices": metadata.proof_page_indices,
-        "proof_pdf_regions": metadata.proof_pdf_regions,
-        "proof_line_regions": metadata.proof_line_regions,
+        "proof_page_indices": list(metadata.proof_page_indices),
+        "proof_pdf_regions": list(metadata.proof_pdf_regions),
+        "proof_line_regions": list(metadata.proof_line_regions),
     }
 
 
@@ -292,8 +292,8 @@ def _build_rag_chunks_with_diagnostics(
             metadata,
             line_starts=line_starts,
         )
-        statement_regions_by_index[index] = metadata.pdf_regions
-        proof_regions_by_index[index] = metadata.proof_pdf_regions
+        statement_regions_by_index[index] = list(metadata.pdf_regions)
+        proof_regions_by_index[index] = list(metadata.proof_pdf_regions)
 
     for idx, span in enumerate(spans, start=1):
         chunk_text = text[span.start : span.end]
