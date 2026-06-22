@@ -51,7 +51,11 @@ def test_embed_texts_does_not_normalize_model_output(monkeypatch) -> None:
             assert convert_to_numpy is True
             return np.asarray([[3.0, 4.0]], dtype=np.float32)
 
-    monkeypatch.setattr(embeddings, "_load_model", lambda: _FakeModel())
+    def fake_load_model(model_name: str | None = None) -> _FakeModel:
+        assert model_name is None
+        return _FakeModel()
+
+    monkeypatch.setattr(embeddings, "_load_model", fake_load_model)
 
     assert embeddings.embed_texts(["sample"]) == [[3.0, 4.0]]
 

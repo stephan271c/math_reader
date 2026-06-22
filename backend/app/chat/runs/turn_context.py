@@ -11,7 +11,7 @@ from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
 )
-from app.chat.context.generated import GeneratedContextMessageDraft
+from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.project_document_context_types import ProjectDocumentsContext
 from app.chat.context.project_documents import (
     project_document_context_diff,

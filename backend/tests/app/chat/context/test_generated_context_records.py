@@ -172,14 +172,25 @@ def test_generated_context_event_definition_coerces_persisted_metadata() -> None
     }
 
 
-def test_generated_context_builder_delegates_event_dispatch_to_registry() -> None:
+def test_generated_context_delegates_event_dispatch_to_registry() -> None:
     source = (BACKEND_ROOT / "app/chat/context/generated.py").read_text()
+    tree = ast.parse(source)
+    import_from_nodes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module is not None
+    ]
+    imported_modules = {node.module for node in import_from_nodes}
 
-    assert "project_document_added_draft" not in source
-    assert "project_document_changed_draft" not in source
-    assert "reading_position_draft" not in source
-    assert "active_selection_draft" not in source
-    assert "mentioned_statements_draft" not in source
+    assert "app.chat.context.events.registry" in imported_modules
+
+    direct_event_imports = {
+        node.module
+        for node in import_from_nodes
+        if node.module.startswith("app.chat.context.events.")
+        and node.module != "app.chat.context.events.registry"
+    }
+    assert direct_event_imports == set()
 
 
 def test_build_generated_context_drafts_returns_registry_ordered_drafts() -> None:

@@ -115,7 +115,7 @@ async def get_document_statement_detail(
     document = await require_basic_document(repository, document_id)
 
     service = StatementIndexService(session)
-    statement = await service.get_statement_detail(
+    statement = await service.get_statement(
         document_id=document_id,
         statement_index=statement_index,
     )

@@ -17,9 +17,7 @@ from app.chat.models import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.generated import (
-    GeneratedContextMessageDraft,
-)
+from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.types import CurrentPdfPageContext

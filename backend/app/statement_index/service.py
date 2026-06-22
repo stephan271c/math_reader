@@ -57,7 +57,7 @@ class StatementIndexService:
     async def delete_for_document(self, *, document_id: UUID) -> None:
         await self.repository.delete_for_document(document_id=document_id)
 
-    async def get_statement_detail(
+    async def get_statement(
         self,
         *,
         document_id: UUID,

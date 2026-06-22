@@ -24,7 +24,7 @@ def embed_texts(
     *,
     model_name: str | None = None,
 ) -> list[list[float]]:
-    model = _load_model(model_name) if model_name is not None else _load_model()
+    model = _load_model(model_name)
     embeddings = model.encode(texts, convert_to_numpy=True)
     return embeddings.tolist()
 
