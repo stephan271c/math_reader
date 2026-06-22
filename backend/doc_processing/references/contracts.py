@@ -234,10 +234,6 @@ def _required_str_list(
     return value
 
 
-def _reference_context(position: int, reference_index: int) -> str:
-    return f"resolver statement at position {position} reference {reference_index}"
-
-
 def _is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -301,18 +297,6 @@ def _validate_resolver_reference_list_fields(
             )
 
 
-def _validate_resolver_reference_bool_fields(
-    reference: Mapping[str, Any],
-    *,
-    context: str,
-) -> None:
-    if "equation_reference" not in reference:
-        return
-    value = reference["equation_reference"]
-    if not isinstance(value, bool):
-        raise ValueError(f"{context} field 'equation_reference' must be a boolean")
-
-
 def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> bool:
     for field_name in (
         "raw",
@@ -364,7 +348,7 @@ def _validate_resolver_reference_payload(
     position: int,
     reference_index: int,
 ) -> ResolverReferencePayload:
-    context = _reference_context(position, reference_index)
+    context = f"resolver statement at position {position} reference {reference_index}"
     kind = reference.get("kind")
     if kind is not None:
         if not isinstance(kind, str):
@@ -377,7 +361,10 @@ def _validate_resolver_reference_payload(
 
     _validate_resolver_reference_scalar_fields(reference, context=context)
     _validate_resolver_reference_list_fields(reference, context=context)
-    _validate_resolver_reference_bool_fields(reference, context=context)
+    if "equation_reference" in reference:
+        value = reference["equation_reference"]
+        if not isinstance(value, bool):
+            raise ValueError(f"{context} field 'equation_reference' must be a boolean")
     if not _has_meaningful_resolver_reference_field(reference):
         raise ValueError(f"{context} must contain a supported reference identity field")
     return dict(reference)

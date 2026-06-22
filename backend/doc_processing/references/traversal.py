@@ -17,13 +17,6 @@ class MaterializedReference:
     kind_key: str
 
 
-def _reference_kind_key(ref_copy: Mapping[str, Any]) -> str:
-    kind = ref_copy.get("kind")
-    if isinstance(kind, str):
-        return kind.lower().strip()
-    return "unknown"
-
-
 def iter_materialized_references(
     ref: Mapping[str, Any],
 ) -> Iterator[MaterializedReference]:
@@ -33,7 +26,9 @@ def iter_materialized_references(
         for materialized_ref in expand_grouped_reference(variant):
             ref_copy = dict(materialized_ref)
             enrich_reference_classification(ref_copy)
+            kind = ref_copy.get("kind")
+            kind_key = kind.lower().strip() if isinstance(kind, str) else "unknown"
             yield MaterializedReference(
                 payload=ref_copy,
-                kind_key=_reference_kind_key(ref_copy),
+                kind_key=kind_key,
             )

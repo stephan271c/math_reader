@@ -77,12 +77,6 @@ def _append_unique(items: list[str], seen: set[str], raw_item: Any) -> None:
         items.append(item)
 
 
-def _extract_bracket_groups(raw_text: Any) -> list[str]:
-    if not isinstance(raw_text, str):
-        return []
-    return [match.group(1).strip() for match in BRACKET_GROUP_RE.finditer(raw_text)]
-
-
 def _is_citation_id_token(token: str) -> bool:
     stripped = token.strip()
     if not stripped:
@@ -184,8 +178,12 @@ def parse_sub_locator(raw_text: Any) -> str | None:
 
 
 def parse_citation_groups(raw_text: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_text, str):
+        return []
+
     groups: list[dict[str, Any]] = []
-    for payload in _extract_bracket_groups(raw_text):
+    for match in BRACKET_GROUP_RE.finditer(raw_text):
+        payload = match.group(1).strip()
         tokens = [token.strip() for token in payload.split(",") if token.strip()]
         if not tokens:
             continue

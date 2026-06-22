@@ -65,10 +65,6 @@ _ResolverStatementT = TypeVar(
 )
 
 
-def discover_part_files(input_dir: Path) -> list[Path]:
-    return sorted(path for path in input_dir.glob(PART_PATTERN) if path.is_file())
-
-
 def load_flattened_statements(
     part_files: list[Path],
 ) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
@@ -136,53 +132,6 @@ def build_equation_statement_registry(
             if normalized:
                 eq_registry[normalized].append(statement_index)
     return eq_registry
-
-
-def _set_resolution_metadata(
-    ref_copy: dict[str, Any],
-    *,
-    method: str,
-    confidence: str,
-    candidate_resolutions: list[dict[str, Any]] | None = None,
-    sub_locator: str | None = None,
-) -> None:
-    ref_copy["resolution_method"] = method
-    ref_copy["resolution_confidence"] = confidence
-    if candidate_resolutions:
-        ref_copy["candidate_resolutions"] = candidate_resolutions
-    else:
-        ref_copy.pop("candidate_resolutions", None)
-    if sub_locator:
-        ref_copy["sub_locator"] = sub_locator
-    else:
-        ref_copy.pop("sub_locator", None)
-
-
-def _resolve_semantic_reference(
-    ref_copy: dict[str, Any],
-    *,
-    statement: InternalReferenceResolverStatementPayload,
-    context: ResolutionContext,
-) -> None:
-    _ = (statement, context)
-    semantic_parts = semantic_locator_parts(ref_copy)
-    sub_locator = parse_sub_locator(ref_copy.get("raw"))
-
-    if semantic_parts is None:
-        _set_resolution_metadata(
-            ref_copy,
-            method="semantic_locator_unavailable",
-            confidence="low",
-            sub_locator=sub_locator,
-        )
-        return
-
-    _set_resolution_metadata(
-        ref_copy,
-        method="semantic_locator_deferred",
-        confidence="high" if ref_copy.get("citation_items") else "medium",
-        sub_locator=sub_locator,
-    )
 
 
 def _compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
@@ -351,11 +300,21 @@ def _resolve_statement_references(
 
             if kind_key != "absolute":
                 if kind_key == "semantic":
-                    _resolve_semantic_reference(
-                        ref_copy,
-                        statement=statement,
-                        context=context,
-                    )
+                    semantic_parts = semantic_locator_parts(ref_copy)
+                    sub_locator = parse_sub_locator(ref_copy.get("raw"))
+                    if semantic_parts is None:
+                        ref_copy["resolution_method"] = "semantic_locator_unavailable"
+                        ref_copy["resolution_confidence"] = "low"
+                    else:
+                        ref_copy["resolution_method"] = "semantic_locator_deferred"
+                        ref_copy["resolution_confidence"] = (
+                            "high" if ref_copy.get("citation_items") else "medium"
+                        )
+                    ref_copy.pop("candidate_resolutions", None)
+                    if sub_locator:
+                        ref_copy["sub_locator"] = sub_locator
+                    else:
+                        ref_copy.pop("sub_locator", None)
                 else:
                     ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
                     ref_copy.setdefault("resolution_confidence", "low")
@@ -444,7 +403,7 @@ def resolve_directory(
     bbox_global_fallback: bool = True,
     bbox_anchor_topk: int = 3,
 ) -> dict[str, Any]:
-    part_files = discover_part_files(input_dir)
+    part_files = sorted(path for path in input_dir.glob(PART_PATTERN) if path.is_file())
     if not part_files:
         raise FileNotFoundError(
             f"No part files matching {PART_PATTERN!r} found in {input_dir}"

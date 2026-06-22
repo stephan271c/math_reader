@@ -70,13 +70,9 @@ def split_grouped_reference_units(raw_text: Any) -> list[str]:
     return units or [raw_text.strip()]
 
 
-def _split_locator_components(locator: str) -> list[str]:
-    return [segment for segment in locator.split(".") if segment]
-
-
 def _expand_numeric_range(left: str, right: str) -> list[str] | None:
-    left_segments = _split_locator_components(left)
-    right_segments = _split_locator_components(right)
+    left_segments = [segment for segment in left.split(".") if segment]
+    right_segments = [segment for segment in right.split(".") if segment]
     if not left_segments or left_segments[:-1] != right_segments[:-1]:
         return None
 
@@ -165,10 +161,6 @@ def _parse_unit_locators(body: str) -> list[str] | None:
     return locators or None
 
 
-def _canonical_type_label(statement_type: str) -> str:
-    return statement_type.title()
-
-
 def _make_atomic_ref(
     base_ref: dict[str, Any], *, statement_type: str, locator: str, unit_raw: str
 ) -> dict[str, Any]:
@@ -204,7 +196,7 @@ def _expand_unit(base_ref: dict[str, Any], unit_raw: str) -> list[dict[str, Any]
     if not locators:
         return [_make_unit_ref(base_ref, unit_raw)]
 
-    label = _canonical_type_label(statement_type)
+    label = statement_type.title()
     return [
         _make_atomic_ref(
             base_ref,
