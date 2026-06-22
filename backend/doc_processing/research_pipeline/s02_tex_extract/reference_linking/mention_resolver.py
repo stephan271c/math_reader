@@ -9,7 +9,6 @@ from doc_processing.latex_utils.references.normalization import (
 
 from .mention_contracts import ReferenceMention
 from .contracts import (
-    REFERENCE_RESOLUTION_STATUSES,
     ReferenceResolutionResult,
     ReferenceTarget,
 )
@@ -21,63 +20,6 @@ class ReferenceResolutionPolicy:
     reference_scope: str = "math"
     aux_compile_available: bool = True
     allow_non_math_targets: bool = False
-
-
-def _result(
-    mention: ReferenceMention,
-    status: str,
-    *,
-    target: ReferenceTarget | None = None,
-    reason: str | None = None,
-    candidates: list[ReferenceTarget] | None = None,
-    metadata: Mapping[str, object] | None = None,
-) -> ReferenceResolutionResult:
-    if status not in REFERENCE_RESOLUTION_STATUSES:
-        raise ValueError(f"unknown reference resolution status: {status!r}")
-    if status == "linked":
-        if target is None:
-            raise ValueError("linked reference resolution requires a target")
-        candidate_targets = tuple(candidates or (target,))
-        candidate_count = max(len(candidate_targets), 1)
-    else:
-        if target is not None:
-            raise ValueError(f"{status} reference resolution must not carry a target")
-        candidate_targets = tuple(candidates or ())
-        candidate_count = len(candidate_targets)
-    return ReferenceResolutionResult(
-        mention=mention,
-        status=status,  # type: ignore[arg-type]
-        target=target,
-        reason=reason,
-        candidate_count=candidate_count,
-        candidate_targets=candidate_targets,
-        metadata=metadata or {},
-    )
-
-
-def _choose(
-    mention: ReferenceMention,
-    candidates: list[ReferenceTarget],
-    *,
-    metadata: Mapping[str, object] | None = None,
-) -> ReferenceResolutionResult | None:
-    if len(candidates) == 1:
-        return _result(
-            mention,
-            "linked",
-            target=candidates[0],
-            reason="resolved",
-            metadata=metadata,
-        )
-    if len(candidates) > 1:
-        return _result(
-            mention,
-            "unlinked",
-            reason="ambiguous",
-            candidates=candidates,
-            metadata=metadata,
-        )
-    return None
 
 
 def _dedupe_targets(candidates: list[ReferenceTarget]) -> list[ReferenceTarget]:
@@ -109,24 +51,22 @@ def _resolve_non_math_label(
 
     metadata = {"scope_reason": scope_reason}
     if policy.reference_scope == "math" and not policy.allow_non_math_targets:
-        return _result(
+        return ReferenceResolutionResult.out_of_scope(
             mention,
-            "out_of_scope",
             reason="out_of_scope",
             candidates=targets.non_math_objects_by_label.get(label_key, []),
             metadata=metadata,
         )
 
-    result = _choose(
+    result = ReferenceResolutionResult.choose(
         mention,
         targets.non_math_objects_by_label.get(label_key, []),
         metadata=metadata,
     )
     if result is not None:
         return result
-    return _result(
+    return ReferenceResolutionResult.out_of_scope(
         mention,
-        "out_of_scope",
         reason="out_of_scope",
         metadata=metadata,
     )
@@ -180,7 +120,7 @@ def _resolve_semantic(
 ) -> ReferenceResolutionResult:
     citation_item = mention.citation_items[0] if mention.citation_items else None
     if not citation_item:
-        return _result(mention, "unlinked", reason="not_found")
+        return ReferenceResolutionResult.unlinked(mention, reason="not_found")
 
     source_keys = _bib_candidate_keys(
         citation_item,
@@ -188,17 +128,14 @@ def _resolve_semantic(
         {},
     )
     if len(source_keys) == 1 and source_keys[0] in targets.bibliography_by_key:
-        return _result(
+        return ReferenceResolutionResult.linked(
             mention,
-            "linked",
-            target=targets.bibliography_by_key[source_keys[0]],
+            targets.bibliography_by_key[source_keys[0]],
             reason="resolved",
         )
     if len(source_keys) > 1:
-        return _result(
+        return ReferenceResolutionResult.ambiguous(
             mention,
-            "unlinked",
-            reason="ambiguous",
             candidates=[
                 targets.bibliography_by_key[key]
                 for key in source_keys
@@ -212,24 +149,21 @@ def _resolve_semantic(
         targets.marker_to_bib_keys,
     )
     if len(aux_keys) == 1 and aux_keys[0] in targets.aux_bibliography_by_key:
-        return _result(
+        return ReferenceResolutionResult.linked(
             mention,
-            "linked",
-            target=targets.aux_bibliography_by_key[aux_keys[0]],
+            targets.aux_bibliography_by_key[aux_keys[0]],
             reason="resolved",
         )
     if len(aux_keys) > 1:
-        return _result(
+        return ReferenceResolutionResult.ambiguous(
             mention,
-            "unlinked",
-            reason="ambiguous",
             candidates=[
                 targets.aux_bibliography_by_key[key]
                 for key in aux_keys
                 if key in targets.aux_bibliography_by_key
             ],
         )
-    return _result(mention, "unlinked", reason="not_found")
+    return ReferenceResolutionResult.unlinked(mention, reason="not_found")
 
 
 def _resolve_aux_number_labels(
@@ -241,7 +175,9 @@ def _resolve_aux_number_labels(
     statement_candidates: list[ReferenceTarget] = []
     for label_key in aux_label_keys:
         statement_candidates.extend(targets.by_label.get(label_key, []))
-    result = _choose(mention, _dedupe_targets(statement_candidates))
+    result = ReferenceResolutionResult.choose(
+        mention, _dedupe_targets(statement_candidates)
+    )
     if result is not None:
         return result
 
@@ -250,7 +186,9 @@ def _resolve_aux_number_labels(
         statement_equation_candidates.extend(
             targets.by_equation_label.get(label_key, [])
         )
-    result = _choose(mention, _dedupe_targets(statement_equation_candidates))
+    result = ReferenceResolutionResult.choose(
+        mention, _dedupe_targets(statement_equation_candidates)
+    )
     if result is not None:
         return result
 
@@ -268,14 +206,16 @@ def _resolve_aux_number_labels(
                     payload=target.payload,
                 )
             )
-    result = _choose(mention, _dedupe_targets(equation_candidates))
+    result = ReferenceResolutionResult.choose(
+        mention, _dedupe_targets(equation_candidates)
+    )
     if result is not None:
         return result
 
     label_candidates: list[ReferenceTarget] = []
     for label_key in aux_label_keys:
         label_candidates.extend(targets.label_objects_by_label.get(label_key, []))
-    return _choose(mention, _dedupe_targets(label_candidates))
+    return ReferenceResolutionResult.choose(mention, _dedupe_targets(label_candidates))
 
 
 def resolve_reference_mention(
@@ -289,7 +229,7 @@ def resolve_reference_mention(
     if mention.kind == "semantic":
         return _resolve_semantic(mention, targets)
     if mention.kind != "absolute":
-        return _result(mention, "unlinked", reason="not_found")
+        return ReferenceResolutionResult.unlinked(mention, reason="not_found")
 
     command_label_key = normalize_reference_label_canonical(mention.label)
     is_command_ref = bool(mention.command and command_label_key)
@@ -299,7 +239,7 @@ def resolve_reference_mention(
             targets.by_equation_label.get(command_label_key, []),
             targets.equation_by_label.get(command_label_key, []),
         ):
-            result = _choose(mention, candidates)
+            result = ReferenceResolutionResult.choose(mention, candidates)
             if result is not None:
                 return result
 
@@ -309,7 +249,7 @@ def resolve_reference_mention(
         if non_math is not None:
             return non_math
 
-        result = _choose(
+        result = ReferenceResolutionResult.choose(
             mention, targets.label_objects_by_label.get(command_label_key, [])
         )
         if result is not None:
@@ -318,10 +258,9 @@ def resolve_reference_mention(
         if mention.command == "eqref":
             aux_display_number = targets.aux_label_to_number.get(command_label_key)
             if aux_display_number:
-                return _result(
+                return ReferenceResolutionResult.linked(
                     mention,
-                    "linked",
-                    target=_aux_equation_target(command_label_key, aux_display_number),
+                    _aux_equation_target(command_label_key, aux_display_number),
                     reason="resolved",
                 )
 
@@ -330,7 +269,7 @@ def resolve_reference_mention(
             if not effective_policy.aux_compile_available
             else "not_found"
         )
-        return _result(mention, "unlinked", reason=reason)
+        return ReferenceResolutionResult.unlinked(mention, reason=reason)
 
     parsed_type = mention.ref_type
     parsed_label_key = normalize_reference_label_canonical(mention.locator)
@@ -340,7 +279,7 @@ def resolve_reference_mention(
             targets.by_type_label_suffix.get((parsed_type, parsed_label_key), []),
         )
         for candidates in typed_candidate_sets:
-            result = _choose(mention, candidates)
+            result = ReferenceResolutionResult.choose(mention, candidates)
             if result is not None:
                 return result
 
@@ -352,7 +291,7 @@ def resolve_reference_mention(
                 targets.by_equation_number.get(eq_label, []),
                 targets.equation_by_number.get(eq_label, []),
             ):
-                result = _choose(mention, candidates)
+                result = ReferenceResolutionResult.choose(mention, candidates)
                 if result is not None:
                     return result
 
@@ -364,9 +303,9 @@ def resolve_reference_mention(
                 if result is not None:
                     return result
 
-            return _result(mention, "unlinked", reason="not_found")
+            return ReferenceResolutionResult.unlinked(mention, reason="not_found")
 
-    return _result(mention, "unlinked", reason="not_found")
+    return ReferenceResolutionResult.unlinked(mention, reason="not_found")
 
 
 __all__ = [

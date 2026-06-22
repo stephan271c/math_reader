@@ -31,7 +31,6 @@ from doc_processing.latex_utils.references.semantics import (
 )
 from doc_processing.latex_utils.statements.types import ABSOLUTE_TYPE_GROUP
 
-from ...reference_linking.legacy_payloads import reference_mention_to_payload
 from ...reference_linking.mention_contracts import ReferenceMention
 
 NormalizeTypeFn = Callable[[Any], str | None]
@@ -568,12 +567,12 @@ def extract_references_from_text(
         text,
         reference_policy=reference_policy,
     ):
-        refs.extend(_legacy_payloads_from_mention(mention))
+        refs.extend(_payloads_from_mention(mention))
     return refs
 
 
-def _legacy_payloads_from_mention(mention: ReferenceMention) -> list[dict[str, Any]]:
-    payload = reference_mention_to_payload(mention)
+def _payloads_from_mention(mention: ReferenceMention) -> list[dict[str, Any]]:
+    payload = mention.to_legacy_payload()
     if (
         mention.kind != "semantic"
         or len(mention.citation_items) <= 1

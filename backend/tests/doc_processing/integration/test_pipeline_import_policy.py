@@ -87,9 +87,6 @@ TEX_LINKING_CONTRACT_SYMBOLS = (
     "ReferenceResolutionStatus",
     "ReferenceTarget",
     "ReferenceTargetKind",
-    "reference_mention_from_payload",
-    "reference_mention_to_payload",
-    "reference_resolution_to_legacy_payload",
 )
 
 

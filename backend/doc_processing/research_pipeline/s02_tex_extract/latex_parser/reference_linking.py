@@ -15,10 +15,7 @@ from ..reference_linking.contracts import (
     ReferenceResolutionResult,
     ReferenceTarget,
 )
-from ..reference_linking.legacy_payloads import (
-    reference_mention_from_payload,
-    reference_resolution_to_legacy_payload,
-)
+from ..reference_linking.mention_contracts import ReferenceMention
 from ..reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
@@ -452,7 +449,7 @@ def link_references(
             if isinstance(ref_copy.get("_confidence_tier"), str):
                 ref_copy["confidence_tier"] = ref_copy["_confidence_tier"]
 
-            mention = reference_mention_from_payload(ref_copy)
+            mention = ReferenceMention.from_legacy_payload(ref_copy)
             if mention is None:
                 payload_keys = sorted(str(key) for key in ref_copy)
                 raise ValueError(
@@ -474,10 +471,7 @@ def link_references(
                 non_math_object_index=non_math_object_index,
                 label_object_index=label_object_index,
             )
-            projected = reference_resolution_to_legacy_payload(
-                projected_result,
-                base_payload=ref_copy,
-            )
+            projected = projected_result.to_legacy_payload(base_payload=ref_copy)
             ref_copy.clear()
             ref_copy.update(projected)
             resolved_refs.append(ref_copy)
