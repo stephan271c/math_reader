@@ -69,11 +69,97 @@ class StatementJob:
     part_file: str
     paper_id: str
     statement_index: int
-    statement_name: str
     statement_type: str
     author_label: str | None
     system_number: str | None
-    request_payload: dict[str, Any]
+    statement: Any
+    proof: str | None
+    equations: list[str]
+    references: list[dict[str, Any]]
+
+    @classmethod
+    def from_valid_source_entry(
+        cls,
+        source_part_path: Path,
+        output_path: Path,
+        statement_index: int,
+        source_entry: dict[str, Any],
+    ) -> StatementJob:
+        raw_references = source_entry.get("references")
+        references = (
+            [dict(ref) for ref in raw_references if isinstance(ref, dict)]
+            if isinstance(raw_references, list)
+            else []
+        )
+        return cls(
+            source_part_path=source_part_path,
+            output_path=output_path,
+            part_file=source_part_path.name,
+            paper_id=extract_paper_id_from_part(source_part_path),
+            statement_index=statement_index,
+            statement_type=normalize_optional_str(source_entry.get("type"))
+            or "Statement",
+            author_label=normalize_optional_str(source_entry.get("author_label")),
+            system_number=normalize_optional_str(source_entry.get("system_number")),
+            statement=source_entry.get("statement"),
+            proof=source_entry.get("proof")
+            if isinstance(source_entry.get("proof"), str)
+            else None,
+            equations=normalize_string_list(source_entry.get("equations")),
+            references=references,
+        )
+
+    @property
+    def statement_name(self) -> str:
+        if self.author_label:
+            return f"{self.statement_type} {self.author_label}"
+        if self.system_number:
+            return f"{self.statement_type} {self.system_number}"
+        return f"{self.statement_type} {self.part_file}#{self.statement_index}"
+
+    @property
+    def request_payload(self) -> dict[str, Any]:
+        return {
+            "paper_id": self.paper_id,
+            "part_file": self.part_file,
+            "statement_index": self.statement_index,
+            "statement_name": self.statement_name,
+            "type": self.statement_type,
+            "author_label": self.author_label,
+            "system_number": self.system_number,
+            "statement": self.statement,
+            "proof": self.proof,
+            "equations": list(self.equations),
+            "references": [dict(ref) for ref in self.references],
+        }
+
+    def to_result(
+        self,
+        *,
+        response: Any,
+        audited_references: list[dict[str, Any]] | None,
+        audited_equations: list[str] | None,
+        usage: Any,
+        finish_reason: str | None,
+        raw_response_chars: int | None,
+        error: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "source_part_path": str(self.source_part_path),
+            "statement_index": self.statement_index,
+            "statement_name": self.statement_name,
+            "type": self.statement_type,
+            "author_label": self.author_label,
+            "system_number": self.system_number,
+            "request": self.request_payload,
+            "response": response,
+            "audited_references": audited_references,
+            "audited_equations": audited_equations,
+            "usage": usage,
+            "finish_reason": finish_reason,
+            "raw_response_chars": raw_response_chars,
+            "error": error,
+        }
 
 
 @dataclass(slots=True)
@@ -83,13 +169,86 @@ class StatementBatchJob:
     part_file: str
     paper_id: str
     statement_jobs: list[StatementJob]
-    request_payload: dict[str, Any]
-    request_char_count: int
     batched_request: bool
+
+    @classmethod
+    def from_jobs(
+        cls, statement_jobs: list[StatementJob], *, batched_request: bool
+    ) -> StatementBatchJob:
+        if not statement_jobs:
+            raise ValueError("statement_jobs must not be empty")
+        first_job = statement_jobs[0]
+        return cls(
+            source_part_path=first_job.source_part_path,
+            output_path=first_job.output_path,
+            part_file=first_job.part_file,
+            paper_id=first_job.paper_id,
+            statement_jobs=list(statement_jobs),
+            batched_request=batched_request,
+        )
 
     @property
     def batch_size(self) -> int:
         return len(self.statement_jobs)
+
+    @property
+    def statement_indices(self) -> list[int]:
+        return [job.statement_index for job in self.statement_jobs]
+
+    @property
+    def request_payload(self) -> dict[str, Any]:
+        if not self.batched_request:
+            return self.statement_jobs[0].request_payload
+        return {"statements": [job.request_payload for job in self.statement_jobs]}
+
+    @property
+    def request_char_count(self) -> int:
+        return request_payload_char_count(self.request_payload)
+
+    def parse_response_items(
+        self, parsed_response: list[dict[str, Any]]
+    ) -> tuple[dict[int, dict[str, Any]] | None, str | None]:
+        expected_indices = self.statement_indices
+        expected_index_set = set(expected_indices)
+
+        if len(parsed_response) != len(self.statement_jobs):
+            return None, "batched_response_length_mismatch"
+
+        if all(
+            isinstance(item.get("statement_index"), int) for item in parsed_response
+        ):
+            parsed_by_index: dict[int, dict[str, Any]] = {}
+            for item in parsed_response:
+                statement_index = item["statement_index"]
+                references, equations, error = extract_audited_fields_from_item(
+                    item, context="batched_item"
+                )
+                if error is not None:
+                    return None, error
+                parsed_by_index[statement_index] = {
+                    "statement_index": statement_index,
+                    "references": references or [],
+                    "equations": equations or [],
+                }
+            if set(parsed_by_index) != expected_index_set:
+                return None, "batched_response_statement_indices_mismatch"
+            return parsed_by_index, None
+
+        parsed_by_index = {}
+        for statement_job, item in zip(
+            self.statement_jobs, parsed_response, strict=True
+        ):
+            references, equations, error = extract_audited_fields_from_item(
+                item, context="batched_item"
+            )
+            if error is not None:
+                return None, error
+            parsed_by_index[statement_job.statement_index] = {
+                "statement_index": statement_job.statement_index,
+                "references": references or [],
+                "equations": equations or [],
+            }
+        return parsed_by_index, None
 
 
 @dataclass(slots=True)
@@ -156,50 +315,6 @@ def warning_for_statement_entry(item: object) -> tuple[str, bool]:
     return "missing_statement_and_proof", False
 
 
-def build_statement_name(
-    statement: dict[str, Any], part_file: str, statement_index: int
-) -> str:
-    statement_type = normalize_optional_str(statement.get("type")) or "Statement"
-    author_label = normalize_optional_str(statement.get("author_label"))
-    system_number = normalize_optional_str(statement.get("system_number"))
-    if author_label:
-        return f"{statement_type} {author_label}"
-    if system_number:
-        return f"{statement_type} {system_number}"
-    return f"{statement_type} {part_file}#{statement_index}"
-
-
-def build_statement_request_payload(
-    source_part_path: Path, statement: dict[str, Any], statement_index: int
-) -> dict[str, Any]:
-    part_file = source_part_path.name
-    statement_type = normalize_optional_str(statement.get("type")) or "Statement"
-    author_label = normalize_optional_str(statement.get("author_label"))
-    system_number = normalize_optional_str(statement.get("system_number"))
-    proof = statement.get("proof") if isinstance(statement.get("proof"), str) else None
-    raw_references = statement.get("references")
-    references = (
-        [dict(ref) for ref in raw_references if isinstance(ref, dict)]
-        if isinstance(raw_references, list)
-        else []
-    )
-    equations = normalize_string_list(statement.get("equations"))
-
-    return {
-        "paper_id": extract_paper_id_from_part(source_part_path),
-        "part_file": part_file,
-        "statement_index": statement_index,
-        "statement_name": build_statement_name(statement, part_file, statement_index),
-        "type": statement_type,
-        "author_label": author_label,
-        "system_number": system_number,
-        "statement": statement.get("statement"),
-        "proof": proof,
-        "equations": equations,
-        "references": references,
-    }
-
-
 def parse_reference_response(
     source_file: str, completion: dict[str, Any]
 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None, str | None]:
@@ -249,37 +364,6 @@ def request_payload_char_count(payload: dict[str, Any]) -> int:
     return len(json.dumps(payload, ensure_ascii=False))
 
 
-def build_batch_request_payload(
-    statement_jobs: list[StatementJob], batched_request: bool
-) -> dict[str, Any]:
-    if not statement_jobs:
-        raise ValueError("statement_jobs must not be empty")
-    if not batched_request:
-        return dict(statement_jobs[0].request_payload)
-    return {"statements": [dict(job.request_payload) for job in statement_jobs]}
-
-
-def _make_statement_batch_job(
-    statement_jobs: list[StatementJob], batched_request: bool
-) -> StatementBatchJob:
-    if not statement_jobs:
-        raise ValueError("statement_jobs must not be empty")
-    request_payload = build_batch_request_payload(
-        statement_jobs, batched_request=batched_request
-    )
-    first_job = statement_jobs[0]
-    return StatementBatchJob(
-        source_part_path=first_job.source_part_path,
-        output_path=first_job.output_path,
-        part_file=first_job.part_file,
-        paper_id=first_job.paper_id,
-        statement_jobs=list(statement_jobs),
-        request_payload=request_payload,
-        request_char_count=request_payload_char_count(request_payload),
-        batched_request=batched_request,
-    )
-
-
 def build_statement_batch_jobs(
     statement_jobs: list[StatementJob], batch_char_limit: int | None
 ) -> list[StatementBatchJob]:
@@ -288,7 +372,7 @@ def build_statement_batch_jobs(
 
     if batch_char_limit is None:
         return [
-            _make_statement_batch_job([job], batched_request=False)
+            StatementBatchJob.from_jobs([job], batched_request=False)
             for job in statement_jobs
         ]
 
@@ -301,53 +385,24 @@ def build_statement_batch_jobs(
             continue
 
         candidate_jobs = [*current_batch, statement_job]
-        candidate_payload = build_batch_request_payload(
+        candidate_batch = StatementBatchJob.from_jobs(
             candidate_jobs, batched_request=True
         )
-        if request_payload_char_count(candidate_payload) <= batch_char_limit:
+        if candidate_batch.request_char_count <= batch_char_limit:
             current_batch = candidate_jobs
             continue
 
         batch_jobs.append(
-            _make_statement_batch_job(current_batch, batched_request=True)
+            StatementBatchJob.from_jobs(current_batch, batched_request=True)
         )
         current_batch = [statement_job]
 
     if current_batch:
         batch_jobs.append(
-            _make_statement_batch_job(current_batch, batched_request=True)
+            StatementBatchJob.from_jobs(current_batch, batched_request=True)
         )
 
     return batch_jobs
-
-
-def build_statement_result(
-    statement_job: StatementJob,
-    *,
-    response: Any,
-    audited_references: list[dict[str, Any]] | None,
-    audited_equations: list[str] | None,
-    usage: Any,
-    finish_reason: str | None,
-    raw_response_chars: int | None,
-    error: str | None,
-) -> dict[str, Any]:
-    return {
-        "source_part_path": str(statement_job.source_part_path),
-        "statement_index": statement_job.statement_index,
-        "statement_name": statement_job.statement_name,
-        "type": statement_job.statement_type,
-        "author_label": statement_job.author_label,
-        "system_number": statement_job.system_number,
-        "request": statement_job.request_payload,
-        "response": response,
-        "audited_references": audited_references,
-        "audited_equations": audited_equations,
-        "usage": usage,
-        "finish_reason": finish_reason,
-        "raw_response_chars": raw_response_chars,
-        "error": error,
-    }
 
 
 def extract_audited_fields_from_item(
@@ -404,53 +459,6 @@ def extract_audited_fields_from_response_items(
     return audited_references, audited_equations, None
 
 
-def parse_batched_statement_results(
-    batch_job: StatementBatchJob,
-    parsed_response: list[dict[str, Any]],
-) -> tuple[dict[int, dict[str, Any]] | None, str | None]:
-    expected_indices = [
-        statement_job.statement_index for statement_job in batch_job.statement_jobs
-    ]
-    expected_index_set = set(expected_indices)
-
-    if len(parsed_response) != len(batch_job.statement_jobs):
-        return None, "batched_response_length_mismatch"
-
-    if all(isinstance(item.get("statement_index"), int) for item in parsed_response):
-        parsed_by_index: dict[int, dict[str, Any]] = {}
-        for item in parsed_response:
-            statement_index = item["statement_index"]
-            references, equations, error = extract_audited_fields_from_item(
-                item, context="batched_item"
-            )
-            if error is not None:
-                return None, error
-            parsed_by_index[statement_index] = {
-                "statement_index": statement_index,
-                "references": references or [],
-                "equations": equations or [],
-            }
-        if set(parsed_by_index) != expected_index_set:
-            return None, "batched_response_statement_indices_mismatch"
-        return parsed_by_index, None
-
-    parsed_by_index = {}
-    for statement_job, item in zip(
-        batch_job.statement_jobs, parsed_response, strict=True
-    ):
-        references, equations, error = extract_audited_fields_from_item(
-            item, context="batched_item"
-        )
-        if error is not None:
-            return None, error
-        parsed_by_index[statement_job.statement_index] = {
-            "statement_index": statement_job.statement_index,
-            "references": references or [],
-            "equations": equations or [],
-        }
-    return parsed_by_index, None
-
-
 def _build_part_jobs(
     part_file: Path,
     output_model: str,
@@ -490,22 +498,12 @@ def _build_part_jobs(
             )
             continue
 
-        statement = dict(item)
-        request_payload = build_statement_request_payload(
-            part_file, statement, statement_index
-        )
         jobs.append(
-            StatementJob(
+            StatementJob.from_valid_source_entry(
                 source_part_path=part_file,
                 output_path=output_path,
-                part_file=part_file.name,
-                paper_id=extract_paper_id_from_part(part_file),
                 statement_index=statement_index,
-                statement_name=request_payload["statement_name"],
-                statement_type=request_payload["type"],
-                author_label=request_payload["author_label"],
-                system_number=request_payload["system_number"],
-                request_payload=request_payload,
+                source_entry=dict(item),
             )
         )
 
@@ -520,9 +518,7 @@ async def _process_statement_batch_job_body(
     idx: int,
     total: int,
 ) -> list[dict[str, Any]]:
-    statement_indices = [
-        statement_job.statement_index for statement_job in batch_job.statement_jobs
-    ]
+    statement_indices = batch_job.statement_indices
     logger.info(
         "[%d/%d] Processing: %s statements=%s batch_size=%d chars=%d",
         idx,
@@ -572,9 +568,7 @@ async def _process_statement_batch_job_body(
     batched_results: dict[int, dict[str, Any]] | None = None
     if parse_error is None and batch_job.batched_request:
         assert parsed_response is not None
-        batched_results, parse_error = parse_batched_statement_results(
-            batch_job, parsed_response
-        )
+        batched_results, parse_error = batch_job.parse_response_items(parsed_response)
 
     if parse_error is None:
         logger.info(
@@ -594,8 +588,7 @@ async def _process_statement_batch_job_body(
 
     if parse_error is not None:
         return [
-            build_statement_result(
-                statement_job,
+            statement_job.to_result(
                 response=None,
                 audited_references=None,
                 audited_equations=None,
@@ -611,33 +604,30 @@ async def _process_statement_batch_job_body(
 
     if batch_job.batched_request:
         assert batched_results is not None
-        return [
-            build_statement_result(
-                statement_job,
-                response=batched_results.get(statement_job.statement_index),
-                audited_references=(
-                    batched_results.get(statement_job.statement_index) or {}
-                ).get("references"),
-                audited_equations=(
-                    batched_results.get(statement_job.statement_index) or {}
-                ).get("equations"),
-                usage=usage,
-                finish_reason=finish_reason,
-                raw_response_chars=raw_response_chars
-                if isinstance(raw_response_chars, int)
-                else None,
-                error=None,
+        results: list[dict[str, Any]] = []
+        for statement_job in batch_job.statement_jobs:
+            statement_result = batched_results[statement_job.statement_index]
+            results.append(
+                statement_job.to_result(
+                    response=statement_result,
+                    audited_references=statement_result.get("references"),
+                    audited_equations=statement_result.get("equations"),
+                    usage=usage,
+                    finish_reason=finish_reason,
+                    raw_response_chars=raw_response_chars
+                    if isinstance(raw_response_chars, int)
+                    else None,
+                    error=None,
+                )
             )
-            for statement_job in batch_job.statement_jobs
-        ]
+        return results
 
     assert parsed_response is not None
     audited_references, audited_equations, audit_error = (
         extract_audited_fields_from_response_items(parsed_response)
     )
     return [
-        build_statement_result(
-            batch_job.statement_jobs[0],
+        batch_job.statement_jobs[0].to_result(
             response=parsed_response,
             audited_references=audited_references,
             audited_equations=audited_equations,
@@ -655,8 +645,7 @@ def _batch_error_results(
     batch_job: StatementBatchJob, error: str
 ) -> list[dict[str, Any]]:
     return [
-        build_statement_result(
-            statement_job,
+        statement_job.to_result(
             response=None,
             audited_references=None,
             audited_equations=None,

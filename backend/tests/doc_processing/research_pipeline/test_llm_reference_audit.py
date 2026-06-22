@@ -18,8 +18,7 @@ from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
     collect_source_part_files,
 )
 from doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit import (
-    build_statement_name,
-    build_statement_request_payload,
+    StatementJob,
     parse_reference_response,
     process_files_async,
 )
@@ -140,17 +139,44 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             ],
         }
 
-        name = build_statement_name(statement, "paper_part_001.json", 4)
-        payload = build_statement_request_payload(
-            Path("paper_part_001.json"), statement, 4
+        source_part_path = Path("paper_part_001.json")
+        job = StatementJob.from_valid_source_entry(
+            source_part_path=source_part_path,
+            output_path=Path("paper_part_001.reference_audit.json"),
+            statement_index=4,
+            source_entry=statement,
         )
+        payload = job.request_payload
 
-        self.assertEqual(name, "Remark 3.2")
+        self.assertEqual(job.statement_name, "Remark 3.2")
         self.assertEqual(payload["statement_name"], "Remark 3.2")
         self.assertEqual(payload["paper_id"], "paper")
         self.assertEqual(payload["statement_index"], 4)
         self.assertIsNone(payload["proof"])
         self.assertEqual(payload["references"][0]["target"], "3.1")
+
+        payload["references"][0]["target"] = "mutated"
+        self.assertEqual(job.request_payload["references"][0]["target"], "3.1")
+
+        result = job.to_result(
+            response=[{"references": []}],
+            audited_references=[],
+            audited_equations=[],
+            usage={"total_tokens": 3},
+            finish_reason="stop",
+            raw_response_chars=42,
+            error=None,
+        )
+        self.assertEqual(result["source_part_path"], str(source_part_path))
+        self.assertEqual(result["statement_name"], "Remark 3.2")
+        self.assertEqual(result["type"], "Remark")
+        self.assertEqual(result["author_label"], "3.2")
+        self.assertEqual(result["system_number"], "3.2")
+        self.assertEqual(result["request"]["references"][0]["target"], "3.1")
+        self.assertEqual(result["usage"]["total_tokens"], 3)
+        self.assertEqual(result["finish_reason"], "stop")
+        self.assertEqual(result["raw_response_chars"], 42)
+        self.assertIsNone(result["error"])
 
     def test_process_files_async_writes_aggregate_and_preserves_parse_failures(
         self,
