@@ -42,6 +42,58 @@ def test_statement_target_index_covers_labels_numbers_and_equations() -> None:
     assert index.by_equation_label["eq:inside"][0].index == 0
 
 
+def test_statement_reference_facts_from_payload_normalizes_core_fields() -> None:
+    facts = StatementReferenceFacts.from_statement_payload(
+        {
+            "index": 5,
+            "type": " theorem ",
+            "label": "Thm.Main",
+            "_all_labels": ["thm.main", "Thm.Alt"],
+            "statement": "A statement.",
+            "proof": "A proof.",
+        },
+        0,
+        aux_label_to_number={"THM.MAIN": "2.1"},
+        equation_labels=("Eq.Inside", "eq.inside"),
+        equation_numbers=("7.1", "7.1"),
+    )
+
+    assert facts.statement_index == 5
+    assert facts.statement_type == "theorem"
+    assert facts.locator == "2.1"
+    assert facts.labels == ("thm.main", "thm.alt")
+    assert facts.equation_labels == ("eq.inside",)
+    assert facts.equation_numbers == ("7.1",)
+
+
+def test_statement_reference_facts_from_payloads_uses_equation_provider() -> None:
+    statements = [
+        {
+            "index": 0,
+            "type": "lemma",
+            "label": "lem:main",
+            "statement": "A statement.",
+        }
+    ]
+
+    facts = StatementReferenceFacts.from_payloads(
+        statements,
+        aux_label_to_number={"lem:main": "3"},
+        equation_fact_provider=lambda statement: (("eq:inside",), ("4",)),
+    )
+
+    assert facts == [
+        StatementReferenceFacts(
+            statement_index=0,
+            statement_type="lemma",
+            locator="3",
+            labels=("lem:main",),
+            equation_labels=("eq:inside",),
+            equation_numbers=("4",),
+        )
+    ]
+
+
 def test_statement_target_index_does_not_scan_raw_latex() -> None:
     statements = [
         {
@@ -131,10 +183,7 @@ def test_statement_target_index_rejects_string_statement_index() -> None:
 
     with pytest.raises(
         ValueError,
-        match=(
-            "statement target index has invalid statement index at "
-            "position 0: '1' \\(str\\)"
-        ),
+        match="statement row at position 0 \\(index='1'\\) index must be an int",
     ):
         build_statement_reference_target_index(statements, aux_label_to_number={})
 
@@ -148,8 +197,8 @@ def test_statement_target_index_rejects_float_statement_index(
     with pytest.raises(
         ValueError,
         match=(
-            "statement target index has invalid statement index at "
-            f"position 0: {raw_index!r} \\(float\\)"
+            f"statement row at position 0 \\(index={raw_index!r}\\) "
+            "index must be an int"
         ),
     ):
         build_statement_reference_target_index(statements, aux_label_to_number={})
@@ -160,7 +209,7 @@ def test_statement_target_index_rejects_missing_statement_index() -> None:
 
     with pytest.raises(
         ValueError,
-        match="statement target index is missing statement index at position 0",
+        match="statement row at position 0 index must be an int",
     ):
         build_statement_reference_target_index(statements, aux_label_to_number={})
 

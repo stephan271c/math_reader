@@ -25,6 +25,7 @@ from ..reference_linking.mention_resolver import (
 )
 from ..reference_linking.target_index import (
     StatementReferenceFacts,
+    _normalized_aux_label_map,
     build_statement_reference_target_index_from_facts,
     enrich_tex_reference_target_index,
 )
@@ -33,56 +34,16 @@ from ..latex_utils.syntax.environments import scan_latex_document
 from ..latex_utils.syntax.math_spans import EQUATION_ENV_NAMES
 
 
-def _dedupe_normalized(values: list[str]) -> list[str]:
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for raw_value in values:
-        normalized = normalize_reference_label_canonical(raw_value)
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        deduped.append(normalized)
-    return deduped
-
-
-def _statement_text(statement: dict[str, Any]) -> str:
+def _statement_equation_scan_text(statement: dict[str, Any]) -> str:
     text_parts = [statement["statement"], statement.get("proof") or ""]
     return "\n".join(part for part in text_parts if part)
-
-
-def _validate_statement_rows(statements: list[dict[str, Any]]) -> None:
-    for position, statement in enumerate(statements):
-        if not isinstance(statement, dict):
-            raise ValueError(f"statement row at position {position} must be a mapping")
-        if "index" not in statement:
-            context = f"statement row at position {position}"
-        else:
-            context = (
-                f"statement row at position {position} (index={statement['index']!r})"
-            )
-
-        raw_index = statement.get("index")
-        if isinstance(raw_index, bool) or not isinstance(raw_index, int):
-            raise ValueError(f"{context} index must be an int")
-
-        statement_type = statement.get("type")
-        if not isinstance(statement_type, str) or not statement_type.strip():
-            raise ValueError(f"{context} type must be a non-empty string")
-
-        statement_text = statement.get("statement")
-        if not isinstance(statement_text, str):
-            raise ValueError(f"{context} statement must be a string")
-
-        proof = statement.get("proof")
-        if proof is not None and not isinstance(proof, str):
-            raise ValueError(f"{context} proof must be string|null")
 
 
 def _extract_statement_equation_numbers(
     statement: dict[str, Any],
     aux_label_to_number: dict[str, str],
 ) -> list[str]:
-    text = _statement_text(statement)
+    text = _statement_equation_scan_text(statement)
 
     numbers: list[str] = []
     for raw_tag in TAG_RE.findall(text):
@@ -104,7 +65,7 @@ def _extract_statement_equation_numbers(
 
 
 def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
-    text = _statement_text(statement)
+    text = _statement_equation_scan_text(statement)
 
     labels: list[str] = []
     for env in scan_latex_document(text, EQUATION_ENV_NAMES).environments:
@@ -119,50 +80,14 @@ def _extract_statement_equation_labels(statement: dict[str, Any]) -> list[str]:
     return labels
 
 
-def build_statement_reference_facts(
-    statements: list[dict[str, Any]],
-    *,
+def _statement_equation_facts(
+    statement: dict[str, Any],
     aux_label_to_number: dict[str, str],
-) -> list[StatementReferenceFacts]:
-    normalized_aux_map = {
-        label: number
-        for raw_label, raw_number in aux_label_to_number.items()
-        if (label := normalize_reference_label_canonical(raw_label))
-        and (number := normalize_reference_label_canonical(raw_number))
-    }
-    facts: list[StatementReferenceFacts] = []
-    for statement in statements:
-        raw_labels: list[str] = []
-        if isinstance(statement.get("label"), str):
-            raw_labels.append(statement["label"])
-        all_labels = statement.get("_all_labels")
-        if isinstance(all_labels, list):
-            raw_labels.extend(str(raw) for raw in all_labels)
-
-        labels = tuple(_dedupe_normalized(raw_labels))
-        locator = None
-        for label in labels:
-            locator = normalized_aux_map.get(label)
-            if locator:
-                break
-        if locator is None and isinstance(statement.get("label"), str):
-            locator = statement["label"].strip() or None
-
-        facts.append(
-            StatementReferenceFacts(
-                statement_index=int(statement["index"]),
-                statement_type=str(statement.get("type"))
-                if statement.get("type") is not None
-                else None,
-                locator=locator,
-                labels=labels,
-                equation_labels=tuple(_extract_statement_equation_labels(statement)),
-                equation_numbers=tuple(
-                    _extract_statement_equation_numbers(statement, normalized_aux_map)
-                ),
-            )
-        )
-    return facts
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    return (
+        tuple(_extract_statement_equation_labels(statement)),
+        tuple(_extract_statement_equation_numbers(statement, aux_label_to_number)),
+    )
 
 
 def build_statement_registries(
@@ -175,14 +100,19 @@ def build_statement_registries(
     dict[str, list[int]],
     dict[str, list[int]],
 ]:
-    facts = build_statement_reference_facts(
+    normalized_aux_label_to_number = _normalized_aux_label_map(aux_label_to_number)
+    facts = StatementReferenceFacts.from_payloads(
         statements,
-        aux_label_to_number=aux_label_to_number,
+        aux_label_to_number=normalized_aux_label_to_number,
+        equation_fact_provider=lambda statement: _statement_equation_facts(
+            dict(statement),
+            normalized_aux_label_to_number,
+        ),
     )
     target_index = build_statement_reference_target_index_from_facts(
         statements,
         facts,
-        aux_label_to_number=aux_label_to_number,
+        aux_label_to_number=normalized_aux_label_to_number,
     )
     return (
         {
@@ -467,16 +397,20 @@ def link_references(
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    _validate_statement_rows(statements)
-    statement_facts = build_statement_reference_facts(
+    normalized_aux_label_to_number = _normalized_aux_label_map(aux_label_to_number)
+    statement_facts = StatementReferenceFacts.from_payloads(
         statements,
-        aux_label_to_number=aux_label_to_number,
+        aux_label_to_number=normalized_aux_label_to_number,
+        equation_fact_provider=lambda statement: _statement_equation_facts(
+            dict(statement),
+            normalized_aux_label_to_number,
+        ),
     )
     targets = enrich_tex_reference_target_index(
         build_statement_reference_target_index_from_facts(
             statements,
             statement_facts,
-            aux_label_to_number=aux_label_to_number,
+            aux_label_to_number=normalized_aux_label_to_number,
         ),
         equation_candidates=equation_candidates,
         bibliography_registry=bibliography_registry,

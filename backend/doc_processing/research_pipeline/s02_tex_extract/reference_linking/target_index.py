@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +22,131 @@ class StatementReferenceFacts:
     labels: tuple[str, ...] = ()
     equation_labels: tuple[str, ...] = ()
     equation_numbers: tuple[str, ...] = ()
+
+    @classmethod
+    def from_statement_payload(
+        cls,
+        payload: Mapping[str, Any],
+        position: int,
+        *,
+        aux_label_to_number: Mapping[str, str] | None = None,
+        equation_labels: Sequence[str] | None = None,
+        equation_numbers: Sequence[str] | None = None,
+    ) -> StatementReferenceFacts:
+        row = _ExtractedStatementRow.from_payload(payload, position=position)
+        return row.to_reference_facts(
+            aux_label_to_number=_normalized_aux_label_map(aux_label_to_number or {}),
+            equation_labels=equation_labels or (),
+            equation_numbers=equation_numbers or (),
+        )
+
+    @classmethod
+    def from_payloads(
+        cls,
+        statements: Sequence[Mapping[str, Any]],
+        *,
+        aux_label_to_number: Mapping[str, str] | None = None,
+        equation_fact_provider: Callable[
+            [Mapping[str, Any]], tuple[Sequence[str], Sequence[str]]
+        ]
+        | None = None,
+    ) -> list[StatementReferenceFacts]:
+        normalized_aux_map = _normalized_aux_label_map(aux_label_to_number or {})
+        facts: list[StatementReferenceFacts] = []
+        for position, payload in enumerate(statements):
+            row = _ExtractedStatementRow.from_payload(payload, position=position)
+            equation_labels: Sequence[str] = ()
+            equation_numbers: Sequence[str] = ()
+            if equation_fact_provider is not None:
+                equation_labels, equation_numbers = equation_fact_provider(payload)
+            facts.append(
+                row.to_reference_facts(
+                    aux_label_to_number=normalized_aux_map,
+                    equation_labels=equation_labels,
+                    equation_numbers=equation_numbers,
+                )
+            )
+        return facts
+
+
+@dataclass(frozen=True, slots=True)
+class _ExtractedStatementRow:
+    statement_index: int
+    statement_type: str
+    full_text: str
+    raw_label: str | None
+    labels: tuple[str, ...]
+
+    @classmethod
+    def from_payload(
+        cls,
+        payload: Mapping[str, Any],
+        *,
+        position: int,
+    ) -> _ExtractedStatementRow:
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"statement row at position {position} must be a mapping")
+        context = f"statement row at position {position}"
+        if "index" in payload:
+            context = f"{context} (index={payload['index']!r})"
+
+        raw_index = payload.get("index")
+        if isinstance(raw_index, bool) or not isinstance(raw_index, int):
+            raise ValueError(f"{context} index must be an int")
+
+        statement_type = payload.get("type")
+        if not isinstance(statement_type, str) or not statement_type.strip():
+            raise ValueError(f"{context} type must be a non-empty string")
+
+        statement_text = payload.get("statement")
+        if not isinstance(statement_text, str):
+            raise ValueError(f"{context} statement must be a string")
+
+        proof = payload.get("proof")
+        if proof is not None and not isinstance(proof, str):
+            raise ValueError(f"{context} proof must be string|null")
+
+        raw_labels: list[str] = []
+        raw_label = payload.get("label")
+        primary_label = raw_label if isinstance(raw_label, str) else None
+        if primary_label is not None:
+            raw_labels.append(primary_label)
+        all_labels = payload.get("_all_labels")
+        if isinstance(all_labels, list):
+            raw_labels.extend(str(raw) for raw in all_labels)
+
+        text_parts = [statement_text, proof or ""]
+        return cls(
+            statement_index=raw_index,
+            statement_type=statement_type.strip(),
+            full_text="\n".join(part for part in text_parts if part),
+            raw_label=primary_label,
+            labels=tuple(_dedupe_normalized(raw_labels)),
+        )
+
+    def to_reference_facts(
+        self,
+        *,
+        aux_label_to_number: Mapping[str, str],
+        equation_labels: Sequence[str],
+        equation_numbers: Sequence[str],
+    ) -> StatementReferenceFacts:
+        locator = None
+        for label_key in self.labels:
+            locator = aux_label_to_number.get(label_key)
+            if locator:
+                break
+        if locator is None and self.raw_label is not None:
+            locator = self.raw_label.strip() or None
+
+        return StatementReferenceFacts(
+            statement_index=self.statement_index,
+            statement_type=self.statement_type,
+            locator=locator,
+            labels=self.labels,
+            equation_labels=tuple(_dedupe_normalized(equation_labels)),
+            equation_numbers=tuple(_dedupe_normalized(equation_numbers)),
+        )
 
 
 @dataclass(slots=True)
@@ -87,14 +212,6 @@ def _dedupe_normalized(values: Sequence[str]) -> list[str]:
     return deduped
 
 
-def _primary_target_value(statement: Mapping[str, Any]) -> str | None:
-    if isinstance(statement.get("_resolved_number"), str):
-        return str(statement["_resolved_number"])
-    if isinstance(statement.get("label"), str) and statement["label"].strip():
-        return statement["label"].strip()
-    return None
-
-
 def _coerce_statement_index(statement: Mapping[str, Any], *, position: int) -> int:
     if "index" not in statement:
         raise ValueError(
@@ -132,66 +249,15 @@ def _statement_target(
     locator: str | None = None,
 ) -> ReferenceTarget:
     statement_index = _coerce_statement_index(statement, position=-1)
-    display_text = locator or _primary_target_value(statement)
     return ReferenceTarget(
         target_kind="statement",
         index=statement_index,
         statement_index=statement_index,
         label=label,
-        locator=display_text,
-        display_text=display_text,
+        locator=locator,
+        display_text=locator,
         payload={"statement": statement},
     )
-
-
-def _facts_from_statement_payloads(
-    statements: list[dict[str, Any]],
-    aux_map: Mapping[str, str],
-) -> list[StatementReferenceFacts]:
-    facts: list[StatementReferenceFacts] = []
-    for position, statement in enumerate(statements):
-        raw_labels: list[str] = []
-        if isinstance(statement.get("label"), str):
-            raw_labels.append(statement["label"])
-        all_labels = statement.get("_all_labels")
-        if isinstance(all_labels, list):
-            raw_labels.extend(str(raw) for raw in all_labels)
-
-        labels = tuple(_dedupe_normalized(raw_labels))
-        locator = None
-        for label_key in labels:
-            locator = aux_map.get(label_key)
-            if locator:
-                break
-        if locator is None and isinstance(statement.get("label"), str):
-            locator = statement["label"].strip() or None
-
-        raw_equation_numbers = statement.get("_equation_numbers")
-        equation_numbers = (
-            tuple(_dedupe_normalized([str(raw) for raw in raw_equation_numbers]))
-            if isinstance(raw_equation_numbers, list)
-            else ()
-        )
-        raw_equation_labels = statement.get("_equation_labels")
-        equation_labels = (
-            tuple(_dedupe_normalized([str(raw) for raw in raw_equation_labels]))
-            if isinstance(raw_equation_labels, list)
-            else ()
-        )
-
-        facts.append(
-            StatementReferenceFacts(
-                statement_index=_coerce_statement_index(statement, position=position),
-                statement_type=str(statement.get("type"))
-                if statement.get("type") is not None
-                else None,
-                locator=locator,
-                labels=labels,
-                equation_labels=equation_labels,
-                equation_numbers=equation_numbers,
-            )
-        )
-    return facts
 
 
 def build_statement_reference_target_index_from_facts(
@@ -200,8 +266,7 @@ def build_statement_reference_target_index_from_facts(
     *,
     aux_label_to_number: Mapping[str, str] | None = None,
 ) -> ReferenceTargetIndex:
-    raw_aux_map = aux_label_to_number or {}
-    aux_map = _normalized_aux_label_map(raw_aux_map)
+    aux_map = _normalized_aux_label_map(aux_label_to_number or {})
     statements_by_index = _statements_by_index(statements)
     by_label: dict[str, list[ReferenceTarget]] = defaultdict(list)
     by_type_number: dict[tuple[str, str], list[ReferenceTarget]] = defaultdict(list)
@@ -225,15 +290,11 @@ def build_statement_reference_target_index_from_facts(
                 f"{facts.statement_index}; known statement count={len(statements_by_index)}"
             )
 
-        normalized_type = normalize_type(
-            facts.statement_type
-            if facts.statement_type is not None
-            else statement.get("type")
-        )
+        normalized_type = normalize_type(facts.statement_type)
         unique_label_keys = _dedupe_normalized(facts.labels)
-        locator = facts.locator.strip() if isinstance(facts.locator, str) else None
-        if locator is None and isinstance(statement.get("label"), str):
-            locator = statement["label"].strip() or None
+        locator = (
+            facts.locator.strip() if isinstance(facts.locator, str) else None
+        ) or None
 
         aux_typed_number_keys: list[str] = []
         for label_key in unique_label_keys:
@@ -312,11 +373,14 @@ def build_statement_reference_target_index(
     *,
     aux_label_to_number: Mapping[str, str] | None = None,
 ) -> ReferenceTargetIndex:
-    aux_map = _normalized_aux_label_map(aux_label_to_number or {})
+    statement_facts = StatementReferenceFacts.from_payloads(
+        statements,
+        aux_label_to_number=aux_label_to_number,
+    )
     return build_statement_reference_target_index_from_facts(
         statements,
-        _facts_from_statement_payloads(statements, aux_map),
-        aux_label_to_number=aux_map,
+        statement_facts,
+        aux_label_to_number=aux_label_to_number,
     )
 
 
