@@ -30,10 +30,7 @@ from doc_processing.retrieval.region_normalization import (
     page_indices_from_regions,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
-from doc_processing.statement_span_validation import (
-    STATEMENT_SPAN_MATCH_KINDS,
-    StatementSpanValidation,
-)
+from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
 from doc_processing.text_spans import SupportsSpanBounds, TextSpan, spans_overlap
 
 CHUNKER_VERSION = "1"
@@ -47,19 +44,6 @@ class StatementInterval:
     statement_span: TextSpan
     proof_span: TextSpan | None
     protected_span: TextSpan
-
-
-@dataclass(frozen=True, slots=True)
-class StatementSpanValidationRecord:
-    statement_index: int
-    name: str
-    match: StatementSpanValidation
-
-
-@dataclass(frozen=True, slots=True)
-class StatementIntervalResult:
-    intervals: list[StatementInterval]
-    validations: list[StatementSpanValidationRecord]
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,14 +125,14 @@ def _span_line_numbers(
 
 
 def _statement_span_validation_manifest(
-    validations: list[StatementSpanValidationRecord],
+    statement_metadata: Sequence[ParsedStatementMetadata],
 ) -> dict[str, Any]:
     match_kind_counts = {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
     accepted_count = 0
     skipped_examples: list[dict[str, Any]] = []
 
-    for validation in validations:
-        match = validation.match
+    for metadata in statement_metadata:
+        match = metadata.statement_span_validation
         match_kind_counts[match.kind] += 1
         if match.accepted:
             accepted_count += 1
@@ -157,8 +141,8 @@ def _statement_span_validation_manifest(
             continue
 
         example: dict[str, Any] = {
-            "statement_index": validation.statement_index,
-            "name": validation.name,
+            "statement_index": metadata.index,
+            "name": metadata.name,
             "kind": match.kind,
             "span_length": match.span_length,
             "statement_length": match.statement_length,
@@ -176,27 +160,19 @@ def _statement_span_validation_manifest(
 
     return {
         "accepted_count": accepted_count,
-        "skipped_count": len(validations) - accepted_count,
+        "skipped_count": len(statement_metadata) - accepted_count,
         "match_kind_counts": match_kind_counts,
         "skipped_examples": skipped_examples,
     }
 
 
 def _statement_intervals(
-    text: str, statement_metadata: list[ParsedStatementMetadata]
-) -> StatementIntervalResult:
+    statement_metadata: Sequence[ParsedStatementMetadata],
+) -> list[StatementInterval]:
     intervals: list[StatementInterval] = []
-    validations: list[StatementSpanValidationRecord] = []
 
     for metadata in statement_metadata:
         span_validation = metadata.statement_span_validation
-        validations.append(
-            StatementSpanValidationRecord(
-                statement_index=metadata.index,
-                name=metadata.name,
-                match=span_validation,
-            )
-        )
         if not span_validation.accepted:
             continue
 
@@ -220,7 +196,7 @@ def _statement_intervals(
             )
         )
 
-    return StatementIntervalResult(intervals=intervals, validations=validations)
+    return intervals
 
 
 def _build_rag_chunks_with_diagnostics(
@@ -240,11 +216,8 @@ def _build_rag_chunks_with_diagnostics(
         statement_records,
         document_markdown=text,
     )
-    interval_result = _statement_intervals(text, statement_metadata)
-    statement_intervals = interval_result.intervals
-    statement_span_validation = _statement_span_validation_manifest(
-        interval_result.validations
-    )
+    statement_intervals = _statement_intervals(statement_metadata)
+    statement_span_validation = _statement_span_validation_manifest(statement_metadata)
     if not text.strip():
         return RAGChunkBuildResult(
             chunks=[],

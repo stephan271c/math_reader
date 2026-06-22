@@ -257,10 +257,7 @@ def normalize_websearch_query(query: object) -> str:
             phrase, index = _consume_quoted_phrase(text, index)
             normalized = normalize_search_query(phrase)
             if normalized:
-                _append_websearch_term(
-                    parts,
-                    f'-"{normalized}"' if negated else f'"{normalized}"',
-                )
+                parts.append(f'-"{normalized}"' if negated else f'"{normalized}"')
             continue
 
         start = index
@@ -274,10 +271,7 @@ def normalize_websearch_query(query: object) -> str:
             index += 1
         normalized = normalize_search_query(text[start:index])
         if normalized:
-            _append_websearch_term(
-                parts,
-                f"-{normalized}" if negated else normalized,
-            )
+            parts.append(f"-{normalized}" if negated else normalized)
 
     if parts and parts[-1] == "OR":
         parts.pop()
@@ -358,13 +352,6 @@ def _consume_quoted_phrase(text: str, index: int) -> tuple[str, int]:
 def _append_websearch_or(parts: list[str]) -> None:
     if parts and parts[-1] != "OR":
         parts.append("OR")
-
-
-def _append_websearch_term(parts: list[str], term: str) -> None:
-    if parts and parts[-1] == "OR":
-        parts.append(term)
-        return
-    parts.append(term)
 
 
 def _replace_reference_command(match: re.Match[str]) -> str:
