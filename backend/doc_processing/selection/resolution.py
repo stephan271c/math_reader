@@ -187,13 +187,6 @@ class _SelectionRect:
 
 
 @dataclass(frozen=True, slots=True)
-class _ResolutionInputs:
-    lines: tuple[AlignmentLineReadModel, ...]
-    page_rects: dict[int, tuple[_SelectionRect, ...]]
-    sentence_spans: list[MarkdownSentenceSpan]
-
-
-@dataclass(frozen=True, slots=True)
 class _MarkdownSpanForGroup:
     start: int
     end: int
@@ -374,31 +367,6 @@ def _selection_rects_by_page(
     return page_rects
 
 
-def _parse_resolution_inputs(
-    *,
-    alignment: dict[str, Any],
-    pages: list[Any],
-    markdown_text: str | None,
-) -> _ResolutionInputs | None:
-    lines = parse_alignment_line_read_models(
-        alignment["lines"] if "lines" in alignment else [],
-        markdown_text=markdown_text,
-        error_cls=SelectionAlignmentInvariantError,
-    )
-    if not lines:
-        return None
-
-    page_rects = _selection_rects_by_page(pages)
-    if not page_rects:
-        return None
-
-    return _ResolutionInputs(
-        lines=lines,
-        page_rects=page_rects,
-        sentence_spans=split_markdown_sentences(markdown_text) if markdown_text else [],
-    )
-
-
 # ---------------------------------------------------------------------------
 # Runtime alignment resolution pipeline
 # ---------------------------------------------------------------------------
@@ -420,15 +388,20 @@ def resolve_from_alignment_index(
     4. preserve reliable raw selection edges or fall back to raw text;
     5. classify the base resolution method and attach debug metrics.
     """
-    inputs = _parse_resolution_inputs(
-        alignment=alignment,
-        pages=pages,
+    lines = parse_alignment_line_read_models(
+        alignment["lines"] if "lines" in alignment else [],
         markdown_text=markdown_text,
+        error_cls=SelectionAlignmentInvariantError,
     )
-    if inputs is None:
+    if not lines:
         return None
 
-    selected_lines = _select_alignment_lines(inputs.lines, inputs.page_rects)
+    page_rects = _selection_rects_by_page(pages)
+    if not page_rects:
+        return None
+
+    sentence_spans = split_markdown_sentences(markdown_text) if markdown_text else []
+    selected_lines = _select_alignment_lines(lines, page_rects)
     if not selected_lines:
         return None
 
@@ -436,7 +409,7 @@ def resolve_from_alignment_index(
         selected_lines=selected_lines,
         raw_text=raw_text,
         markdown_text=markdown_text,
-        sentence_spans=inputs.sentence_spans,
+        sentence_spans=sentence_spans,
     )
     if not resolved_parts.text:
         return None
@@ -461,7 +434,7 @@ def resolve_from_alignment_index(
         raw_text=raw_text,
         resolved_text=raw_edge_policy.text,
         selected_line_count=len(selected_lines),
-        selected_page_indices=tuple(sorted(inputs.page_rects)),
+        selected_page_indices=tuple(sorted(page_rects)),
         resolved_parts=resolved_parts,
         raw_edge_policy=raw_edge_policy,
     )

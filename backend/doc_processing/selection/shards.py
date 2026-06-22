@@ -432,11 +432,23 @@ def _validate_current_page_shard(
     _validate_alignment_page_meta(shard.get("page"), page_index=page_index)
     actual_mapped_line_count = 0
     for line_offset, line in enumerate(lines):
-        if _validate_alignment_line(
+        line_context = f"current alignment page {page_index} line {line_offset}"
+        parsed = parse_alignment_line_read_model(
             line,
-            page_index=page_index,
-            line_offset=line_offset,
-        ):
+            line_context=line_context,
+            markdown_text=None,
+            error_cls=AlignmentShardInvariantError,
+        )
+        if parsed.page_index != page_index:
+            raise AlignmentShardInvariantError(
+                f"current alignment page {page_index} line {line_offset}.page_index "
+                "must match row page_index"
+            )
+        line_is_mapped = any(
+            fragment.markdown_start is not None
+            for fragment in parsed.markdown_fragments
+        )
+        if line_is_mapped:
             actual_mapped_line_count += 1
     if len(lines) != pdf_line_count:
         raise AlignmentShardInvariantError(
@@ -470,29 +482,6 @@ def _validate_alignment_page_meta(page: object, *, page_index: int) -> None:
             raise AlignmentShardInvariantError(
                 f"{context}.{field_name} must be a finite number"
             )
-
-
-def _validate_alignment_line(
-    line: object,
-    *,
-    page_index: int,
-    line_offset: int,
-) -> bool:
-    line_context = f"current alignment page {page_index} line {line_offset}"
-    parsed = parse_alignment_line_read_model(
-        line,
-        line_context=line_context,
-        markdown_text=None,
-        error_cls=AlignmentShardInvariantError,
-    )
-    if parsed.page_index != page_index:
-        raise AlignmentShardInvariantError(
-            f"current alignment page {page_index} line {line_offset}.page_index "
-            "must match row page_index"
-        )
-    return any(
-        fragment.markdown_start is not None for fragment in parsed.markdown_fragments
-    )
 
 
 def parse_alignment_line_read_models(

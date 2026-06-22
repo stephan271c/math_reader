@@ -165,20 +165,6 @@ def _ordered_unique_line_regions(
     return ordered_regions
 
 
-def _candidate_line_for_region(
-    region: ResolvedLineRegion,
-    *,
-    line_offset: int,
-) -> CandidateLine:
-    return CandidateLine(
-        line=region.effective_line,
-        group_index=0,
-        line_index_in_group=line_offset,
-        spatial_score=1.0,
-        geometry_relation=region.geometry_relation,
-    )
-
-
 def _line_span_candidates_for_selection(
     candidate_line: CandidateLine,
     *,
@@ -204,25 +190,6 @@ def _line_span_candidates_for_selection(
         if not candidate.mode.startswith("fuzzy_")
         or candidate.token_end - candidate.token_start >= min_fuzzy_tokens
     ]
-
-
-def _markdown_slice_for_token_span(
-    *,
-    fragment: TextSlice,
-    token_window: TokenWindow,
-    token_start: int,
-    token_end: int,
-) -> TextSlice | None:
-    raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
-    if raw_span is None:
-        return None
-
-    relative_start, relative_end = raw_span
-    return _markdown_slice_for_relative_span(
-        fragment=fragment,
-        relative_start=relative_start,
-        relative_end=relative_end,
-    )
 
 
 def _markdown_slice_for_relative_span(
@@ -368,9 +335,12 @@ def _split_multiline_fragment_by_pdf_lines(
         return []
 
     candidate_lines = [
-        _candidate_line_for_region(
-            region,
-            line_offset=index,
+        CandidateLine(
+            line=region.effective_line,
+            group_index=0,
+            line_index_in_group=index,
+            spatial_score=1.0,
+            geometry_relation=region.geometry_relation,
         )
         for index, region in enumerate(ordered_regions)
     ]
@@ -390,11 +360,18 @@ def _split_multiline_fragment_by_pdf_lines(
     ):
         if candidate is None:
             continue
-        markdown_slice = _markdown_slice_for_token_span(
+        raw_span = token_window.raw_span_for_absolute_strict(
+            candidate.token_start,
+            candidate.token_end,
+        )
+        if raw_span is None:
+            continue
+
+        relative_start, relative_end = raw_span
+        markdown_slice = _markdown_slice_for_relative_span(
             fragment=fragment,
-            token_window=token_window,
-            token_start=candidate.token_start,
-            token_end=candidate.token_end,
+            relative_start=relative_start,
+            relative_end=relative_end,
         )
         if markdown_slice is None:
             continue
@@ -609,22 +586,6 @@ def _page_summary_from_lines(
 # ---------------------------------------------------------------------------
 
 
-def line_span_matcher(
-    text: str,
-    pdf_line_index: PdfLineIndex,
-    *,
-    bbox_regions: Sequence[PdfRegion],
-) -> list[LineRegion]:
-    from doc_processing.layout.layout_regions import match_text_to_line_regions
-
-    return match_text_to_line_regions(
-        text,
-        pdf_line_index,
-        bbox_regions=bbox_regions,
-        topk=1,
-    )
-
-
 def _global_block_start_for_page(
     retained_block_starts: list[int],
     page_index: int,
@@ -744,10 +705,13 @@ def _build_alignment_shard_for_page(
         text: str,
         bbox_regions: Sequence[PdfRegion],
     ) -> list[LineRegion]:
-        return line_span_matcher(
+        from doc_processing.layout.layout_regions import match_text_to_line_regions
+
+        return match_text_to_line_regions(
             text,
             pdf_line_index,
             bbox_regions=bbox_regions,
+            topk=1,
         )
 
     fragment_spans, next_markdown_cursor = build_pdf_backed_page_fragment_spans(

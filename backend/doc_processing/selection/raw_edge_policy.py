@@ -135,10 +135,6 @@ def _find_result_suffix_in_raw(
     return None
 
 
-def _join_raw_edge_parts(parts: list[str]) -> str:
-    return " ".join(part.strip() for part in parts if part.strip())
-
-
 def _preserve_raw_selection_edges(
     *,
     raw_text: str,
@@ -170,7 +166,13 @@ def _preserve_raw_selection_edges(
             suffix = raw_text[raw_tokens[raw_end - 1].raw_end :]
 
     if prefix or suffix:
-        return _join_raw_edge_parts([prefix, result_text, suffix]), True, False
+        return (
+            " ".join(
+                part.strip() for part in [prefix, result_text, suffix] if part.strip()
+            ),
+            True,
+            False,
+        )
 
     if (
         prefix_match is None

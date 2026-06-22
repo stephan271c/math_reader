@@ -145,10 +145,6 @@ def _canonical_json_sha256(payload: Any) -> str:
     return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
 
-def _optional_canonical_json_sha256(payload: Any | None) -> str | None:
-    return None if payload is None else _canonical_json_sha256(payload)
-
-
 def _require_source_pdf(source_pdf: object, context: str) -> None:
     if not isinstance(source_pdf, bytes):
         raise TypeError(f"{context} must be non-empty bytes.")
@@ -251,6 +247,8 @@ def build_artifact_source_digest_update(
         raise TypeError("Artifact source digest source_pdf must be bytes or None.")
     return ArtifactSourceDigests(
         ocr_markdown_sha256=_optional_sha256(markdown_text),
-        ocr_blocks_sha256=_optional_canonical_json_sha256(ocr_blocks),
+        ocr_blocks_sha256=(
+            None if ocr_blocks is None else _canonical_json_sha256(ocr_blocks)
+        ),
         source_pdf_sha256=_optional_sha256(source_pdf),
     )
