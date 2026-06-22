@@ -17,6 +17,7 @@ from doc_processing.references.identity import AbsoluteReferenceIdentity
 from .context import ResolutionContext
 from .contracts import InternalReferenceResolverStatementPayload
 from .equations import _link_equation_reference
+from .resolution_state import ReferenceResolutionState
 from .stats import ResolutionStats
 
 RESOLUTION_MARGIN_MIN = 15.0
@@ -245,66 +246,6 @@ def _resolve_candidate_choice(
     )
 
 
-def _set_resolution_metadata(
-    ref_copy: dict[str, Any],
-    *,
-    method: str,
-    confidence: str,
-    candidate_resolutions: list[dict[str, Any]] | None = None,
-    sub_locator: str | None = None,
-) -> None:
-    ref_copy["resolution_method"] = method
-    ref_copy["resolution_confidence"] = confidence
-    if candidate_resolutions:
-        ref_copy["candidate_resolutions"] = candidate_resolutions
-    else:
-        ref_copy.pop("candidate_resolutions", None)
-    if sub_locator:
-        ref_copy["sub_locator"] = sub_locator
-    else:
-        ref_copy.pop("sub_locator", None)
-
-
-def normalize_resolved_indices(ref_copy: dict[str, Any]) -> list[int]:
-    indices: list[int] = []
-    resolved_index = ref_copy.get("resolved_index")
-    if isinstance(resolved_index, bool):
-        raise ValueError(
-            f"resolved_index must be an integer statement index, not bool: {resolved_index}"
-        )
-    if isinstance(resolved_index, int):
-        indices.append(resolved_index)
-
-    return sorted(set(indices))
-
-
-def _set_resolved_from_indices(
-    ref_copy: dict[str, Any],
-    indices: list[int],
-    *,
-    statement_index: int,
-    statement_by_index: dict[int, InternalReferenceResolverStatementPayload],
-    preferred_primary: int | None = None,
-) -> None:
-    if not indices:
-        ref_copy["resolved_index"] = None
-        ref_copy["resolved_type"] = None
-        return
-
-    if preferred_primary is not None and preferred_primary in indices:
-        primary = preferred_primary
-    else:
-        primary = choose_nearest_candidate(statement_index, indices)
-    if primary is None:
-        ref_copy["resolved_index"] = None
-        ref_copy["resolved_type"] = None
-        return
-
-    ref_copy["resolved_index"] = primary
-    primary_type = statement_by_index[primary].get("type")
-    ref_copy["resolved_type"] = primary_type if isinstance(primary_type, str) else None
-
-
 def _resolve_primary_absolute_reference(
     ref_copy: dict[str, Any],
     *,
@@ -372,12 +313,20 @@ def _resolve_primary_absolute_reference(
     if parsed_type == "assumption" and len(selected_labels) > 1 and resolved_indices:
         preferred_primary = resolved_indices[0]
 
-    _set_resolved_from_indices(
-        ref_copy,
-        resolved_indices,
-        statement_index=statement["index"],
-        statement_by_index=context.statement_by_index,
-        preferred_primary=preferred_primary,
+    if preferred_primary is not None and preferred_primary in resolved_indices:
+        primary_index = preferred_primary
+    else:
+        primary_index = choose_nearest_candidate(statement["index"], resolved_indices)
+    primary_statement = (
+        context.statement_by_index.get(primary_index)
+        if primary_index is not None
+        else None
+    )
+    resolved_type = (
+        primary_statement.get("type")
+        if primary_statement is not None
+        and isinstance(primary_statement.get("type"), str)
+        else None
     )
 
     if resolved_indices:
@@ -386,12 +335,14 @@ def _resolve_primary_absolute_reference(
             if confidence == "high" and len(resolved_indices) == len(selected_labels)
             else "medium"
         )
-        _set_resolution_metadata(
-            ref_copy,
+        ReferenceResolutionState(
+            indices=tuple(resolved_indices),
+            primary_index=primary_index,
+            resolved_type=resolved_type,
             method=method,
             confidence=final_confidence,
             sub_locator=sub_locator,
-        )
+        ).apply_to_payload(ref_copy)
         return
 
     unresolved_method = method
@@ -404,13 +355,15 @@ def _resolve_primary_absolute_reference(
     else:
         unresolved_method = "absolute_not_found"
 
-    _set_resolution_metadata(
-        ref_copy,
+    ReferenceResolutionState(
+        indices=(),
+        primary_index=None,
+        resolved_type=None,
         method=unresolved_method,
         confidence="low",
-        candidate_resolutions=candidate_resolutions,
+        candidate_resolutions=tuple(candidate_resolutions),
         sub_locator=sub_locator,
-    )
+    ).apply_to_payload(ref_copy)
 
 
 def resolve_single_absolute_reference(
@@ -453,15 +406,32 @@ def resolve_single_absolute_reference(
             allow_statement_links=not prefer_statement_target,
         )
 
-        combined = set(normalize_resolved_indices(ref_copy))
+        combined = set(ReferenceResolutionState.from_payload(ref_copy).indices)
         if not prefer_statement_target:
             combined.update(linked_indices)
-        _set_resolved_from_indices(
-            ref_copy,
-            sorted(combined),
-            statement_index=statement["index"],
-            statement_by_index=context.statement_by_index,
+        combined_indices = sorted(combined)
+        primary_index = choose_nearest_candidate(statement["index"], combined_indices)
+        primary_statement = (
+            context.statement_by_index.get(primary_index)
+            if primary_index is not None
+            else None
         )
+        resolved_type = (
+            primary_statement.get("type")
+            if primary_statement is not None
+            and isinstance(primary_statement.get("type"), str)
+            else None
+        )
+        existing_state = ReferenceResolutionState.from_payload(ref_copy)
+        ReferenceResolutionState(
+            indices=tuple(combined_indices),
+            primary_index=primary_index,
+            resolved_type=resolved_type,
+            method=existing_state.method,
+            confidence=existing_state.confidence,
+            candidate_resolutions=existing_state.candidate_resolutions,
+            sub_locator=existing_state.sub_locator,
+        ).apply_to_payload(ref_copy)
 
         equation_link = ref_copy.get("equation_link")
         if (
@@ -470,10 +440,13 @@ def resolve_single_absolute_reference(
             and isinstance(equation_link, dict)
             and equation_link.get("status") == "linked_bbox_only"
         ):
-            _set_resolution_metadata(
-                ref_copy,
+            current_state = ReferenceResolutionState.from_payload(ref_copy)
+            ReferenceResolutionState(
+                indices=current_state.indices,
+                primary_index=current_state.primary_index,
+                resolved_type=current_state.resolved_type,
                 method="equation_fallback_rejected_statement_preferred",
                 confidence="low",
-                candidate_resolutions=ref_copy.get("candidate_resolutions"),
-                sub_locator=ref_copy.get("sub_locator"),
-            )
+                candidate_resolutions=current_state.candidate_resolutions,
+                sub_locator=current_state.sub_locator,
+            ).apply_to_payload(ref_copy)

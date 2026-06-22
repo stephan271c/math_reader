@@ -17,7 +17,7 @@ from doc_processing.latex_utils.references.parsing import parse_sub_locator
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.layout.bbox_index import DocumentBboxIndex
 
-from .absolute import normalize_resolved_indices, resolve_single_absolute_reference
+from .absolute import resolve_single_absolute_reference
 from .classification import assign_analysis_status
 from .context import ResolutionContext
 from .contracts import (
@@ -31,6 +31,7 @@ from .contracts import (
     resolver_semantic_locator_components_from_payload,
 )
 from .equations import load_bbox_index
+from .resolution_state import ReferenceResolutionState
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
 from .summary import build_reference_resolution_summary
@@ -241,43 +242,6 @@ def attach_used_by_links(
         )
 
 
-def _resolve_absolute_reference_and_record(
-    ref_copy: dict[str, Any],
-    *,
-    statement: InternalReferenceResolverStatementPayload,
-    context: ResolutionContext,
-    stats: ResolutionStats,
-    unresolved: list[UnresolvedReferenceRecord],
-    link_equation_bboxes: bool,
-    bbox_near_window: int,
-    bbox_global_fallback: bool,
-    bbox_anchor_topk: int,
-) -> None:
-    stats.record_absolute_reference()
-    if ref_copy.get("grouped_atomic"):
-        ref_copy["resolution_method"] = "grouped_atomic_member"
-
-    resolve_single_absolute_reference(
-        ref_copy,
-        statement=statement,
-        context=context,
-        stats=stats,
-        link_equation_bboxes=link_equation_bboxes,
-        bbox_near_window=bbox_near_window,
-        bbox_global_fallback=bbox_global_fallback,
-        bbox_anchor_topk=bbox_anchor_topk,
-    )
-
-    final_indices = normalize_resolved_indices(ref_copy)
-    stats.record_resolution_method(ref_copy, unresolved=not final_indices)
-    if final_indices:
-        stats.record_absolute_resolved()
-        return
-
-    stats.record_absolute_unresolved()
-    unresolved.append(UnresolvedReferenceRecord.from_payload(statement, ref_copy))
-
-
 def _resolve_statement_references(
     statement: InternalReferenceResolverStatementPayload,
     *,
@@ -320,26 +284,42 @@ def _resolve_statement_references(
                 else:
                     ref_copy.setdefault("resolution_method", "non_absolute_unresolved")
                     ref_copy.setdefault("resolution_confidence", "low")
+                resolution_state = ReferenceResolutionState.from_payload(ref_copy)
                 stats.record_resolution_method(
                     ref_copy,
-                    unresolved=not normalize_resolved_indices(ref_copy),
+                    unresolved=not resolution_state.is_resolved,
                 )
                 status = assign_analysis_status(ref_copy)
                 stats.record_analysis_status(status, kind_key=kind_key)
                 updated_references.append(cast(ResolverReferencePayload, ref_copy))
                 continue
 
-            _resolve_absolute_reference_and_record(
+            stats.record_absolute_reference()
+            if ref_copy.get("grouped_atomic"):
+                ref_copy["resolution_method"] = "grouped_atomic_member"
+
+            resolve_single_absolute_reference(
                 ref_copy,
                 statement=statement,
                 context=context,
                 stats=stats,
-                unresolved=unresolved,
                 link_equation_bboxes=link_equation_bboxes,
                 bbox_near_window=bbox_near_window,
                 bbox_global_fallback=bbox_global_fallback,
                 bbox_anchor_topk=bbox_anchor_topk,
             )
+            resolution_state = ReferenceResolutionState.from_payload(ref_copy)
+            stats.record_resolution_method(
+                ref_copy,
+                unresolved=not resolution_state.is_resolved,
+            )
+            if resolution_state.is_resolved:
+                stats.record_absolute_resolved()
+            else:
+                stats.record_absolute_unresolved()
+                unresolved.append(
+                    UnresolvedReferenceRecord.from_payload(statement, ref_copy)
+                )
             status = assign_analysis_status(ref_copy)
             stats.record_analysis_status(status, kind_key="absolute")
             updated_references.append(cast(ResolverReferencePayload, ref_copy))

@@ -27,3 +27,7 @@ class ReferenceResolutionClassificationTests(unittest.TestCase):
         self.assertEqual(assign_analysis_status(citation_statement_ref), "citation")
         self.assertEqual(assign_analysis_status(equation_failure_ref), "failure")
         self.assertEqual(assign_analysis_status(failure_ref), "failure")
+
+    def test_assign_analysis_status_rejects_bool_resolved_index(self) -> None:
+        with self.assertRaises(ValueError):
+            assign_analysis_status({"resolved_index": True})

@@ -984,3 +984,37 @@ def test_resolve_references_rejects_bool_resolved_index_before_status() -> None:
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
+
+
+def test_resolve_references_rejects_bool_resolved_indices_before_status() -> None:
+    statements = [
+        _resolver_statement(index=10),
+        _resolver_statement(
+            index=20,
+            references=[
+                {
+                    "raw": "previous result",
+                    "kind": "relative",
+                    "target": None,
+                    "resolved_indices": [True],
+                    "citation": None,
+                }
+            ],
+        ),
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"resolver statement at position 1 reference 0 field "
+            r"'resolved_indices' must be a list of integers"
+        ),
+    ):
+        resolve_references(
+            statements,
+            bbox_index=None,
+            link_equation_bboxes=False,
+            bbox_near_window=40,
+            bbox_global_fallback=True,
+            bbox_anchor_topk=3,
+        )

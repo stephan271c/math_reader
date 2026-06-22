@@ -4,15 +4,11 @@ from doc_processing.latex_utils.references.semantics import (
     enrich_reference_classification,
     expand_reference_variants,
 )
+from doc_processing.references.resolution_state import ReferenceResolutionState
 
 
 def _is_success_reference(ref_copy: dict[str, object]) -> bool:
-    if isinstance(ref_copy.get("resolved_index"), int):
-        return True
-    if (
-        isinstance(ref_copy.get("resolved_indices"), list)
-        and ref_copy["resolved_indices"]
-    ):
+    if ReferenceResolutionState.from_payload(ref_copy).is_resolved:
         return True
     equation_link = ref_copy.get("equation_link")
     if isinstance(equation_link, dict):

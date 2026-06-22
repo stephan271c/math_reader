@@ -346,6 +346,38 @@ def test_ambiguous_candidate_diagnostics_use_neutral_locality_fields() -> None:
         assert "same_part" not in candidate
 
 
+def test_resolve_references_counts_list_only_resolved_indices_as_resolved() -> None:
+    statement = _resolver_statement(
+        references=[
+            {
+                "raw": "previously resolved reference",
+                "kind": "relative",
+                "resolved_indices": [2, 4],
+            }
+        ]
+    )
+
+    result = resolve_references(
+        [statement],
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[0]["references"][0]
+    assert resolved_ref["analysis_status"] == "success"
+    assert result.stats["analysis_success_total"] == 1
+    assert (
+        result.stats["unresolved_resolution_method_counts"].get(
+            "non_absolute_unresolved",
+            0,
+        )
+        == 0
+    )
+
+
 def test_resolve_directory_projects_shared_statement_fields(tmp_path) -> None:
     part_path = tmp_path / "paper_part_001.json"
     part_path.write_text(
