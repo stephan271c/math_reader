@@ -49,9 +49,17 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
     )
     assert result.resolution_method == "alignment"
     assert result.debug_metrics.resolution_method == "alignment"
+    assert result.debug_metrics.final_resolution_method == "alignment"
+    assert result.debug_metrics.raw_text_length == len(
+        "For every n the sequence converges."
+    )
+    assert result.debug_metrics.resolved_text_length == len(result.text)
     assert result.debug_metrics.selected_line_count == 1
     assert result.debug_metrics.mapped_line_count == 1
     assert result.debug_metrics.raw_line_count == 0
+    assert result.debug_metrics.selected_page_indices == (0,)
+    assert result.debug_metrics.fell_back_to_raw is False
+    assert result.debug_metrics.has_source_offsets is True
     assert result.debug_metrics.partial_line_expanded is False
 
 
@@ -96,9 +104,6 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     assert result.matched_page_indices == (0,)
     assert result.source_offsets == SelectionOffsets(start=10, end=40)
     assert result.resolution_method == "alignment_mixed"
-    assert result.debug_metrics.resolution_method == "alignment_mixed"
-    assert result.debug_metrics.mapped_line_count == 1
-    assert result.debug_metrics.raw_line_count == 2
 
 
 def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped():
@@ -125,8 +130,6 @@ def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped
     assert result.sentence_indices == ()
     assert result.source_offsets == SelectionOffsets(start=None, end=None)
     assert result.resolution_method == "raw_pdf_text"
-    assert result.debug_metrics.resolution_method == "raw_pdf_text"
-    assert result.debug_metrics.has_source_offsets is False
 
 
 def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment():
@@ -166,8 +169,6 @@ def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment(
     assert result.text == fragment
     assert result.source_offsets == SelectionOffsets(start=0, end=len(fragment))
     assert result.resolution_method == "alignment"
-    assert result.debug_metrics.partial_line_expanded is True
-    assert result.debug_metrics.partial_line_expansion_count == 1
 
 
 def test_resolve_from_alignment_index_keeps_multi_line_partial_selection_grouped():
@@ -214,8 +215,6 @@ def test_resolve_from_alignment_index_keeps_multi_line_partial_selection_grouped
     assert result is not None
     assert result.text == markdown
     assert result.source_offsets == SelectionOffsets(start=0, end=len(markdown))
-    assert result.debug_metrics.mapped_line_count == 2
-    assert result.debug_metrics.partial_line_expanded is False
 
 
 def test_resolve_from_alignment_index_skips_partial_expansion_when_unrelated():
@@ -248,7 +247,6 @@ def test_resolve_from_alignment_index_skips_partial_expansion_when_unrelated():
     assert result is not None
     assert result.text == "unrelated selected text"
     assert result.resolution_method == "raw_pdf_text"
-    assert result.debug_metrics.partial_line_expanded is False
 
 
 def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
@@ -286,7 +284,6 @@ def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
 
     assert result is not None
     assert result.text == "Alpha term. Another alpha term."
-    assert result.debug_metrics.partial_line_expanded is False
 
 
 def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once():

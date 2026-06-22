@@ -12,21 +12,18 @@ from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
-    _statement_part_spans,
     add_statement_context_to_selection,
+    normalize_statement_part_span,
 )
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
-from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.selection.resolution import (
-    MatchedBlocksByPage,
     SelectionLineRegion,
     SelectionOffsets,
-    SelectionResolutionDebugMetrics,
-    SelectionResolutionResult,
 )
+from tests.selection_result_builders import selection_resolution_result
 
 
 def _selection_payload(result):
@@ -37,134 +34,265 @@ def _selection_payload(result):
     return result
 
 
-def _typed_selection_result(
+async def _seed_statement_row(
+    session_factory,
     *,
-    text: str,
-    raw_pdf_text: str | None = None,
-    source_offsets: SelectionOffsets | None = None,
-    sentence_indices: tuple[int, ...] = (),
-    matched_page_indices: tuple[int, ...] = (),
-    line_regions: tuple[SelectionLineRegion, ...] = (),
-    matched_blocks_by_page: tuple[MatchedBlocksByPage, ...] = (),
-    text_match_score: float = 1.0,
-    resolution_method: str = "alignment",
-    selected_line_count: int = 1,
-    mapped_line_count: int = 1,
-    raw_line_count: int = 0,
-    selected_page_indices: tuple[int, ...] = (),
-) -> SelectionResolutionResult:
-    offsets = source_offsets or SelectionOffsets(start=None, end=None)
-    raw = raw_pdf_text if raw_pdf_text is not None else text
-    debug_metrics = SelectionResolutionDebugMetrics(
-        resolution_method=resolution_method,
-        final_resolution_method=resolution_method,
-        text_match_score=text_match_score,
-        raw_text_length=len(raw),
-        resolved_text_length=len(text),
-        selected_line_count=selected_line_count,
-        mapped_line_count=mapped_line_count,
-        raw_line_count=raw_line_count,
-        selected_page_indices=selected_page_indices,
-        preserved_raw_edges=False,
-        fell_back_to_raw=resolution_method == "raw_pdf_text",
-        partial_line_expanded=False,
-        partial_line_expansion_count=0,
-        has_source_offsets=offsets.has_valid_span,
-        statement_expanded=False,
-    )
-    return SelectionResolutionResult(
-        text=text,
-        raw_pdf_text=raw,
-        sentence_indices=sentence_indices,
-        source_offsets=offsets,
-        matched_page_indices=matched_page_indices,
-        line_regions=line_regions,
-        matched_blocks_by_page=matched_blocks_by_page,
-        text_match_score=text_match_score,
-        resolution_method=resolution_method,
-        debug_metrics=debug_metrics,
-    )
-
-
-def _statement_record(**overrides: object) -> StatementIndexRecord:
-    values = {
-        "id": object(),
-        "document_id": uuid4(),
+    document_id: UUID,
+    markdown: str,
+    **statement_overrides: object,
+) -> None:
+    statement_values = {
+        "document_id": document_id,
         "statement_index": 3,
         "statement_type": "Lemma",
         "author_label": "3",
-        "system_number": None,
         "statement_text": "Lemma 3. A statement.",
         "proof_text": None,
-        "labels": [],
         "markdown_start_offset": 0,
         "markdown_end_offset": 20,
-        "markdown_start_line": 1,
-        "markdown_end_line": 1,
-        "page_start_index": None,
-        "page_end_index": None,
-        "page_indices": [],
-        "pdf_regions": [],
-        "line_regions": [],
-        "proof_markdown_start_offset": None,
-        "proof_markdown_end_offset": None,
-        "proof_markdown_start_line": None,
-        "proof_markdown_end_line": None,
-        "proof_page_start_index": None,
-        "proof_page_end_index": None,
-        "proof_page_indices": [],
-        "proof_pdf_regions": [],
-        "proof_line_regions": [],
+        "page_indices_json": [],
+        "pdf_regions_json": [],
+        "line_regions_json": [],
+        "proof_page_indices_json": [],
+        "proof_pdf_regions_json": [],
+        "proof_line_regions_json": [],
         "equations": [],
         "references": [],
         "used_by": [],
     }
-    values.update(overrides)
-    return StatementIndexRecord(**values)
+    statement_values.update(statement_overrides)
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Selection Doc",
+                original_filename="selection.pdf",
+                file_size=10,
+                checksum_sha256="s" * 64,
+                status=DocumentStatus.statements_ready,
+            )
+        )
+        session.add(
+            DocumentArtifact(
+                document_id=document_id,
+                ocr_markdown=markdown,
+                ocr_blocks_json=[],
+            )
+        )
+        session.add(DocumentStatement(**statement_values))
+        await session.commit()
 
 
-def test_statement_part_spans_treats_fully_absent_parts_as_absent() -> None:
-    statement = _statement_record(
+async def test_statement_context_treats_fully_absent_offsets_as_non_expanding(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    markdown = "Lemma 3. A statement."
+    await _seed_statement_row(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
         markdown_start_offset=None,
         markdown_end_offset=None,
         proof_markdown_start_offset=None,
         proof_markdown_end_offset=None,
+        line_regions_json=[
+            {
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "global_line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+            }
+        ],
     )
 
-    assert _statement_part_spans(statement) == []
+    async with session_factory() as session:
+        result = await add_statement_context_to_selection(
+            document_id=document_id,
+            markdown_text=markdown,
+            result=ResolvedSelectionDraft.from_resolution_result(
+                document_id=document_id,
+                result=selection_resolution_result(
+                    text="line selection",
+                    line_regions=(
+                        SelectionLineRegion(
+                            page_index=0,
+                            block_index=0,
+                            line_index=0,
+                            global_line_index=0,
+                            bbox_2d=(0, 0, 100, 20),
+                            text_excerpt=markdown,
+                        ),
+                    ),
+                    matched_page_indices=(0,),
+                    selected_page_indices=(0,),
+                ),
+            ),
+            session=session,
+        )
+    result = _selection_payload(result)
+
+    assert result["text"] == "line selection"
+    assert result["statements"][0]["matched_parts"] == ["statement"]
+    assert result["selection_expansion"] is None
 
 
-def test_statement_part_spans_keeps_independent_optional_parts() -> None:
-    statement = _statement_record(
+async def test_statement_context_keeps_independent_proof_offsets(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    proof = "Proof. Optional proof span."
+    markdown = f"Heading before proof. {proof}"
+    proof_start = markdown.index(proof)
+    proof_end = proof_start + len(proof)
+    await _seed_statement_row(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        statement_text="Lemma 3. A statement.",
+        proof_text=proof,
         markdown_start_offset=None,
         markdown_end_offset=None,
-        proof_markdown_start_offset=21,
-        proof_markdown_end_offset=40,
+        proof_markdown_start_offset=proof_start,
+        proof_markdown_end_offset=proof_end,
     )
 
-    assert _statement_part_spans(statement) == [("proof", 21, 40)]
+    async with session_factory() as session:
+        result = await add_statement_context_to_selection(
+            document_id=document_id,
+            markdown_text=markdown,
+            result=ResolvedSelectionDraft.from_resolution_result(
+                document_id=document_id,
+                result=selection_resolution_result(
+                    text=proof,
+                    source_offsets=SelectionOffsets(start=proof_start, end=proof_end),
+                    sentence_indices=(0,),
+                ),
+            ),
+            session=session,
+        )
+    result = _selection_payload(result)
+
+    assert result["text"] == proof
+    assert result["source_offsets"] == {"start": proof_start, "end": proof_end}
+    assert result["statements"][0]["matched_parts"] == ["proof"]
+    assert result["selection_expansion"]["expanded_statement_indices"] == [3]
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
         {"markdown_start_offset": 10, "markdown_end_offset": None},
-        {"proof_markdown_start_offset": 10, "proof_markdown_end_offset": None},
-        {"markdown_start_offset": True, "markdown_end_offset": 20},
-        {"markdown_start_offset": "0", "markdown_end_offset": 20},
         {"markdown_start_offset": -1, "markdown_end_offset": 20},
         {"markdown_start_offset": 20, "markdown_end_offset": 20},
         {"markdown_start_offset": 21, "markdown_end_offset": 20},
-        {"proof_markdown_start_offset": False, "proof_markdown_end_offset": 20},
+        {"proof_markdown_start_offset": 10, "proof_markdown_end_offset": None},
         {"proof_markdown_start_offset": -1, "proof_markdown_end_offset": 20},
         {"proof_markdown_start_offset": 21, "proof_markdown_end_offset": 20},
     ],
 )
-def test_statement_part_spans_rejects_malformed_present_spans(
+async def test_statement_context_rejects_malformed_present_spans(
+    session_factory,
     overrides: dict[str, object],
 ) -> None:
+    document_id = uuid4()
+    markdown = "Lemma 3. A statement."
+    await _seed_statement_row(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        line_regions_json=[
+            {
+                "page_index": 0,
+                "block_index": 0,
+                "line_index": 0,
+                "global_line_index": 0,
+                "bbox_2d": [0, 0, 100, 20],
+            }
+        ],
+        **overrides,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(DocumentSelectionInvariantError):
+            await add_statement_context_to_selection(
+                document_id=document_id,
+                markdown_text=markdown,
+                result=ResolvedSelectionDraft.from_resolution_result(
+                    document_id=document_id,
+                    result=selection_resolution_result(
+                        text="line selection",
+                        line_regions=(
+                            SelectionLineRegion(
+                                page_index=0,
+                                block_index=0,
+                                line_index=0,
+                                global_line_index=0,
+                                bbox_2d=(0, 0, 100, 20),
+                                text_excerpt=markdown,
+                            ),
+                        ),
+                        matched_page_indices=(0,),
+                        selected_page_indices=(0,),
+                    ),
+                ),
+                session=session,
+            )
+
+
+@pytest.mark.parametrize(
+    ("fields", "part_name"),
+    [
+        (
+            {"markdown_start_offset": True, "markdown_end_offset": 20},
+            "statement",
+        ),
+        (
+            {"markdown_start_offset": 0, "markdown_end_offset": False},
+            "statement",
+        ),
+        (
+            {"markdown_start_offset": "0", "markdown_end_offset": 20},
+            "statement",
+        ),
+        (
+            {"markdown_start_offset": 0, "markdown_end_offset": "20"},
+            "statement",
+        ),
+        (
+            {"proof_markdown_start_offset": False, "proof_markdown_end_offset": 20},
+            "proof",
+        ),
+        (
+            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": True},
+            "proof",
+        ),
+    ],
+)
+def test_statement_part_span_rejects_malformed_types(
+    fields: dict[str, object],
+    part_name: str,
+) -> None:
+    start_key = (
+        "markdown_start_offset"
+        if part_name == "statement"
+        else "proof_markdown_start_offset"
+    )
+    end_key = (
+        "markdown_end_offset"
+        if part_name == "statement"
+        else "proof_markdown_end_offset"
+    )
+
     with pytest.raises(DocumentSelectionInvariantError):
-        _statement_part_spans(_statement_record(**overrides))
+        normalize_statement_part_span(
+            statement_index=3,
+            part_name=part_name,
+            start=fields[start_key],
+            end=fields[end_key],
+        )
 
 
 async def _seed_statement_document(
@@ -241,7 +369,7 @@ async def test_statement_context_expands_statement_without_proof(
             markdown_text=statement,
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                result=_typed_selection_result(
+                result=selection_resolution_result(
                     text=statement[:selected_end],
                     source_offsets=SelectionOffsets(start=0, end=selected_end),
                     sentence_indices=(0,),
@@ -315,7 +443,7 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                result=_typed_selection_result(
+                result=selection_resolution_result(
                     text=statement[:selected_end],
                     source_offsets=SelectionOffsets(start=0, end=selected_end),
                     sentence_indices=(0,),
@@ -413,7 +541,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                result=_typed_selection_result(
+                result=selection_resolution_result(
                     text="line selection",
                     line_regions=(
                         SelectionLineRegion(
@@ -544,7 +672,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
             markdown_text=markdown,
             result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                result=_typed_selection_result(
+                result=selection_resolution_result(
                     text="bbox selection",
                     line_regions=(
                         SelectionLineRegion(
@@ -577,11 +705,9 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
     document_id = uuid4()
     draft = ResolvedSelectionDraft.from_resolution_result(
         document_id=document_id,
-        result=_typed_selection_result(
+        result=selection_resolution_result(
             text="Unmapped selection.",
             source_offsets=SelectionOffsets(start=None, end=None),
-            selected_line_count=0,
-            mapped_line_count=0,
             selected_page_indices=(),
         ),
     )
@@ -654,7 +780,7 @@ async def test_statement_context_rejects_dangling_relationship_pointers(
                 markdown_text=statement,
                 result=ResolvedSelectionDraft.from_resolution_result(
                     document_id=document_id,
-                    result=_typed_selection_result(
+                    result=selection_resolution_result(
                         text=statement[:20],
                         source_offsets=SelectionOffsets(start=0, end=20),
                     ),

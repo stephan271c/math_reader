@@ -21,58 +21,8 @@ from doc_processing.selection.resolution import (
     SelectionAlignmentInvariantError,
     SelectionLineRegion,
     SelectionOffsets,
-    SelectionResolutionDebugMetrics,
-    SelectionResolutionResult,
 )
-
-
-def _typed_selection_result(
-    *,
-    text: str,
-    raw_pdf_text: str | None = None,
-    source_offsets: SelectionOffsets | None = None,
-    sentence_indices: tuple[int, ...] = (),
-    matched_page_indices: tuple[int, ...] = (),
-    line_regions: tuple[SelectionLineRegion, ...] = (),
-    matched_blocks_by_page: tuple[MatchedBlocksByPage, ...] = (),
-    text_match_score: float = 1.0,
-    resolution_method: str = "alignment",
-    selected_line_count: int = 1,
-    mapped_line_count: int = 1,
-    raw_line_count: int = 0,
-    selected_page_indices: tuple[int, ...] = (),
-) -> SelectionResolutionResult:
-    offsets = source_offsets or SelectionOffsets(start=None, end=None)
-    raw = raw_pdf_text if raw_pdf_text is not None else text
-    debug_metrics = SelectionResolutionDebugMetrics(
-        resolution_method=resolution_method,
-        final_resolution_method=resolution_method,
-        text_match_score=text_match_score,
-        raw_text_length=len(raw),
-        resolved_text_length=len(text),
-        selected_line_count=selected_line_count,
-        mapped_line_count=mapped_line_count,
-        raw_line_count=raw_line_count,
-        selected_page_indices=selected_page_indices,
-        preserved_raw_edges=False,
-        fell_back_to_raw=resolution_method == "raw_pdf_text",
-        partial_line_expanded=False,
-        partial_line_expansion_count=0,
-        has_source_offsets=offsets.has_valid_span,
-        statement_expanded=False,
-    )
-    return SelectionResolutionResult(
-        text=text,
-        raw_pdf_text=raw,
-        sentence_indices=sentence_indices,
-        source_offsets=offsets,
-        matched_page_indices=matched_page_indices,
-        line_regions=line_regions,
-        matched_blocks_by_page=matched_blocks_by_page,
-        text_match_score=text_match_score,
-        resolution_method=resolution_method,
-        debug_metrics=debug_metrics,
-    )
+from tests.selection_result_builders import selection_resolution_result
 
 
 def _statement_index_record(
@@ -204,7 +154,7 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
     )
     draft = ResolvedSelectionDraft.from_resolution_result(
         document_id=uuid4(),
-        result=_typed_selection_result(
+        result=selection_resolution_result(
             text="mapped text",
             raw_pdf_text="raw text",
             source_offsets=SelectionOffsets(start=3, end=14),

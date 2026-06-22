@@ -226,16 +226,16 @@ def _statement_part_spans(
     statement: StatementIndexRecord,
 ) -> list[tuple[str, int, int]]:
     spans: list[tuple[str, int, int]] = []
-    statement_span = _statement_part_span(
-        statement,
+    statement_span = normalize_statement_part_span(
+        statement_index=statement.statement_index,
         part_name="statement",
         start=statement.markdown_start_offset,
         end=statement.markdown_end_offset,
     )
     if statement_span is not None:
         spans.append(statement_span)
-    proof_span = _statement_part_span(
-        statement,
+    proof_span = normalize_statement_part_span(
+        statement_index=statement.statement_index,
         part_name="proof",
         start=statement.proof_markdown_start_offset,
         end=statement.proof_markdown_end_offset,
@@ -245,18 +245,16 @@ def _statement_part_spans(
     return spans
 
 
-def _statement_part_span(
-    statement: StatementIndexRecord,
+def normalize_statement_part_span(
     *,
+    statement_index: int,
     part_name: str,
     start: object,
     end: object,
 ) -> tuple[str, int, int] | None:
     if start is None and end is None:
         return None
-    field_prefix = (
-        f"statement_index={statement.statement_index} {part_name} markdown span"
-    )
+    field_prefix = f"statement_index={statement_index} {part_name} markdown span"
     if start is None or end is None:
         raise DocumentSelectionInvariantError(
             f"Malformed {field_prefix}: start and end must both be present or absent."

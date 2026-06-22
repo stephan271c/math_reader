@@ -53,7 +53,6 @@ from doc_processing.layout.pdf_line_index import (
     iter_pdf_document_pages,
     normalize_geometry_match_text,
 )
-from doc_processing.markdown.parsing import split_markdown_sentences  # noqa: F401
 from doc_processing.matching.tokens import (
     TokenWindow,
     TokenizedText,
