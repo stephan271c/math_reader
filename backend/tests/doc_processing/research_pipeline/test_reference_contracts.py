@@ -9,6 +9,89 @@ from doc_processing.research_pipeline.s02_tex_extract.reference_linking.contract
     ReferenceResolutionResult,
     ReferenceTarget,
 )
+from doc_processing.research_pipeline.s02_tex_extract.reference_linking.ref_object_registry import (
+    ReferenceObjectRegistry,
+)
+
+
+def _equation_target() -> ReferenceTarget:
+    return ReferenceTarget(
+        target_kind="equation",
+        index=4,
+        label="eq:main",
+        locator="2.4",
+        display_text="2.4",
+        payload={
+            "candidate": {
+                "display_numbers": ["2.4"],
+                "latex_labels": ["eq:main"],
+                "source_file": "paper.tex",
+                "source_file_rel": "paper.tex",
+                "line_number": 12,
+                "line_context": {"prev": "", "line": "x=y", "next": ""},
+                "content_excerpt": "x=y",
+            },
+            "provenance": "source_registry",
+        },
+    )
+
+
+def _bibliography_target() -> ReferenceTarget:
+    return ReferenceTarget(
+        target_kind="bibliography",
+        index=2,
+        label="Smith24",
+        display_text="12",
+        payload={
+            "entry": {
+                "bib_key": "Smith24",
+                "citation_marker": "12",
+                "entry_text": "Smith.",
+                "source_file": "refs.bib",
+                "source_file_rel": "refs.bib",
+                "provenance": "source_registry",
+            }
+        },
+    )
+
+
+def _non_math_target() -> ReferenceTarget:
+    return ReferenceTarget(
+        target_kind="non_math",
+        index=1,
+        label="fig:main",
+        display_text="fig:main",
+        payload={
+            "candidate": {
+                "object_type": "figure",
+                "latex_label": "fig:main",
+                "source_file": "paper.tex",
+                "source_file_rel": "paper.tex",
+                "line_number": 8,
+                "line_context": {"prev": "", "line": "figure", "next": ""},
+                "content_excerpt": "figure",
+            }
+        },
+    )
+
+
+def _label_target() -> ReferenceTarget:
+    return ReferenceTarget(
+        target_kind="label",
+        index=1,
+        label="sec:intro",
+        display_text="sec:intro",
+        payload={
+            "candidate": {
+                "latex_label": "sec:intro",
+                "source_file": "paper.tex",
+                "source_file_rel": "paper.tex",
+                "line_number": 5,
+                "line_context": {"prev": "", "line": "intro", "next": ""},
+                "content_excerpt": "intro",
+            }
+        },
+    )
 
 
 def test_reference_mention_payload_round_trip_preserves_legacy_fields() -> None:
@@ -126,6 +209,194 @@ def test_resolution_result_converts_to_legacy_statement_payload() -> None:
     assert legacy["target"] == "2.1"
     assert legacy["orphaned"] is False
     assert legacy["resolution_status"] == "linked"
+
+
+def test_reference_target_ref_object_payloads() -> None:
+    assert (
+        ReferenceTarget(target_kind="statement", index=3).ref_object_payload() is None
+    )
+    assert _equation_target().ref_object_payload() == {
+        "object_type": "equation",
+        "provenance": "source_registry",
+        "display_number": "2.4",
+        "latex_label": "eq:main",
+        "source_file": "paper.tex",
+        "source_file_rel": "paper.tex",
+        "line_number": 12,
+        "line_context": {"prev": "", "line": "x=y", "next": ""},
+        "content_excerpt": "x=y",
+    }
+    assert _bibliography_target().ref_object_payload() == {
+        "object_type": "bibliography",
+        "provenance": "source_registry",
+        "bib_key": "Smith24",
+        "citation_marker": "12",
+        "entry_text": "Smith.",
+        "source_file": "refs.bib",
+        "source_file_rel": "refs.bib",
+    }
+    assert _non_math_target().ref_object_payload() == {
+        "object_type": "figure",
+        "provenance": "source_registry",
+        "latex_label": "fig:main",
+        "source_file": "paper.tex",
+        "source_file_rel": "paper.tex",
+        "line_number": 8,
+        "line_context": {"prev": "", "line": "figure", "next": ""},
+        "content_excerpt": "figure",
+    }
+    assert _label_target().ref_object_payload() == {
+        "object_type": "label",
+        "provenance": "source_registry",
+        "latex_label": "sec:intro",
+        "source_file": "paper.tex",
+        "source_file_rel": "paper.tex",
+        "line_number": 5,
+        "line_context": {"prev": "", "line": "intro", "next": ""},
+        "content_excerpt": "intro",
+    }
+
+
+def test_reference_target_ref_object_keys() -> None:
+    assert ReferenceTarget(target_kind="statement", index=3).ref_object_key() is None
+    assert _equation_target().ref_object_key() == (
+        "equation",
+        "paper.tex",
+        12,
+        "2.4",
+        "eq:main",
+        "paper.tex",
+    )
+    assert _bibliography_target().ref_object_key() == ("bibliography", "Smith24")
+    assert _non_math_target().ref_object_key() == (
+        "non_math",
+        "figure",
+        "fig:main",
+        "paper.tex",
+        "paper.tex",
+        8,
+    )
+    assert _label_target().ref_object_key() == (
+        "label",
+        "sec:intro",
+        "paper.tex",
+        "paper.tex",
+        5,
+    )
+
+
+def test_reference_object_registry_reuses_duplicate_equation_target() -> None:
+    registry = ReferenceObjectRegistry()
+
+    first = registry.intern(_equation_target())
+    duplicate = registry.intern(_equation_target())
+
+    assert first.index == 0
+    assert duplicate.index == 0
+    assert len(registry.ref_objects) == 1
+    assert registry.ref_objects[0]["object_type"] == "equation"
+
+
+def test_reference_object_registry_passes_statement_target_through() -> None:
+    registry = ReferenceObjectRegistry()
+    target = ReferenceTarget(target_kind="statement", index=3, statement_index=3)
+
+    projected = registry.intern(target)
+
+    assert projected is target
+    assert registry.ref_objects == []
+
+
+@pytest.mark.parametrize(
+    ("target", "method_name", "expected"),
+    [
+        (
+            ReferenceTarget(
+                target_kind="equation",
+                index=0,
+                payload={"candidate": []},
+            ),
+            "ref_object_payload",
+            "linked equation reference target candidate payload must be a mapping",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="equation",
+                index=0,
+                payload={
+                    "candidate": {
+                        "line_number": True,
+                        "line_context": {},
+                        "content_excerpt": "",
+                    }
+                },
+            ),
+            "ref_object_payload",
+            "linked equation reference target line_number must be an int",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="equation",
+                index=0,
+                payload={"candidate": {"line_number": 1, "content_excerpt": ""}},
+            ),
+            "ref_object_payload",
+            "linked equation reference target line_context is required",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="equation",
+                index=0,
+                payload={"candidate": {"line_number": 1, "line_context": {}}},
+            ),
+            "ref_object_payload",
+            "linked equation reference target content_excerpt is required",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="bibliography",
+                index=0,
+                payload={"entry": []},
+            ),
+            "ref_object_payload",
+            "linked bibliography reference target entry payload must be a mapping",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="bibliography",
+                index=0,
+                payload={"entry": {"bib_key": " "}},
+            ),
+            "ref_object_payload",
+            "linked bibliography reference target bib_key must be a non-empty string",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="label",
+                index=0,
+                payload={"candidate": {}},
+            ),
+            "ref_object_payload",
+            "linked label reference target latex_label must be a non-empty string",
+        ),
+        (
+            ReferenceTarget(
+                target_kind="non_math",
+                index=0,
+                payload={"candidate": {}},
+            ),
+            "ref_object_payload",
+            ("linked non_math reference target object_type must be a non-empty string"),
+        ),
+    ],
+)
+def test_reference_target_ref_object_validation_fails_fast(
+    target: ReferenceTarget, method_name: str, expected: str
+) -> None:
+    method = getattr(target, method_name)
+
+    with pytest.raises(ValueError, match=expected):
+        method()
 
 
 def test_resolution_result_rejects_linked_without_target() -> None:

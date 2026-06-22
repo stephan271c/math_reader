@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .mention_contracts import ReferenceMention
@@ -53,6 +53,17 @@ def _required_int(
     return value
 
 
+def _required_field(
+    candidate: Mapping[str, Any],
+    field_name: str,
+    *,
+    context: str,
+) -> Any:
+    if field_name not in candidate:
+        raise ValueError(f"{context} {field_name} is required")
+    return candidate[field_name]
+
+
 def _source_identity_fields(
     candidate: Mapping[str, Any],
     *,
@@ -75,6 +86,15 @@ def _source_identity_fields(
     return source_file or source_file_rel, source_file_rel or source_file
 
 
+def _first_value(candidate: Mapping[str, Any], field_name: str) -> Any:
+    values = candidate.get(field_name)
+    if not values:
+        return None
+    if isinstance(values, Sequence) and not isinstance(values, str):
+        return values[0] if values else None
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class ReferenceTarget:
     target_kind: ReferenceTargetKind
@@ -85,7 +105,101 @@ class ReferenceTarget:
     display_text: str | None = None
     payload: Mapping[str, Any] = field(default_factory=dict)
 
-    def non_math_ref_object_payload(self) -> dict[str, Any]:
+    def ref_object_payload(self) -> dict[str, Any] | None:
+        if self.target_kind == "statement":
+            return None
+        if self.target_kind == "equation":
+            return self._equation_ref_object_payload()
+        if self.target_kind == "bibliography":
+            return self._bibliography_ref_object_payload()
+        if self.target_kind == "non_math":
+            return self._non_math_ref_object_payload()
+        if self.target_kind == "label":
+            return self._label_ref_object_payload()
+        return None
+
+    def ref_object_key(self) -> tuple[Any, ...] | None:
+        if self.target_kind == "statement":
+            return None
+        if self.target_kind == "equation":
+            return self._equation_ref_object_key()
+        if self.target_kind == "bibliography":
+            return self._bibliography_ref_object_key()
+        if self.target_kind == "non_math":
+            return self._non_math_ref_object_key()
+        if self.target_kind == "label":
+            return self._label_ref_object_key()
+        return None
+
+    def with_ref_object_index(self, index: int) -> ReferenceTarget:
+        if self.target_kind == "statement":
+            raise ValueError("statement reference targets do not use ref_objects")
+        return replace(self, index=index, statement_index=None)
+
+    def _equation_candidate_payload(self) -> Mapping[str, Any]:
+        return _candidate_payload(self, context="linked equation reference target")
+
+    def _equation_ref_object_payload(self) -> dict[str, Any]:
+        context = "linked equation reference target"
+        candidate = self._equation_candidate_payload()
+        line_number = _required_int(candidate, "line_number", context=context)
+        line_context = _required_field(candidate, "line_context", context=context)
+        content_excerpt = _required_field(candidate, "content_excerpt", context=context)
+        display_number = self.locator or _first_value(candidate, "display_numbers")
+        latex_label = self.label or _first_value(candidate, "latex_labels")
+        return {
+            "object_type": "equation",
+            "provenance": self.payload.get("provenance") or "source_registry",
+            "display_number": display_number,
+            "latex_label": latex_label,
+            "source_file": candidate.get("source_file"),
+            "source_file_rel": candidate.get("source_file_rel"),
+            "line_number": line_number,
+            "line_context": line_context,
+            "content_excerpt": content_excerpt,
+        }
+
+    def _equation_ref_object_key(self) -> tuple[Any, ...]:
+        payload = self._equation_ref_object_payload()
+        source_file_rel = str(payload.get("source_file_rel") or "")
+        source_file = str(payload.get("source_file") or "")
+        return (
+            "equation",
+            source_file_rel,
+            int(payload["line_number"]),
+            payload.get("display_number") or "",
+            payload.get("latex_label") or "",
+            source_file,
+        )
+
+    def _bibliography_entry_payload(self) -> Mapping[str, Any]:
+        context = "linked bibliography reference target"
+        entry = self.payload.get("entry")
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"{context} entry payload must be a mapping")
+        return entry
+
+    def _bibliography_ref_object_payload(self) -> dict[str, Any]:
+        context = "linked bibliography reference target"
+        entry = self._bibliography_entry_payload()
+        bib_key = _required_non_empty_string(entry, "bib_key", context=context)
+        return {
+            "object_type": "bibliography",
+            "provenance": entry.get("provenance") or "source_registry",
+            "bib_key": bib_key,
+            "citation_marker": entry.get("citation_marker"),
+            "entry_text": entry.get("entry_text"),
+            "source_file": entry.get("source_file"),
+            "source_file_rel": entry.get("source_file_rel"),
+        }
+
+    def _bibliography_ref_object_key(self) -> tuple[Any, ...]:
+        context = "linked bibliography reference target"
+        entry = self._bibliography_entry_payload()
+        bib_key = _required_non_empty_string(entry, "bib_key", context=context)
+        return ("bibliography", bib_key)
+
+    def _non_math_ref_object_payload(self) -> dict[str, Any]:
         context = "linked non_math reference target"
         candidate = _candidate_payload(self, context=context)
         object_type = _required_non_empty_string(
@@ -102,6 +216,7 @@ class ReferenceTarget:
             raise ValueError(f"{context} line_number must be positive")
         return {
             "object_type": object_type,
+            "provenance": "source_registry",
             "latex_label": latex_label,
             "source_file": source_file,
             "source_file_rel": source_file_rel,
@@ -110,7 +225,18 @@ class ReferenceTarget:
             "content_excerpt": candidate.get("content_excerpt"),
         }
 
-    def label_ref_object_payload(self) -> dict[str, Any]:
+    def _non_math_ref_object_key(self) -> tuple[Any, ...]:
+        payload = self._non_math_ref_object_payload()
+        return (
+            "non_math",
+            payload["object_type"],
+            payload["latex_label"],
+            payload["source_file"],
+            payload["source_file_rel"],
+            payload["line_number"],
+        )
+
+    def _label_ref_object_payload(self) -> dict[str, Any]:
         context = "linked label reference target"
         candidate = _candidate_payload(self, context=context)
         latex_label = _required_non_empty_string(
@@ -124,6 +250,7 @@ class ReferenceTarget:
             raise ValueError(f"{context} line_number must be positive")
         return {
             "object_type": "label",
+            "provenance": "source_registry",
             "latex_label": latex_label,
             "source_file": source_file,
             "source_file_rel": source_file_rel,
@@ -131,6 +258,16 @@ class ReferenceTarget:
             "line_context": candidate.get("line_context"),
             "content_excerpt": candidate.get("content_excerpt"),
         }
+
+    def _label_ref_object_key(self) -> tuple[Any, ...]:
+        payload = self._label_ref_object_payload()
+        return (
+            "label",
+            payload["latex_label"],
+            payload["source_file"],
+            payload["source_file_rel"],
+            payload["line_number"],
+        )
 
 
 @dataclass(frozen=True, slots=True)

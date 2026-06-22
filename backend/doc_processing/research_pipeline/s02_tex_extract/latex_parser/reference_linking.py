@@ -11,15 +11,12 @@ from doc_processing.latex_utils.references.normalization import (
 )
 from doc_processing.latex_utils.references.parsing import TAG_RE
 from doc_processing.latex_utils.references.policy import ReferencePolicy
-from ..reference_linking.contracts import (
-    ReferenceResolutionResult,
-    ReferenceTarget,
-)
 from ..reference_linking.mention_contracts import ReferenceMention
 from ..reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
+from ..reference_linking.ref_object_registry import ReferenceObjectRegistry
 from ..reference_linking.target_index import (
     StatementReferenceFacts,
     _normalized_aux_label_map,
@@ -135,240 +132,6 @@ def build_statement_registries(
     )
 
 
-def _create_or_get_equation_ref_object(
-    candidate: dict[str, Any],
-    *,
-    matched_display_number: str | None,
-    matched_latex_label: str | None,
-    ref_objects: list[dict[str, Any]],
-    eq_object_index: dict[tuple[str, int, str, str, str], int],
-    provenance: str = "source_registry",
-) -> int:
-    display_number = matched_display_number or (
-        candidate["display_numbers"][0] if candidate["display_numbers"] else None
-    )
-    latex_label = matched_latex_label or (
-        candidate["latex_labels"][0] if candidate["latex_labels"] else None
-    )
-    source_file_rel = str(candidate.get("source_file_rel") or "")
-
-    key = (
-        source_file_rel,
-        int(candidate["line_number"]),
-        display_number or "",
-        latex_label or "",
-        str(candidate.get("source_file") or ""),
-    )
-    existing = eq_object_index.get(key)
-    if existing is not None:
-        return existing
-
-    obj_index = len(ref_objects)
-    ref_objects.append(
-        {
-            "index": obj_index,
-            "object_type": "equation",
-            "provenance": provenance,
-            "display_number": display_number,
-            "latex_label": latex_label,
-            "source_file": candidate.get("source_file"),
-            "source_file_rel": candidate.get("source_file_rel"),
-            "line_number": candidate["line_number"],
-            "line_context": candidate["line_context"],
-            "content_excerpt": candidate["content_excerpt"],
-        }
-    )
-    eq_object_index[key] = obj_index
-    return obj_index
-
-
-def _create_or_get_bib_ref_object(
-    entry: dict[str, str],
-    ref_objects: list[dict[str, Any]],
-    bib_object_index: dict[str, int],
-) -> int:
-    key = entry["bib_key"]
-    existing = bib_object_index.get(key)
-    if existing is not None:
-        return existing
-
-    obj_index = len(ref_objects)
-    ref_objects.append(
-        {
-            "index": obj_index,
-            "object_type": "bibliography",
-            "provenance": str(entry.get("provenance") or "source_registry"),
-            "bib_key": entry.get("bib_key"),
-            "citation_marker": entry.get("citation_marker"),
-            "entry_text": entry.get("entry_text"),
-            "source_file": entry.get("source_file"),
-            "source_file_rel": entry.get("source_file_rel"),
-        }
-    )
-    bib_object_index[key] = obj_index
-    return obj_index
-
-
-def _create_or_get_non_math_ref_object(
-    payload: dict[str, Any],
-    ref_objects: list[dict[str, Any]],
-    non_math_object_index: dict[tuple[str, str, str, str, int], int],
-) -> int:
-    object_type = payload["object_type"]
-    latex_label = payload["latex_label"]
-    source_file = payload["source_file"]
-    source_file_rel = payload["source_file_rel"]
-    line_number = payload["line_number"]
-    key = (object_type, latex_label, source_file, source_file_rel, line_number)
-
-    existing = non_math_object_index.get(key)
-    if existing is not None:
-        return existing
-
-    obj_index = len(ref_objects)
-    ref_objects.append(
-        {
-            "index": obj_index,
-            "object_type": object_type,
-            "provenance": "source_registry",
-            "latex_label": latex_label,
-            "source_file": source_file,
-            "source_file_rel": source_file_rel,
-            "line_number": line_number,
-            "line_context": payload.get("line_context"),
-            "content_excerpt": payload.get("content_excerpt"),
-        }
-    )
-    non_math_object_index[key] = obj_index
-    return obj_index
-
-
-def _create_or_get_label_ref_object(
-    payload: dict[str, Any],
-    ref_objects: list[dict[str, Any]],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> int:
-    latex_label = payload["latex_label"]
-    source_file = payload["source_file"]
-    source_file_rel = payload["source_file_rel"]
-    line_number = payload["line_number"]
-    key = (latex_label, source_file, source_file_rel, line_number)
-
-    existing = label_object_index.get(key)
-    if existing is not None:
-        return existing
-
-    obj_index = len(ref_objects)
-    ref_objects.append(
-        {
-            "index": obj_index,
-            "object_type": "label",
-            "provenance": "source_registry",
-            "latex_label": latex_label,
-            "source_file": source_file,
-            "source_file_rel": source_file_rel,
-            "line_number": line_number,
-            "line_context": payload.get("line_context"),
-            "content_excerpt": payload.get("content_excerpt"),
-        }
-    )
-    label_object_index[key] = obj_index
-    return obj_index
-
-
-def _ref_object_target(
-    target: ReferenceTarget, ref_object_index: int
-) -> ReferenceTarget:
-    return ReferenceTarget(
-        target_kind=target.target_kind,
-        index=ref_object_index,
-        statement_index=None,
-        label=target.label,
-        locator=target.locator,
-        display_text=target.display_text,
-        payload=target.payload,
-    )
-
-
-def _result_with_legacy_target(
-    result: ReferenceResolutionResult,
-    *,
-    ref_objects: list[dict[str, Any]],
-    eq_object_index: dict[tuple[str, int, str, str, str], int],
-    bib_object_index: dict[str, int],
-    non_math_object_index: dict[tuple[str, str, str, str, int], int],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> ReferenceResolutionResult:
-    target = result.target
-    if result.status != "linked" or target is None or target.target_kind == "statement":
-        return result
-
-    if target.target_kind == "equation":
-        candidate = dict(target.payload.get("candidate") or {})
-        obj_idx = _create_or_get_equation_ref_object(
-            candidate,
-            matched_display_number=target.locator,
-            matched_latex_label=target.label,
-            ref_objects=ref_objects,
-            eq_object_index=eq_object_index,
-            provenance=str(target.payload.get("provenance") or "source_registry"),
-        )
-        legacy_target = _ref_object_target(target, obj_idx)
-        return replace(
-            result,
-            target=legacy_target,
-            candidate_targets=(legacy_target,),
-            candidate_count=1,
-        )
-
-    if target.target_kind == "bibliography":
-        entry = dict(target.payload.get("entry") or {})
-        obj_idx = _create_or_get_bib_ref_object(
-            entry,
-            ref_objects=ref_objects,
-            bib_object_index=bib_object_index,
-        )
-        legacy_target = _ref_object_target(target, obj_idx)
-        return replace(
-            result,
-            target=legacy_target,
-            candidate_targets=(legacy_target,),
-            candidate_count=1,
-        )
-
-    if target.target_kind == "non_math":
-        payload = target.non_math_ref_object_payload()
-        obj_idx = _create_or_get_non_math_ref_object(
-            payload,
-            ref_objects=ref_objects,
-            non_math_object_index=non_math_object_index,
-        )
-        legacy_target = _ref_object_target(target, obj_idx)
-        return replace(
-            result,
-            target=legacy_target,
-            candidate_targets=(legacy_target,),
-            candidate_count=1,
-        )
-
-    if target.target_kind == "label":
-        payload = target.label_ref_object_payload()
-        obj_idx = _create_or_get_label_ref_object(
-            payload,
-            ref_objects=ref_objects,
-            label_object_index=label_object_index,
-        )
-        legacy_target = _ref_object_target(target, obj_idx)
-        return replace(
-            result,
-            target=legacy_target,
-            candidate_targets=(legacy_target,),
-            candidate_count=1,
-        )
-
-    return result
-
-
 def _should_suppress_ref(
     ref: dict[str, Any], reference_policy: ReferencePolicy
 ) -> bool:
@@ -423,11 +186,7 @@ def link_references(
         allow_non_math_targets=reference_policy.reference_scope != "math",
     )
 
-    ref_objects: list[dict[str, Any]] = []
-    eq_object_index: dict[tuple[str, int, str, str, str], int] = {}
-    bib_object_index: dict[str, int] = {}
-    non_math_object_index: dict[tuple[str, str, str, str, int], int] = {}
-    label_object_index: dict[tuple[str, str, str, int], int] = {}
+    registry = ReferenceObjectRegistry()
 
     for statement in statements:
         raw_refs: list[dict[str, Any]] = []
@@ -463,14 +222,16 @@ def link_references(
                 targets,
                 policy=resolution_policy,
             )
-            projected_result = _result_with_legacy_target(
-                result,
-                ref_objects=ref_objects,
-                eq_object_index=eq_object_index,
-                bib_object_index=bib_object_index,
-                non_math_object_index=non_math_object_index,
-                label_object_index=label_object_index,
-            )
+            projected_result = result
+            if result.status == "linked" and result.target is not None:
+                legacy_target = registry.intern(result.target)
+                if legacy_target.target_kind != "statement":
+                    projected_result = replace(
+                        result,
+                        target=legacy_target,
+                        candidate_targets=(legacy_target,),
+                        candidate_count=1,
+                    )
             projected = projected_result.to_legacy_payload(base_payload=ref_copy)
             ref_copy.clear()
             ref_copy.update(projected)
@@ -484,4 +245,4 @@ def link_references(
             cleaned_refs.append(cleaned)
         statement["references"] = cleaned_refs
 
-    return ref_objects
+    return registry.ref_objects
