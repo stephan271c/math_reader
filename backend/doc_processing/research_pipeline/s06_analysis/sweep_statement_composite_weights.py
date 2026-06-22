@@ -237,10 +237,6 @@ def _annotate_row(row: dict[str, Any], profile: CompositeProfile) -> dict[str, A
     return row
 
 
-def _selector_row(profile: CompositeProfile) -> dict[str, Any]:
-    return _annotate_row(profile.sweep_profile.to_config_dict(), profile)
-
-
 def _evaluate_profiles(
     *,
     split_name: str,
@@ -647,8 +643,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         workers=args.workers,
     )
 
-    current_train = _matching_row(train_rows, _selector_row(current_profile))
-    current_validation = _matching_row(validation_rows, _selector_row(current_profile))
+    current_selector = _annotate_row(
+        current_profile.sweep_profile.to_config_dict(),
+        current_profile,
+    )
+    current_train = _matching_row(train_rows, current_selector)
+    current_validation = _matching_row(validation_rows, current_selector)
     selected_train = _best_row(train_rows)
     selected_validation = _matching_row(validation_rows, selected_train)
     validation_oracle = _best_row(validation_rows)

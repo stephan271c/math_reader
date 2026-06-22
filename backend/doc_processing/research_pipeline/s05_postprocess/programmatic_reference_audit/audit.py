@@ -194,22 +194,6 @@ def audit_references_for_statement(
     )
 
 
-def _build_reference_audit_attachment_from_validations(
-    statement: dict[str, Any],
-    validations: list[StructuredReferenceValidationPayload],
-    fuzzy_config: ReferenceFuzzyConfig | None = None,
-) -> ReferenceAuditAttachmentPayload:
-    programmatic_refs, reference_audit = _audit_references_for_statement_entries(
-        statement,
-        structured_comparable_entries_from_validations(validations),
-        fuzzy_config,
-    )
-    return {
-        "programmatic_references": programmatic_refs,
-        "reference_audit": reference_audit,
-    }
-
-
 def build_reference_audit_attachment(
     statement: dict[str, Any],
     structured_refs: list[Mapping[str, Any]],
@@ -220,9 +204,15 @@ def build_reference_audit_attachment(
         structured_refs,
         context="structured_refs",
     )
-    return _build_reference_audit_attachment_from_validations(
-        statement, validations, fuzzy_config
+    programmatic_refs, reference_audit = _audit_references_for_statement_entries(
+        statement,
+        structured_comparable_entries_from_validations(validations),
+        fuzzy_config,
     )
+    return {
+        "programmatic_references": programmatic_refs,
+        "reference_audit": reference_audit,
+    }
 
 
 AUDIT_STAT_FIELDS = (
@@ -280,10 +270,14 @@ def attach_reference_audits_to_statements(
             statement,
             statement_position=statement_position,
         )
-        audit_attachment = _build_reference_audit_attachment_from_validations(
+        programmatic_refs, reference_audit = _audit_references_for_statement_entries(
             statement,
-            structured_refs,
+            structured_comparable_entries_from_validations(structured_refs),
         )
+        audit_attachment: ReferenceAuditAttachmentPayload = {
+            "programmatic_references": programmatic_refs,
+            "reference_audit": reference_audit,
+        }
         statement.update(audit_attachment)
         fold_reference_audit_totals(totals, audit_attachment["reference_audit"])
     return totals

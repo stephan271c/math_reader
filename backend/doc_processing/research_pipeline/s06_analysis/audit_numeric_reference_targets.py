@@ -196,10 +196,6 @@ def repair_response(
     return repaired, dict(counts)
 
 
-def _load_statements(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    return parse_response_entries(payload)
-
-
 def analyze_path(
     input_path: Path,
     *,
@@ -219,7 +215,7 @@ def analyze_path(
             counts["file_read_error"] += 1
             continue
         try:
-            statements = _load_statements(payload)
+            statements = parse_response_entries(payload)
         except ValueError as exc:
             counts["invalid_payload_schema"] += 1
             if len(sampled_examples["invalid_payload_schema"]) < sample_limit:
@@ -308,7 +304,7 @@ def repair_path(
             counts["file_read_error"] += 1
             continue
         try:
-            statements = _load_statements(payload)
+            statements = parse_response_entries(payload)
         except ValueError:
             counts["invalid_payload_schema"] += 1
             continue

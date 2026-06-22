@@ -332,10 +332,6 @@ def _select_profile(
     return max(labeled, key=_selection_key)
 
 
-def _sort_profiles_for_display(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(rows, key=_selection_key, reverse=True)
-
-
 def _format_metric(value: Any, digits: int = 6) -> str:
     if value is None or value == "":
         return ""
@@ -1107,8 +1103,8 @@ def _render_report(payload: dict[str, Any]) -> str:
     fixed = payload["fixed_thresholds"]
     diagnostic_selection = payload["diagnostic_selection"]
 
-    top_train = _sort_profiles_for_display(train_rows)[:20]
-    top_eval = _sort_profiles_for_display(eval_rows)[:20]
+    top_train = sorted(train_rows, key=_selection_key, reverse=True)[:20]
+    top_eval = sorted(eval_rows, key=_selection_key, reverse=True)[:20]
 
     main_rows = [
         _result_row("Production weights, train", baseline_train),

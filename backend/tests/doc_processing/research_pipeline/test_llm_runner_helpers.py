@@ -7,8 +7,8 @@ from pathlib import Path
 from doc_processing.research_pipeline.s04_llm_inference import shutdown as llm_shutdown
 from doc_processing.research_pipeline.s04_llm_inference.runner_helpers import (
     collect_source_part_files,
-    collect_split_files,
     collect_unique_paths,
+    find_split_files,
     partition_existing_outputs,
     print_dry_run_report,
     setup_runner_signal_handlers,
@@ -62,7 +62,7 @@ def test_setup_runner_signal_handlers_installs_handlers_and_resets_state(
         llm_shutdown.reset_shutdown_requested()
 
 
-def test_collect_split_files_discovers_explicit_and_recursive_inputs(
+def test_collect_unique_paths_discovers_split_files_from_explicit_and_recursive_inputs(
     tmp_path: Path,
 ) -> None:
     split_dir = tmp_path / "paper" / "split"
@@ -72,9 +72,9 @@ def test_collect_split_files_discovers_explicit_and_recursive_inputs(
     rejected = split_dir / "1234.56789_full.md"
     rejected.write_text("full", encoding="utf-8")
 
-    assert collect_split_files([tmp_path]) == [split_file]
-    assert collect_split_files([split_file]) == [split_file]
-    assert collect_split_files([rejected]) == []
+    assert collect_unique_paths([tmp_path], find_split_files) == [split_file]
+    assert collect_unique_paths([split_file], find_split_files) == [split_file]
+    assert collect_unique_paths([rejected], find_split_files) == []
 
 
 def test_collect_source_part_files_discovers_supported_inputs(

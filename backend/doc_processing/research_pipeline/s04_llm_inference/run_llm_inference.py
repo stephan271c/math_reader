@@ -31,7 +31,7 @@ from doc_processing.llm_io.litellm_client import send_llm_request
 from ..llm_artifacts.model_paths import llm_output_path_for_split
 from .runner_helpers import (
     PathOutputJob,
-    collect_split_files,
+    collect_unique_paths,
     configure_cli_logging,
     find_split_files,  # noqa: F401 - re-exported for existing imports
     log_llm_result_summary,
@@ -121,7 +121,7 @@ async def process_files_async(
     logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
 
     # Find all files to process across provided paths
-    split_files = collect_split_files(input_paths)
+    split_files = collect_unique_paths(input_paths, find_split_files)
     if not split_files:
         joined_paths = ", ".join(str(p) for p in input_paths)
         logger.error("No split markdown files found under: %s", joined_paths)

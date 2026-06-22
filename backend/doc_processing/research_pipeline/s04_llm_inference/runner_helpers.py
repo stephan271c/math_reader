@@ -45,11 +45,6 @@ def find_split_files(input_path: Path) -> Iterator[Path]:
     yield from sorted(input_path.rglob("split/*_part_*.md"))
 
 
-def collect_split_files(input_paths: Sequence[Path]) -> list[Path]:
-    """Collect unique split markdown files across multiple input paths."""
-    return collect_unique_paths(input_paths, find_split_files)
-
-
 def find_source_part_files(input_path: Path, source_model: str) -> Iterator[Path]:
     """Yield source part JSON files from explicit files or scanned directories."""
     if input_path.is_file():
@@ -158,7 +153,6 @@ def log_llm_result_summary(
 __all__ = [
     "PathOutputJob",
     "collect_source_part_files",
-    "collect_split_files",
     "collect_unique_paths",
     "configure_cli_logging",
     "find_source_part_files",

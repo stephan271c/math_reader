@@ -152,11 +152,6 @@ def compare_llms_for_paper(
     )
 
 
-def discover_paper_ids(processed_dir: Path) -> list[str]:
-    """Find all paper IDs that have llm_output directories."""
-    return discover_paper_ids_from_llm_parts(processed_dir)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Compare extracted statements between two LLMs"
@@ -227,7 +222,7 @@ def main() -> int:
     if args.paper_id:
         paper_ids = [args.paper_id]
     else:
-        paper_ids = discover_paper_ids(args.processed_dir)
+        paper_ids = discover_paper_ids_from_llm_parts(args.processed_dir)
         if not paper_ids:
             print("No papers found in processed directory.", file=sys.stderr)
             return 1
