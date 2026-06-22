@@ -45,6 +45,7 @@ dev = [
     "pyright>=1.1.410",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
+    "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.8.0",
     "ruff>=0.15.13",
 ]
@@ -54,6 +55,9 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 addopts = ["--import-mode=importlib"]
+faulthandler_timeout = 120
+timeout = 180
+timeout_method = "thread"
 
 [tool.pyright]
 include = [
