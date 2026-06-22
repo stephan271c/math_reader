@@ -15,6 +15,7 @@ ReferenceTargetKind = Literal[
     "non_math",
 ]
 ReferenceResolutionStatus = Literal["linked", "unlinked", "out_of_scope"]
+REFERENCE_TARGET_KINDS = {"statement", "equation", "bibliography", "label", "non_math"}
 REFERENCE_RESOLUTION_STATUSES = {"linked", "unlinked", "out_of_scope"}
 
 
@@ -96,6 +97,12 @@ def _first_value(candidate: Mapping[str, Any], field_name: str) -> Any:
 
 
 @dataclass(frozen=True, slots=True)
+class _ReferenceObjectSpec:
+    key: tuple[Any, ...]
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceTarget:
     target_kind: ReferenceTargetKind
     index: int
@@ -108,33 +115,44 @@ class ReferenceTarget:
     def ref_object_payload(self) -> dict[str, Any] | None:
         if self.target_kind == "statement":
             return None
-        if self.target_kind == "equation":
-            return self._equation_ref_object_payload()
-        if self.target_kind == "bibliography":
-            return self._bibliography_ref_object_payload()
-        if self.target_kind == "non_math":
-            return self._non_math_ref_object_payload()
-        if self.target_kind == "label":
-            return self._label_ref_object_payload()
-        return None
+        spec = self._ref_object_spec()
+        if spec is None:
+            raise ValueError(
+                f"{self.target_kind} reference target must produce a ref_object"
+            )
+        return spec.payload
 
     def ref_object_key(self) -> tuple[Any, ...] | None:
         if self.target_kind == "statement":
             return None
+        spec = self._ref_object_spec()
+        if spec is None:
+            raise ValueError(
+                f"{self.target_kind} reference target must produce a ref_object"
+            )
+        return spec.key
+
+    def _ref_object_spec(self) -> _ReferenceObjectSpec | None:
+        if self.target_kind == "statement":
+            return None
         if self.target_kind == "equation":
-            return self._equation_ref_object_key()
+            return self._equation_ref_object_spec()
         if self.target_kind == "bibliography":
-            return self._bibliography_ref_object_key()
+            return self._bibliography_ref_object_spec()
         if self.target_kind == "non_math":
-            return self._non_math_ref_object_key()
+            return self._non_math_ref_object_spec()
         if self.target_kind == "label":
-            return self._label_ref_object_key()
-        return None
+            return self._label_ref_object_spec()
+        raise ValueError(f"unknown reference target kind: {self.target_kind!r}")
 
     def with_ref_object_index(self, index: int) -> ReferenceTarget:
         if self.target_kind == "statement":
             raise ValueError("statement reference targets do not use ref_objects")
         return replace(self, index=index, statement_index=None)
+
+    def __post_init__(self) -> None:
+        if self.target_kind not in REFERENCE_TARGET_KINDS:
+            raise ValueError(f"unknown reference target kind: {self.target_kind!r}")
 
     def _equation_candidate_payload(self) -> Mapping[str, Any]:
         return _candidate_payload(self, context="linked equation reference target")
@@ -159,11 +177,11 @@ class ReferenceTarget:
             "content_excerpt": content_excerpt,
         }
 
-    def _equation_ref_object_key(self) -> tuple[Any, ...]:
+    def _equation_ref_object_spec(self) -> _ReferenceObjectSpec:
         payload = self._equation_ref_object_payload()
         source_file_rel = str(payload.get("source_file_rel") or "")
         source_file = str(payload.get("source_file") or "")
-        return (
+        key = (
             "equation",
             source_file_rel,
             int(payload["line_number"]),
@@ -171,6 +189,7 @@ class ReferenceTarget:
             payload.get("latex_label") or "",
             source_file,
         )
+        return _ReferenceObjectSpec(key=key, payload=payload)
 
     def _bibliography_entry_payload(self) -> Mapping[str, Any]:
         context = "linked bibliography reference target"
@@ -193,11 +212,10 @@ class ReferenceTarget:
             "source_file_rel": entry.get("source_file_rel"),
         }
 
-    def _bibliography_ref_object_key(self) -> tuple[Any, ...]:
-        context = "linked bibliography reference target"
-        entry = self._bibliography_entry_payload()
-        bib_key = _required_non_empty_string(entry, "bib_key", context=context)
-        return ("bibliography", bib_key)
+    def _bibliography_ref_object_spec(self) -> _ReferenceObjectSpec:
+        payload = self._bibliography_ref_object_payload()
+        bib_key = str(payload["bib_key"])
+        return _ReferenceObjectSpec(key=("bibliography", bib_key), payload=payload)
 
     def _non_math_ref_object_payload(self) -> dict[str, Any]:
         context = "linked non_math reference target"
@@ -225,9 +243,9 @@ class ReferenceTarget:
             "content_excerpt": candidate.get("content_excerpt"),
         }
 
-    def _non_math_ref_object_key(self) -> tuple[Any, ...]:
+    def _non_math_ref_object_spec(self) -> _ReferenceObjectSpec:
         payload = self._non_math_ref_object_payload()
-        return (
+        key = (
             "non_math",
             payload["object_type"],
             payload["latex_label"],
@@ -235,6 +253,7 @@ class ReferenceTarget:
             payload["source_file_rel"],
             payload["line_number"],
         )
+        return _ReferenceObjectSpec(key=key, payload=payload)
 
     def _label_ref_object_payload(self) -> dict[str, Any]:
         context = "linked label reference target"
@@ -259,15 +278,16 @@ class ReferenceTarget:
             "content_excerpt": candidate.get("content_excerpt"),
         }
 
-    def _label_ref_object_key(self) -> tuple[Any, ...]:
+    def _label_ref_object_spec(self) -> _ReferenceObjectSpec:
         payload = self._label_ref_object_payload()
-        return (
+        key = (
             "label",
             payload["latex_label"],
             payload["source_file"],
             payload["source_file_rel"],
             payload["line_number"],
         )
+        return _ReferenceObjectSpec(key=key, payload=payload)
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +310,7 @@ class ReferenceResolutionResult:
         candidates: Sequence[ReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult:
-        candidate_targets = tuple(candidates or (target,))
+        candidate_targets = (target,) if candidates is None else tuple(candidates)
         return cls(
             mention=mention,
             status="linked",
@@ -347,6 +367,10 @@ class ReferenceResolutionResult:
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult:
+        if len(candidates) < 2:
+            raise ValueError(
+                "ambiguous reference resolution requires at least two candidates"
+            )
         return cls.unlinked(
             mention,
             reason="ambiguous",

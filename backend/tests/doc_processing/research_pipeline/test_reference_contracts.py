@@ -94,6 +94,14 @@ def _label_target() -> ReferenceTarget:
     )
 
 
+def _mention() -> ReferenceMention:
+    mention = ReferenceMention.from_legacy_payload(
+        {"raw": "Lemma 1", "kind": "absolute", "_parsed_type": "lemma"}
+    )
+    assert mention is not None
+    return mention
+
+
 def test_reference_mention_payload_round_trip_preserves_legacy_fields() -> None:
     payload = {
         "raw": r"\eqref{eq:main}",
@@ -307,6 +315,23 @@ def test_reference_object_registry_passes_statement_target_through() -> None:
     assert registry.ref_objects == []
 
 
+def test_reference_object_registry_rejects_non_statement_without_ref_object_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = ReferenceObjectRegistry()
+    monkeypatch.setattr(ReferenceTarget, "_ref_object_spec", lambda self: None)
+
+    with pytest.raises(
+        ValueError, match="non_math reference target must produce a ref_object"
+    ):
+        registry.intern(_non_math_target())
+
+
+def test_reference_target_rejects_unknown_target_kind() -> None:
+    with pytest.raises(ValueError, match="unknown reference target kind"):
+        ReferenceTarget(target_kind="figure", index=0)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("target", "method_name", "expected"),
     [
@@ -487,6 +512,47 @@ def test_resolution_result_rejects_linked_zero_candidate_count() -> None:
             target=ReferenceTarget(target_kind="statement", index=3),
             candidate_count=0,
         )
+
+
+def test_resolution_result_linked_rejects_explicit_empty_candidates() -> None:
+    mention = _mention()
+    target = ReferenceTarget(target_kind="statement", index=3)
+
+    with pytest.raises(ValueError, match="candidate_count >= 1"):
+        ReferenceResolutionResult.linked(mention, target, candidates=[])
+
+
+def test_resolution_result_ambiguous_rejects_empty_candidates() -> None:
+    with pytest.raises(ValueError, match="at least two candidates"):
+        ReferenceResolutionResult.ambiguous(_mention(), candidates=[])
+
+
+def test_resolution_result_ambiguous_rejects_single_candidate() -> None:
+    with pytest.raises(ValueError, match="at least two candidates"):
+        ReferenceResolutionResult.ambiguous(
+            _mention(),
+            candidates=[ReferenceTarget(target_kind="statement", index=3)],
+        )
+
+
+def test_resolution_result_choose_preserves_candidate_cardinality_semantics() -> None:
+    mention = _mention()
+    first = ReferenceTarget(target_kind="statement", index=3)
+    second = ReferenceTarget(target_kind="statement", index=4)
+
+    assert ReferenceResolutionResult.choose(mention, []) is None
+
+    linked = ReferenceResolutionResult.choose(mention, [first])
+    assert linked is not None
+    assert linked.status == "linked"
+    assert linked.target == first
+    assert linked.candidate_targets == (first,)
+
+    ambiguous = ReferenceResolutionResult.choose(mention, [first, second])
+    assert ambiguous is not None
+    assert ambiguous.status == "unlinked"
+    assert ambiguous.reason == "ambiguous"
+    assert ambiguous.candidate_targets == (first, second)
 
 
 def test_resolution_result_rejects_candidate_count_mismatch() -> None:

@@ -15,18 +15,19 @@ class ReferenceObjectRegistry:
         if target.target_kind == "statement":
             return target
 
-        key = target.ref_object_key()
-        payload = target.ref_object_payload()
-        if key is None or payload is None:
-            return target
+        spec = target._ref_object_spec()
+        if spec is None:
+            raise ValueError(
+                f"{target.target_kind} reference target must produce a ref_object"
+            )
 
-        existing = self._object_index.get(key)
+        existing = self._object_index.get(spec.key)
         if existing is not None:
             return target.with_ref_object_index(existing)
 
         obj_index = len(self.ref_objects)
-        self.ref_objects.append({"index": obj_index, **payload})
-        self._object_index[key] = obj_index
+        self.ref_objects.append({"index": obj_index, **spec.payload})
+        self._object_index[spec.key] = obj_index
         return target.with_ref_object_index(obj_index)
 
 

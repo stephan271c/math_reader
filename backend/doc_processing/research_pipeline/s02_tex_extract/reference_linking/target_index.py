@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from doc_processing.latex_utils.references.labels import parse_typed_label_suffix
 from doc_processing.latex_utils.references.normalization import (
@@ -403,7 +403,7 @@ def _equation_target(
 
 
 def _object_target(
-    kind: str,
+    kind: Literal["label", "non_math"],
     candidate: Mapping[str, Any],
     index: int,
     *,
@@ -414,7 +414,7 @@ def _object_target(
     if scope_reason:
         payload["scope_reason"] = scope_reason
     return ReferenceTarget(
-        target_kind=kind,  # type: ignore[arg-type]
+        target_kind=kind,
         index=index,
         label=label,
         display_text=label,
