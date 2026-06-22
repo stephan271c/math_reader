@@ -187,8 +187,8 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
 
             <div className="mt-4">
               <DocumentUpload
-                onUpload={(request) => {
-                  void openLocalDocument(request);
+                onFileSelected={(file) => {
+                  void openLocalDocument(file);
                   props.onNavigate?.();
                 }}
                 disabled={!isReady}

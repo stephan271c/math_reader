@@ -1,11 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { PDFViewer, type PDFViewerConfig } from "@embedpdf/react-pdf-viewer";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
-import { DocumentUploadTitleDialog } from "@/components/document-upload";
 import { ChatAnchorOverlay } from "@/components/pdf-chat-anchor-overlay";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
@@ -46,10 +45,6 @@ const viewerConfig: PDFViewerConfig = {
 };
 
 export function PdfViewerCenter() {
-  const [pendingDroppedFile, setPendingDroppedFile] = useState<File | null>(
-    null,
-  );
-  const [titleDialogOpen, setTitleDialogOpen] = useState(false);
   const { projectId } = useProject();
   const {
     currentPageByDocument,
@@ -90,10 +85,9 @@ export function PdfViewerCenter() {
         toast.error("Only PDF files are supported.");
         return;
       }
-      setPendingDroppedFile(file);
-      setTitleDialogOpen(true);
+      void openLocalDocument(file);
     },
-    [],
+    [openLocalDocument],
   );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -151,17 +145,6 @@ export function PdfViewerCenter() {
           </div>
         )}
       </div>
-      <DocumentUploadTitleDialog
-        file={pendingDroppedFile}
-        open={titleDialogOpen}
-        onConfirm={(request) => {
-          void openLocalDocument(request);
-        }}
-        onOpenChange={(open) => {
-          setTitleDialogOpen(open);
-          if (!open) setPendingDroppedFile(null);
-        }}
-      />
     </div>
   );
 }

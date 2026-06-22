@@ -49,25 +49,9 @@ export function documentHandlers(
         const multipart = (await request.postDataBuffer()) ?? Buffer.from("");
         const text = multipart.toString("utf8");
         const titleMatch = text.match(/name="title"\r?\n\r?\n([^\r\n]+)/);
-        const title = titleMatch?.[1]?.trim();
-        if (!title) {
-          await fulfillJson(
-            route,
-            errorResponse("missing_title", "Document title is required."),
-            422,
-          );
-          return true;
-        }
-        state.log.uploadedTitles.push(title);
-        if (state.uploadFailuresRemaining > 0) {
-          state.uploadFailuresRemaining -= 1;
-          await fulfillJson(
-            route,
-            errorResponse("upload_failed", "Upload failed."),
-            500,
-          );
-          return true;
-        }
+        const fileNameMatch = text.match(/filename="([^"]+)"/);
+        const title = titleMatch?.[1] ?? fileNameMatch?.[1] ?? "Uploaded PDF";
+        state.log.uploadedFiles.push(fileNameMatch?.[1] ?? title);
         const document = documentFixture(DOC_UPLOADED_ID, title, "indexed");
         state.knownDocumentIds.add(document.id);
         state.documentsByProject[uploadMatch[1]] = [

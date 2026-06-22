@@ -124,27 +124,22 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
     .click();
   await expect(indexedCard.getByRole("button", { name: "Open" })).toBeVisible();
 
-  const projectScope = page
+  await page
     .getByRole("complementary")
-    .filter({ hasText: "Project Scope" });
-  const uploadedDocumentTitle = "Explicit Upload Title";
-
-  await projectScope
+    .filter({ hasText: "Project Scope" })
     .locator('input[type="file"]')
     .setInputFiles({
       buffer: Buffer.from(samplePdfBase64, "base64"),
       mimeType: "application/pdf",
       name: "local-upload.pdf",
     });
-  const titleDialog = page.getByRole("dialog", { name: "Document title" });
-  await expect(titleDialog).toBeVisible();
-  await expect(titleDialog.getByLabel("Title")).toHaveValue("local-upload");
-  await titleDialog.getByLabel("Title").fill(uploadedDocumentTitle);
-  await titleDialog.getByRole("button", { name: "Upload" }).click();
-
-  await expect.poll(() => log.uploadedTitles).toEqual([uploadedDocumentTitle]);
+  await expect.poll(() => log.uploadedFiles).toEqual(["local-upload.pdf"]);
   await expect(
-    projectScope.getByText(uploadedDocumentTitle, { exact: true }).first(),
+    page
+      .getByRole("complementary")
+      .filter({ hasText: "Project Scope" })
+      .getByText("local-upload.pdf", { exact: true })
+      .first(),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Retry OCR" }).click();
@@ -176,46 +171,6 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
         provider: EXTRACTION_SETTINGS.extractionProvider,
       },
     ]);
-});
-
-test("local upload retry reuses the explicit title", async ({ page }) => {
-  const log = await setupSidebarWorkflowMocks(page, {
-    uploadFailuresRemaining: 1,
-  });
-  await seedExtractionSettings(page);
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "Projects" }).click();
-
-  const projectScope = page
-    .getByRole("complementary")
-    .filter({ hasText: "Project Scope" });
-  const uploadedDocumentTitle = "Retry Explicit Title";
-
-  await expect(
-    projectScope.getByRole("button", { name: "Upload PDF" }),
-  ).toBeEnabled();
-  await projectScope
-    .locator('input[type="file"]')
-    .setInputFiles({
-      buffer: Buffer.from(samplePdfBase64, "base64"),
-      mimeType: "application/pdf",
-      name: "local-upload.pdf",
-    });
-  const titleDialog = page.getByRole("dialog", { name: "Document title" });
-  await expect(titleDialog).toBeVisible();
-  await titleDialog.getByLabel("Title").fill(uploadedDocumentTitle);
-  await titleDialog.getByRole("button", { name: "Upload" }).click();
-
-  await expect.poll(() => log.uploadedTitles).toEqual([uploadedDocumentTitle]);
-  await expect(projectScope.getByText("local only")).toBeVisible();
-
-  await projectScope.getByRole("button", { name: "Retry upload" }).click();
-
-  await expect
-    .poll(() => log.uploadedTitles)
-    .toEqual([uploadedDocumentTitle, uploadedDocumentTitle]);
-  expect(log.uploadedTitles).not.toContain("local-upload.pdf");
 });
 
 test("chat composition workflows preserve send, cancel, edit, rerun, toggles, and citation clicks", async ({
