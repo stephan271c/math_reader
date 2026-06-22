@@ -6,10 +6,12 @@ import pytest
 
 from doc_processing.selection.resolution import (
     SelectionAlignmentInvariantError,
+    SelectionLineRegion,
     SelectionOffsets,
     SelectionResolutionResult,
     resolve_from_alignment_index,
 )
+from doc_processing.selection.shards import parse_alignment_line_read_models
 from tests.selection_builders import (
     alignment_line,
     alignment_page,
@@ -129,6 +131,78 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> Non
     assert result is None
 
 
+def test_selection_offsets_own_span_invariants() -> None:
+    assert SelectionOffsets(start=None, end=None).has_valid_span is False
+    assert SelectionOffsets(start=0, end=1).has_valid_span is True
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        {"start": None, "end": 1},
+        {"start": 1, "end": None},
+        {"start": True, "end": 2},
+        {"start": 2, "end": 2},
+        {"start": 3, "end": 2},
+    ],
+)
+def test_selection_offsets_reject_invalid_states(offsets: dict[str, object]) -> None:
+    with pytest.raises(SelectionAlignmentInvariantError):
+        SelectionOffsets(**offsets)
+
+
+def _line_region(**overrides: object) -> SelectionLineRegion:
+    fields = {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": (0.0, 1.0, 2.0, 3.0),
+        "text_excerpt": "Known line.",
+        "match_modes": ("direct",),
+    }
+    fields.update(overrides)
+    return SelectionLineRegion(**fields)
+
+
+def test_selection_line_region_accepts_optional_identity_and_bbox_fields() -> None:
+    region = _line_region(
+        block_index=None,
+        line_index=None,
+        global_line_index=None,
+        bbox_2d=None,
+    )
+
+    assert region.page_index == 0
+    assert region.bbox_2d is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"page_index": None}, r"page_index"),
+        ({"page_index": True}, r"page_index"),
+        ({"page_index": "0"}, r"page_index"),
+        ({"block_index": True}, r"block_index"),
+        ({"line_index": "2"}, r"line_index"),
+        ({"global_line_index": False}, r"global_line_index"),
+        ({"bbox_2d": [0.0, 1.0, 2.0, 3.0]}, r"bbox_2d"),
+        ({"bbox_2d": (0.0, 1.0, 2.0)}, r"bbox_2d"),
+        ({"bbox_2d": (0.0, 1.0, float("nan"), 3.0)}, r"bbox_2d"),
+        ({"bbox_2d": (0.0, 1.0, True, 3.0)}, r"bbox_2d"),
+        ({"text_excerpt": None}, r"text_excerpt"),
+        ({"match_modes": ["direct"]}, r"match_modes"),
+        ({"match_modes": (1,)}, r"match_modes"),
+    ],
+)
+def test_selection_line_region_rejects_invalid_states(
+    overrides: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(SelectionAlignmentInvariantError, match=match):
+        _line_region(**overrides)
+
+
 def test_resolve_from_alignment_index_rejects_non_list_alignment_lines() -> None:
     with pytest.raises(
         SelectionAlignmentInvariantError,
@@ -140,6 +214,41 @@ def test_resolve_from_alignment_index_rejects_non_list_alignment_lines() -> None
                 PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
             ],
             raw_text="Raw Line",
+        )
+
+
+def test_parse_alignment_line_read_models_translates_constructor_errors() -> None:
+    line = alignment_line("Raw Line", global_line_index=0)
+    line["text"] = 123
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"alignment\.lines\[0\].*text",
+    ):
+        parse_alignment_line_read_models(
+            [line],
+            markdown_text=None,
+            error_cls=SelectionAlignmentInvariantError,
+        )
+
+
+def test_parse_alignment_line_read_models_translates_fragment_constructor_errors() -> (
+    None
+):
+    line = alignment_line(
+        "Raw Line",
+        global_line_index=0,
+        markdown_fragments=[{"text": 123}],
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"alignment\.lines\[0\]\.markdown_fragments\[0\].*text",
+    ):
+        parse_alignment_line_read_models(
+            [line],
+            markdown_text=None,
+            error_cls=SelectionAlignmentInvariantError,
         )
 
 

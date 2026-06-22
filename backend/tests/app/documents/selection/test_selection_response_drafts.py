@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 
-from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import SelectionStatementContext
 from app.documents.selection.response_drafts import (
     ResolvedSelectionDraft,
@@ -19,6 +18,7 @@ from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.types import statement_markdown_location
 from doc_processing.selection.resolution import (
     MatchedBlocksByPage,
+    SelectionAlignmentInvariantError,
     SelectionLineRegion,
     SelectionOffsets,
     SelectionResolutionDebugMetrics,
@@ -262,24 +262,15 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
 
 
 def test_resolved_selection_draft_rejects_page_less_line_regions() -> None:
-    with pytest.raises(DocumentSelectionInvariantError):
-        ResolvedSelectionDraft.from_resolution_result(
-            document_id=uuid4(),
-            result=_typed_selection_result(
-                text="mapped text",
-                raw_pdf_text="raw text",
-                line_regions=(
-                    SelectionLineRegion(
-                        page_index=None,
-                        block_index=4,
-                        line_index=5,
-                        global_line_index=9,
-                        bbox_2d=(0.0, 1.0, 2.0, 3.0),
-                        text_excerpt="mapped text",
-                        match_modes=("direct",),
-                    ),
-                ),
-            ),
+    with pytest.raises(SelectionAlignmentInvariantError, match="page_index"):
+        SelectionLineRegion(
+            page_index=None,
+            block_index=4,
+            line_index=5,
+            global_line_index=9,
+            bbox_2d=(0.0, 1.0, 2.0, 3.0),
+            text_excerpt="mapped text",
+            match_modes=("direct",),
         )
 
 

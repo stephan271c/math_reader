@@ -18,6 +18,12 @@ from doc_processing.selection.alignment import (
     AlignmentBuildInvariantError,
     build_alignment_page_shard_from_fragments,
 )
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    AlignmentPageSummary,
+    AlignmentShardInvariantError,
+)
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
 _MISSING_LINE_KEY = object()
@@ -71,6 +77,47 @@ def _pdf_line_index(*lines: PdfLine) -> PdfLineIndex:
     )
 
 
+def _fragment_read_model(**overrides: Any) -> AlignmentFragmentReadModel:
+    fields: dict[str, Any] = {
+        "text": "Known line.",
+        "markdown_start": 0,
+        "markdown_end": 11,
+        "sentence_indices": (0,),
+    }
+    fields.update(overrides)
+    return AlignmentFragmentReadModel(**fields)
+
+
+def _line_read_model(**overrides: Any) -> AlignmentLineReadModel:
+    fields: dict[str, Any] = {
+        "global_line_index": 0,
+        "page_index": 0,
+        "block_index": 0,
+        "line_index": 0,
+        "bbox_2d": (0.0, 20.0, 100.0, 40.0),
+        "text": "Known line.",
+        "text_excerpt": "Known line.",
+        "markdown_fragments": (_fragment_read_model(),),
+        "match_modes": ("direct",),
+    }
+    fields.update(overrides)
+    return AlignmentLineReadModel(**fields)
+
+
+def _page_summary(**overrides: Any) -> AlignmentPageSummary:
+    fields: dict[str, Any] = {
+        "page_index": 0,
+        "mapped_line_count": 1,
+        "markdown_start_offset": 0,
+        "markdown_end_offset": 11,
+        "markdown_start_line": 0,
+        "markdown_end_line": 0,
+        "confidence": "high",
+    }
+    fields.update(overrides)
+    return AlignmentPageSummary(**fields)
+
+
 def _serialize(
     *,
     markdown_text: str,
@@ -85,6 +132,141 @@ def _serialize(
         pdf_line_index=pdf_line_index,
         fragment_spans=[_fragment_for_line(fragment_global_line_index, markdown_text)],
     )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"text": 1}, r"text"),
+        ({"markdown_start": 0, "markdown_end": None}, r"both be set"),
+        ({"markdown_start": None, "markdown_end": 1}, r"both be set"),
+        ({"markdown_start": True, "markdown_end": 2}, r"offsets"),
+        ({"markdown_start": 2, "markdown_end": 2}, r"markdown_start < markdown_end"),
+        ({"markdown_start": 3, "markdown_end": 2}, r"markdown_start < markdown_end"),
+        ({"sentence_indices": [0]}, r"sentence_indices"),
+        ({"sentence_indices": (True,)}, r"sentence_indices"),
+        ({"sentence_indices": ("0",)}, r"sentence_indices"),
+    ],
+)
+def test_alignment_fragment_read_model_owns_invariants(
+    overrides: dict[str, Any],
+    match: str,
+) -> None:
+    with pytest.raises(AlignmentShardInvariantError, match=match):
+        _fragment_read_model(**overrides)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"global_line_index": True}, r"global_line_index"),
+        ({"page_index": "0"}, r"page_index"),
+        ({"block_index": False}, r"block_index"),
+        ({"line_index": None}, r"line_index"),
+        ({"bbox_2d": [0.0, 20.0, 100.0, 40.0]}, r"bbox_2d"),
+        ({"bbox_2d": (0.0, 20.0, 100.0)}, r"bbox_2d"),
+        ({"bbox_2d": (0.0, 20.0, float("inf"), 40.0)}, r"bbox_2d"),
+        ({"bbox_2d": (0.0, 20.0, True, 40.0)}, r"bbox_2d"),
+        ({"text": 1}, r"text"),
+        ({"text_excerpt": None}, r"text_excerpt"),
+        ({"markdown_fragments": [_fragment_read_model()]}, r"markdown_fragments"),
+        ({"markdown_fragments": ("bad",)}, r"markdown_fragments"),
+        ({"match_modes": ["direct"]}, r"match_modes"),
+        ({"match_modes": (1,)}, r"match_modes"),
+    ],
+)
+def test_alignment_line_read_model_owns_invariants(
+    overrides: dict[str, Any],
+    match: str,
+) -> None:
+    with pytest.raises(AlignmentShardInvariantError, match=match):
+        _line_read_model(**overrides)
+
+
+def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:
+    mapped = _page_summary()
+    unmapped = _page_summary(
+        mapped_line_count=0,
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        markdown_start_line=None,
+        markdown_end_line=None,
+        confidence=None,
+    )
+
+    assert mapped.is_mapped is True
+    assert mapped.as_read_model() == {
+        "page_index": 0,
+        "markdown_start_offset": 0,
+        "markdown_end_offset": 11,
+        "markdown_start_line": 0,
+        "markdown_end_line": 0,
+        "confidence": "high",
+    }
+    assert unmapped.is_mapped is False
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"markdown_end_offset": None}, r"complete markdown offsets"),
+        ({"markdown_start_line": None}, r"complete markdown offsets"),
+        ({"markdown_start_offset": True}, r"markdown_start_offset must be an int"),
+        ({"markdown_end_line": "0"}, r"markdown_end_line must be an int"),
+        (
+            {"markdown_start_offset": 11, "markdown_end_offset": 11},
+            r"markdown_start_offset < markdown_end_offset",
+        ),
+        (
+            {"markdown_start_offset": 12, "markdown_end_offset": 11},
+            r"markdown_start_offset < markdown_end_offset",
+        ),
+        (
+            {"markdown_start_line": 2, "markdown_end_line": 1},
+            r"markdown_start_line <= markdown_end_line",
+        ),
+        ({"confidence": "low"}, r"confidence must be high or medium"),
+        (
+            {
+                "mapped_line_count": 0,
+                "markdown_start_offset": 0,
+                "markdown_end_offset": None,
+                "markdown_start_line": None,
+                "markdown_end_line": None,
+                "confidence": None,
+            },
+            r"empty markdown bounds and confidence",
+        ),
+        (
+            {
+                "mapped_line_count": 0,
+                "markdown_start_offset": None,
+                "markdown_end_offset": None,
+                "markdown_start_line": None,
+                "markdown_end_line": None,
+                "confidence": "medium",
+            },
+            r"empty markdown bounds and confidence",
+        ),
+        (
+            {
+                "mapped_line_count": 0,
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 11,
+                "markdown_start_line": 0,
+                "markdown_end_line": 0,
+                "confidence": "high",
+            },
+            r"empty markdown bounds and confidence",
+        ),
+    ],
+)
+def test_alignment_page_summary_owns_invariants(
+    overrides: dict[str, Any],
+    match: str,
+) -> None:
+    with pytest.raises(AlignmentShardInvariantError, match=match):
+        _page_summary(**overrides)
 
 
 def test_pdf_backed_serializer_rejects_missing_pdf_line_record() -> None:

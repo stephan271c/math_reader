@@ -64,6 +64,35 @@ class AlignmentFragmentReadModel:
     markdown_end: int | None
     sentence_indices: tuple[int, ...]
 
+    def __post_init__(self) -> None:
+        if self.text is not None and not isinstance(self.text, str):
+            raise AlignmentShardInvariantError(
+                "AlignmentFragmentReadModel.text must be a string or None"
+            )
+        if (self.markdown_start is None) != (self.markdown_end is None):
+            raise AlignmentShardInvariantError(
+                "AlignmentFragmentReadModel markdown offsets must both be set or both be None"
+            )
+        if self.markdown_start is not None:
+            if not _is_non_bool_int(self.markdown_start) or not _is_non_bool_int(
+                self.markdown_end
+            ):
+                raise AlignmentShardInvariantError(
+                    "AlignmentFragmentReadModel markdown offsets must be integers"
+                )
+            if self.markdown_start >= self.markdown_end:
+                raise AlignmentShardInvariantError(
+                    "AlignmentFragmentReadModel requires markdown_start < markdown_end"
+                )
+        if not isinstance(self.sentence_indices, tuple):
+            raise AlignmentShardInvariantError(
+                "AlignmentFragmentReadModel.sentence_indices must be a tuple"
+            )
+        if not all(_is_non_bool_int(item) for item in self.sentence_indices):
+            raise AlignmentShardInvariantError(
+                "AlignmentFragmentReadModel.sentence_indices must contain only integers"
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class AlignmentLineReadModel:
@@ -76,6 +105,53 @@ class AlignmentLineReadModel:
     text_excerpt: str
     markdown_fragments: tuple[AlignmentFragmentReadModel, ...]
     match_modes: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "global_line_index",
+            "page_index",
+            "block_index",
+            "line_index",
+        ):
+            if not _is_non_bool_int(getattr(self, field_name)):
+                raise AlignmentShardInvariantError(
+                    f"AlignmentLineReadModel.{field_name} must be an integer"
+                )
+        if not isinstance(self.bbox_2d, tuple) or len(self.bbox_2d) != 4:
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.bbox_2d must be a tuple of four finite numbers"
+            )
+        if not all(_is_finite_non_bool_number(item) for item in self.bbox_2d):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.bbox_2d must be a tuple of four finite numbers"
+            )
+        if not isinstance(self.text, str):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.text must be a string"
+            )
+        if not isinstance(self.text_excerpt, str):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.text_excerpt must be a string"
+            )
+        if not isinstance(self.markdown_fragments, tuple):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.markdown_fragments must be a tuple"
+            )
+        if not all(
+            isinstance(fragment, AlignmentFragmentReadModel)
+            for fragment in self.markdown_fragments
+        ):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.markdown_fragments must contain only AlignmentFragmentReadModel"
+            )
+        if not isinstance(self.match_modes, tuple):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.match_modes must be a tuple"
+            )
+        if not all(isinstance(match_mode, str) for match_mode in self.match_modes):
+            raise AlignmentShardInvariantError(
+                "AlignmentLineReadModel.match_modes must contain only strings"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,15 +176,47 @@ class AlignmentPageSummary:
             raise AlignmentShardInvariantError(
                 "alignment mapped_line_count must be non-negative"
             )
-        _validate_page_summary(
-            page_index=self.page_index,
-            mapped_line_count=self.mapped_line_count,
-            markdown_start_offset=self.markdown_start_offset,
-            markdown_end_offset=self.markdown_end_offset,
-            markdown_start_line=self.markdown_start_line,
-            markdown_end_line=self.markdown_end_line,
-            confidence=self.confidence,
-        )
+        context = f"current alignment page {self.page_index} summary"
+        values = {
+            "markdown_start_offset": self.markdown_start_offset,
+            "markdown_end_offset": self.markdown_end_offset,
+            "markdown_start_line": self.markdown_start_line,
+            "markdown_end_line": self.markdown_end_line,
+        }
+        if self.mapped_line_count == 0:
+            if (
+                any(value is not None for value in values.values())
+                or self.confidence is not None
+            ):
+                raise AlignmentShardInvariantError(
+                    f"{context} requires empty markdown bounds and confidence "
+                    "when no lines are mapped"
+                )
+            return
+
+        if not all(value is not None for value in values.values()):
+            raise AlignmentShardInvariantError(
+                f"{context} requires complete markdown offsets and line bounds"
+            )
+        for field, value in values.items():
+            if not _is_non_bool_int(value):
+                raise AlignmentShardInvariantError(f"{context}.{field} must be an int")
+        assert self.markdown_start_offset is not None
+        assert self.markdown_end_offset is not None
+        assert self.markdown_start_line is not None
+        assert self.markdown_end_line is not None
+        if self.markdown_start_offset >= self.markdown_end_offset:
+            raise AlignmentShardInvariantError(
+                f"{context} requires markdown_start_offset < markdown_end_offset"
+            )
+        if self.markdown_start_line > self.markdown_end_line:
+            raise AlignmentShardInvariantError(
+                f"{context} requires markdown_start_line <= markdown_end_line"
+            )
+        if self.confidence not in {"high", "medium"}:
+            raise AlignmentShardInvariantError(
+                f"{context}.confidence must be high or medium"
+            )
 
     @property
     def is_mapped(self) -> bool:
@@ -428,41 +536,42 @@ def parse_alignment_line_read_model(
         f"{line_context}.bbox_2d",
         error_cls=error_cls,
     )
-    text = value.get("text")
-    if not isinstance(text, str):
-        raise error_cls(f"{line_context}.text must be a string.")
-    return AlignmentLineReadModel(
-        global_line_index=_required_read_model_int(
-            value.get("global_line_index"),
-            f"{line_context}.global_line_index",
-            error_cls=error_cls,
-        ),
-        page_index=page_index,
-        block_index=_required_read_model_int(
-            value.get("block_index"),
-            f"{line_context}.block_index",
-            error_cls=error_cls,
-        ),
-        line_index=_required_read_model_int(
-            value.get("line_index"),
-            f"{line_context}.line_index",
-            error_cls=error_cls,
-        ),
-        bbox_2d=bbox,
-        text=text,
-        text_excerpt=text,
-        markdown_fragments=_parse_alignment_fragment_read_models(
-            value.get("markdown_fragments", []),
-            line_context=line_context,
-            markdown_text=markdown_text,
-            error_cls=error_cls,
-        ),
-        match_modes=_optional_read_model_string_list(
-            value.get("match_modes", []),
-            f"{line_context}.match_modes",
-            error_cls=error_cls,
-        ),
-    )
+    text = cast(str, value.get("text"))
+    try:
+        return AlignmentLineReadModel(
+            global_line_index=_required_read_model_int(
+                value.get("global_line_index"),
+                f"{line_context}.global_line_index",
+                error_cls=error_cls,
+            ),
+            page_index=page_index,
+            block_index=_required_read_model_int(
+                value.get("block_index"),
+                f"{line_context}.block_index",
+                error_cls=error_cls,
+            ),
+            line_index=_required_read_model_int(
+                value.get("line_index"),
+                f"{line_context}.line_index",
+                error_cls=error_cls,
+            ),
+            bbox_2d=bbox,
+            text=text,
+            text_excerpt=text,
+            markdown_fragments=_parse_alignment_fragment_read_models(
+                value.get("markdown_fragments", []),
+                line_context=line_context,
+                markdown_text=markdown_text,
+                error_cls=error_cls,
+            ),
+            match_modes=_optional_read_model_string_list(
+                value.get("match_modes", []),
+                f"{line_context}.match_modes",
+                error_cls=error_cls,
+            ),
+        )
+    except AlignmentShardInvariantError as exc:
+        raise error_cls(f"{line_context}: {exc}") from exc
 
 
 def _parse_alignment_fragment_read_models(
@@ -493,20 +602,21 @@ def _parse_alignment_fragment_read_models(
             else None
         )
         text = item.get("text")
-        if "text" in item and not isinstance(text, str):
-            raise error_cls(f"{fragment_context}.text must be a string.")
-        fragments.append(
-            AlignmentFragmentReadModel(
-                text=text,
-                markdown_start=offsets[0] if offsets is not None else None,
-                markdown_end=offsets[1] if offsets is not None else None,
-                sentence_indices=_optional_read_model_int_list(
-                    item.get("sentence_indices", []),
-                    f"{fragment_context}.sentence_indices",
-                    error_cls=error_cls,
-                ),
+        try:
+            fragments.append(
+                AlignmentFragmentReadModel(
+                    text=text,
+                    markdown_start=offsets[0] if offsets is not None else None,
+                    markdown_end=offsets[1] if offsets is not None else None,
+                    sentence_indices=_optional_read_model_int_list(
+                        item.get("sentence_indices", []),
+                        f"{fragment_context}.sentence_indices",
+                        error_cls=error_cls,
+                    ),
+                )
             )
-        )
+        except AlignmentShardInvariantError as exc:
+            raise error_cls(f"{fragment_context}: {exc}") from exc
     return tuple(fragments)
 
 
@@ -585,59 +695,6 @@ def _optional_read_model_int_list(
         if not _is_non_bool_int(item):
             raise error_cls(f"{context} must contain only integer indices.")
     return tuple(value)
-
-
-def _validate_page_summary(
-    *,
-    page_index: int,
-    mapped_line_count: int,
-    markdown_start_offset: int | None,
-    markdown_end_offset: int | None,
-    markdown_start_line: int | None,
-    markdown_end_line: int | None,
-    confidence: str | None,
-) -> None:
-    context = f"current alignment page {page_index} summary"
-    values = {
-        "markdown_start_offset": markdown_start_offset,
-        "markdown_end_offset": markdown_end_offset,
-        "markdown_start_line": markdown_start_line,
-        "markdown_end_line": markdown_end_line,
-    }
-    if mapped_line_count == 0:
-        if (
-            any(value is not None for value in values.values())
-            or confidence is not None
-        ):
-            raise AlignmentShardInvariantError(
-                f"{context} requires empty markdown bounds and confidence "
-                "when no lines are mapped"
-            )
-        return
-
-    if not all(value is not None for value in values.values()):
-        raise AlignmentShardInvariantError(
-            f"{context} requires complete markdown offsets and line bounds"
-        )
-    for field, value in values.items():
-        if not _is_non_bool_int(value):
-            raise AlignmentShardInvariantError(f"{context}.{field} must be an int")
-    assert markdown_start_offset is not None
-    assert markdown_end_offset is not None
-    assert markdown_start_line is not None
-    assert markdown_end_line is not None
-    if markdown_start_offset >= markdown_end_offset:
-        raise AlignmentShardInvariantError(
-            f"{context} requires markdown_start_offset < markdown_end_offset"
-        )
-    if markdown_start_line > markdown_end_line:
-        raise AlignmentShardInvariantError(
-            f"{context} requires markdown_start_line <= markdown_end_line"
-        )
-    if confidence not in {"high", "medium"}:
-        raise AlignmentShardInvariantError(
-            f"{context}.confidence must be high or medium"
-        )
 
 
 def _require_non_bool_int(value: object, context: str) -> None:

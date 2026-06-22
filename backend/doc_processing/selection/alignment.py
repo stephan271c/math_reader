@@ -67,6 +67,7 @@ from doc_processing.selection.shards import (
     ALIGNMENT_VERSION,
     AlignmentFragmentJson,
     AlignmentLineJson,
+    AlignmentPageSummary,
     AlignmentPageShard,
     AlignmentPageShardJson,
 )
@@ -96,16 +97,6 @@ class _LineMarkdownSlice:
     slice: TextSlice
     match_mode: object
     sort_key: tuple[int, int, int, int]
-
-
-@dataclass(frozen=True, slots=True)
-class _PageMarkdownWindow:
-    start_offset: int | None
-    end_offset: int | None
-    start_line: int | None
-    end_line: int | None
-    confidence: str | None
-    mapped_line_count: int
 
 
 def _markdown_line_number_for_char_offset(
@@ -546,11 +537,12 @@ def _finalize_line_records(
     return lines
 
 
-def _page_window_from_lines(
+def _page_summary_from_lines(
     *,
+    page_index: int,
     markdown_text: str,
     lines: list[AlignmentLineJson],
-) -> _PageMarkdownWindow:
+) -> AlignmentPageSummary:
     starts: list[int] = []
     ends: list[int] = []
     mapped_line_count = 0
@@ -576,13 +568,14 @@ def _page_window_from_lines(
             mapped_line_count += 1
 
     if not starts or not ends:
-        return _PageMarkdownWindow(
-            start_offset=None,
-            end_offset=None,
-            start_line=None,
-            end_line=None,
-            confidence=None,
+        return AlignmentPageSummary(
+            page_index=page_index,
             mapped_line_count=mapped_line_count,
+            markdown_start_offset=None,
+            markdown_end_offset=None,
+            markdown_start_line=None,
+            markdown_end_line=None,
+            confidence=None,
         )
 
     confidence = (
@@ -592,21 +585,22 @@ def _page_window_from_lines(
     )
     start_offset = min(starts)
     end_offset = max(ends)
-    return _PageMarkdownWindow(
-        start_offset=start_offset,
-        end_offset=end_offset,
-        start_line=_markdown_line_number_for_char_offset(
+    return AlignmentPageSummary(
+        page_index=page_index,
+        mapped_line_count=mapped_line_count,
+        markdown_start_offset=start_offset,
+        markdown_end_offset=end_offset,
+        markdown_start_line=_markdown_line_number_for_char_offset(
             markdown_text,
             start_offset,
             is_end_offset=False,
         ),
-        end_line=_markdown_line_number_for_char_offset(
+        markdown_end_line=_markdown_line_number_for_char_offset(
             markdown_text,
             end_offset,
             is_end_offset=True,
         ),
         confidence=confidence,
-        mapped_line_count=mapped_line_count,
     )
 
 
@@ -878,7 +872,11 @@ def build_alignment_page_shard_from_fragments(
         page_index=page_index,
     )
     lines = _finalize_line_records(line_records_by_index)
-    page_window = _page_window_from_lines(markdown_text=markdown_text, lines=lines)
+    page_summary = _page_summary_from_lines(
+        page_index=page_index,
+        markdown_text=markdown_text,
+        lines=lines,
+    )
     page_meta = _required_pdf_page_meta(
         pdf_line_index,
         expected_page_index=page_index,
@@ -894,7 +892,7 @@ def build_alignment_page_shard_from_fragments(
         "lines": lines,
         "build_summary": {
             "line_count": len(lines),
-            "mapped_line_count": page_window.mapped_line_count,
+            "mapped_line_count": page_summary.mapped_line_count,
         },
     }
 
@@ -903,10 +901,10 @@ def build_alignment_page_shard_from_fragments(
         alignment_json=alignment_json,
         source_hashes=source_hashes,
         pdf_line_count=len(lines),
-        mapped_line_count=page_window.mapped_line_count,
-        markdown_start_offset=page_window.start_offset,
-        markdown_end_offset=page_window.end_offset,
-        markdown_start_line=page_window.start_line,
-        markdown_end_line=page_window.end_line,
-        confidence=page_window.confidence,
+        mapped_line_count=page_summary.mapped_line_count,
+        markdown_start_offset=page_summary.markdown_start_offset,
+        markdown_end_offset=page_summary.markdown_end_offset,
+        markdown_start_line=page_summary.markdown_start_line,
+        markdown_end_line=page_summary.markdown_end_line,
+        confidence=page_summary.confidence,
     )

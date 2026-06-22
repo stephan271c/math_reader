@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+import math
+from typing import Any, Literal, TypeGuard
 
 from doc_processing.layout.pdf_line_index import normalize_geometry_match_text
 from doc_processing.markdown.parsing import (
@@ -48,6 +49,18 @@ SELECTION_RESOLUTION_METHODS: tuple[SelectionResolutionMethod, ...] = (
 )
 
 
+def _is_non_bool_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_finite_non_bool_number(value: object) -> bool:
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
 class SelectionAlignmentInvariantError(ValueError):
     """Selection alignment data violated the current shard contract."""
 
@@ -57,24 +70,69 @@ class SelectionOffsets:
     start: int | None
     end: int | None
 
+    def __post_init__(self) -> None:
+        if self.start is None and self.end is None:
+            return
+        if not _is_non_bool_int(self.start) or not _is_non_bool_int(self.end):
+            raise SelectionAlignmentInvariantError(
+                "SelectionOffsets must be empty or contain integer start and end"
+            )
+        if self.start >= self.end:
+            raise SelectionAlignmentInvariantError(
+                "SelectionOffsets requires start < end"
+            )
+
     @property
     def has_valid_span(self) -> bool:
         return (
-            isinstance(self.start, int)
-            and isinstance(self.end, int)
+            _is_non_bool_int(self.start)
+            and _is_non_bool_int(self.end)
             and self.start < self.end
         )
 
 
 @dataclass(frozen=True, slots=True)
 class SelectionLineRegion:
-    page_index: int | None
+    page_index: int
     block_index: int | None
     line_index: int | None
     global_line_index: int | None
     bbox_2d: tuple[float, float, float, float] | None
     text_excerpt: str
     match_modes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not _is_non_bool_int(self.page_index):
+            raise SelectionAlignmentInvariantError(
+                "SelectionLineRegion.page_index must be an integer"
+            )
+        for field_name in ("block_index", "line_index", "global_line_index"):
+            value = getattr(self, field_name)
+            if value is not None and not _is_non_bool_int(value):
+                raise SelectionAlignmentInvariantError(
+                    f"SelectionLineRegion.{field_name} must be an integer or None"
+                )
+        if self.bbox_2d is not None:
+            if not isinstance(self.bbox_2d, tuple) or len(self.bbox_2d) != 4:
+                raise SelectionAlignmentInvariantError(
+                    "SelectionLineRegion.bbox_2d must be a tuple of four finite numbers or None"
+                )
+            if not all(_is_finite_non_bool_number(item) for item in self.bbox_2d):
+                raise SelectionAlignmentInvariantError(
+                    "SelectionLineRegion.bbox_2d must be a tuple of four finite numbers or None"
+                )
+        if not isinstance(self.text_excerpt, str):
+            raise SelectionAlignmentInvariantError(
+                "SelectionLineRegion.text_excerpt must be a string"
+            )
+        if not isinstance(self.match_modes, tuple):
+            raise SelectionAlignmentInvariantError(
+                "SelectionLineRegion.match_modes must be a tuple"
+            )
+        if not all(isinstance(match_mode, str) for match_mode in self.match_modes):
+            raise SelectionAlignmentInvariantError(
+                "SelectionLineRegion.match_modes must contain only strings"
+            )
 
 
 @dataclass(frozen=True, slots=True)
