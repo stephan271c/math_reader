@@ -4,14 +4,12 @@ from uuid import UUID
 
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.exceptions import (
-    ChatAnchorNotFoundError,
     DocumentNotFoundError,
     DocumentOcrNotReadyError,
     DocumentPdfNotFoundError,
 )
-from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
-from app.documents.routes.pdf_helpers import current_pdf_content, original_pdf_content
 from app.documents.repositories.documents import DocumentsRepository
+from app.documents.routes.pdf_helpers import current_pdf_content
 
 
 async def require_basic_document(
@@ -60,7 +58,7 @@ async def require_source_pdf_document(
     document_id: UUID,
 ):
     document = await require_pdf_read_document(repository, document_id)
-    content = original_pdf_content(document)
+    content = None if document.artifact is None else document.artifact.source_pdf
     if content is None:
         raise DocumentPdfNotFoundError()
     return document, content
@@ -77,17 +75,3 @@ async def require_alignment_read_source(
     if source is None:
         raise DocumentNotFoundError()
     return source
-
-
-async def require_chat_anchor_for_document(
-    repository: DocumentsRepository,
-    chat_anchors: DocumentChatAnchorRepository,
-    *,
-    document_id: UUID,
-    anchor_id: UUID,
-):
-    await require_basic_document(repository, document_id)
-    anchor = await chat_anchors.get_chat_anchor(anchor_id)
-    if anchor is None or anchor.document_id != document_id:
-        raise ChatAnchorNotFoundError()
-    return anchor

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from math import isfinite
 from typing import Self
 from uuid import UUID
@@ -78,10 +77,6 @@ def serialize_document(
     return DocumentRead.model_validate(document).model_copy(
         update={"project_ids": project_ids}
     )
-
-
-def serialize_documents(documents: Iterable) -> list[DocumentRead]:
-    return [serialize_document(document) for document in documents]
 
 
 def serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:

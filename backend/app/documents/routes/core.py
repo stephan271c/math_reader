@@ -12,10 +12,7 @@ from app.core.request_id import get_request_id
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_read_document
 from app.documents.schemas import DocumentRead
-from app.documents.serialization.documents import (
-    serialize_document,
-    serialize_documents,
-)
+from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentOcrEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.schemas import ExtractionPipelineConfig
@@ -33,7 +30,7 @@ async def list_documents(
 ) -> list[DocumentRead]:
     repository = DocumentsRepository(session)
     documents = await repository.list()
-    return serialize_documents(documents)
+    return [serialize_document(document) for document in documents]
 
 
 @router.get(

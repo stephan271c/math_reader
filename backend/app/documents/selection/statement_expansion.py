@@ -355,26 +355,18 @@ def _score_statement_by_line_regions(
     )
 
 
-def _line_region_key(region: AppLineRegion) -> tuple[object, ...] | None:
-    return region.identity_key
-
-
 def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
-    left_key = _line_region_key(left)
-    right_key = _line_region_key(right)
+    left_key = left.identity_key
+    right_key = right.identity_key
     if left_key is not None and left_key == right_key:
         return True
     if left.page_index != right.page_index:
         return False
-    left_rect = _region_rect(left)
-    right_rect = _region_rect(right)
+    left_rect = left.bbox_2d
+    right_rect = right.bbox_2d
     if left_rect is None or right_rect is None:
         return False
     return _rect_overlap_ratio(left_rect, right_rect) > 0.15
-
-
-def _region_rect(region: AppLineRegion) -> tuple[float, float, float, float] | None:
-    return region.bbox_2d
 
 
 def _rect_overlap_ratio(
@@ -402,7 +394,7 @@ def _merge_line_regions(
     seen: set[tuple[object, ...]] = set()
     for statement in statements:
         for region in [*statement.line_regions, *statement.proof_line_regions]:
-            key = _line_region_key(region)
+            key = region.identity_key
             if key is None:
                 key = ("bbox", region.page_index, region.bbox_2d or ())
             if key in seen:
@@ -444,7 +436,7 @@ def _selection_pages_from_line_regions(
 ) -> list[SelectionResolvedPage] | None:
     pages: dict[int, list[SelectionResolvedRect]] = {}
     for region in line_regions:
-        rect = _region_rect(region)
+        rect = region.bbox_2d
         if rect is None:
             continue
         x0, y0, x1, y1 = rect

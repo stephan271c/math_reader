@@ -10,10 +10,6 @@ from app.documents.selection.statement_expansion import (
     add_statement_context_to_selection,
 )
 from doc_processing.selection.resolution import resolve_from_alignment_index
-from doc_processing.selection.shards import (
-    AlignmentLineJson,
-    AlignmentPageShardJson,
-)
 
 
 class SelectionResolutionService:
@@ -36,8 +32,12 @@ class SelectionResolutionService:
             session=session,
         )
 
+        alignment_index = {
+            "lines": [line for page in alignment_pages for line in page["lines"]]
+        }
+
         result = resolve_from_alignment_index(
-            alignment=_alignment_index_from_page_shards(alignment_pages),
+            alignment=alignment_index,
             pages=pages,
             raw_text=raw_text,
             markdown_text=source.ocr_markdown,
@@ -61,9 +61,3 @@ class SelectionResolutionService:
             source.document_id,
             raw_text,
         ).to_response()
-
-
-def _alignment_index_from_page_shards(
-    alignment_pages: list[AlignmentPageShardJson],
-) -> dict[str, list[AlignmentLineJson]]:
-    return {"lines": [line for page in alignment_pages for line in page["lines"]]}

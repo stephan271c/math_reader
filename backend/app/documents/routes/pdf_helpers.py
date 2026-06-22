@@ -31,12 +31,6 @@ def current_pdf_content(document) -> bytes | None:
     return document.artifact.source_pdf
 
 
-def original_pdf_content(document) -> bytes | None:
-    if document.artifact is None:
-        return None
-    return document.artifact.source_pdf
-
-
 def pdf_response(*, document, content: bytes) -> Response:
     return Response(
         content=content,

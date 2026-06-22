@@ -51,18 +51,6 @@ class ProjectsRepository:
         )
         return [UUID(str(thread_id)) for thread_id in result.all()]
 
-    async def get_with_documents(self, project_id: UUID) -> Project | None:
-        result = await self.session.scalar(
-            select(Project)
-            .options(
-                selectinload(Project.document_links).selectinload(
-                    ProjectDocument.document
-                )
-            )
-            .where(Project.id == project_id)
-        )
-        return result
-
     async def update(self, project: Project, *, name: str | None) -> Project:
         if name is not None:
             project.name = name
