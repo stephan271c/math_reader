@@ -411,7 +411,6 @@ class RagChunkingTests(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            document_id="doc-1",
             layout_context=self._layout_context(
                 markdown,
                 ocr_blocks=ocr_blocks,
@@ -489,7 +488,6 @@ class RagChunkingTests(unittest.TestCase):
         chunks = build_rag_chunks(
             markdown,
             [statement_record],
-            document_id="doc-1",
             layout_context=self._layout_context(markdown, source_pdf=pdf_bytes),
             max_chars=200,
             min_chunk_chars=0,
@@ -1266,6 +1264,14 @@ class RagChunkingTests(unittest.TestCase):
             [(4, "partial"), (5, "mismatch"), (6, "invalid_offsets")],
         )
         self.assertEqual(result["chunks"][0]["statement_indices"], [1, 2, 3])
+        self.assertEqual(
+            result["rag_manifest"]["chunker_config"],
+            {"max_chars": 500, "min_chunk_chars": 0},
+        )
+        self.assertEqual(
+            result["chunks"][0]["chunker_config"],
+            {"max_chars": 500, "min_chunk_chars": 0},
+        )
 
     def test_build_rag_chunks_allows_blank_text_without_statements(self) -> None:
         self.assertEqual(
@@ -1288,6 +1294,24 @@ class RagChunkingTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_build_rag_chunks_validates_scalar_config(self) -> None:
+        for kwargs, expected_message in [
+            ({"max_chars": 0, "min_chunk_chars": 0}, r"max_chars must be positive"),
+            ({"max_chars": -1, "min_chunk_chars": 0}, r"max_chars must be positive"),
+            (
+                {"max_chars": 100, "min_chunk_chars": -1},
+                r"min_chunk_chars must be non-negative",
+            ),
+        ]:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(ValueError, expected_message):
+                    build_rag_chunks(
+                        "Some text.",
+                        [],
+                        layout_context=self._layout_context("Some text."),
+                        **kwargs,
+                    )
 
     def test_build_rag_chunks_keeps_inline_and_display_math_atomic(self) -> None:
         inline_math = "$a_1 + a_2 + a_3 = b$"

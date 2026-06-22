@@ -227,7 +227,6 @@ def _build_rag_chunks_with_diagnostics(
     text: str,
     statement_records: Sequence[StatementIndexRecord],
     *,
-    document_id: str | None = None,
     layout_context: PdfBackedDocumentLayoutContext,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,
@@ -237,10 +236,6 @@ def _build_rag_chunks_with_diagnostics(
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> RAGChunkBuildResult:
-    if max_chars <= 0:
-        raise ValueError("max_chars must be positive")
-    if min_chunk_chars < 0:
-        raise ValueError("min_chunk_chars must be non-negative")
     statement_metadata = parse_statement_metadata_from_records(
         statement_records,
         document_markdown=text,
@@ -396,7 +391,6 @@ def build_rag_chunks(
     text: str,
     statement_records: Sequence[StatementIndexRecord],
     *,
-    document_id: str | None = None,
     layout_context: PdfBackedDocumentLayoutContext,
     source_ocr_markdown_sha256: str | None = None,
     source_ocr_blocks_sha256: str | None = None,
@@ -406,18 +400,19 @@ def build_rag_chunks(
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
+    """Build chunk payloads without the run manifest or persistence identity."""
+    config = RAGChunkingConfig(max_chars=max_chars, min_chunk_chars=min_chunk_chars)
     return _build_rag_chunks_with_diagnostics(
         text,
         statement_records,
-        document_id=document_id,
         layout_context=layout_context,
         source_ocr_markdown_sha256=source_ocr_markdown_sha256,
         source_ocr_blocks_sha256=source_ocr_blocks_sha256,
         source_pdf_sha256=source_pdf_sha256,
         chunker_version=chunker_version,
         chunker_config=chunker_config,
-        max_chars=max_chars,
-        min_chunk_chars=min_chunk_chars,
+        max_chars=config.max_chars,
+        min_chunk_chars=config.min_chunk_chars,
     ).chunks
 
 
@@ -432,14 +427,10 @@ def run_rag_chunking(
     source_pdf_sha256: str | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
-    chunker_config = {
-        "max_chars": config.max_chars,
-        "min_chunk_chars": config.min_chunk_chars,
-    }
+    chunker_config = config.to_manifest_config()
     chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,
         statement_records,
-        document_id=document_id,
         layout_context=layout_context,
         source_ocr_markdown_sha256=source_ocr_markdown_sha256,
         source_ocr_blocks_sha256=source_ocr_blocks_sha256,
