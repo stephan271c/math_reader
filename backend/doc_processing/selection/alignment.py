@@ -144,10 +144,6 @@ def _is_non_bool_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _match_mode_for_source(mode: LineRegionSourceMode) -> str:
-    return line_match_kind_from_region_source_mode(mode).match_mode
-
-
 def _line_markdown_slice_from_candidate(
     candidate_line: CandidateLine,
     *,
@@ -157,7 +153,7 @@ def _line_markdown_slice_from_candidate(
     return _LineMarkdownSlice(
         line=candidate_line.line,
         slice=markdown_slice,
-        match_mode=_match_mode_for_source(mode),
+        match_mode=line_match_kind_from_region_source_mode(mode).match_mode,
         sort_key=line_sort_key(candidate_line.line),
     )
 

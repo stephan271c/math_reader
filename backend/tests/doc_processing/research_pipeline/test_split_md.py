@@ -196,6 +196,88 @@ class SplitMarkdownTests(unittest.TestCase):
             any("print('kept together')" in chunk.source_text for chunk in chunks)
         )
 
+    def test_split_sections_reconstructs_missing_section_source_text(self) -> None:
+        cases = [
+            {
+                "name": "empty",
+                "heading": "",
+                "level": 1,
+                "body": "",
+                "expected": "",
+            },
+            {
+                "name": "heading_only",
+                "heading": "Title",
+                "level": 2,
+                "body": "",
+                "expected": "## Title",
+            },
+            {
+                "name": "body_only",
+                "heading": "",
+                "level": 1,
+                "body": "Body",
+                "expected": "Body",
+            },
+            {
+                "name": "heading_and_body",
+                "heading": "Title",
+                "level": 3,
+                "body": "Body",
+                "expected": "### Title\n\nBody",
+            },
+            {
+                "name": "clamps_high_heading_level",
+                "heading": "Deep",
+                "level": 9,
+                "body": "Body",
+                "expected": "###### Deep\n\nBody",
+            },
+            {
+                "name": "clamps_low_heading_level",
+                "heading": "Low",
+                "level": 0,
+                "body": "Body",
+                "expected": "# Low\n\nBody",
+            },
+        ]
+
+        for case in cases:
+            with self.subTest(case["name"]):
+                expected = case["expected"]
+                structure = split_md.MarkdownStructure(
+                    text=expected,
+                    lines=[],
+                    blocks=[],
+                    sections=[
+                        split_md.Section(
+                            heading=case["heading"],
+                            level=case["level"],
+                            text=case["body"],
+                            source_start=0,
+                            source_end=len(expected),
+                            body_start=len(expected),
+                            body_end=len(expected),
+                            source_text=None,
+                        )
+                    ],
+                    boundary_positions={},
+                    protected_spans=[],
+                )
+
+                chunks = split_md.split_markdown_structure_to_chunks(
+                    structure,
+                    limit=100,
+                )
+
+                self.assertEqual(
+                    [chunk.source_text for chunk in chunks],
+                    [expected] if expected else [],
+                )
+                for chunk in chunks:
+                    self.assertEqual(chunk.source_start, 0)
+                    self.assertEqual(chunk.source_end, len(expected))
+
     def test_split_markdown_structure_to_chunks_uses_canonical_context(self) -> None:
         fenced_body = "\n".join(
             [

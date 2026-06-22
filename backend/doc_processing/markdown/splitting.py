@@ -46,27 +46,6 @@ def parse_markdown(file_path: Union[str, Path]) -> List[Section]:
     return parse_markdown_text(Path(file_path).read_text(encoding="utf-8"))
 
 
-def _section_heading_prefix(section: Section) -> str:
-    heading = section.heading.strip()
-    if not heading:
-        return ""
-    return f"{'#' * max(1, min(section.level, 6))} {heading}"
-
-
-def _render_section(section: Section, body_override: Optional[str] = None) -> str:
-    heading = _section_heading_prefix(section)
-    body = body_override if body_override is not None else section.text
-    if heading and body:
-        return f"{heading}\n\n{body}"
-    return heading or body
-
-
-def _section_source_text(section: Section) -> str:
-    if section.source_text is not None:
-        return section.source_text
-    return _render_section(section)
-
-
 def _section_metadata(section: Section, *, split_from_section: bool) -> dict[str, Any]:
     metadata: dict[str, Any] = {
         "section_heading": section.heading or None,
@@ -184,7 +163,19 @@ def split_markdown_structure_to_chunks(
             current_chunk = chunk
 
     for section in structure.sections:
-        source_text = _section_source_text(section)
+        if section.source_text is not None:
+            source_text = section.source_text
+        else:
+            stripped_heading = section.heading.strip()
+            heading = (
+                f"{'#' * max(1, min(section.level, 6))} {stripped_heading}"
+                if stripped_heading
+                else ""
+            )
+            body = section.text
+            source_text = (
+                f"{heading}\n\n{body}" if heading and body else heading or body
+            )
         source_start = section.source_start
         source_end = section.source_end
         _validate_section_source_offsets(

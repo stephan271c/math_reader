@@ -140,13 +140,6 @@ def _span_line_numbers(
     return start_line, end_line
 
 
-def _chunker_config(config: RAGChunkingConfig) -> dict[str, Any]:
-    return {
-        "max_chars": config.max_chars,
-        "min_chunk_chars": config.min_chunk_chars,
-    }
-
-
 def _statement_span_validation_manifest(
     validations: list[StatementSpanValidationRecord],
 ) -> dict[str, Any]:
@@ -439,6 +432,10 @@ def run_rag_chunking(
     source_pdf_sha256: str | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
+    chunker_config = {
+        "max_chars": config.max_chars,
+        "min_chunk_chars": config.min_chunk_chars,
+    }
     chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,
         statement_records,
@@ -448,7 +445,7 @@ def run_rag_chunking(
         source_ocr_blocks_sha256=source_ocr_blocks_sha256,
         source_pdf_sha256=source_pdf_sha256,
         chunker_version=CHUNKER_VERSION,
-        chunker_config=_chunker_config(config),
+        chunker_config=chunker_config,
         max_chars=config.max_chars,
         min_chunk_chars=config.min_chunk_chars,
     )
@@ -457,7 +454,7 @@ def run_rag_chunking(
     manifest = {
         "document_id": document_id,
         "chunker_version": CHUNKER_VERSION,
-        "chunker_config": _chunker_config(config),
+        "chunker_config": chunker_config,
         "chunk_count": len(chunks),
         "oversized_chunk_count": sum(1 for chunk in chunks if chunk["oversized"]),
         "statement_span_validation": chunking_result.statement_span_validation,

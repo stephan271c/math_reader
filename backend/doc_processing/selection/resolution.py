@@ -322,9 +322,10 @@ def _parse_resolution_inputs(
     pages: list[Any],
     markdown_text: str | None,
 ) -> _ResolutionInputs | None:
-    lines = _parse_alignment_lines(
+    lines = parse_alignment_line_read_models(
         alignment["lines"] if "lines" in alignment else [],
         markdown_text=markdown_text,
+        error_cls=SelectionAlignmentInvariantError,
     )
     if not lines:
         return None
@@ -337,18 +338,6 @@ def _parse_resolution_inputs(
         lines=lines,
         page_rects=page_rects,
         sentence_spans=split_markdown_sentences(markdown_text) if markdown_text else [],
-    )
-
-
-def _parse_alignment_lines(
-    value: object,
-    *,
-    markdown_text: str | None,
-) -> tuple[AlignmentLineReadModel, ...]:
-    return parse_alignment_line_read_models(
-        value,
-        markdown_text=markdown_text,
-        error_cls=SelectionAlignmentInvariantError,
     )
 
 

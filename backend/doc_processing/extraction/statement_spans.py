@@ -173,16 +173,6 @@ def _source_span_from_document_span(
     return None
 
 
-def _located_span_from_document_span(
-    extraction_part: ExtractionPart | None,
-    document_span: tuple[int, int] | None,
-) -> LocatedSpan:
-    return LocatedSpan(
-        source_span=_source_span_from_document_span(extraction_part, document_span),
-        document_span=document_span,
-    )
-
-
 def _normalized_token_values(text: str) -> list[str]:
     return token_values(
         normalize_tokens_with_spans(text, normalize_geometry_match_text)
@@ -714,9 +704,9 @@ def _accepted_recovered_statement_span(
     ):
         return None
 
-    candidate_located_span = _located_span_from_document_span(
-        extraction_part,
-        candidate_span,
+    candidate_located_span = LocatedSpan(
+        source_span=_source_span_from_document_span(extraction_part, candidate_span),
+        document_span=candidate_span,
     )
     validation = validate_statement_span(
         document_markdown=document_markdown,
