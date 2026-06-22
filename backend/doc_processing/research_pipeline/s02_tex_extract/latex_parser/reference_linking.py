@@ -171,16 +171,16 @@ def link_references(
                 extract_references_from_text(proof, reference_policy=reference_policy)
             )
 
-        resolved_refs: list[dict[str, Any]] = []
+        cleaned_refs: list[dict[str, Any]] = []
         for ref in raw_refs:
-            ref_copy = dict(ref)
+            base_payload = dict(ref)
 
-            if isinstance(ref_copy.get("_confidence_tier"), str):
-                ref_copy["confidence_tier"] = ref_copy["_confidence_tier"]
+            if isinstance(base_payload.get("_confidence_tier"), str):
+                base_payload["confidence_tier"] = base_payload["_confidence_tier"]
 
-            mention = ReferenceMention.from_legacy_payload(ref_copy)
+            mention = ReferenceMention.from_legacy_payload(base_payload)
             if mention is None:
-                payload_keys = sorted(str(key) for key in ref_copy)
+                payload_keys = sorted(str(key) for key in base_payload)
                 raise ValueError(
                     "internal reference payload for statement index "
                     f"{statement.get('index')} is missing parseable raw text; "
@@ -202,16 +202,10 @@ def link_references(
                         candidate_targets=(legacy_target,),
                         candidate_count=1,
                     )
-            projected = projected_result.to_legacy_payload(base_payload=ref_copy)
-            ref_copy.clear()
-            ref_copy.update(projected)
-            resolved_refs.append(ref_copy)
-
-        cleaned_refs: list[dict[str, Any]] = []
-        for ref in resolved_refs:
-            if _should_suppress_ref(ref, reference_policy):
+            projected = projected_result.to_legacy_payload(base_payload=base_payload)
+            if _should_suppress_ref(projected, reference_policy):
                 continue
-            cleaned = {k: v for k, v in ref.items() if not k.startswith("_")}
+            cleaned = {k: v for k, v in projected.items() if not k.startswith("_")}
             cleaned_refs.append(cleaned)
         statement["references"] = cleaned_refs
 
