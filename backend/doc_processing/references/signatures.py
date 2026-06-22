@@ -18,6 +18,7 @@ from doc_processing.latex_utils.references.parsing import (
 )
 
 from .identity import AbsoluteReferenceIdentity, ReferenceIdentity
+from .equation_link import equation_link_labels
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,14 +191,10 @@ def equation_display_labels(ref: Mapping[str, Any]) -> list[str]:
                 labels.append(normalized)
 
     equation_link = ref.get("equation_link")
-    if isinstance(equation_link, dict):
-        source = equation_link.get("equation_labels")
-        if isinstance(source, list):
-            for item in source:
-                normalized = normalize_reference_label_canonical(item)
-                if normalized and normalized not in seen:
-                    seen.add(normalized)
-                    labels.append(normalized)
+    for normalized in equation_link_labels(equation_link):
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            labels.append(normalized)
 
     if not labels:
         for item in parse_equation_labels(

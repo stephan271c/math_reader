@@ -16,6 +16,7 @@ from doc_processing.references.identity import AbsoluteReferenceIdentity
 
 from .context import ResolutionContext
 from .contracts import InternalReferenceResolverStatementPayload
+from .equation_link import equation_link_is_bbox_only
 from .equations import _link_equation_reference
 from .resolution_state import ReferenceResolutionState
 from .stats import ResolutionStats
@@ -45,6 +46,40 @@ def choose_nearest_candidate(source_index: int, candidates: list[int]) -> int | 
         return None
     return min(
         candidates, key=lambda candidate: (abs(candidate - source_index), candidate)
+    )
+
+
+def _resolution_state_from_indices(
+    *,
+    indices: list[int],
+    source_statement: InternalReferenceResolverStatementPayload,
+    context: ResolutionContext,
+    preferred_primary: int | None = None,
+    method: str | None = None,
+    confidence: str | None = None,
+    candidate_resolutions: tuple[dict[str, Any], ...] = (),
+    sub_locator: str | None = None,
+) -> ReferenceResolutionState:
+    index_set = set(indices)
+    primary_index = (
+        preferred_primary
+        if preferred_primary is not None and preferred_primary in index_set
+        else choose_nearest_candidate(source_statement["index"], indices)
+    )
+    resolved_type: str | None = None
+    if primary_index is not None:
+        primary_statement = context.statement_by_index[primary_index]
+        statement_type = primary_statement.get("type")
+        resolved_type = statement_type if isinstance(statement_type, str) else None
+
+    return ReferenceResolutionState(
+        indices=tuple(indices),
+        primary_index=primary_index,
+        resolved_type=resolved_type,
+        method=method,
+        confidence=confidence,
+        candidate_resolutions=candidate_resolutions,
+        sub_locator=sub_locator,
     )
 
 
@@ -313,32 +348,17 @@ def _resolve_primary_absolute_reference(
     if parsed_type == "assumption" and len(selected_labels) > 1 and resolved_indices:
         preferred_primary = resolved_indices[0]
 
-    if preferred_primary is not None and preferred_primary in resolved_indices:
-        primary_index = preferred_primary
-    else:
-        primary_index = choose_nearest_candidate(statement["index"], resolved_indices)
-    primary_statement = (
-        context.statement_by_index.get(primary_index)
-        if primary_index is not None
-        else None
-    )
-    resolved_type = (
-        primary_statement.get("type")
-        if primary_statement is not None
-        and isinstance(primary_statement.get("type"), str)
-        else None
-    )
-
     if resolved_indices:
         final_confidence = (
             "high"
             if confidence == "high" and len(resolved_indices) == len(selected_labels)
             else "medium"
         )
-        ReferenceResolutionState(
-            indices=tuple(resolved_indices),
-            primary_index=primary_index,
-            resolved_type=resolved_type,
+        _resolution_state_from_indices(
+            indices=resolved_indices,
+            source_statement=statement,
+            context=context,
+            preferred_primary=preferred_primary,
             method=method,
             confidence=final_confidence,
             sub_locator=sub_locator,
@@ -410,35 +430,22 @@ def resolve_single_absolute_reference(
         if not prefer_statement_target:
             combined.update(linked_indices)
         combined_indices = sorted(combined)
-        primary_index = choose_nearest_candidate(statement["index"], combined_indices)
-        primary_statement = (
-            context.statement_by_index.get(primary_index)
-            if primary_index is not None
-            else None
-        )
-        resolved_type = (
-            primary_statement.get("type")
-            if primary_statement is not None
-            and isinstance(primary_statement.get("type"), str)
-            else None
-        )
         existing_state = ReferenceResolutionState.from_payload(ref_copy)
-        ReferenceResolutionState(
-            indices=tuple(combined_indices),
-            primary_index=primary_index,
-            resolved_type=resolved_type,
+        _resolution_state_from_indices(
+            indices=combined_indices,
+            source_statement=statement,
+            context=context,
+            preferred_primary=existing_state.primary_index,
             method=existing_state.method,
             confidence=existing_state.confidence,
             candidate_resolutions=existing_state.candidate_resolutions,
             sub_locator=existing_state.sub_locator,
         ).apply_to_payload(ref_copy)
 
-        equation_link = ref_copy.get("equation_link")
         if (
             prefer_statement_target
             and not combined
-            and isinstance(equation_link, dict)
-            and equation_link.get("status") == "linked_bbox_only"
+            and equation_link_is_bbox_only(ref_copy.get("equation_link"))
         ):
             current_state = ReferenceResolutionState.from_payload(ref_copy)
             ReferenceResolutionState(

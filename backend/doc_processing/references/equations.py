@@ -18,6 +18,11 @@ from doc_processing.layout.bbox_index import (
     parse_glm_ocr_blocks_payload,
 )
 from doc_processing.matching.scoring import score_statements
+from doc_processing.references.equation_link import (
+    EquationLabelMatch,
+    EquationLink,
+    equation_bbox_ref_identity_key,
+)
 
 if TYPE_CHECKING:
     from .context import ResolutionContext
@@ -331,13 +336,7 @@ def _dedupe_bbox_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     for ref in refs:
-        key = (
-            ref.get("paper_id"),
-            ref.get("page_index"),
-            ref.get("block_index"),
-            ref.get("global_block_index"),
-            ref.get("matched_equation_label"),
-        )
+        key = equation_bbox_ref_identity_key(ref)
         if key in seen:
             continue
         seen.add(key)
@@ -369,19 +368,13 @@ def _link_equation_reference(
                 normalized_labels.append(normalized)
 
     search_mode = "near_then_global" if bbox_global_fallback else "near_only"
-    equation_link = {
-        "status": "unresolved",
-        "equation_labels": normalized_labels,
-        "search_mode": search_mode,
-        "statement_anchor_bboxes": [],
-        "equation_bbox_matches": [],
-        "linked_statement_indices": [],
-        "linked_bbox_refs": [],
-    }
 
     if not normalized_labels:
         stats.record_equation_reference_unresolved()
-        ref_copy["equation_link"] = equation_link
+        ref_copy["equation_link"] = EquationLink.unresolved(
+            equation_labels=normalized_labels,
+            search_mode=search_mode,
+        ).to_payload()
         return []
 
     stats.record_equation_labels(len(normalized_labels))
@@ -397,7 +390,6 @@ def _link_equation_reference(
                 topk=bbox_anchor_topk,
             )
         anchors = context.anchor_cache.get(statement_index, [])
-    equation_link["statement_anchor_bboxes"] = anchors
 
     primary_anchor_index = anchors[0]["anchor_global_block_index"] if anchors else None
     excluded_positions: set[int] = set()
@@ -428,15 +420,9 @@ def _link_equation_reference(
 
     linked_statement_indices: set[int] = set()
     linked_bbox_refs: list[dict[str, Any]] = []
+    equation_bbox_matches: list[EquationLabelMatch] = []
 
     for label in normalized_labels:
-        label_match = {
-            "equation_label": label,
-            "source": "unmatched",
-            "bbox_refs": [],
-            "statement_indices": [],
-        }
-
         bbox_refs: list[dict[str, Any]] = []
         source = "unmatched"
         if document_bbox_index is not None:
@@ -490,26 +476,45 @@ def _link_equation_reference(
         if source == "unmatched":
             stats.record_equation_label_unmatched()
 
-        label_match["source"] = source
-        label_match["bbox_refs"] = bbox_refs
-        label_match["statement_indices"] = sorted(label_statement_indices)
-        equation_link["equation_bbox_matches"].append(label_match)
+        equation_bbox_matches.append(
+            EquationLabelMatch(
+                equation_label=label,
+                source=source,
+                bbox_refs=bbox_refs,
+                statement_indices=sorted(label_statement_indices),
+            )
+        )
 
         linked_statement_indices.update(label_statement_indices)
         linked_bbox_refs.extend(bbox_refs)
 
     sorted_statement_indices = sorted(linked_statement_indices)
     if sorted_statement_indices:
-        equation_link["status"] = "linked_statement"
-        equation_link["linked_statement_indices"] = sorted_statement_indices
+        equation_link = EquationLink.linked_statement(
+            equation_labels=normalized_labels,
+            search_mode=search_mode,
+            statement_anchor_bboxes=anchors,
+            equation_bbox_matches=equation_bbox_matches,
+            linked_statement_indices=sorted_statement_indices,
+        )
         stats.record_equation_reference_linked_statement()
     elif linked_bbox_refs:
-        equation_link["status"] = "linked_bbox_only"
-        equation_link["linked_bbox_refs"] = _dedupe_bbox_refs(linked_bbox_refs)
+        equation_link = EquationLink.linked_bbox_only(
+            equation_labels=normalized_labels,
+            search_mode=search_mode,
+            statement_anchor_bboxes=anchors,
+            equation_bbox_matches=equation_bbox_matches,
+            linked_bbox_refs=_dedupe_bbox_refs(linked_bbox_refs),
+        )
         stats.record_equation_reference_linked_bbox_only()
     else:
-        equation_link["status"] = "unresolved"
+        equation_link = EquationLink.unresolved(
+            equation_labels=normalized_labels,
+            search_mode=search_mode,
+            statement_anchor_bboxes=anchors,
+            equation_bbox_matches=equation_bbox_matches,
+        )
         stats.record_equation_reference_unresolved()
 
-    ref_copy["equation_link"] = equation_link
+    ref_copy["equation_link"] = equation_link.to_payload()
     return sorted_statement_indices

@@ -36,9 +36,7 @@ class ReferenceResolutionState:
             raise TypeError("primary resolved index must be a strict integer or None")
         object.__setattr__(self, "indices", _dedupe_indices(self.indices))
         if self.primary_index is not None and self.primary_index not in self.indices:
-            object.__setattr__(self, "primary_index", None)
-        if self.primary_index is None and self.indices:
-            object.__setattr__(self, "primary_index", self.indices[0])
+            raise ValueError("primary resolved index must be present in indices")
 
     @property
     def is_resolved(self) -> bool:

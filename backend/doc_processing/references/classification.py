@@ -4,17 +4,14 @@ from doc_processing.latex_utils.references.semantics import (
     enrich_reference_classification,
     expand_reference_variants,
 )
+from doc_processing.references.equation_link import equation_link_is_success
 from doc_processing.references.resolution_state import ReferenceResolutionState
 
 
 def _is_success_reference(ref_copy: dict[str, object]) -> bool:
     if ReferenceResolutionState.from_payload(ref_copy).is_resolved:
         return True
-    equation_link = ref_copy.get("equation_link")
-    if isinstance(equation_link, dict):
-        if equation_link.get("status") in {"linked_statement", "linked_bbox_only"}:
-            return True
-    return False
+    return equation_link_is_success(ref_copy.get("equation_link"))
 
 
 def _is_citation_reference(ref_copy: dict[str, object]) -> bool:

@@ -215,6 +215,138 @@ def test_resolve_references_uses_non_dense_statement_identity() -> None:
     ]
 
 
+def test_resolve_references_preserves_assumption_primary_for_range() -> None:
+    statements = [
+        _resolver_statement(
+            index=10,
+            type="Assumption",
+            author_label="1",
+            system_number="1",
+            statement="Assumption 1. First assumption.",
+            markdown_start_offset=10,
+        ),
+        _resolver_statement(
+            index=20,
+            type="Assumption",
+            author_label="2",
+            system_number="2",
+            statement="Assumption 2. Second assumption.",
+            markdown_start_offset=20,
+        ),
+        _resolver_statement(
+            index=30,
+            type="Theorem",
+            author_label="3",
+            system_number="3",
+            statement="The theorem uses Assumptions 1-2.",
+            markdown_start_offset=30,
+            references=[
+                {
+                    "raw": "Assumptions 1-2",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                    "grouped_atomic": True,
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=False,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[2]["references"][0]
+    assert resolved_ref["resolved_index"] == 10
+    assert resolved_ref["resolved_indices"] == [10, 20]
+    assert resolved_ref["resolved_type"] == "Assumption"
+    assert resolved_ref["resolution_method"] == "absolute_assumption_registry"
+
+
+def test_resolve_references_preserves_assumption_primary_after_equation_link(
+    monkeypatch: Any,
+) -> None:
+    link_calls: list[str] = []
+
+    def fake_link_equation_reference(
+        ref_copy: dict[str, Any],
+        **_: Any,
+    ) -> list[int]:
+        link_calls.append(str(ref_copy.get("raw")))
+        ref_copy["equation_link"] = {
+            "status": "linked_statement",
+            "equation_labels": ["2"],
+            "search_mode": "near_then_global",
+            "statement_anchor_bboxes": [],
+            "equation_bbox_matches": [],
+            "linked_statement_indices": [20],
+            "linked_bbox_refs": [],
+        }
+        return [20]
+
+    monkeypatch.setattr(
+        "doc_processing.references.absolute._link_equation_reference",
+        fake_link_equation_reference,
+    )
+    statements = [
+        _resolver_statement(
+            index=10,
+            type="Assumption",
+            author_label="1",
+            system_number="1",
+            statement="Assumption 1. First assumption.",
+            markdown_start_offset=10,
+        ),
+        _resolver_statement(
+            index=20,
+            type="Assumption",
+            author_label="2",
+            system_number="2",
+            statement="Assumption 2. Second assumption.",
+            markdown_start_offset=20,
+        ),
+        _resolver_statement(
+            index=30,
+            type="Theorem",
+            author_label="3",
+            system_number="3",
+            statement="The theorem uses Assumptions 1-2.",
+            markdown_start_offset=30,
+            references=[
+                {
+                    "raw": "Assumptions 1-2",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": None,
+                    "grouped_atomic": True,
+                    "equation_reference": True,
+                    "equation_labels": ["2"],
+                }
+            ],
+        ),
+    ]
+
+    result = resolve_references(
+        statements,
+        bbox_index=None,
+        link_equation_bboxes=True,
+        bbox_near_window=40,
+        bbox_global_fallback=True,
+        bbox_anchor_topk=3,
+    )
+
+    resolved_ref = result.statements[2]["references"][0]
+    assert link_calls == ["Assumptions 1-2"]
+    assert resolved_ref["resolved_index"] == 10
+    assert resolved_ref["resolved_indices"] == [10, 20]
+    assert resolved_ref["equation_link"]["linked_statement_indices"] == [20]
+
+
 def test_resolve_references_prefers_closest_markdown_offset_over_index() -> None:
     statements = [
         _resolver_statement(

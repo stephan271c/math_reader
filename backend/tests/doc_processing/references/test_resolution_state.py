@@ -30,6 +30,47 @@ def test_reference_resolution_state_dedupes_scalar_and_list_indices() -> None:
     assert state.primary_index == 4
 
 
+def test_reference_resolution_state_accepts_valid_direct_primary() -> None:
+    state = ReferenceResolutionState(
+        indices=(2, 4),
+        primary_index=2,
+        resolved_type="Lemma",
+    )
+
+    assert state.indices == (2, 4)
+    assert state.primary_index == 2
+    assert state.resolved_type == "Lemma"
+
+
+def test_reference_resolution_state_rejects_direct_primary_outside_indices() -> None:
+    with pytest.raises(ValueError, match="primary resolved index"):
+        ReferenceResolutionState(
+            indices=(2, 4),
+            primary_index=9,
+            resolved_type="Lemma",
+        )
+
+
+def test_reference_resolution_state_rejects_direct_bool_index() -> None:
+    with pytest.raises(TypeError, match="resolved indices must be strict integers"):
+        ReferenceResolutionState(
+            indices=(True,),
+            primary_index=None,
+            resolved_type=None,
+        )
+
+
+def test_reference_resolution_state_direct_primary_none_stays_none() -> None:
+    state = ReferenceResolutionState(
+        indices=(2, 4),
+        primary_index=None,
+        resolved_type="Lemma",
+    )
+
+    assert state.indices == (2, 4)
+    assert state.primary_index is None
+
+
 def test_reference_resolution_state_rejects_bool_resolved_index() -> None:
     with pytest.raises(ValueError, match="resolved_index must be an integer"):
         ReferenceResolutionState.from_payload({"resolved_index": True})
