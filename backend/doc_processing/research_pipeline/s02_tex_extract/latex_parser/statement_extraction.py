@@ -58,9 +58,6 @@ def parse_statements(
 
     _, line_positions_index = line_positions(normalized)
 
-    def get_line_number(pos: int) -> int:
-        return line_number_from_pos(line_positions_index, pos)
-
     def is_commented_out(content: str) -> bool:
         stripped = content.strip()
         if not stripped:
@@ -131,8 +128,8 @@ def parse_statements(
 
         statement_type = active_env_to_type.get(env_name, env_name)
 
-        line_num = get_line_number(match.start)
-        line_end = get_line_number(match.end)
+        line_num = line_number_from_pos(line_positions_index, match.start)
+        line_end = line_number_from_pos(line_positions_index, match.end)
 
         statement_text, proof_text, inline_proof_offset = (
             split_statement_and_proof_with_offset(

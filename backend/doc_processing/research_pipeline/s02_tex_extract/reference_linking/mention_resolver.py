@@ -152,11 +152,6 @@ def _aux_equation_target(label_key: str, display_number: str) -> ReferenceTarget
     )
 
 
-def _casefold_unique(value: str, exact_keys: Mapping[str, object]) -> list[str]:
-    matches = [key for key in exact_keys if key.casefold() == value.casefold()]
-    return matches if len(matches) == 1 else matches
-
-
 def _bib_candidate_keys(
     citation_item: str,
     exact_keys: Mapping[str, object],
@@ -164,7 +159,9 @@ def _bib_candidate_keys(
 ) -> list[str]:
     if citation_item in exact_keys:
         return [citation_item]
-    casefold_candidates = _casefold_unique(citation_item, exact_keys)
+    casefold_candidates = [
+        key for key in exact_keys if key.casefold() == citation_item.casefold()
+    ]
     if len(casefold_candidates) == 1:
         return casefold_candidates
     if citation_item.isdigit() and citation_item in marker_to_bib_keys:
@@ -173,7 +170,7 @@ def _bib_candidate_keys(
         token = citation_item.strip("[]")
         if token in exact_keys:
             return [token]
-        return _casefold_unique(token, exact_keys)
+        return [key for key in exact_keys if key.casefold() == token.casefold()]
     return casefold_candidates
 
 

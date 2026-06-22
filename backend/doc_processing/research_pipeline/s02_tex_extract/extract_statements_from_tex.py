@@ -17,7 +17,6 @@ from project_paths import DATA_ROOT
 from .latex_utils.references.bibliography import extract_bibliography_registry
 from .latex_utils.statements.aliases import normalize_latex_structure_aliases
 from .latex_utils.statements.discovery import discover_statement_environments
-from .latex_parser.cleanup import _strip_internal_statement_fields
 from .latex_parser.equation_candidates import extract_equation_candidates
 from .latex_parser.label_index import build_global_label_index
 from .latex_parser.non_math_labels import (
@@ -29,7 +28,6 @@ from .latex_parser.statement_extraction import _collect_blocked_spans, parse_sta
 from .source_archive_utils import (
     compile_aux_mappings,
     extract_source,
-    find_tex_files,
     get_paper_directory,
 )
 
@@ -110,7 +108,7 @@ def process_paper(
     if not source_dir:
         return None
 
-    tex_files = find_tex_files(source_dir)
+    tex_files = list(source_dir.rglob("*.tex"))
     if not tex_files:
         print(f"  No .tex files found in {source_dir}")
         return None
@@ -222,7 +220,10 @@ def process_paper(
         reference_policy=effective_policy,
     )
 
-    _strip_internal_statement_fields(all_statements)
+    for statement in all_statements:
+        for key in list(statement.keys()):
+            if key.startswith("_"):
+                del statement[key]
 
     result = {
         "paper_id": paper_id,

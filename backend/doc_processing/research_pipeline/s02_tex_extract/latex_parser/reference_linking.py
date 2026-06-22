@@ -50,17 +50,16 @@ def _statement_text(statement: dict[str, Any]) -> str:
     return "\n".join(part for part in text_parts if part)
 
 
-def _statement_row_context(statement: dict[str, Any], position: int) -> str:
-    if "index" not in statement:
-        return f"statement row at position {position}"
-    return f"statement row at position {position} (index={statement['index']!r})"
-
-
 def _validate_statement_rows(statements: list[dict[str, Any]]) -> None:
     for position, statement in enumerate(statements):
         if not isinstance(statement, dict):
             raise ValueError(f"statement row at position {position} must be a mapping")
-        context = _statement_row_context(statement, position)
+        if "index" not in statement:
+            context = f"statement row at position {position}"
+        else:
+            context = (
+                f"statement row at position {position} (index={statement['index']!r})"
+            )
 
         raw_index = statement.get("index")
         if isinstance(raw_index, bool) or not isinstance(raw_index, int):
@@ -443,31 +442,6 @@ def _result_with_legacy_target(
     return result
 
 
-def _apply_canonical_resolution(
-    ref: dict[str, Any],
-    result: ReferenceResolutionResult,
-    *,
-    ref_objects: list[dict[str, Any]],
-    eq_object_index: dict[tuple[str, int, str, str, str], int],
-    bib_object_index: dict[str, int],
-    non_math_object_index: dict[tuple[str, str, str, str, int], int],
-    label_object_index: dict[tuple[str, str, str, int], int],
-) -> None:
-    projected_result = _result_with_legacy_target(
-        result,
-        ref_objects=ref_objects,
-        eq_object_index=eq_object_index,
-        bib_object_index=bib_object_index,
-        non_math_object_index=non_math_object_index,
-        label_object_index=label_object_index,
-    )
-    projected = reference_resolution_to_legacy_payload(
-        projected_result, base_payload=ref
-    )
-    ref.clear()
-    ref.update(projected)
-
-
 def _should_suppress_ref(
     ref: dict[str, Any], reference_policy: ReferencePolicy
 ) -> bool:
@@ -558,8 +532,7 @@ def link_references(
                 targets,
                 policy=resolution_policy,
             )
-            _apply_canonical_resolution(
-                ref_copy,
+            projected_result = _result_with_legacy_target(
                 result,
                 ref_objects=ref_objects,
                 eq_object_index=eq_object_index,
@@ -567,6 +540,12 @@ def link_references(
                 non_math_object_index=non_math_object_index,
                 label_object_index=label_object_index,
             )
+            projected = reference_resolution_to_legacy_payload(
+                projected_result,
+                base_payload=ref_copy,
+            )
+            ref_copy.clear()
+            ref_copy.update(projected)
             resolved_refs.append(ref_copy)
 
         cleaned_refs: list[dict[str, Any]] = []

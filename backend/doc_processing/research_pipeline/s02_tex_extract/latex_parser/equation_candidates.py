@@ -28,9 +28,6 @@ def extract_equation_candidates(
 ) -> list[dict[str, Any]]:
     lines, line_positions_index = line_positions(tex_content)
 
-    def line_number(pos: int) -> int:
-        return line_number_from_pos(line_positions_index, pos)
-
     candidates: list[dict[str, Any]] = []
     canonical_source_file_rel = source_file_rel or source_file
     scan = scan_latex_document(tex_content, EQUATION_ENV_NAMES)
@@ -77,7 +74,7 @@ def extract_equation_candidates(
         if not labels and not display_numbers:
             continue
 
-        stmt_line = line_number(start)
+        stmt_line = line_number_from_pos(line_positions_index, start)
         line_context = extract_line_context(lines, stmt_line)
 
         candidates.append(

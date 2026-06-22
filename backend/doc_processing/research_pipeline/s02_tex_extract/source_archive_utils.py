@@ -104,10 +104,6 @@ def extract_source(paper_dir: Path, paper_id: str) -> Path | None:
     return None
 
 
-def find_tex_files(source_dir: Path) -> list[Path]:
-    return list(source_dir.rglob("*.tex"))
-
-
 def _parse_aux_files(work_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
     label_to_number: dict[str, str] = {}
     bib_key_to_marker: dict[str, str] = {}
