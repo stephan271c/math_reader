@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 import math
@@ -152,6 +153,73 @@ class AlignmentLineReadModel:
             raise AlignmentShardInvariantError(
                 "AlignmentLineReadModel.match_modes must contain only strings"
             )
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionAlignmentIndex:
+    lines: tuple[AlignmentLineReadModel, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.lines, tuple):
+            raise AlignmentShardInvariantError(
+                "SelectionAlignmentIndex.lines must be a tuple"
+            )
+        if not all(isinstance(line, AlignmentLineReadModel) for line in self.lines):
+            raise AlignmentShardInvariantError(
+                "SelectionAlignmentIndex.lines must contain only AlignmentLineReadModel"
+            )
+
+    @classmethod
+    def from_page_shards(
+        cls,
+        shards: Sequence[AlignmentPageShard],
+        *,
+        markdown_text: str | None = None,
+    ) -> SelectionAlignmentIndex:
+        lines: list[AlignmentLineReadModel] = []
+        for shard_offset, shard in enumerate(shards):
+            if not isinstance(shard, AlignmentPageShard):
+                raise AlignmentShardInvariantError(
+                    "SelectionAlignmentIndex.from_page_shards requires "
+                    "AlignmentPageShard instances"
+                )
+            for line_offset, line in enumerate(shard.alignment_json["lines"]):
+                lines.append(
+                    parse_alignment_line_read_model(
+                        line,
+                        line_context=(
+                            f"alignment.page_shards[{shard_offset}].lines"
+                            f"[{line_offset}]"
+                        ),
+                        markdown_text=markdown_text,
+                    )
+                )
+        return cls(lines=tuple(lines))
+
+    def validate_markdown_bounds(
+        self,
+        *,
+        markdown_text: str | None,
+        error_cls: type[ValueError] = AlignmentShardInvariantError,
+        context: str = "alignment.lines",
+    ) -> None:
+        for line_offset, line in enumerate(self.lines):
+            line_context = f"{context}[{line_offset}]"
+            for fragment_offset, fragment in enumerate(line.markdown_fragments):
+                if fragment.markdown_start is None:
+                    continue
+                _parse_fragment_offsets(
+                    {
+                        "start": fragment.markdown_start,
+                        "end": fragment.markdown_end,
+                    },
+                    (
+                        f"{line_context}.markdown_fragments"
+                        f"[{fragment_offset}].markdown_offsets"
+                    ),
+                    markdown_text=markdown_text,
+                    error_cls=error_cls,
+                )
 
 
 @dataclass(frozen=True, slots=True)

@@ -41,6 +41,21 @@ async def test_require_current_page_shards_allows_empty_page_indices(
     assert result == []
 
 
+async def test_require_current_alignment_index_allows_empty_page_indices(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    source = _selection_read_source(uuid4())
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().require_current_alignment_index(
+            source=source,
+            page_indices=set(),
+            session=session,
+        )
+
+    assert result.lines == ()
+
+
 def test_require_current_page_shards_source_rejects_not_ready_hashes() -> None:
     with pytest.raises(ValueError, match="ocr_markdown_sha256"):
         AlignmentSourceHashes(
@@ -58,6 +73,26 @@ async def test_require_current_page_shards_raises_for_missing_pages(
     async with session_factory() as session:
         with pytest.raises(AlignmentUnavailableError) as exc_info:
             await AlignmentIndexService().require_current_page_shards(
+                source=source,
+                page_indices={0},
+                session=session,
+            )
+
+    assert exc_info.value.details == {
+        "requested_page_indices": [0],
+        "missing_page_indices": [0],
+        "stale_page_indices": [],
+    }
+
+
+async def test_require_current_alignment_index_raises_for_missing_pages(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    source = _selection_read_source(uuid4())
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentUnavailableError) as exc_info:
+            await AlignmentIndexService().require_current_alignment_index(
                 source=source,
                 page_indices={0},
                 session=session,
@@ -192,6 +227,49 @@ async def test_require_current_page_shards_raises_for_stale_pages(
     }
 
 
+async def test_require_current_alignment_index_raises_for_stale_pages(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Stale Alignment Index",
+            original_filename="stale-alignment-index.pdf",
+            file_size=3,
+            checksum_sha256="d" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        stale_hashes = AlignmentSourceHashes(
+            ocr_markdown_sha256="0" * 64,
+            ocr_blocks_sha256=source.source_hashes.ocr_blocks_sha256,
+            source_pdf_sha256=source.source_hashes.source_pdf_sha256,
+        )
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=0,
+                source_hashes=stale_hashes,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentUnavailableError) as exc_info:
+            await AlignmentIndexService().require_current_alignment_index(
+                source=source,
+                page_indices={0},
+                session=session,
+            )
+
+    assert exc_info.value.details == {
+        "requested_page_indices": [0],
+        "missing_page_indices": [],
+        "stale_page_indices": [0],
+    }
+
+
 async def test_require_current_page_shards_returns_current_page_json(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -225,6 +303,44 @@ async def test_require_current_page_shards_returns_current_page_json(
     assert result == [expected_json]
 
 
+async def test_require_current_alignment_index_returns_typed_current_lines(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Current Alignment Index",
+            original_filename="current-alignment-index.pdf",
+            file_size=3,
+            checksum_sha256="e" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=0,
+                source_hashes=source.source_hashes,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        result = await AlignmentIndexService().require_current_alignment_index(
+            source=source,
+            page_indices={0},
+            session=session,
+        )
+
+    assert len(result.lines) == 1
+    line = result.lines[0]
+    assert line.page_index == 0
+    assert line.global_line_index == 0
+    assert line.markdown_fragments[0].markdown_start == 0
+    assert line.markdown_fragments[0].markdown_end == 16
+
+
 async def test_require_current_page_shards_raises_for_malformed_current_page_json(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -252,6 +368,39 @@ async def test_require_current_page_shards_raises_for_malformed_current_page_jso
     async with session_factory() as session:
         with pytest.raises(AlignmentInvariantError):
             await AlignmentIndexService().require_current_page_shards(
+                source=source,
+                page_indices={0},
+                session=session,
+            )
+
+
+async def test_require_current_alignment_index_raises_for_malformed_current_page_json(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        document = Document(
+            title="Corrupt Current Alignment Index",
+            original_filename="corrupt-current-alignment-index.pdf",
+            file_size=3,
+            checksum_sha256="f" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = _selection_read_source(document.id)
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                page_index=0,
+                source_hashes=source.source_hashes,
+                alignment_json={"lines": [{"page_index": 0}]},
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentInvariantError):
+            await AlignmentIndexService().require_current_alignment_index(
                 source=source,
                 page_indices={0},
                 session=session,

@@ -32,6 +32,7 @@ from doc_processing.selection.shards import (
     AlignmentPageSummary,
     AlignmentShardInvariantError,
     AlignmentPageShardJson,
+    SelectionAlignmentIndex,
 )
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
@@ -265,8 +266,42 @@ class AlignmentIndexService:
         page_indices: set[int],
         session: AsyncSession,
     ) -> list[AlignmentPageShardJson]:
+        shards = await self._require_current_page_shard_models(
+            source=source,
+            page_indices=page_indices,
+            session=session,
+        )
+        return [shard.alignment_json for shard in shards]
+
+    async def require_current_alignment_index(
+        self,
+        *,
+        source: AlignmentReadSource,
+        page_indices: set[int],
+        session: AsyncSession,
+    ) -> SelectionAlignmentIndex:
+        shards = await self._require_current_page_shard_models(
+            source=source,
+            page_indices=page_indices,
+            session=session,
+        )
+        try:
+            return SelectionAlignmentIndex.from_page_shards(
+                shards,
+                markdown_text=source.ocr_markdown,
+            )
+        except (AlignmentShardInvariantError, TypeError, ValueError) as exc:
+            raise AlignmentInvariantError(str(exc)) from exc
+
+    async def _require_current_page_shard_models(
+        self,
+        *,
+        source: AlignmentReadSource,
+        page_indices: set[int],
+        session: AsyncSession,
+    ) -> tuple[AlignmentPageShard, ...]:
         if not page_indices:
-            return []
+            return ()
 
         coverage = await self._read_current_page_shards(
             source=source,
@@ -279,7 +314,7 @@ class AlignmentIndexService:
                 missing_page_indices=coverage.missing_page_indices,
                 stale_page_indices=coverage.stale_page_indices,
             )
-        return [shard.alignment_json for shard in coverage.current_shards]
+        return tuple(coverage.current_shards)
 
     async def _read_current_page_shards(
         self,

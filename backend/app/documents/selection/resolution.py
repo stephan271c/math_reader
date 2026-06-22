@@ -26,15 +26,11 @@ class SelectionResolutionService:
             raise ValueError("resolve_with_alignment requires an AsyncSession")
 
         page_indices = {page.page_index for page in pages}
-        alignment_pages = await AlignmentIndexService().require_current_page_shards(
+        alignment_index = await AlignmentIndexService().require_current_alignment_index(
             source=source,
             page_indices=page_indices,
             session=session,
         )
-
-        alignment_index = {
-            "lines": [line for page in alignment_pages for line in page["lines"]]
-        }
 
         result = resolve_from_alignment_index(
             alignment=alignment_index,

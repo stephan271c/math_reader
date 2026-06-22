@@ -32,6 +32,11 @@ from app.documents.selection.resolution import SelectionResolutionService
 from app.selection.geometry import StrictSelectionRect
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    SelectionAlignmentIndex,
+)
 from doc_processing.selection.source_hashes import (
     AlignmentSourceHashes,
     compute_ocr_markdown_sha256,
@@ -56,6 +61,37 @@ def _selection_source(document_id: UUID, markdown: str) -> AlignmentReadSource:
             source_pdf_sha256="d" * 64,
         ),
     )
+
+
+def _alignment_line(
+    text: str,
+    *,
+    markdown_start: int | None,
+    markdown_end: int | None,
+    sentence_indices: tuple[int, ...] = (),
+) -> AlignmentLineReadModel:
+    return AlignmentLineReadModel(
+        global_line_index=0,
+        page_index=0,
+        block_index=0,
+        line_index=0,
+        bbox_2d=(0.0, 0.0, 100.0, 20.0),
+        text=text,
+        text_excerpt=text,
+        markdown_fragments=(
+            AlignmentFragmentReadModel(
+                text=text,
+                markdown_start=markdown_start,
+                markdown_end=markdown_end,
+                sentence_indices=sentence_indices,
+            ),
+        ),
+        match_modes=(),
+    )
+
+
+def _selection_alignment_index(line: AlignmentLineReadModel) -> SelectionAlignmentIndex:
+    return SelectionAlignmentIndex(lines=(line,))
 
 
 async def _seed_statement_document(
@@ -155,37 +191,21 @@ async def test_selection_resolution_adds_statement_metadata_without_expansion(
         },
     )
 
-    async def fake_shards(self, *, source, page_indices, session):
+    async def fake_alignment_index(self, *, source, page_indices, session):
         del self, source, page_indices, session
-        return [
-            {
-                "lines": [
-                    {
-                        "global_line_index": 0,
-                        "page_index": 0,
-                        "block_index": 0,
-                        "line_index": 0,
-                        "bbox_2d": [0, 0, 100, 20],
-                        "text": statement,
-                        "markdown_fragments": [
-                            {
-                                "text": statement,
-                                "markdown_offsets": {
-                                    "start": 0,
-                                    "end": len(statement),
-                                },
-                                "sentence_indices": [0],
-                            }
-                        ],
-                    }
-                ]
-            }
-        ]
+        return _selection_alignment_index(
+            _alignment_line(
+                statement,
+                markdown_start=0,
+                markdown_end=len(statement),
+                sentence_indices=(0,),
+            )
+        )
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "require_current_page_shards",
-        fake_shards,
+        "require_current_alignment_index",
+        fake_alignment_index,
     )
 
     async with session_factory() as session:
@@ -273,37 +293,21 @@ async def test_selection_resolution_expands_statement_and_proof(
         },
     )
 
-    async def fake_shards(self, *, source, page_indices, session):
+    async def fake_alignment_index(self, *, source, page_indices, session):
         del self, source, page_indices, session
-        return [
-            {
-                "lines": [
-                    {
-                        "global_line_index": 0,
-                        "page_index": 0,
-                        "block_index": 0,
-                        "line_index": 0,
-                        "bbox_2d": [0, 0, 100, 20],
-                        "text": statement,
-                        "markdown_fragments": [
-                            {
-                                "text": statement,
-                                "markdown_offsets": {
-                                    "start": 0,
-                                    "end": len(statement),
-                                },
-                                "sentence_indices": [0],
-                            }
-                        ],
-                    }
-                ]
-            }
-        ]
+        return _selection_alignment_index(
+            _alignment_line(
+                statement,
+                markdown_start=0,
+                markdown_end=len(statement),
+                sentence_indices=(0,),
+            )
+        )
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "require_current_page_shards",
-        fake_shards,
+        "require_current_alignment_index",
+        fake_alignment_index,
     )
 
     async with session_factory() as session:
@@ -379,7 +383,7 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
     session_factory,
     monkeypatch,
 ) -> None:
-    async def unavailable_shards(self, *, source, page_indices, session):
+    async def unavailable_alignment_index(self, *, source, page_indices, session):
         del self, source, page_indices, session
         raise AlignmentUnavailableError(
             requested_page_indices=[0],
@@ -389,8 +393,8 @@ async def test_resolve_with_alignment_propagates_unavailable_alignment_without_r
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "require_current_page_shards",
-        unavailable_shards,
+        "require_current_alignment_index",
+        unavailable_alignment_index,
     )
 
     async with session_factory() as session:
@@ -419,14 +423,14 @@ async def test_resolve_with_alignment_propagates_corrupt_alignment_without_raw_f
     session_factory,
     monkeypatch,
 ) -> None:
-    async def corrupt_shards(self, *, source, page_indices, session):
+    async def corrupt_alignment_index(self, *, source, page_indices, session):
         del self, source, page_indices, session
         raise AlignmentInvariantError("current alignment page is malformed")
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "require_current_page_shards",
-        corrupt_shards,
+        "require_current_alignment_index",
+        corrupt_alignment_index,
     )
 
     async with session_factory() as session:
@@ -453,37 +457,21 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     document_id = uuid4()
     source = _selection_source(document_id, markdown)
 
-    async def fake_shards(self, *, source, page_indices, session):
+    async def fake_alignment_index(self, *, source, page_indices, session):
         del self, source, page_indices, session
-        return [
-            {
-                "lines": [
-                    {
-                        "global_line_index": 0,
-                        "page_index": 0,
-                        "block_index": 0,
-                        "line_index": 0,
-                        "bbox_2d": [0, 0, 100, 20],
-                        "text": "Markdown.",
-                        "markdown_fragments": [
-                            {
-                                "text": "Markdown.",
-                                "markdown_offsets": {
-                                    "start": 0,
-                                    "end": len(markdown),
-                                },
-                                "sentence_indices": [0],
-                            }
-                        ],
-                    }
-                ]
-            }
-        ]
+        return _selection_alignment_index(
+            _alignment_line(
+                "Markdown.",
+                markdown_start=0,
+                markdown_end=len(markdown),
+                sentence_indices=(0,),
+            )
+        )
 
     monkeypatch.setattr(
         AlignmentIndexService,
-        "require_current_page_shards",
-        fake_shards,
+        "require_current_alignment_index",
+        fake_alignment_index,
     )
 
     async with session_factory() as session:

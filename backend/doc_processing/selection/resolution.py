@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from typing import Any, Literal, TypeGuard
@@ -16,6 +17,7 @@ from doc_processing.selection.raw_edge_policy import (
 from doc_processing.selection.shards import (
     AlignmentFragmentReadModel,
     AlignmentLineReadModel,
+    SelectionAlignmentIndex,
     parse_alignment_line_read_models,
 )
 
@@ -374,7 +376,7 @@ def _selection_rects_by_page(
 
 def resolve_from_alignment_index(
     *,
-    alignment: dict[str, Any],
+    alignment: Mapping[str, Any] | SelectionAlignmentIndex,
     pages: list[Any],
     raw_text: str,
     markdown_text: str | None = None,
@@ -388,11 +390,7 @@ def resolve_from_alignment_index(
     4. preserve reliable raw selection edges or fall back to raw text;
     5. classify the base resolution method and attach debug metrics.
     """
-    lines = parse_alignment_line_read_models(
-        alignment["lines"] if "lines" in alignment else [],
-        markdown_text=markdown_text,
-        error_cls=SelectionAlignmentInvariantError,
-    )
+    lines = _resolver_alignment_lines(alignment, markdown_text=markdown_text)
     if not lines:
         return None
 
@@ -449,6 +447,25 @@ def resolve_from_alignment_index(
         text_match_score=text_match_score,
         resolution_method=resolution_method,
         debug_metrics=debug_metrics,
+    )
+
+
+def _resolver_alignment_lines(
+    alignment: Mapping[str, Any] | SelectionAlignmentIndex,
+    *,
+    markdown_text: str | None,
+) -> tuple[AlignmentLineReadModel, ...]:
+    if isinstance(alignment, SelectionAlignmentIndex):
+        alignment.validate_markdown_bounds(
+            markdown_text=markdown_text,
+            error_cls=SelectionAlignmentInvariantError,
+        )
+        return alignment.lines
+
+    return parse_alignment_line_read_models(
+        alignment["lines"] if "lines" in alignment else [],
+        markdown_text=markdown_text,
+        error_cls=SelectionAlignmentInvariantError,
     )
 
 

@@ -11,7 +11,12 @@ from doc_processing.selection.resolution import (
     SelectionResolutionResult,
     resolve_from_alignment_index,
 )
-from doc_processing.selection.shards import parse_alignment_line_read_models
+from doc_processing.selection.shards import (
+    AlignmentFragmentReadModel,
+    AlignmentLineReadModel,
+    SelectionAlignmentIndex,
+    parse_alignment_line_read_models,
+)
 from tests.selection_builders import (
     alignment_line,
     alignment_page,
@@ -126,6 +131,31 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> Non
             )
         ],
         raw_text="Some noisy text",
+    )
+
+    assert result is None
+
+
+def test_resolve_from_alignment_index_accepts_selection_alignment_index() -> None:
+    line = _typed_alignment_line("Raw Line")
+
+    result = resolve_from_alignment_index(
+        alignment=SelectionAlignmentIndex(lines=(line,)),
+        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        raw_text="Raw Line",
+    )
+
+    assert result is not None
+    assert result.text == "Raw Line"
+
+
+def test_resolve_from_alignment_index_returns_none_for_empty_selection_alignment_index() -> (
+    None
+):
+    result = resolve_from_alignment_index(
+        alignment=SelectionAlignmentIndex(lines=()),
+        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        raw_text="Raw Line",
     )
 
     assert result is None
@@ -252,6 +282,18 @@ def test_parse_alignment_line_read_models_translates_fragment_constructor_errors
         )
 
 
+def test_parse_alignment_line_read_models_rejects_typed_tuple() -> None:
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"alignment\.lines must be a list",
+    ):
+        parse_alignment_line_read_models(
+            (_typed_alignment_line("Raw Line"),),
+            markdown_text=None,
+            error_cls=SelectionAlignmentInvariantError,
+        )
+
+
 def test_resolve_from_alignment_index_rejects_line_missing_bbox() -> None:
     line = alignment_line("Raw Line", global_line_index=0)
     del line["bbox_2d"]
@@ -367,6 +409,61 @@ def test_resolve_from_alignment_index_rejects_out_of_bounds_markdown_offsets() -
             raw_text="Raw Line",
             markdown_text=markdown_text,
         )
+
+
+def test_resolve_from_alignment_index_rejects_typed_out_of_bounds_markdown_offsets() -> (
+    None
+):
+    markdown_text = "Raw"
+    line = _typed_alignment_line(
+        "Raw Line",
+        markdown_start=0,
+        markdown_end=len(markdown_text) + 1,
+    )
+
+    with pytest.raises(
+        SelectionAlignmentInvariantError,
+        match=r"markdown length",
+    ):
+        resolve_from_alignment_index(
+            alignment=SelectionAlignmentIndex(lines=(line,)),
+            pages=[
+                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
+            ],
+            raw_text="Raw Line",
+            markdown_text=markdown_text,
+        )
+
+
+def _typed_alignment_line(
+    text: str,
+    *,
+    markdown_start: int | None = None,
+    markdown_end: int | None = None,
+) -> AlignmentLineReadModel:
+    fragments: tuple[AlignmentFragmentReadModel, ...]
+    if markdown_start is None and markdown_end is None:
+        fragments = ()
+    else:
+        fragments = (
+            AlignmentFragmentReadModel(
+                text=text,
+                markdown_start=markdown_start,
+                markdown_end=markdown_end,
+                sentence_indices=(),
+            ),
+        )
+    return AlignmentLineReadModel(
+        global_line_index=0,
+        page_index=0,
+        block_index=0,
+        line_index=0,
+        bbox_2d=(0.0, 0.0, 100.0, 20.0),
+        text=text,
+        text_excerpt=text,
+        markdown_fragments=fragments,
+        match_modes=(),
+    )
 
 
 def test_resolve_from_alignment_index_rejects_negative_start_without_markdown_text() -> (
