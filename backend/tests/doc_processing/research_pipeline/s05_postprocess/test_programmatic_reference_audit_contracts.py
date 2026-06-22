@@ -56,7 +56,7 @@ def _statement_identity(statement_type: str, locator: str) -> dict[str, Any]:
     }
 
 
-def _semantic_locator_identity(
+def _semantic_locator_payload(
     statement_type: str,
     locator: str,
     citation_items: list[str],
@@ -163,16 +163,21 @@ def test_programmatic_reference_extraction_reads_equations_and_suppresses_self_r
 
 def test_programmatic_reference_extraction_reads_semantic_locators() -> None:
     refs = extract_programmatic_references(
-        _statement(proof="By Glim counting theorem [Fixture11, 3.6] we conclude.")
+        _statement(
+            proof=(
+                "By Synthetic Amber-Violet counting theorem [Fixture11, 3.6] "
+                "we conclude."
+            )
+        )
     )
 
     assert len(refs) == 1
     ref = refs[0]
-    assert ref["raw"] == "Glim counting theorem [Fixture11, 3.6]"
+    assert ref["raw"] == "Synthetic Amber-Violet counting theorem [Fixture11, 3.6]"
     assert ref["source_field"] == "proof"
     assert ref["citation_items"] == ["Fixture11"]
     assert ref["comparison_identities"] == [
-        _semantic_locator_identity("theorem", "3.6", ["Fixture11"])
+        _semantic_locator_payload("theorem", "3.6", ["Fixture11"])
     ]
 
 
@@ -207,7 +212,7 @@ def test_programmatic_reference_extraction_reads_citation_local_locator() -> Non
     assert ref["raw"] == "[15, Theorem 6]"
     assert ref["citation_items"] == ["15"]
     assert ref["comparison_identities"] == [
-        _semantic_locator_identity("theorem", "6", ["15"])
+        _semantic_locator_payload("theorem", "6", ["15"])
     ]
 
 
@@ -389,7 +394,7 @@ def test_reference_audit_preserves_programmatic_citation_metadata_shape() -> Non
     assert ref["citation_items"] == ["AB16"]
     assert ref["citation_locator"] == "2.1"
     assert ref["comparison_identities"] == [
-        _semantic_locator_identity("theorem", "2.1", ["AB16"])
+        _semantic_locator_payload("theorem", "2.1", ["AB16"])
     ]
 
     programmatic_entries = to_programmatic_comparable_entries(programmatic_refs)

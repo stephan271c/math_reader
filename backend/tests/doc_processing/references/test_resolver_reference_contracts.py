@@ -187,7 +187,7 @@ def test_resolve_references_rejects_lone_citation_locator_fields(
         },
     ],
 )
-def test_resolve_references_accepts_complete_semantic_locator_identity(
+def test_resolve_references_accepts_complete_semantic_locator_payload(
     reference: dict[str, Any],
 ) -> None:
     statement = _resolver_statement(references=[reference])
@@ -258,7 +258,7 @@ def test_resolve_references_rejects_non_normalizable_semantic_locator_type() -> 
         )
 
 
-def test_resolve_references_rejects_non_semantic_locator_identity() -> None:
+def test_resolve_references_rejects_non_semantic_locator_payload() -> None:
     statement = _resolver_statement(
         references=[
             {
@@ -285,7 +285,7 @@ def test_resolve_references_rejects_non_semantic_locator_identity() -> None:
         )
 
 
-def test_resolve_references_accepts_strict_equation_reference_identity() -> None:
+def test_resolve_references_accepts_strict_equation_reference_payload() -> None:
     statement = _resolver_statement(
         references=[
             {

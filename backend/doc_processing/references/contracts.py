@@ -8,7 +8,7 @@ from doc_processing.layout.region_payloads import (
     line_region_list_from_payload,
     pdf_region_list_from_payload,
 )
-from doc_processing.references.identity import semantic_locator_parts
+from doc_processing.references.identity import ReferenceIdentity
 
 
 class UsedByReferencePayload(TypedDict, total=False):
@@ -309,14 +309,14 @@ def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> boo
     return False
 
 
-def _has_semantic_locator_identity(reference: Mapping[str, Any]) -> bool:
+def _has_semantic_locator_payload(reference: Mapping[str, Any]) -> bool:
     if reference.get("kind") != "semantic":
         return False
 
-    return semantic_locator_parts(dict(reference)) is not None
+    return ReferenceIdentity.has_semantic_locator_payload(reference)
 
 
-def _has_equation_reference_identity(reference: Mapping[str, Any]) -> bool:
+def _has_equation_reference_payload(reference: Mapping[str, Any]) -> bool:
     if reference.get("kind") != "absolute":
         return False
     if reference.get("equation_reference") is not True:
@@ -330,10 +330,10 @@ def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bo
     if _has_resolver_reference_scalar_identity(reference):
         return True
 
-    if _has_semantic_locator_identity(reference):
+    if _has_semantic_locator_payload(reference):
         return True
 
-    if _has_equation_reference_identity(reference):
+    if _has_equation_reference_payload(reference):
         return True
 
     if _is_strict_int(reference.get("resolved_index")):

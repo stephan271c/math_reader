@@ -30,7 +30,7 @@ from .contracts import (
     required_resolver_reference_list,
 )
 from .equations import load_bbox_index
-from .identity import semantic_locator_parts
+from .identity import ReferenceIdentity
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
 from .summary import build_reference_resolution_summary
@@ -300,9 +300,11 @@ def _resolve_statement_references(
 
             if kind_key != "absolute":
                 if kind_key == "semantic":
-                    semantic_parts = semantic_locator_parts(ref_copy)
+                    has_semantic_locator = (
+                        ReferenceIdentity.has_semantic_locator_payload(ref_copy)
+                    )
                     sub_locator = parse_sub_locator(ref_copy.get("raw"))
-                    if semantic_parts is None:
+                    if not has_semantic_locator:
                         ref_copy["resolution_method"] = "semantic_locator_unavailable"
                         ref_copy["resolution_confidence"] = "low"
                     else:

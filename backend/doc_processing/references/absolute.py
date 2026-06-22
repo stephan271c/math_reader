@@ -12,7 +12,7 @@ from doc_processing.latex_utils.references.parsing import (
     parse_assumption_labels,
     parse_sub_locator,
 )
-from doc_processing.references.identity import absolute_reference_identity
+from doc_processing.references.identity import AbsoluteReferenceIdentity
 
 from .context import ResolutionContext
 from .contracts import InternalReferenceResolverStatementPayload
@@ -311,7 +311,7 @@ def _resolve_primary_absolute_reference(
     statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
 ) -> None:
-    reference_identity = absolute_reference_identity(ref_copy)
+    reference_identity = AbsoluteReferenceIdentity.from_reference_payload(ref_copy)
     parsed_type = reference_identity.statement_type
     parsed_label_from_raw = reference_identity.parsed_label
     target_label = reference_identity.target_label
@@ -431,7 +431,7 @@ def resolve_single_absolute_reference(
     )
 
     if ref_copy.get("equation_reference") and link_equation_bboxes:
-        reference_identity = absolute_reference_identity(ref_copy)
+        reference_identity = AbsoluteReferenceIdentity.from_reference_payload(ref_copy)
         parsed_type = reference_identity.statement_type or normalize_type(
             ref_copy.get("_parsed_type")
         )

@@ -9,14 +9,10 @@ from doc_processing.latex_utils.references.normalization import (
     normalize_type,
 )
 from doc_processing.references.identity import (
+    AbsoluteReferenceIdentity,
     REFERENCE_IDENTITY_CATEGORIES,
     ReferenceIdentity,
     ReferenceIdentityCategory,
-    equation_identities,
-    parsed_statement_identity,
-    reference_identity_from_payload,
-    reference_identity_to_dict,
-    semantic_locator_identity,
 )
 
 
@@ -119,18 +115,17 @@ class StructuredReferenceValidationPayload(TypedDict):
 
 
 def annotate_programmatic_reference_identity(ref_copy: dict[str, Any]) -> None:
-    parsed = parsed_statement_identity(ref_copy)
-    if parsed is not None:
-        parsed_type, parsed_number = parsed
-        ref_copy["parsed_statement_type"] = parsed_type
-        ref_copy["parsed_statement_number"] = parsed_number
+    parsed = AbsoluteReferenceIdentity.from_parsed_payload(ref_copy)
+    if parsed is not None and parsed.statement_type and parsed.parsed_label:
+        ref_copy["parsed_statement_type"] = parsed.statement_type
+        ref_copy["parsed_statement_number"] = parsed.parsed_label
 
 
 def to_programmatic_reference_identities(
     ref: Mapping[str, Any],
 ) -> list[ReferenceIdentityPayload]:
     return [
-        cast(ReferenceIdentityPayload, reference_identity_to_dict(identity))
+        cast(ReferenceIdentityPayload, identity.to_dict())
         for identity in comparable_reference_identities(dict(ref))
     ]
 
@@ -140,8 +135,8 @@ def validate_reference_identity_payload(
     *,
     context: str,
 ) -> ReferenceIdentityPayload:
-    canonical = reference_identity_from_payload(identity, context=context)
-    return cast(ReferenceIdentityPayload, reference_identity_to_dict(canonical))
+    canonical = ReferenceIdentity.from_payload(identity, context=context)
+    return cast(ReferenceIdentityPayload, canonical.to_dict())
 
 
 def validate_reference_identity_payloads(
@@ -169,28 +164,22 @@ def validate_reference_identity_payloads(
 def _statement_identity_from_comparable_ref(
     ref: dict[str, Any],
 ) -> ReferenceIdentity | None:
-    parsed = parsed_statement_identity(ref)
-    parsed_type, parsed_label = parsed if parsed is not None else (None, None)
+    parsed = AbsoluteReferenceIdentity.from_parsed_payload(ref)
     statement_type = normalize_type(
         ref.get("parsed_statement_type")
         or ref.get("_parsed_type")
-        or parsed_type
+        or (parsed.statement_type if parsed is not None else None)
         or ref.get("citation_statement_type")
     )
     locator = normalize_reference_label(
         ref.get("target")
         or ref.get("parsed_statement_number")
         or ref.get("_parsed_label")
-        or parsed_label
+        or (parsed.parsed_label if parsed is not None else None)
     )
     if not statement_type or not locator:
         return None
-    return ReferenceIdentity(
-        category="statement",
-        signature=f"statement:{statement_type}|{locator}",
-        statement_type=statement_type,
-        locator=locator,
-    )
+    return ReferenceIdentity.statement(statement_type=statement_type, locator=locator)
 
 
 def comparable_reference_identities(ref: dict[str, Any]) -> list[ReferenceIdentity]:
@@ -206,11 +195,11 @@ def comparable_reference_identities(ref: dict[str, Any]) -> list[ReferenceIdenti
             identities.extend(comparable_reference_identities(atomic_copy))
         return identities
 
-    semantic_identity = semantic_locator_identity(ref)
+    semantic_identity = ReferenceIdentity.semantic_locator_from_payload(ref)
     if semantic_identity is not None:
         return [semantic_identity]
 
-    equation_refs = equation_identities(ref)
+    equation_refs = ReferenceIdentity.equations_from_payload(ref)
     if equation_refs:
         return equation_refs
 

@@ -6,13 +6,13 @@ from typing import Any
 from doc_processing.latex_utils.references.normalization import (
     normalize_reference_label_canonical,
 )
+from doc_processing.references.identity import (
+    AbsoluteReferenceIdentity,
+    ReferenceIdentity,
+)
 from doc_processing.references.signatures import (
     equation_command_labels as _equation_command_labels,
     equation_display_labels as _equation_display_labels,
-    equation_signatures_from_command_labels as _equation_signatures_from_command_labels,
-    equation_signatures_from_display_labels as _equation_signatures_from_display_labels,
-    raw_presence_signature as _raw_presence_signature,
-    statement_surface_signature as _statement_surface_signature,
 )
 
 from .types import (
@@ -111,31 +111,35 @@ def _gold_reference_payload(
                 equation_object.get("latex_label")
             )
             if display_number:
-                mention_signatures = _equation_signatures_from_display_labels(
-                    [display_number], kind
-                )
+                mention_signatures = [
+                    ReferenceSignature.target_equation_display(
+                        display_number, kind=kind
+                    )
+                ]
                 link_entries = [
                     (_link_signature_id("equation", f"display:{display_number}"), kind)
                 ]
                 return mention_signatures, link_entries, 0, 0
             if latex_label:
-                mention_signatures = _equation_signatures_from_command_labels(
-                    [latex_label], kind
-                )
+                mention_signatures = [
+                    ReferenceSignature.target_equation_label(latex_label, kind=kind)
+                ]
                 return mention_signatures, [], 0, len(mention_signatures)
 
         display_labels = _equation_display_labels(ref)
         if display_labels:
-            mention_signatures = _equation_signatures_from_display_labels(
-                display_labels, kind
-            )
+            mention_signatures = [
+                ReferenceSignature.target_equation_display(label, kind=kind)
+                for label in display_labels
+            ]
             return mention_signatures, [], 0, len(mention_signatures)
 
         command_labels = _equation_command_labels(ref.get("raw"))
         if command_labels:
-            mention_signatures = _equation_signatures_from_command_labels(
-                command_labels, kind
-            )
+            mention_signatures = [
+                ReferenceSignature.target_equation_label(label, kind=kind)
+                for label in command_labels
+            ]
             return mention_signatures, [], 0, len(mention_signatures)
 
         return [], [], 1, 1
@@ -149,16 +153,18 @@ def _gold_reference_payload(
             locator = normalize_reference_label_canonical(ref.get("target"))
             target_type = gold_paper.statements[target_index].statement_type
             if locator and target_type:
-                statement_sig = ReferenceSignature(
-                    category="target_statement",
-                    key=f"{target_type}|{locator}",
+                statement_sig = ReferenceSignature.target_statement(
+                    ReferenceIdentity.statement(
+                        statement_type=target_type,
+                        locator=locator,
+                    ),
                     kind=kind,
                 )
         mention_signatures = [statement_sig] if statement_sig is not None else []
         link_entries = [(_link_signature_id("statement", str(target_index)), kind)]
         return mention_signatures, link_entries, 0 if mention_signatures else 1, 0
 
-    mention_signature = _raw_presence_signature(ref, kind)
+    mention_signature = ReferenceSignature.raw_presence_from_payload(ref, kind=kind)
     return [mention_signature], [], 0, 1
 
 
@@ -191,14 +197,16 @@ def _predicted_reference_payload(
     if _is_predicted_equation_ref(ref):
         display_labels = _equation_display_labels(ref)
         if display_labels:
-            mention_signatures = _equation_signatures_from_display_labels(
-                display_labels, kind
-            )
+            mention_signatures = [
+                ReferenceSignature.target_equation_display(label, kind=kind)
+                for label in display_labels
+            ]
         else:
             command_labels = _equation_command_labels(ref.get("raw"))
-            mention_signatures = _equation_signatures_from_command_labels(
-                command_labels, kind
-            )
+            mention_signatures = [
+                ReferenceSignature.target_equation_label(label, kind=kind)
+                for label in command_labels
+            ]
 
         equation_link = ref.get("equation_link")
         has_link = (
@@ -215,7 +223,12 @@ def _predicted_reference_payload(
         )
         return mention_signatures, link_entries
 
-    statement_signature = _statement_surface_signature(ref, kind)
+    statement_signature = ReferenceSignature.target_statement(
+        AbsoluteReferenceIdentity.from_reference_payload(
+            {"raw": ref.get("raw"), "target": ref.get("target")}
+        ),
+        kind=kind,
+    )
     if statement_signature is not None:
         link_entries: list[tuple[str, str]] = []
         for resolved_index in _extract_statement_indices(ref):
@@ -230,7 +243,7 @@ def _predicted_reference_payload(
             )
         return [statement_signature], link_entries
 
-    return [_raw_presence_signature(ref, kind)], []
+    return [ReferenceSignature.raw_presence_from_payload(ref, kind=kind)], []
 
 
 def _counter_from_signatures(
