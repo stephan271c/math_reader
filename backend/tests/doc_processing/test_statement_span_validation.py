@@ -98,4 +98,7 @@ def test_classify_statement_span_offsets_rejects_invalid_offsets(
     assert result.kind == "invalid_offsets"
     assert result.accepted is False
     assert result.span_length is None
-    assert result.reason is not None
+    assert (
+        result.reason == "invalid markdown offsets: "
+        f"start={start!r}, end={end!r}, text_length={len('Lemma 1. Statement.')}"
+    )

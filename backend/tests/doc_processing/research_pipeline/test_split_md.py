@@ -196,7 +196,7 @@ class SplitMarkdownTests(unittest.TestCase):
             any("print('kept together')" in chunk.source_text for chunk in chunks)
         )
 
-    def test_split_sections_reconstructs_missing_section_source_text(self) -> None:
+    def test_split_sections_use_resolved_source_text(self) -> None:
         cases = [
             {
                 "name": "empty",
@@ -277,6 +277,28 @@ class SplitMarkdownTests(unittest.TestCase):
                 for chunk in chunks:
                     self.assertEqual(chunk.source_start, 0)
                     self.assertEqual(chunk.source_end, len(expected))
+
+    def test_section_renders_and_resolves_source_text(self) -> None:
+        section = split_md.Section(
+            heading="  Title  ",
+            level=8,
+            text="Body",
+            source_text=None,
+        )
+
+        self.assertEqual(section.heading_prefix, "###### Title")
+        self.assertEqual(section.render(), "###### Title\n\nBody")
+        self.assertEqual(section.render(body_override="Other"), "###### Title\n\nOther")
+        self.assertEqual(section.resolved_source_text, "###### Title\n\nBody")
+
+        source_section = split_md.Section(
+            heading="Title",
+            level=2,
+            text="Body",
+            source_text="source wins",
+        )
+
+        self.assertEqual(source_section.resolved_source_text, "source wins")
 
     def test_split_markdown_structure_to_chunks_uses_canonical_context(self) -> None:
         fenced_body = "\n".join(

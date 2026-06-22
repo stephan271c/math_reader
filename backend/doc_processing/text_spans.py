@@ -17,6 +17,25 @@ class TextSpan:
     start: int
     end: int
 
+    @classmethod
+    def try_from_offsets(
+        cls,
+        start: object,
+        end: object,
+        *,
+        text_length: int,
+    ) -> TextSpan | None:
+        if (
+            not isinstance(start, int)
+            or isinstance(start, bool)
+            or not isinstance(end, int)
+            or isinstance(end, bool)
+        ):
+            return None
+        if not (0 <= start < end <= text_length):
+            return None
+        return cls(start, end)
+
 
 @dataclass(frozen=True, slots=True)
 class TextSlice:

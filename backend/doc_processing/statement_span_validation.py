@@ -4,7 +4,9 @@ from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import re
-from typing import Any, Literal
+from typing import Literal
+
+from doc_processing.text_spans import TextSpan
 
 _FUZZY_MIN_LEN_RATIO = 0.90
 _FUZZY_MAX_LEN_RATIO = 1.12
@@ -95,10 +97,6 @@ def _invalid_statement_span_validation(
         token_recall=None,
         reason=reason,
     )
-
-
-def _strict_int_or_none(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def classify_statement_span_text(
@@ -219,13 +217,8 @@ def classify_statement_span_offsets(
     start: object,
     end: object,
 ) -> StatementSpanValidation:
-    start_int = _strict_int_or_none(start)
-    end_int = _strict_int_or_none(end)
-    if (
-        start_int is None
-        or end_int is None
-        or not (0 <= start_int < end_int <= len(document_markdown))
-    ):
+    span = TextSpan.try_from_offsets(start, end, text_length=len(document_markdown))
+    if span is None:
         return _invalid_statement_span_validation(
             statement_text=statement_text,
             reason=(
@@ -235,6 +228,6 @@ def classify_statement_span_offsets(
         )
 
     return classify_statement_span_text(
-        ocr_slice=document_markdown[start_int:end_int],
+        ocr_slice=document_markdown[span.start : span.end],
         statement_text=statement_text,
     )

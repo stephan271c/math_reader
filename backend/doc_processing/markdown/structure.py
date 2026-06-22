@@ -42,6 +42,50 @@ class Section:
     body_end: int = 0
     source_text: str | None = None
 
+    @property
+    def heading_prefix(self) -> str:
+        stripped_heading = self.heading.strip()
+        if not stripped_heading:
+            return ""
+        level = max(1, min(self.level, 6))
+        return f"{'#' * level} {stripped_heading}"
+
+    def render(self, body_override: str | None = None) -> str:
+        heading = self.heading_prefix
+        body = self.text if body_override is None else body_override
+        return f"{heading}\n\n{body}" if heading and body else heading or body
+
+    @property
+    def resolved_source_text(self) -> str:
+        return self.source_text if self.source_text is not None else self.render()
+
+    def validate_source_text(self, structure_text: str) -> None:
+        source_text = self.resolved_source_text
+        if not source_text:
+            return
+
+        source_start = self.source_start
+        source_end = self.source_end
+        if (
+            source_start < 0
+            or source_end > len(structure_text)
+            or source_end <= source_start
+        ):
+            raise ValueError(
+                "Markdown section source offsets are invalid for "
+                f"{self.heading!r}: source_start={source_start}, "
+                f"source_end={source_end}, source_text_len={len(source_text)}, "
+                f"document_len={len(structure_text)}"
+            )
+
+        if structure_text[source_start:source_end] != source_text:
+            raise ValueError(
+                "Markdown section source offsets do not match source text for "
+                f"{self.heading!r}: source_start={source_start}, "
+                f"source_end={source_end}, source_text_len={len(source_text)}, "
+                f"document_len={len(structure_text)}"
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class MarkdownStructure:

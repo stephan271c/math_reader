@@ -61,10 +61,10 @@ def parse_statement_metadata_from_records(
             end=statement.markdown_end_offset,
         )
         statement_span = (
-            _valid_span_from_offsets(
-                document_markdown,
+            TextSpan.try_from_offsets(
                 statement.markdown_start_offset,
                 statement.markdown_end_offset,
+                text_length=len(document_markdown),
             )
             if span_validation.accepted
             else None
@@ -215,22 +215,6 @@ def _rag_line_regions_from_app_regions(
             payload["line_index"] = region.line_index
         output.append(payload)
     return output
-
-
-def _strict_int_or_none(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _valid_span_from_offsets(
-    text: str,
-    start_value: Any,
-    end_value: Any,
-) -> TextSpan | None:
-    start = _strict_int_or_none(start_value)
-    end = _strict_int_or_none(end_value)
-    if start is None or end is None or not (0 <= start < end <= len(text)):
-        return None
-    return TextSpan(start, end)
 
 
 def _optional_line_hint(

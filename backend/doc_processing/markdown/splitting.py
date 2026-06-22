@@ -96,38 +96,6 @@ def _merge_chunk_metadata(
     return merged
 
 
-def _validate_section_source_offsets(
-    section: Section,
-    *,
-    source_text: str,
-    structure_text: str,
-) -> None:
-    if not source_text:
-        return
-
-    source_start = section.source_start
-    source_end = section.source_end
-    if (
-        source_start < 0
-        or source_end > len(structure_text)
-        or source_end <= source_start
-    ):
-        raise ValueError(
-            "Markdown section source offsets are invalid for "
-            f"{section.heading!r}: source_start={source_start}, "
-            f"source_end={source_end}, source_text_len={len(source_text)}, "
-            f"document_len={len(structure_text)}"
-        )
-
-    if structure_text[source_start:source_end] != source_text:
-        raise ValueError(
-            "Markdown section source offsets do not match source text for "
-            f"{section.heading!r}: source_start={source_start}, "
-            f"source_end={source_end}, source_text_len={len(source_text)}, "
-            f"document_len={len(structure_text)}"
-        )
-
-
 def split_markdown_structure_to_chunks(
     structure: MarkdownStructure, limit: int = DEFAULT_CHUNK_LIMIT
 ) -> List[SplitChunk]:
@@ -163,26 +131,10 @@ def split_markdown_structure_to_chunks(
             current_chunk = chunk
 
     for section in structure.sections:
-        if section.source_text is not None:
-            source_text = section.source_text
-        else:
-            stripped_heading = section.heading.strip()
-            heading = (
-                f"{'#' * max(1, min(section.level, 6))} {stripped_heading}"
-                if stripped_heading
-                else ""
-            )
-            body = section.text
-            source_text = (
-                f"{heading}\n\n{body}" if heading and body else heading or body
-            )
+        source_text = section.resolved_source_text
         source_start = section.source_start
         source_end = section.source_end
-        _validate_section_source_offsets(
-            section,
-            source_text=source_text,
-            structure_text=structure.text,
-        )
+        section.validate_source_text(structure.text)
 
         # Section fits in limit - try to combine with current chunk
         if len(source_text) <= limit:
