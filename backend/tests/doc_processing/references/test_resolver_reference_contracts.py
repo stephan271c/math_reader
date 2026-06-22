@@ -5,7 +5,11 @@ from typing import Any
 
 import pytest
 
-from doc_processing.references.contracts import ReferenceResolverStatementPayload
+from doc_processing.references.contracts import (
+    ReferenceResolverStatementPayload,
+    ResolverSemanticLocatorComponents,
+    resolver_semantic_locator_components_from_payload,
+)
 from doc_processing.references.resolver import attach_used_by_links, resolve_references
 
 
@@ -23,6 +27,78 @@ def _resolver_statement(**overrides: Any) -> ReferenceResolverStatementPayload:
     }
     payload.update(overrides)
     return payload
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        (
+            {
+                "kind": "semantic",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "2.1",
+            },
+            ResolverSemanticLocatorComponents(
+                statement_type="theorem",
+                locator="2.1",
+            ),
+        ),
+        (
+            {
+                "kind": "semantic",
+                "citation_statement_type": "Theorem",
+                "citation_locator": "2.1",
+            },
+            ResolverSemanticLocatorComponents(
+                statement_type="theorem",
+                locator="2.1",
+            ),
+        ),
+        (
+            {
+                "kind": "absolute",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "2.1",
+            },
+            None,
+        ),
+        (
+            {
+                "kind": "semantic",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "2.1(a)",
+            },
+            ResolverSemanticLocatorComponents(
+                statement_type="theorem",
+                locator="2.1",
+            ),
+        ),
+        (
+            {
+                "kind": "semantic",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": "2.1.",
+            },
+            ResolverSemanticLocatorComponents(
+                statement_type="theorem",
+                locator="2.1",
+            ),
+        ),
+        (
+            {
+                "kind": "semantic",
+                "citation_statement_type": "Theorem",
+                "citation_statement_number": ".",
+            },
+            None,
+        ),
+    ],
+)
+def test_resolver_semantic_locator_components_from_payload(
+    reference: dict[str, Any],
+    expected: ResolverSemanticLocatorComponents | None,
+) -> None:
+    assert resolver_semantic_locator_components_from_payload(reference) == expected
 
 
 def test_resolve_references_rejects_missing_references_at_entrypoint() -> None:
@@ -203,6 +279,7 @@ def test_resolve_references_accepts_complete_semantic_locator_payload(
 
     resolved_ref = result.statements[0]["references"][0]
     assert resolved_ref["resolution_method"] == "semantic_locator_deferred"
+    assert resolved_ref["resolution_confidence"] == "medium"
 
 
 def test_resolve_references_accepts_semantic_locator_with_citation_items() -> None:
@@ -229,6 +306,7 @@ def test_resolve_references_accepts_semantic_locator_with_citation_items() -> No
     resolved_ref = result.statements[0]["references"][0]
     assert resolved_ref["citation_items"] == ["AB12"]
     assert resolved_ref["resolution_method"] == "semantic_locator_deferred"
+    assert resolved_ref["resolution_confidence"] == "high"
 
 
 def test_resolve_references_rejects_non_normalizable_semantic_locator_type() -> None:

@@ -28,6 +28,7 @@ from .contracts import (
     UsedByStatementPayload,
     build_internal_reference_resolver_statements,
     required_resolver_reference_list,
+    resolver_semantic_locator_components_from_payload,
 )
 from .equations import load_bbox_index
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
@@ -277,16 +278,6 @@ def _resolve_absolute_reference_and_record(
     unresolved.append(UnresolvedReferenceRecord.from_payload(statement, ref_copy))
 
 
-def _has_semantic_locator_components_without_requiring_citations(
-    ref: Mapping[str, Any],
-) -> bool:
-    statement_type = normalize_type(ref.get("citation_statement_type"))
-    locator = normalize_label(
-        ref.get("citation_statement_number") or ref.get("citation_locator")
-    )
-    return bool(statement_type and locator)
-
-
 def _resolve_statement_references(
     statement: InternalReferenceResolverStatementPayload,
     *,
@@ -309,13 +300,11 @@ def _resolve_statement_references(
 
             if kind_key != "absolute":
                 if kind_key == "semantic":
-                    has_semantic_locator = (
-                        _has_semantic_locator_components_without_requiring_citations(
-                            ref_copy
-                        )
+                    semantic_locator_components = (
+                        resolver_semantic_locator_components_from_payload(ref_copy)
                     )
                     sub_locator = parse_sub_locator(ref_copy.get("raw"))
-                    if not has_semantic_locator:
+                    if semantic_locator_components is None:
                         ref_copy["resolution_method"] = "semantic_locator_unavailable"
                         ref_copy["resolution_confidence"] = "low"
                     else:

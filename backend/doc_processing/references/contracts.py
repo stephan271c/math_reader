@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, NotRequired, TypedDict, cast
 
 from doc_processing.latex_utils.references.normalization import (
@@ -28,6 +29,13 @@ class UsedByStatementPayload(TypedDict):
 
 
 ResolverReferencePayload = dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class ResolverSemanticLocatorComponents:
+    statement_type: str
+    locator: str
+
 
 RESOLVER_REFERENCE_KINDS = frozenset(
     {"absolute", "relative", "semantic", "candidate", "unresolved"}
@@ -312,17 +320,22 @@ def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> boo
     return False
 
 
-def _has_semantic_locator_components_without_requiring_citations(
+def resolver_semantic_locator_components_from_payload(
     reference: Mapping[str, Any],
-) -> bool:
+) -> ResolverSemanticLocatorComponents | None:
     if reference.get("kind") != "semantic":
-        return False
+        return None
 
     statement_type = normalize_type(reference.get("citation_statement_type"))
     locator = normalize_reference_label(
         reference.get("citation_statement_number") or reference.get("citation_locator")
     )
-    return bool(statement_type and locator)
+    if not statement_type or not locator:
+        return None
+    return ResolverSemanticLocatorComponents(
+        statement_type=statement_type,
+        locator=locator,
+    )
 
 
 def _has_equation_reference_payload(reference: Mapping[str, Any]) -> bool:
@@ -339,7 +352,7 @@ def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bo
     if _has_resolver_reference_scalar_identity(reference):
         return True
 
-    if _has_semantic_locator_components_without_requiring_citations(reference):
+    if resolver_semantic_locator_components_from_payload(reference) is not None:
         return True
 
     if _has_equation_reference_payload(reference):
@@ -506,9 +519,11 @@ __all__ = [
     "ReferenceResolverStatementPayload",
     "RESOLVER_STATEMENT_FIELDS",
     "ResolverReferencePayload",
+    "ResolverSemanticLocatorComponents",
     "UsedByReferencePayload",
     "UsedByStatementPayload",
     "build_internal_reference_resolver_statements",
     "build_reference_resolver_statements",
     "required_resolver_reference_list",
+    "resolver_semantic_locator_components_from_payload",
 ]
