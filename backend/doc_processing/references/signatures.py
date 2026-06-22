@@ -182,10 +182,8 @@ def equation_display_labels(ref: Mapping[str, Any]) -> list[str]:
 
     source = ref.get("equation_labels")
     if isinstance(source, list):
-        for identity in ReferenceIdentity.equations_from_payload(
-            {"equation_labels": source}
-        ):
-            normalized = identity.locator
+        for item in source:
+            normalized = normalize_reference_label_canonical(item)
             if normalized and normalized not in seen:
                 seen.add(normalized)
                 labels.append(normalized)

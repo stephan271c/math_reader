@@ -6,7 +6,10 @@ from doc_processing.references.identity import (
     AbsoluteReferenceIdentity,
     ReferenceIdentity,
 )
-from doc_processing.references.signatures import ReferenceSignature
+from doc_processing.references.signatures import (
+    ReferenceSignature,
+    equation_display_labels,
+)
 
 
 def test_absolute_reference_from_parsed_payload_prefers_structured_fields() -> None:
@@ -132,6 +135,54 @@ def test_equation_payload_identities_normalize_equation_labels() -> None:
         "equation:2.1",
         "equation:a.3",
     ]
+
+
+def test_equation_display_labels_normalize_direct_labels_in_first_seen_order() -> None:
+    labels = equation_display_labels(
+        {"equation_labels": [" (2.1) ", "2.1", " Eq:Main ", "", None, "A.3"]}
+    )
+
+    assert labels == ["2.1", "eq:main", "a.3"]
+
+
+def test_equation_display_labels_merge_equation_link_labels_without_duplicates() -> (
+    None
+):
+    labels = equation_display_labels(
+        {
+            "equation_labels": ["(2.1)", "eq:direct"],
+            "equation_link": {
+                "equation_labels": ["2.1", "Eq:Linked", "eq:direct"],
+            },
+        }
+    )
+
+    assert labels == ["2.1", "eq:direct", "eq:linked"]
+
+
+def test_equation_display_labels_use_equation_link_when_direct_labels_absent() -> None:
+    labels = equation_display_labels(
+        {
+            "equation_link": {
+                "equation_labels": ["(2.1)", " Eq:Linked ", "2.1"],
+            },
+        }
+    )
+
+    assert labels == ["2.1", "eq:linked"]
+
+
+def test_equation_display_labels_fall_back_to_raw_parsing() -> None:
+    assert equation_display_labels({"raw": "Equation (2.1)"}) == ["2.1"]
+
+
+def test_equation_display_labels_malformed_direct_labels_fall_through() -> None:
+    assert equation_display_labels(
+        {
+            "equation_labels": "2.1",
+            "raw": "Equation (3.4)",
+        }
+    ) == ["3.4"]
 
 
 def test_empty_or_malformed_reference_has_no_identity() -> None:

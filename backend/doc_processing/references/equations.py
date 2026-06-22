@@ -39,20 +39,12 @@ ASSOC_PARTIAL_MIN = 86.0
 ASSOC_COMPOSITE_MIN = 75.0
 
 
-def _resolve_source_path(raw: str) -> Path | None:
-    candidate = Path(raw)
-    if candidate.exists():
-        return candidate
-    relative = Path.cwd() / raw
-    if relative.exists():
-        return relative
-    return None
-
-
 def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
     for raw_source in source_files:
-        source_path = _resolve_source_path(raw_source)
-        if source_path is None:
+        source_path = Path(raw_source)
+        if not source_path.exists():
+            source_path = Path.cwd() / raw_source
+        if not source_path.exists():
             continue
         if source_path.parent.name == "split":
             paper_dir = source_path.parent.parent

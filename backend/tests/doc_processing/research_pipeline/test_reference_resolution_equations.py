@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,6 +94,40 @@ class ReferenceResolutionEquationsTests(unittest.TestCase):
             [block["content"] for block in index["blocks"]],
             ["Theorem 1. Let x = y.", "\\tag{2.1} x = y"],
         )
+
+    def test_load_bbox_index_accepts_cwd_relative_source_file(self) -> None:
+        payload = [
+            [
+                canonical_ocr_block(
+                    "Theorem 1. Let x = y.",
+                    native_label="paragraph",
+                ),
+                canonical_ocr_block(
+                    "\\tag{2.1} x = y",
+                    index=1,
+                    label="formula",
+                    native_label="equation",
+                    bbox_2d=[0, 100, 100, 200],
+                    polygon=[[0, 100], [100, 100], [100, 200], [0, 200]],
+                ),
+            ]
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            source_file, bbox_file = _write_processed_bbox_fixture(root, payload)
+            relative_source_file = source_file.relative_to(root)
+            previous_cwd = Path.cwd()
+
+            try:
+                os.chdir(root)
+                index = load_bbox_index([str(relative_source_file)])
+                self.assertIsNotNone(index)
+                assert index is not None
+                self.assertEqual(index["paper_id"], "paper-1")
+                self.assertEqual(Path(index["bbox_file"]).resolve(), bbox_file)
+                self.assertEqual(index["tag_to_blocks"], {"2.1": [1]})
+            finally:
+                os.chdir(previous_cwd)
 
     def test_load_bbox_index_rejects_legacy_and_malformed_artifact_files(
         self,
