@@ -32,7 +32,7 @@ def test_create_chat_model_requires_llm_configuration() -> None:
 
     with pytest.raises(ValueError, match="API key"):
         create_chat_model(
-            model="model",
+            model_name="model",
             settings=Settings(
                 llm_api_key=None,
                 llm_provider="openai",
@@ -58,6 +58,18 @@ def test_create_chat_model_requires_llm_configuration() -> None:
                 llm_provider=None,
                 llm_base_url="http://litellm.local/v1",
             )
+        )
+
+
+def test_create_chat_model_rejects_legacy_model_keyword() -> None:
+    with pytest.raises(TypeError, match="unexpected keyword argument 'model'"):
+        create_chat_model(  # type: ignore[call-arg]
+            model="model",
+            settings=Settings(
+                llm_api_key="key",
+                llm_provider="openai",
+                llm_base_url="http://litellm.local/v1",
+            ),
         )
 
 

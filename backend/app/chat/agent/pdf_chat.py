@@ -272,7 +272,7 @@ def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel 
         return None
     if isinstance(model, BaseChatModel):
         return model
-    return create_chat_model(model=model)
+    return create_chat_model(model_name=model)
 
 
 def _require_model_call_context(

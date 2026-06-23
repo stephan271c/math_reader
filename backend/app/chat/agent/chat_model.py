@@ -67,12 +67,9 @@ class OpenRouterChatLiteLLM(ChatLiteLLM):
 def create_chat_model(
     *,
     settings: Settings | None = None,
-    model: str | BaseChatModel | None = None,
+    model_name: str | None = None,
     context: PdfChatContext | None = None,
 ) -> BaseChatModel:
-    if isinstance(model, BaseChatModel):
-        return model
-
     settings = settings or get_settings()
     if settings.pdf_chat_test_mode == "echo":
         return EchoChatModel()
@@ -91,11 +88,11 @@ def create_chat_model(
         frontend_reasoning_effort = context.get("agentReasoningEffort")
     reasoning_effort = frontend_reasoning_effort or settings.llm_reasoning_effort
 
-    model_name, base_url, custom_llm_provider = _resolve_llm_route(
+    resolved_model_name, base_url, custom_llm_provider = _resolve_llm_route(
         frontend_model=frontend_model,
         frontend_base_url=frontend_base_url,
         frontend_provider=frontend_provider,
-        explicit_model=model,
+        explicit_model_name=model_name,
         settings=settings,
     )
 
@@ -105,7 +102,7 @@ def create_chat_model(
 
     if _is_zai_route(custom_llm_provider, base_url):
         return ZaiChatModel(
-            model=model_name,
+            model=resolved_model_name,
             api_key=str(api_key),
             base_url=base_url,
             request_timeout=settings.llm_timeout_seconds,
@@ -118,11 +115,11 @@ def create_chat_model(
 
     model_class = (
         OpenRouterChatLiteLLM
-        if _is_openrouter_route(custom_llm_provider, base_url, model_name)
+        if _is_openrouter_route(custom_llm_provider, base_url, resolved_model_name)
         else ChatLiteLLM
     )
     return model_class(
-        model=model_name,
+        model=resolved_model_name,
         api_key=str(api_key),
         api_base=base_url,
         request_timeout=settings.llm_timeout_seconds,
@@ -208,7 +205,7 @@ def _resolve_llm_route(
     frontend_model: str | None,
     frontend_base_url: str | None,
     frontend_provider: str | None,
-    explicit_model: str | None,
+    explicit_model_name: str | None,
     settings: Settings,
 ) -> tuple[str, str, str]:
     context_values = (
@@ -222,7 +219,7 @@ def _resolve_llm_route(
         model_name, base_url, provider = context_values
         source = "frontend agent settings"
     else:
-        model_name = _blank_to_none(explicit_model) or _blank_to_none(
+        model_name = _blank_to_none(explicit_model_name) or _blank_to_none(
             settings.llm_model
         )
         base_url = _blank_to_none(settings.llm_base_url)

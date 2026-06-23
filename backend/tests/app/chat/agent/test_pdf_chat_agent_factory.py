@@ -38,3 +38,24 @@ def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(monkeypatch) 
     assert "FlattenSystemMessagesMiddleware" not in middleware_names
     assert captured["context_schema"] is PdfChatModelCallContext
     assert captured["name"] == "pdf_chat"
+
+
+def test_create_pdf_chat_agent_accepts_base_chat_model_injection(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    sentinel = object()
+    explicit_model = EchoChatModel()
+
+    def fake_create_agent(**kwargs):
+        captured.update(kwargs)
+        return sentinel
+
+    def fail_create_chat_model(**kwargs):
+        raise AssertionError("BaseChatModel injection should bypass create_chat_model")
+
+    monkeypatch.setattr(pdf_chat_module, "create_agent", fake_create_agent)
+    monkeypatch.setattr(pdf_chat_module, "create_chat_model", fail_create_chat_model)
+
+    result = pdf_chat_module.create_pdf_chat_agent(model=explicit_model)
+
+    assert getattr(result, "_compiled_graph") is sentinel
+    assert captured["model"] is explicit_model
