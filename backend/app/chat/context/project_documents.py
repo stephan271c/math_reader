@@ -11,6 +11,7 @@ from app.chat.context.events.project_documents import (
     project_document_events_from_generated_context_record,
     project_document_snapshots_from_generated_context_record,
 )
+from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.model_document_status import model_document_status
@@ -19,7 +20,6 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
-from app.chat.models import ChatMessage
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
     ProjectDocumentSnapshotMetadata,
@@ -104,13 +104,13 @@ def build_project_document_context_item(
 async def project_document_context_diff(
     *,
     baseline: PdfChatContextBaseline,
-    messages: Sequence[ChatMessage],
+    generated_context_records: Sequence[GeneratedContextRecord],
     human_message_id: UUID,
     document_loader: _ProjectDocumentLoader,
 ) -> ProjectDocumentContextDiff:
     known_snapshots = _latest_project_document_snapshots(
         baseline=baseline,
-        messages=messages,
+        generated_context_records=generated_context_records,
         exclude_human_id=human_message_id,
     )
     documents = await document_loader.list()
@@ -127,15 +127,14 @@ async def project_document_context_diff(
 
 
 def project_documents_from_turn(
-    messages: Sequence[ChatMessage],
+    generated_context_records: Sequence[GeneratedContextRecord],
     human_message_id: UUID,
     *,
-    event: str,
+    event: ContextEvent,
 ) -> tuple[ProjectDocumentContextEvent, ...]:
     events: list[ProjectDocumentContextEvent] = []
-    for message in messages:
-        record = GeneratedContextRecord.from_message(message)
-        if record is None or record.event != event:
+    for record in generated_context_records:
+        if record.event != event:
             continue
         if record.human_message_id != human_message_id:
             continue
@@ -152,13 +151,12 @@ def project_document_snapshot_metadata(
 def _latest_project_document_snapshots(
     *,
     baseline: PdfChatContextBaseline,
-    messages: Sequence[ChatMessage],
+    generated_context_records: Sequence[GeneratedContextRecord],
     exclude_human_id: UUID,
 ) -> dict[str, ProjectDocumentSnapshot]:
     snapshots = dict(_baseline_project_document_snapshots(baseline))
-    for message in messages:
-        record = GeneratedContextRecord.from_message(message)
-        if record is None or record.event not in {
+    for record in generated_context_records:
+        if record.event not in {
             "project_document_added",
             "project_document_changed",
         }:

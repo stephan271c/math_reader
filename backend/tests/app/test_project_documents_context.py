@@ -60,7 +60,7 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
 
     diff = await project_document_context_diff(
         baseline=baseline,
-        messages=(),
+        generated_context_records=(),
         human_message_id=uuid4(),
         document_loader=loader,
     )

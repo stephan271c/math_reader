@@ -10,7 +10,6 @@ from app.chat.context.events.mentioned_statements import (
     mentioned_statements_from_generated_context_record,
 )
 from app.chat.context.generated_records import GeneratedContextRecord
-from app.chat.models import ChatMessage
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.statement_index.mentions import resolve_mentioned_statement_context
 from app.statement_index.types import MentionedStatementContext
@@ -37,14 +36,12 @@ async def mentioned_statements_for_current_pdf(
 
 
 def mentioned_statements_from_turn(
-    messages: Sequence[ChatMessage],
+    generated_context_records: Sequence[GeneratedContextRecord],
     human_message_id: UUID,
 ) -> tuple[MentionedStatementContext, ...]:
-    for message in messages:
-        record = GeneratedContextRecord.from_message(message)
+    for record in generated_context_records:
         if (
-            record is None
-            or record.human_message_id != human_message_id
+            record.human_message_id != human_message_id
             or record.event != "mentioned_statements"
         ):
             continue

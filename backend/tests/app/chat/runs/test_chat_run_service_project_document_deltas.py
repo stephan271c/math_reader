@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
@@ -52,6 +54,52 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     assert isinstance(context_message, SystemMessage)
     assert "<project_document_added>" in context_message.content
     assert str(added_id) in context_message.content
+
+
+async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        first = await ChatRunService(
+            session, _service_request()
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<project_document_added>bad</project_document_added>",
+                metadata_json={"project_document_events": []},
+                is_generated_context=True,
+                context_event="project_document_added",
+                context_human_message_id=first.human_message_id,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            GeneratedContextInvariantError,
+            match="metadata is malformed",
+        ):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(message="What changed?"),
+            )
 
 
 async def test_prepare_new_run_omits_project_document_context_for_add_then_remove(

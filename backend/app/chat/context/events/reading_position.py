@@ -75,29 +75,37 @@ def coerce_reading_position_context_metadata(
 
 def current_pdf_from_generated_context_record(
     record: "GeneratedContextRecord",
-) -> CurrentPdfRecordContext | None:
-    if record.event != "reading_position":
-        return None
-    metadata = coerce_reading_position_context_metadata(record.payload)
-    if metadata is None:
-        return None
-    reading_position = metadata["reading_position"]
+) -> CurrentPdfRecordContext:
+    from app.chat.context.generated_records import (
+        GeneratedContextInvariantError,
+        ReadingPositionGeneratedContext,
+    )
+
+    if not isinstance(record, ReadingPositionGeneratedContext):
+        raise GeneratedContextInvariantError(
+            f"Expected reading_position generated context, got {record.event!r}."
+        )
+    current_pdf = record.current_pdf
     return CurrentPdfRecordContext(
-        name=reading_position["current_pdf_name"],
-        document_id=reading_position["document_id"],
-        page=metadata["current_pdf_page"],
+        name=current_pdf.name,
+        document_id=current_pdf.document_id,
+        page=current_pdf.page,
     )
 
 
 def current_pdf_page_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> CurrentPdfPageContext | None:
-    if record.event != "reading_position":
-        return None
-    metadata = coerce_reading_position_context_metadata(record.payload)
-    if metadata is None:
-        return None
-    return metadata["current_pdf_page"]
+    from app.chat.context.generated_records import (
+        GeneratedContextInvariantError,
+        ReadingPositionGeneratedContext,
+    )
+
+    if not isinstance(record, ReadingPositionGeneratedContext):
+        raise GeneratedContextInvariantError(
+            f"Expected reading_position generated context, got {record.event!r}."
+        )
+    return record.current_pdf.page
 
 
 def current_pdf_record_from_context_message(

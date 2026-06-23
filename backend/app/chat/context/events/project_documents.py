@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.chat.context.generated_metadata import (
@@ -20,6 +21,12 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 
 if TYPE_CHECKING:
     from app.chat.context.generated_records import GeneratedContextRecord
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentEventsContextParseResult:
+    metadata: ProjectDocumentEventsContextMetadata
+    events: tuple[ProjectDocumentContextEvent, ...]
 
 
 def project_document_added_draft(
@@ -53,10 +60,24 @@ def project_document_changed_draft(
 def coerce_project_document_events_context_metadata(
     payload: object,
 ) -> ProjectDocumentEventsContextMetadata | None:
+    parsed = parse_project_document_events_context_payload(payload)
+    return parsed.metadata if parsed is not None else None
+
+
+def parse_project_document_events_context_payload(
+    payload: object,
+) -> ProjectDocumentEventsContextParseResult | None:
+    if not isinstance(payload, dict) or frozenset(payload) != frozenset(
+        ("project_document_events",)
+    ):
+        return None
     events = parse_project_document_context_events_payload(payload)
     if events is None:
         return None
-    return project_document_events_context_metadata(events)
+    return ProjectDocumentEventsContextParseResult(
+        metadata=project_document_events_context_metadata(events),
+        events=events,
+    )
 
 
 def parse_project_document_context_events_payload(
@@ -79,17 +100,23 @@ def parse_project_document_context_events_payload(
 def project_document_events_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> tuple[ProjectDocumentContextEvent, ...]:
-    if record.event not in {"project_document_added", "project_document_changed"}:
-        return ()
-    events = parse_project_document_context_events_payload(record.payload)
-    return events if events is not None else ()
+    from app.chat.context.generated_records import (
+        GeneratedContextInvariantError,
+        ProjectDocumentGeneratedContext,
+    )
+
+    if not isinstance(record, ProjectDocumentGeneratedContext):
+        raise GeneratedContextInvariantError(
+            f"Expected project-document generated context, got {record.event!r}."
+        )
+    return record.project_document_events
 
 
 def project_document_event_from_generated_context_record(
     record: "GeneratedContextRecord",
-) -> ProjectDocumentContextEvent | None:
+) -> ProjectDocumentContextEvent:
     events = project_document_events_from_generated_context_record(record)
-    return events[0] if events else None
+    return events[0]
 
 
 def project_document_snapshots_from_generated_context_record(
@@ -101,6 +128,6 @@ def project_document_snapshots_from_generated_context_record(
 
 def project_document_snapshot_from_generated_context_record(
     record: "GeneratedContextRecord",
-) -> ProjectDocumentSnapshot | None:
+) -> ProjectDocumentSnapshot:
     snapshots = project_document_snapshots_from_generated_context_record(record)
-    return snapshots[0] if snapshots else None
+    return snapshots[0]

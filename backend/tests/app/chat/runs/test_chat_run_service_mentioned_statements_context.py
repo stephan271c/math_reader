@@ -76,15 +76,15 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
     assert "Proof body should not be injected" not in context_message.content
 
     async with session_factory() as session:
-        messages = await ChatRepository(
+        records = await ChatRepository(
             session
-        ).list_generated_context_messages_for_human(
+        ).list_generated_context_records_for_human(
             thread_id=thread_id,
             human_message_id=prepared.human_message_id,
         )
 
-    assert [message.context_event for message in messages] == ["mentioned_statements"]
-    assert messages[0].metadata_json["mentioned_statements"][0]["name"] == "Lemma 4.5"
+    assert [record.event for record in records] == ["mentioned_statements"]
+    assert records[0].metadata_json["mentioned_statements"][0]["name"] == "Lemma 4.5"
 
 
 async def test_prepare_new_run_injects_mentions_for_document_added_after_baseline(

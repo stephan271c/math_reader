@@ -40,10 +40,14 @@ def coerce_active_selection_context_metadata(
 
 def active_selection_from_generated_context_record(
     record: "GeneratedContextRecord",
-) -> SelectionInput | None:
-    if record.event != "active_selection":
-        return None
-    metadata = coerce_active_selection_context_metadata(record.payload)
-    if metadata is None:
-        return None
-    return metadata["selection"]
+) -> SelectionInput:
+    from app.chat.context.generated_records import (
+        ActiveSelectionGeneratedContext,
+        GeneratedContextInvariantError,
+    )
+
+    if not isinstance(record, ActiveSelectionGeneratedContext):
+        raise GeneratedContextInvariantError(
+            f"Expected active_selection generated context, got {record.event!r}."
+        )
+    return record.selection

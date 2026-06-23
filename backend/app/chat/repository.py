@@ -22,10 +22,11 @@ from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.events.reading_position import (
-    current_pdf_record_from_context_message,
+    current_pdf_from_generated_context_record,
 )
 from app.chat.context.generated_records import (
-    generated_context_record_sort_key,
+    GeneratedContextRecord,
+    generated_context_record_order_key,
 )
 from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
@@ -233,18 +234,32 @@ class ChatRepository:
             if message_id in messages_by_id
         ]
 
-    async def list_generated_context_messages_for_human(
+    async def list_generated_context_records_for_human(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
-    ) -> list[ChatMessage]:
+    ) -> list[GeneratedContextRecord]:
         result = await self.session.scalars(
             _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
-        return sorted(result.all(), key=generated_context_record_sort_key)
+        entries: list[tuple[ChatMessage, GeneratedContextRecord]] = []
+        for message in result.all():
+            record = GeneratedContextRecord.from_message(message)
+            if record is not None:
+                entries.append((message, record))
+        return [
+            record
+            for message, record in sorted(
+                entries,
+                key=lambda entry: generated_context_record_order_key(
+                    entry[1],
+                    message_id=entry[0].id,
+                ),
+            )
+        ]
 
     async def get_latest_reading_position_context_page(
         self,
@@ -261,16 +276,20 @@ class ChatRepository:
             _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_event == "reading_position")
             .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+            .limit(1)
         )
-        for message in result.all():
-            current_pdf = current_pdf_record_from_context_message(message)
-            if current_pdf is not None:
-                return CurrentPdfContext(
-                    name=current_pdf.name,
-                    document_id=current_pdf.document_id,
-                    page=current_pdf.page,
-                )
-        return None
+        message = result.first()
+        if message is None:
+            return None
+        record = GeneratedContextRecord.from_message(message)
+        if record is None:
+            return None
+        current_pdf = current_pdf_from_generated_context_record(record)
+        return CurrentPdfContext(
+            name=current_pdf.name,
+            document_id=current_pdf.document_id,
+            page=current_pdf.page,
+        )
 
     async def list_prior_generated_document_context_messages(
         self,
@@ -285,12 +304,7 @@ class ChatRepository:
                     ("project_document_added", "project_document_changed")
                 )
             )
-            .where(
-                or_(
-                    ChatMessage.context_human_message_id.is_(None),
-                    ChatMessage.context_human_message_id != exclude_human_id,
-                )
-            )
+            .where(ChatMessage.context_human_message_id != exclude_human_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
         return list(result.all())

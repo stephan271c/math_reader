@@ -19,10 +19,6 @@ from app.chat.context.selection_types import (
 from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import MentionedStatementContext
 
-_CONTEXT_IDENTITY_KEYS = frozenset(
-    ("generated_context", "context_event", "human_message_id")
-)
-
 
 class ReadingPositionMetadata(TypedDict):
     current_pdf_name: str | None
@@ -91,16 +87,9 @@ def generated_context_metadata_from_persisted(
     event: ContextEvent,
     metadata: object,
 ) -> GeneratedContextMetadata | None:
-    if not isinstance(metadata, Mapping):
-        return None
-    payload = {
-        key: value
-        for key, value in metadata.items()
-        if key not in _CONTEXT_IDENTITY_KEYS
-    }
     from app.chat.context.events.registry import coerce_generated_context_metadata
 
-    return coerce_generated_context_metadata(event, payload)
+    return coerce_generated_context_metadata(event, metadata)
 
 
 def coerce_selection_input(value: object) -> SelectionInput | None:

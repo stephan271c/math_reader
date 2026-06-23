@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
@@ -471,7 +471,13 @@ async def test_replace_context_messages_for_human_batches_context_creation(
                 GeneratedContextMessageDraft(
                     event="active_selection",
                     content="old context",
-                    metadata_json={"selection": {"text": "old selected text"}},
+                    metadata_json={
+                        "selection": {
+                            "document_id": selection["document_id"],
+                            "pages": [{"page_index": 0, "rects": []}],
+                            "text": "old selected text",
+                        }
+                    },
                 ),
             ),
         )
@@ -504,11 +510,16 @@ async def test_replace_context_messages_for_human_batches_context_creation(
         await session.commit()
 
     async with session_factory() as session:
-        messages = await ChatRepository(
-            session
-        ).list_generated_context_messages_for_human(
-            thread_id=thread_id,
-            human_message_id=human_id,
+        messages = list(
+            (
+                await session.scalars(
+                    select(ChatMessage)
+                    .where(ChatMessage.thread_id == thread_id)
+                    .where(ChatMessage.is_generated_context.is_(True))
+                    .where(ChatMessage.context_human_message_id == human_id)
+                    .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+                )
+            ).all()
         )
     assert [message.content for message in messages] == [
         drafts[0].content,

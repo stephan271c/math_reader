@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeGuard
 
@@ -96,6 +96,14 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
     ),
 }
 
+_CANONICAL_METADATA_KEYS: dict[ContextEvent, frozenset[str]] = {
+    "project_document_added": frozenset(("project_document_events",)),
+    "project_document_changed": frozenset(("project_document_events",)),
+    "reading_position": frozenset(("reading_position", "current_pdf_page")),
+    "mentioned_statements": frozenset(("mentioned_statements",)),
+    "active_selection": frozenset(("selection",)),
+}
+
 
 def generated_context_event_definitions() -> tuple[
     GeneratedContextEventDefinition, ...
@@ -144,23 +152,12 @@ def coerce_generated_context_metadata(
     definition = generated_context_event_definition(event)
     if definition is None:
         return None
+    if not _has_canonical_metadata_keys(definition.event, payload):
+        return None
     return definition.coerce_metadata(payload)
 
 
-def draft_from_persisted_generated_context(
-    *,
-    event: str | None,
-    content: str,
-    payload: object,
-) -> GeneratedContextMessageDraft | None:
-    definition = generated_context_event_definition(event)
-    if definition is None:
-        return None
-    metadata = definition.coerce_metadata(payload)
-    if metadata is None:
-        return None
-    return GeneratedContextMessageDraft(
-        event=definition.event,
-        content=content,
-        metadata_json=metadata,
-    )
+def _has_canonical_metadata_keys(event: ContextEvent, payload: object) -> bool:
+    if not isinstance(payload, Mapping):
+        return False
+    return frozenset(payload) == _CANONICAL_METADATA_KEYS[event]

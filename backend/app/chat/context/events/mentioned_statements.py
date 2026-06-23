@@ -46,9 +46,13 @@ def coerce_mentioned_statements_context_metadata(
 def mentioned_statements_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> tuple[MentionedStatementContext, ...]:
-    if record.event != "mentioned_statements":
-        return ()
-    metadata = coerce_mentioned_statements_context_metadata(record.payload)
-    if metadata is None:
-        return ()
-    return tuple(metadata["mentioned_statements"])
+    from app.chat.context.generated_records import (
+        GeneratedContextInvariantError,
+        MentionedStatementsGeneratedContext,
+    )
+
+    if not isinstance(record, MentionedStatementsGeneratedContext):
+        raise GeneratedContextInvariantError(
+            f"Expected mentioned_statements generated context, got {record.event!r}."
+        )
+    return record.mentioned_statements

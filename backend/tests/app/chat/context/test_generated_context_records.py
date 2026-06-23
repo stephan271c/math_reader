@@ -42,7 +42,10 @@ from app.chat.context.events.reading_position import (
     current_pdf_record_from_context_message,
 )
 from app.chat.context.generated_records import (
+    ActiveSelectionGeneratedContext,
+    GeneratedContextInvariantError,
     GeneratedContextRecord,
+    ReadingPositionGeneratedContext,
     context_event,
     generated_context_record_sort_key,
     is_generated_context_message,
@@ -159,7 +162,6 @@ def test_generated_records_has_no_direct_event_specific_imports() -> None:
     }
 
     assert "app.chat.context.events.reading_position" not in imported_modules
-    assert "app.chat.context.events.project_documents" not in imported_modules
 
 
 def test_generated_context_event_definition_coerces_persisted_metadata() -> None:
@@ -431,9 +433,7 @@ def test_generated_context_record_ignores_metadata_only_identity() -> None:
     assert record is None
 
 
-def test_generated_context_record_uses_projected_identity_with_payload_metadata() -> (
-    None
-):
+def test_generated_context_record_reads_valid_reading_position() -> None:
     human_id = uuid4()
     page = {
         "document_id": "doc-1",
@@ -448,9 +448,6 @@ def test_generated_context_record_uses_projected_identity_with_payload_metadata(
         role=ChatMessageRole.context,
         content="<reading_position>Current visible page: 3</reading_position>",
         metadata_json={
-            "generated_context": False,
-            "context_event": "active_selection",
-            "human_message_id": str(uuid4()),
             "reading_position": {
                 "current_pdf_name": "paper.pdf",
                 "document_id": "doc-1",
@@ -465,6 +462,7 @@ def test_generated_context_record_uses_projected_identity_with_payload_metadata(
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
+    assert isinstance(record, ReadingPositionGeneratedContext)
     assert record.event == "reading_position"
     assert record.human_message_id == human_id
     assert current_pdf_page_from_generated_context_record(record) == page
@@ -491,6 +489,87 @@ def test_generated_context_record_uses_projected_identity_with_payload_metadata(
     assert current_pdf_from_message.page == page
 
 
+def test_generated_context_record_rejects_payload_identity_keys() -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>text</active_selection>",
+        metadata_json={
+            "generated_context": True,
+            "context_event": "active_selection",
+            "human_message_id": str(uuid4()),
+            "selection": _valid_selection(),
+        },
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
+
+
+def test_generated_context_record_rejects_wrong_role_generated_row() -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.human,
+        content="<active_selection>selected</active_selection>",
+        metadata_json={"selection": _valid_selection()},
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    with pytest.raises(
+        GeneratedContextInvariantError,
+        match="must use context role",
+    ):
+        GeneratedContextRecord.from_message(message)
+
+
+@pytest.mark.parametrize("context_human_message_id", (None, "not-a-uuid"))
+def test_generated_context_record_rejects_missing_or_invalid_human_id(
+    context_human_message_id: object,
+) -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>selected</active_selection>",
+        metadata_json={"selection": _valid_selection()},
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=context_human_message_id,
+    )
+
+    with pytest.raises(
+        GeneratedContextInvariantError,
+        match="invalid generated context human message id",
+    ):
+        GeneratedContextRecord.from_message(message)
+
+
+def test_generated_context_record_rejects_non_object_metadata() -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>selected</active_selection>",
+        metadata_json=["not an object"],  # type: ignore[arg-type]
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=uuid4(),
+    )
+
+    with pytest.raises(
+        GeneratedContextInvariantError,
+        match="metadata must be an object",
+    ):
+        GeneratedContextRecord.from_message(message)
+
+
 def test_generated_context_record_sort_key_uses_event_order() -> None:
     thread_id = uuid4()
     human_id = uuid4()
@@ -504,6 +583,7 @@ def test_generated_context_record_sort_key_uses_event_order() -> None:
                 "current_pdf_name": "paper.pdf",
                 "document_id": "doc-1",
             },
+            "current_pdf_page": None,
         },
         is_generated_context=True,
         context_event="reading_position",
@@ -514,7 +594,7 @@ def test_generated_context_record_sort_key_uses_event_order() -> None:
         thread_id=thread_id,
         role=ChatMessageRole.context,
         content="<active_selection>selected</active_selection>",
-        metadata_json={"selection": {"text": "selected"}},
+        metadata_json={"selection": _valid_selection()},
         is_generated_context=True,
         context_event="active_selection",
         context_human_message_id=human_id,
@@ -525,7 +605,7 @@ def test_generated_context_record_sort_key_uses_event_order() -> None:
     )
 
 
-def test_current_pdf_page_from_context_message_ignores_non_reading_position_events() -> (
+def test_current_pdf_page_from_context_message_rejects_non_reading_position_events() -> (
     None
 ):
     message = ChatMessage(
@@ -533,20 +613,44 @@ def test_current_pdf_page_from_context_message_ignores_non_reading_position_even
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<active_selection>selected</active_selection>",
-        metadata_json={
-            "selection": _valid_selection(),
-            "current_pdf_page": {
-                "document_id": "doc-1",
-                "page_index": 1,
-                "page_number": 2,
-            },
-        },
+        metadata_json={"selection": _valid_selection()},
         is_generated_context=True,
         context_event="active_selection",
         context_human_message_id=uuid4(),
     )
 
-    assert current_pdf_page_from_context_message(message) is None
+    with pytest.raises(
+        GeneratedContextInvariantError,
+        match="Expected reading_position",
+    ):
+        current_pdf_page_from_context_message(message)
+
+
+def test_generated_context_record_rejects_wrong_typed_accessor() -> None:
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>Current visible page: 3</reading_position>",
+        metadata_json={
+            "reading_position": {
+                "current_pdf_name": "paper.pdf",
+                "document_id": "doc-1",
+            },
+            "current_pdf_page": None,
+        },
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=uuid4(),
+    )
+    record = GeneratedContextRecord.from_message(message)
+
+    assert isinstance(record, ReadingPositionGeneratedContext)
+    with pytest.raises(
+        GeneratedContextInvariantError,
+        match="Expected active_selection",
+    ):
+        active_selection_from_generated_context_record(record)
 
 
 def test_draft_from_persisted_context_message_reconstructs_context_draft() -> None:
@@ -557,12 +661,7 @@ def test_draft_from_persisted_context_message_reconstructs_context_draft() -> No
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<active_selection>selected</active_selection>",
-        metadata_json={
-            "generated_context": False,
-            "context_event": "reading_position",
-            "human_message_id": str(uuid4()),
-            "selection": selection,
-        },
+        metadata_json={"selection": selection},
         is_generated_context=True,
         context_event="active_selection",
         context_human_message_id=human_id,
@@ -602,7 +701,8 @@ def test_draft_from_persisted_context_message_rejects_malformed_active_selection
         context_human_message_id=uuid4(),
     )
 
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 def test_generated_context_record_active_selection_returns_parsed_selection() -> None:
@@ -620,6 +720,7 @@ def test_generated_context_record_active_selection_returns_parsed_selection() ->
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
+    assert isinstance(record, ActiveSelectionGeneratedContext)
     assert active_selection_from_generated_context_record(record) == {
         "document_id": "doc-1",
         "document_title": "Paper.pdf",
@@ -647,16 +748,12 @@ def test_generated_context_record_active_selection_rejects_malformed_selection()
         context_human_message_id=uuid4(),
     )
 
-    record = GeneratedContextRecord.from_message(message)
-
-    assert record is not None
-    assert active_selection_from_generated_context_record(record) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
 
 
 def test_generated_context_metadata_from_persisted_validates_active_selection() -> None:
     metadata = {
-        "generated_context": True,
-        "context_event": "active_selection",
         "selection": {
             **_valid_selection(),
             "statements": [
@@ -781,7 +878,7 @@ def test_generated_context_metadata_from_persisted_rejects_boolean_selection_num
     )
 
 
-def test_draft_from_persisted_context_message_ignores_unknown_events() -> None:
+def test_draft_from_persisted_context_message_rejects_unknown_events() -> None:
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
@@ -793,7 +890,8 @@ def test_draft_from_persisted_context_message_ignores_unknown_events() -> None:
         context_human_message_id=uuid4(),
     )
 
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="unknown"):
+        draft_from_persisted_context_message(message)
 
 
 def test_draft_from_persisted_context_message_rejects_malformed_reading_position_metadata() -> (
@@ -810,7 +908,8 @@ def test_draft_from_persisted_context_message_rejects_malformed_reading_position
         context_human_message_id=uuid4(),
     )
 
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 @pytest.mark.parametrize(
@@ -838,7 +937,8 @@ def test_generated_context_metadata_rejects_wrong_type_reading_position_fields(
     assert (
         generated_context_metadata_from_persisted("reading_position", metadata) is None
     )
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 def test_draft_from_persisted_context_message_reconstructs_reading_position() -> None:
@@ -934,12 +1034,10 @@ def test_empty_project_document_events_fail_persisted_draft_reconstruction() -> 
         context_human_message_id=uuid4(),
     )
 
-    record = GeneratedContextRecord.from_message(message)
-
-    assert draft_from_persisted_context_message(message) is None
-    assert record is not None
-    assert record.to_generated_context_metadata() is None
-    assert project_document_events_from_generated_context_record(record) == ()
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
 
 
 def test_project_document_payload_parser_parses_raw_payload_once() -> None:
@@ -1021,7 +1119,8 @@ def test_draft_from_persisted_context_message_rejects_malformed_project_document
         context_human_message_id=uuid4(),
     )
 
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 def test_draft_rejects_malformed_mentioned_statement_items() -> None:
@@ -1049,7 +1148,8 @@ def test_draft_rejects_malformed_mentioned_statement_items() -> None:
         context_human_message_id=uuid4(),
     )
 
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 @pytest.mark.parametrize(
@@ -1103,7 +1203,8 @@ def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines
         )
         is None
     )
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 @pytest.mark.parametrize(
@@ -1146,7 +1247,8 @@ def test_generated_metadata_rejects_mentioned_statement_relationship_lists(
         )
         is None
     )
-    assert draft_from_persisted_context_message(message) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 def test_generated_metadata_accepts_absent_mentioned_statement_relationship_lists() -> (
@@ -1187,7 +1289,7 @@ def test_generated_metadata_accepts_absent_mentioned_statement_relationship_list
     assert draft.metadata_json == expected_metadata
 
 
-def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
+def test_generated_context_record_rejects_malformed_payload_at_boundary() -> None:
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
@@ -1208,12 +1310,8 @@ def test_generated_context_record_ignores_malformed_payload_helpers() -> None:
         context_human_message_id=uuid4(),
     )
 
-    record = GeneratedContextRecord.from_message(message)
-
-    assert record is not None
-    assert current_pdf_from_generated_context_record(record) is None
-    assert current_pdf_page_from_generated_context_record(record) is None
-    assert project_document_event_from_generated_context_record(record) is None
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
 
 
 def test_generated_context_record_reads_project_document_event() -> None:
@@ -1326,7 +1424,7 @@ def test_generated_context_metadata_rejects_malformed_project_document_event(
     )
 
 
-def test_generated_context_record_ignores_historical_project_document_shapes() -> None:
+def test_generated_context_record_rejects_historical_project_document_shapes() -> None:
     document_id = str(uuid4())
     message = ChatMessage(
         id=uuid4(),
@@ -1356,11 +1454,8 @@ def test_generated_context_record_ignores_historical_project_document_shapes() -
         context_human_message_id=uuid4(),
     )
 
-    record = GeneratedContextRecord.from_message(message)
-
-    assert record is not None
-    assert project_document_events_from_generated_context_record(record) == ()
-    assert project_document_snapshots_from_generated_context_record(record) == ()
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
 
 
 def test_generated_context_record_rejects_malformed_canonical_project_document_payload() -> (
@@ -1381,7 +1476,5 @@ def test_generated_context_record_rejects_malformed_canonical_project_document_p
         context_human_message_id=uuid4(),
     )
 
-    record = GeneratedContextRecord.from_message(message)
-
-    assert record is not None
-    assert project_document_events_from_generated_context_record(record) == ()
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)

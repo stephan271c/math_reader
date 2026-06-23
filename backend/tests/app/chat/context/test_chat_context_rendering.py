@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -22,6 +23,7 @@ from app.chat.context.rendering import (
 from app.chat.context.persisted_generated import (
     persisted_chat_messages_to_langchain_messages,
 )
+from app.chat.context.generated_records import GeneratedContextRecord
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.model_document_status import model_document_status
@@ -304,7 +306,13 @@ def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -
         GeneratedContextMessageDraft(
             event="active_selection",
             content="<active_selection>\nSelected theorem text\n</active_selection>",
-            metadata_json={"selection": {"text": "Selected theorem text"}},
+            metadata_json={
+                "selection": {
+                    "document_id": "doc-1",
+                    "pages": [{"page_index": 0, "rects": []}],
+                    "text": "Selected theorem text",
+                }
+            },
         ),
     )
 
@@ -555,7 +563,8 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
             "reading_position": {
                 "current_pdf_name": "paper.pdf",
                 "document_id": "doc-1",
-            }
+            },
+            "current_pdf_page": None,
         },
         is_generated_context=True,
         context_event="reading_position",
@@ -592,3 +601,70 @@ def test_projected_generated_context_reconstructs_as_one_system_message() -> Non
     assert "<reading_position>" in messages[0].content
     assert "<active_selection>" in messages[0].content
     assert messages[1].content == "Typed text"
+
+
+def test_projected_generated_context_is_parsed_once_during_reconstruction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thread_id = uuid4()
+    human_message_id = uuid4()
+    reading_position = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content="<reading_position>\nPage 2\n</reading_position>",
+        metadata_json={
+            "reading_position": {
+                "current_pdf_name": "paper.pdf",
+                "document_id": "doc-1",
+            },
+            "current_pdf_page": None,
+        },
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=human_message_id,
+    )
+    active_selection = ChatMessage(
+        id=uuid4(),
+        thread_id=thread_id,
+        role=ChatMessageRole.context,
+        content="<active_selection>\nText\n</active_selection>",
+        metadata_json={
+            "selection": {
+                "document_id": "doc-1",
+                "pages": [{"page_index": 0, "rects": []}],
+                "text": "Text",
+            }
+        },
+        is_generated_context=True,
+        context_event="active_selection",
+        context_human_message_id=human_message_id,
+    )
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        content="Typed text",
+    )
+    calls: list[object] = []
+    original_from_message = GeneratedContextRecord.from_message
+
+    def spy_from_message(
+        cls: type[GeneratedContextRecord],
+        message: ChatMessage,
+    ) -> GeneratedContextRecord | None:
+        calls.append(message.id)
+        return original_from_message(message)
+
+    monkeypatch.setattr(
+        GeneratedContextRecord,
+        "from_message",
+        classmethod(spy_from_message),
+    )
+
+    messages = persisted_chat_messages_to_langchain_messages(
+        [human_message, active_selection, reading_position]
+    )
+
+    assert [type(message) for message in messages] == [SystemMessage, HumanMessage]
+    assert calls == [human_message.id, active_selection.id, reading_position.id]

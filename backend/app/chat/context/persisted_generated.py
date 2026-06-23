@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -8,31 +9,57 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from app.chat.enums import ChatMessageRole
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
-    generated_context_record_sort_key,
-    is_generated_context_message,
+    generated_context_record_order_key,
 )
 
 if TYPE_CHECKING:
     from app.chat.models import ChatMessage
 
 
+@dataclass(frozen=True, slots=True)
+class _GeneratedContextMessage:
+    message: ChatMessage
+    record: GeneratedContextRecord
+
+
+if TYPE_CHECKING:
+    _PersistedChatMessageEntry = ChatMessage | _GeneratedContextMessage
+else:
+    _PersistedChatMessageEntry = object
+
+
 def sort_persisted_chat_messages_with_generated_context(
     messages: Sequence["ChatMessage"],
 ) -> list["ChatMessage"]:
-    context_by_human: dict[str, list[ChatMessage]] = {}
+    return [
+        entry.message if isinstance(entry, _GeneratedContextMessage) else entry
+        for entry in _sorted_persisted_chat_message_entries(messages)
+    ]
+
+
+def _sorted_persisted_chat_message_entries(
+    messages: Sequence["ChatMessage"],
+) -> list[_PersistedChatMessageEntry]:
+    context_by_human: dict[str, list[_GeneratedContextMessage]] = {}
     passthrough: list[ChatMessage] = []
     for message in messages:
         record = GeneratedContextRecord.from_message(message)
-        human_message_id = record.human_message_id_str() if record else None
-        if human_message_id is not None:
-            context_by_human.setdefault(human_message_id, []).append(message)
+        if record is not None:
+            context_by_human.setdefault(record.human_message_id_str(), []).append(
+                _GeneratedContextMessage(message=message, record=record)
+            )
         else:
             passthrough.append(message)
 
     for grouped_context in context_by_human.values():
-        grouped_context.sort(key=generated_context_record_sort_key)
+        grouped_context.sort(
+            key=lambda entry: generated_context_record_order_key(
+                entry.record,
+                message_id=entry.message.id,
+            )
+        )
 
-    ordered: list[ChatMessage] = []
+    ordered: list[_PersistedChatMessageEntry] = []
     for message in passthrough:
         if message.role == ChatMessageRole.human:
             ordered.extend(context_by_human.pop(str(message.id), []))
@@ -48,10 +75,11 @@ def persisted_chat_messages_to_langchain_messages(
 ) -> list[BaseMessage]:
     converted: list[BaseMessage] = []
     generated_context_buffer: list[ChatMessage] = []
-    for message in sort_persisted_chat_messages_with_generated_context(messages):
-        if is_generated_context_message(message):
-            generated_context_buffer.append(message)
+    for entry in _sorted_persisted_chat_message_entries(messages):
+        if isinstance(entry, _GeneratedContextMessage):
+            generated_context_buffer.append(entry.message)
             continue
+        message = entry
         _append_generated_context_message(converted, generated_context_buffer)
         generated_context_buffer = []
         if message.role == ChatMessageRole.context:
