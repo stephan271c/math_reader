@@ -16,13 +16,13 @@ from app.chat.context.selection_types import (
 from app.core.schemas import ORMModel
 from app.documents.schemas import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
+from app.selection.sentence_indices import SentenceIndex
 from app.selection_debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
-SentenceIndex = Annotated[int, Field(strict=True, ge=0)]
 StrictString = Annotated[str, Field(strict=True)]
 
 

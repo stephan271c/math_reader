@@ -616,7 +616,7 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
             }
         ],
         "source_offsets": {"start": 10, "end": 20},
-        "sentence_indices": [2, 3],
+        "sentence_indices": [0, 2],
     }
     create = await client.post(
         f"/api/v1/documents/{document['id']}/chat-anchors",
@@ -631,7 +631,7 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     assert anchor["selected_text"] == "selected integral"
     assert anchor["pages"] == body["pages"]
     assert anchor["source_offsets"] == {"start": 10, "end": 20}
-    assert anchor["sentence_indices"] == [2, 3]
+    assert anchor["sentence_indices"] == [0, 2]
 
     listed = await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
     assert listed.status_code == 200
@@ -787,6 +787,81 @@ async def test_document_chat_anchor_create_rejects_malformed_source_offsets(
                 }
             ],
             "source_offsets": source_offsets,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+async def test_document_chat_anchor_create_accepts_null_sentence_indices(
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "First project chat"},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={
+            "thread_id": thread["id"],
+            "selected_text": "selected integral",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
+                }
+            ],
+            "sentence_indices": None,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["sentence_indices"] is None
+
+
+@pytest.mark.parametrize("sentence_indices", [["1"], [True], [-1], [1.0]])
+async def test_document_chat_anchor_create_rejects_malformed_sentence_indices(
+    client,
+    pdf_bytes: bytes,
+    sentence_indices: list[object],
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
+    )
+    document = upload.json()
+    thread = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "First project chat"},
+        )
+    ).json()
+
+    response = await client.post(
+        f"/api/v1/documents/{document['id']}/chat-anchors",
+        json={
+            "thread_id": thread["id"],
+            "selected_text": "selected integral",
+            "pages": [
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
+                }
+            ],
+            "sentence_indices": sentence_indices,
         },
     )
 

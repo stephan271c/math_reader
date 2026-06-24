@@ -161,6 +161,19 @@ def test_openapi_active_selection_exposes_resolved_selection_fields(app) -> None
     assert sentence_indices["items"]["minimum"] == 0
 
 
+def test_openapi_document_chat_anchor_sentence_indices_are_non_negative_integers(
+    app,
+) -> None:
+    schema = app.openapi()
+
+    for schema_name in ("DocumentChatAnchorCreate", "DocumentChatAnchorRead"):
+        properties = schema["components"]["schemas"][schema_name]["properties"]
+        sentence_indices = properties["sentence_indices"]["anyOf"][0]
+        assert sentence_indices["type"] == "array"
+        assert sentence_indices["items"]["type"] == "integer"
+        assert sentence_indices["items"]["minimum"] == 0
+
+
 def test_openapi_chat_message_metadata_remains_extensible(app) -> None:
     schema = app.openapi()
     metadata_json = schema["components"]["schemas"]["ChatMessageRead"]["properties"][

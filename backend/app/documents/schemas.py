@@ -10,6 +10,7 @@ from app.core.schemas import ORMModel
 from app.documents.enums import DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
 from app.selection.geometry import StrictSelectionRect
+from app.selection.sentence_indices import SentenceIndex
 from app.selection_debug_metrics import SelectionDebugMetrics
 
 
@@ -223,7 +224,7 @@ class DocumentChatAnchorCreate(BaseModel):
     selected_text: str | None = None
     pages: list[DocumentChatAnchorPageCreate] = Field(min_length=1)
     source_offsets: SelectionOffsetRange | None = None
-    sentence_indices: list[int] | None = None
+    sentence_indices: list[SentenceIndex] | None = None
 
 
 class DocumentChatAnchorRead(ORMModel):
@@ -234,6 +235,6 @@ class DocumentChatAnchorRead(ORMModel):
     selected_text: str | None
     pages: list[SelectionPageRead]
     source_offsets: SelectionOffsetRange | None = None
-    sentence_indices: list[int] | None = None
+    sentence_indices: list[SentenceIndex] | None = None
     created_at: datetime
     updated_at: datetime

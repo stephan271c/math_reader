@@ -21,6 +21,7 @@ from app.documents.schemas import (
     SelectionPageRead,
     SelectionRectRead,
 )
+from app.selection.sentence_indices import validate_optional_sentence_index_list
 
 
 class _PersistedChatAnchorRect(BaseModel):
@@ -91,7 +92,10 @@ def serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
             anchor.source_offsets_json,
             anchor=anchor,
         ),
-        sentence_indices=anchor.sentence_indices_json,
+        sentence_indices=_anchor_sentence_indices_from_persisted_json(
+            anchor.sentence_indices_json,
+            anchor=anchor,
+        ),
         created_at=anchor.created_at,
         updated_at=anchor.updated_at,
     )
@@ -133,6 +137,20 @@ def _anchor_source_offsets_from_persisted_json(
     if not offsets.has_known_span:
         return None
     return offsets
+
+
+def _anchor_sentence_indices_from_persisted_json(
+    value: object,
+    *,
+    anchor,
+) -> list[int] | None:
+    try:
+        return validate_optional_sentence_index_list(value)
+    except ValidationError as exc:
+        raise DocumentSelectionInvariantError(
+            f"Malformed chat anchor sentence_indices_json for {_anchor_context(anchor)}: "
+            f"{_validation_error_details(exc, root='sentence_indices_json')}."
+        ) from exc
 
 
 def _validation_error_details(exc: ValidationError, *, root: str) -> str:

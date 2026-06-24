@@ -24,6 +24,7 @@ def _chat_anchor_context(
     *,
     pages_json: object | None = None,
     source_offsets_json: object | None = None,
+    sentence_indices_json: object | None = None,
 ):
     now = datetime.now(UTC)
     return SimpleNamespace(
@@ -34,7 +35,7 @@ def _chat_anchor_context(
         selected_text="persisted anchor",
         pages_json=_valid_pages_json() if pages_json is None else pages_json,
         source_offsets_json=source_offsets_json,
-        sentence_indices_json=None,
+        sentence_indices_json=sentence_indices_json,
         created_at=now,
         updated_at=now,
     )
@@ -64,6 +65,7 @@ async def _insert_persisted_chat_anchor(
     thread_id: str,
     pages_json: object | None = None,
     source_offsets_json: object | None = None,
+    sentence_indices_json: object | None = None,
 ) -> UUID:
     async with session_factory() as session:
         anchor = DocumentChatAnchor(
@@ -72,6 +74,7 @@ async def _insert_persisted_chat_anchor(
             selected_text="persisted anchor",
             pages_json=_valid_pages_json() if pages_json is None else pages_json,
             source_offsets_json=source_offsets_json,
+            sentence_indices_json=sentence_indices_json,
         )
         session.add(anchor)
         await session.flush()
@@ -169,6 +172,33 @@ def test_chat_anchor_serialization_reports_persisted_source_offset_contract_deta
     expected_reason: str,
 ) -> None:
     anchor = _chat_anchor_context(source_offsets_json=source_offsets_json)
+
+    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
+        serialize_chat_anchor(anchor)
+
+    message = str(exc_info.value)
+    assert f"document_id={anchor.document_id}" in message
+    assert f"anchor_id={anchor.id}" in message
+    assert expected_path in message
+    assert expected_reason in message
+
+
+@pytest.mark.parametrize(
+    ("sentence_indices_json", "expected_path", "expected_reason"),
+    [
+        (["1"], "sentence_indices_json[0]:", "valid integer"),
+        ([True], "sentence_indices_json[0]:", "valid integer"),
+        ([-1], "sentence_indices_json[0]:", "greater than or equal to 0"),
+        ([1.0], "sentence_indices_json[0]:", "valid integer"),
+        ((0, 2), "sentence_indices_json:", "valid list"),
+    ],
+)
+def test_chat_anchor_serialization_reports_persisted_sentence_index_contract_detail(
+    sentence_indices_json: object,
+    expected_path: str,
+    expected_reason: str,
+) -> None:
+    anchor = _chat_anchor_context(sentence_indices_json=sentence_indices_json)
 
     with pytest.raises(DocumentSelectionInvariantError) as exc_info:
         serialize_chat_anchor(anchor)
@@ -288,6 +318,41 @@ async def test_document_chat_anchor_list_reports_malformed_persisted_offset_deta
         document_id=document["id"],
         thread_id=thread["id"],
         source_offsets_json=source_offsets_json,
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
+        await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
+
+    message = str(exc_info.value)
+    assert f"document_id={document['id']}" in message
+    assert expected_path in message
+    assert expected_reason in message
+
+
+@pytest.mark.parametrize(
+    ("sentence_indices_json", "expected_path", "expected_reason"),
+    [
+        (["1"], "sentence_indices_json[0]:", "valid integer"),
+        ([True], "sentence_indices_json[0]:", "valid integer"),
+        ([-1], "sentence_indices_json[0]:", "greater than or equal to 0"),
+        ([1.0], "sentence_indices_json[0]:", "valid integer"),
+        ({"indices": [0, 2]}, "sentence_indices_json:", "valid list"),
+    ],
+)
+async def test_document_chat_anchor_list_reports_malformed_persisted_sentence_indices_detail(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    sentence_indices_json: object,
+    expected_path: str,
+    expected_reason: str,
+) -> None:
+    document, thread = await _uploaded_document_and_thread(client, pdf_bytes)
+    await _insert_persisted_chat_anchor(
+        session_factory,
+        document_id=document["id"],
+        thread_id=thread["id"],
+        sentence_indices_json=sentence_indices_json,
     )
 
     with pytest.raises(DocumentSelectionInvariantError) as exc_info:

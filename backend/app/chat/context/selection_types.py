@@ -13,6 +13,7 @@ from app.chat.context.metadata_coercion import (
     string_list_from_metadata,
 )
 from app.documents.schemas import SelectionOffsetRange as SelectionOffsetRangeModel
+from app.selection.sentence_indices import validate_sentence_index_list
 from app.selection_debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
@@ -346,7 +347,7 @@ def _finite_number_from_metadata(value: object) -> float | None:
 
 
 def _non_negative_strict_int_list_from_metadata(value: object) -> list[int] | None:
-    indices = strict_int_list_from_metadata(value)
-    if indices is None or any(index < 0 for index in indices):
+    try:
+        return validate_sentence_index_list(value)
+    except ValidationError:
         return None
-    return indices
