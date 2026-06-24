@@ -339,3 +339,50 @@ async def test_get_document_pdf_rejects_malformed_persisted_annotated_pdf(
     message = str(exc_info.value)
     assert f"document_id={document['id']}" in message
     assert "annotated_pdf" in message
+
+
+@pytest.mark.parametrize("source_pdf", [b"", b"not a pdf"])
+async def test_get_document_pdf_rejects_malformed_persisted_source_pdf(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    source_pdf: bytes,
+) -> None:
+    document, _thread = await _uploaded_document_and_thread(client, pdf_bytes)
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        artifact.source_pdf = source_pdf
+        artifact.annotated_pdf = None
+        await session.commit()
+
+    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
+        await client.get(f"/api/v1/documents/{document['id']}/pdf")
+
+    message = str(exc_info.value)
+    assert f"document_id={document['id']}" in message
+    assert "source_pdf" in message
+
+
+@pytest.mark.parametrize("source_pdf", [b"", b"not a pdf"])
+async def test_get_original_document_pdf_rejects_malformed_persisted_source_pdf(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    source_pdf: bytes,
+) -> None:
+    document, _thread = await _uploaded_document_and_thread(client, pdf_bytes)
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, UUID(document["id"]))
+        assert artifact is not None
+        artifact.source_pdf = source_pdf
+        await session.commit()
+
+    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
+        await client.get(f"/api/v1/documents/{document['id']}/pdf/original")
+
+    message = str(exc_info.value)
+    assert f"document_id={document['id']}" in message
+    assert "source_pdf" in message

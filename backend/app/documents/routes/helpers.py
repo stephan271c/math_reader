@@ -9,7 +9,7 @@ from app.documents.exceptions import (
     DocumentPdfNotFoundError,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.routes.pdf_helpers import current_pdf_content
+from app.documents.routes.pdf_helpers import current_pdf, source_pdf
 
 
 async def require_basic_document(
@@ -42,18 +42,29 @@ async def require_pdf_read_document(
     return document
 
 
-async def require_current_pdf_document(
+async def require_current_pdf(
     repository: DocumentsRepository,
     document_id: UUID,
 ):
     document = await require_pdf_read_document(repository, document_id)
-    content = current_pdf_content(document)
-    if content is None:
+    pdf = current_pdf(document)
+    if pdf is None:
         raise DocumentPdfNotFoundError()
-    return document, content
+    return pdf
 
 
-async def require_source_pdf_document(
+async def require_source_pdf(
+    repository: DocumentsRepository,
+    document_id: UUID,
+):
+    document = await require_pdf_read_document(repository, document_id)
+    pdf = source_pdf(document)
+    if pdf is None:
+        raise DocumentPdfNotFoundError()
+    return pdf
+
+
+async def require_source_pdf_available(
     repository: DocumentsRepository,
     document_id: UUID,
 ):
@@ -61,7 +72,7 @@ async def require_source_pdf_document(
     content = None if document.artifact is None else document.artifact.source_pdf
     if content is None:
         raise DocumentPdfNotFoundError()
-    return document, content
+    return document
 
 
 async def require_alignment_read_source(

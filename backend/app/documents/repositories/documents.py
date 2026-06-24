@@ -160,6 +160,7 @@ class DocumentsRepository:
         return await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.source_pdf,
+            DocumentArtifact.source_pdf_sha256,
             DocumentArtifact.annotated_pdf,
             DocumentArtifact.annotated_pdf_sha256,
             DocumentArtifact.annotation_revision,

@@ -9,14 +9,12 @@ from app.api.dependencies import get_session
 from app.core.config import get_settings
 from app.documents.pdf_uploads import ValidatedAnnotatedPdfUpload
 from app.documents.repositories.artifacts import DocumentArtifactRepository
-from app.documents.routes.pdf_helpers import (
-    annotation_metadata,
-    pdf_response,
-)
+from app.documents.routes.pdf_helpers import annotation_metadata
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import (
-    require_current_pdf_document,
-    require_source_pdf_document,
+    require_current_pdf,
+    require_source_pdf,
+    require_source_pdf_available,
 )
 from app.documents.schemas import DocumentAnnotationMetadata
 
@@ -43,8 +41,8 @@ async def get_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     repository = DocumentsRepository(session)
-    document, content = await require_current_pdf_document(repository, document_id)
-    return pdf_response(document=document, content=content)
+    pdf = await require_current_pdf(repository, document_id)
+    return pdf.to_response()
 
 
 @router.get(
@@ -67,8 +65,8 @@ async def get_original_document_pdf(
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     repository = DocumentsRepository(session)
-    document, content = await require_source_pdf_document(repository, document_id)
-    return pdf_response(document=document, content=content)
+    pdf = await require_source_pdf(repository, document_id)
+    return pdf.to_response()
 
 
 @router.put(
@@ -83,7 +81,7 @@ async def save_annotated_document_pdf(
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
     artifacts = DocumentArtifactRepository(session)
-    await require_source_pdf_document(repository, document_id)
+    await require_source_pdf_available(repository, document_id)
 
     validated_upload = await ValidatedAnnotatedPdfUpload.from_upload(
         file,
@@ -109,7 +107,7 @@ async def reset_annotated_document_pdf(
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
     artifacts = DocumentArtifactRepository(session)
-    await require_source_pdf_document(repository, document_id)
+    await require_source_pdf_available(repository, document_id)
 
     artifact = await artifacts.clear_annotated_pdf(document_id=document_id)
     await session.commit()
