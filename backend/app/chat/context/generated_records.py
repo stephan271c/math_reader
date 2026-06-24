@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -54,19 +54,6 @@ class GeneratedContextRecord:
                 f"generated context metadata is malformed for event {event!r}",
             ) from exc
 
-    def to_generated_context_metadata(self) -> GeneratedContextMetadata:
-        return self.metadata_json
-
-    def projected_columns(self) -> dict[str, object | None]:
-        return {
-            "is_generated_context": True,
-            "context_event": self.event,
-            "context_human_message_id": self.human_message_id,
-        }
-
-    def human_message_id_str(self) -> str:
-        return str(self.human_message_id)
-
 
 @dataclass(frozen=True, slots=True)
 class ActiveSelectionGeneratedContext(GeneratedContextRecord):
@@ -88,17 +75,6 @@ class MentionedStatementsGeneratedContext(GeneratedContextRecord):
     mentioned_statements: tuple[MentionedStatementContext, ...]
 
 
-def generated_context_records_from_messages(
-    messages: Sequence["ChatMessage"],
-) -> tuple[GeneratedContextRecord, ...]:
-    records: list[GeneratedContextRecord] = []
-    for message in messages:
-        record = GeneratedContextRecord.from_message(message)
-        if record is not None:
-            records.append(record)
-    return tuple(records)
-
-
 def required_generated_context_record_from_message(
     message: "ChatMessage",
 ) -> GeneratedContextRecord:
@@ -114,22 +90,6 @@ def generated_context_record_order_key(
     message_id: object,
 ) -> tuple[int, str]:
     return (context_event_order(record.event), str(message_id))
-
-
-def is_generated_context_message(message: "ChatMessage") -> bool:
-    return GeneratedContextRecord.from_message(message) is not None
-
-
-def context_event(message: "ChatMessage") -> ContextEvent | None:
-    record = GeneratedContextRecord.from_message(message)
-    return record.event if record is not None else None
-
-
-def generated_context_record_sort_key(message: "ChatMessage") -> tuple[int, str]:
-    record = GeneratedContextRecord.from_message(message)
-    if record is None:
-        return (context_event_order(None), str(message.id))
-    return generated_context_record_order_key(record, message_id=message.id)
 
 
 def _message_metadata(message: "ChatMessage") -> dict[str, Any]:

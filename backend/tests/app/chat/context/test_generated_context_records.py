@@ -51,9 +51,7 @@ from app.chat.context.generated_records import (
     MentionedStatementsGeneratedContext,
     ProjectDocumentGeneratedContext,
     ReadingPositionGeneratedContext,
-    context_event,
-    generated_context_record_sort_key,
-    is_generated_context_message,
+    generated_context_record_order_key,
     required_generated_context_record_from_message,
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
@@ -698,18 +696,17 @@ def test_generated_context_record_reads_valid_reading_position() -> None:
     assert current_pdf.name == "paper.pdf"
     assert current_pdf.document_id == "doc-1"
     assert current_pdf.page == page
-    assert record.to_generated_context_metadata() == {
+    assert record.metadata_json == {
         "reading_position": {
             "current_pdf_name": "paper.pdf",
             "document_id": "doc-1",
         },
         "current_pdf_page": page,
     }
-    assert record.human_message_id_str() == str(human_id)
-    assert is_generated_context_message(message) is True
-    assert context_event(message) == "reading_position"
+    assert str(record.human_message_id) == str(human_id)
     record_from_message = GeneratedContextRecord.from_message(message)
     assert record_from_message is not None
+    assert record_from_message.event == "reading_position"
     current_pdf_from_message = current_pdf_from_generated_context_record(
         record_from_message
     )
@@ -945,7 +942,7 @@ def test_generated_context_record_rejects_non_object_metadata() -> None:
         GeneratedContextRecord.from_message(message)
 
 
-def test_generated_context_record_sort_key_uses_event_order() -> None:
+def test_generated_context_record_order_key_uses_event_order() -> None:
     thread_id = uuid4()
     human_id = uuid4()
     reading_position = ChatMessage(
@@ -975,8 +972,17 @@ def test_generated_context_record_sort_key_uses_event_order() -> None:
         context_human_message_id=human_id,
     )
 
-    assert generated_context_record_sort_key(reading_position) < (
-        generated_context_record_sort_key(active_selection)
+    reading_position_record = GeneratedContextRecord.from_message(reading_position)
+    active_selection_record = GeneratedContextRecord.from_message(active_selection)
+
+    assert reading_position_record is not None
+    assert active_selection_record is not None
+    assert generated_context_record_order_key(
+        reading_position_record,
+        message_id=reading_position.id,
+    ) < generated_context_record_order_key(
+        active_selection_record,
+        message_id=active_selection.id,
     )
 
 

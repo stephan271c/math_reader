@@ -9,7 +9,6 @@ from app.chat.context.project_document_context_types import (
 )
 from app.chat.context.selection_types import (
     SelectionInput,
-    selection_input_from_metadata,
 )
 from app.chat.context.types import CurrentPdfPageContext
 from app.statement_index.types import (
@@ -81,10 +80,6 @@ def mentioned_statements_context_metadata(
     return {
         "mentioned_statements": mentioned_statement_contexts_to_metadata(statements)
     }
-
-
-def coerce_selection_input(value: object) -> SelectionInput | None:
-    return selection_input_from_metadata(value)
 
 
 def coerce_reading_position_metadata(

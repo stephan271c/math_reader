@@ -45,7 +45,7 @@ def _sorted_persisted_chat_message_entries(
     for message in messages:
         record = GeneratedContextRecord.from_message(message)
         if record is not None:
-            context_by_human.setdefault(record.human_message_id_str(), []).append(
+            context_by_human.setdefault(str(record.human_message_id), []).append(
                 _GeneratedContextMessage(message=message, record=record)
             )
         else:
