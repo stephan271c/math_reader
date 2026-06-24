@@ -28,11 +28,12 @@ def render_project_documents_context(
     if context is None:
         return None
 
+    truncated = "true" if context["truncated"] else "false"
     lines = [
         (
             f'<project_documents count="{context["total_count"]}" '
             f'rendered="{context["rendered_count"]}" '
-            f'truncated="{_xml_bool(context["truncated"])}">'
+            f'truncated="{truncated}">'
         ),
         (
             "Each entry is a project PDF available to the tools. Use document_id "
@@ -89,10 +90,6 @@ def render_reading_position_context(
     )
 
 
-def render_project_document_added_context(item: ProjectDocumentContextItem) -> str:
-    return render_project_documents_added_context([item])
-
-
 def render_project_documents_added_context(
     items: Sequence[ProjectDocumentContextItem],
 ) -> str:
@@ -103,10 +100,6 @@ def render_project_documents_added_context(
     lines.extend(_render_project_document_event_item(item) for item in items)
     lines.append("</project_document_added>")
     return "\n".join(lines)
-
-
-def render_project_document_changed_context(item: ProjectDocumentContextItem) -> str:
-    return render_project_documents_changed_context([item])
 
 
 def render_project_documents_changed_context(
@@ -223,7 +216,13 @@ def _render_current_pdf_context(
         lines.append(f"</{tag}>")
         return "\n".join(lines)
 
-    line_window = _line_window_text(page)
+    start_line = page.get("markdown_start_line")
+    end_line = page.get("markdown_end_line")
+    if isinstance(start_line, int) and isinstance(end_line, int):
+        confidence = page.get("confidence") or "unknown"
+        line_window = f"{start_line}-{end_line} ({confidence})"
+    else:
+        line_window = "unavailable"
     lines = [
         f"<{tag}>",
         f"Current open PDF: {_clean_text(current_pdf_name) or 'unknown'}",
@@ -231,8 +230,6 @@ def _render_current_pdf_context(
         f"Document id: {page['document_id']}",
         f"OCR markdown line window for this page: {line_window}",
     ]
-    start_line = page.get("markdown_start_line")
-    end_line = page.get("markdown_end_line")
     if isinstance(start_line, int) and isinstance(end_line, int):
         limit = min(max(end_line - start_line + 1, 1), MAX_READ_FILE_LIMIT)
         lines.append(
@@ -247,19 +244,6 @@ def _render_current_pdf_context(
         )
     lines.append(f"</{tag}>")
     return "\n".join(lines)
-
-
-def _line_window_text(page: CurrentPdfPageContext) -> str:
-    start_line = page.get("markdown_start_line")
-    end_line = page.get("markdown_end_line")
-    if isinstance(start_line, int) and isinstance(end_line, int):
-        confidence = page.get("confidence") or "unknown"
-        return f"{start_line}-{end_line} ({confidence})"
-    return "unavailable"
-
-
-def _xml_bool(value: bool) -> str:
-    return "true" if value else "false"
 
 
 def _xml_attr(value: str) -> str:

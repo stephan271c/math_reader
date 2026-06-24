@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.page_context import (
+    PageContextKey,
     current_page_context_key,
     resolve_current_page_context,
 )
@@ -167,7 +168,7 @@ def should_preserve_or_add_replay_reading_position(
 CurrentPdfContextKey = tuple[
     str | None,
     str | None,
-    tuple[str | None, int | None, int | None, int | None, str | None],
+    PageContextKey,
 ]
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import NamedTuple
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,21 +73,30 @@ async def resolve_current_page_context(
     return base
 
 
-def current_page_context_key(
-    page: CurrentPdfPageContext | None,
-) -> tuple[str | None, int | None, int | None, int | None, str | None]:
+class PageContextKey(NamedTuple):
+    """Change-detection key; excludes page_number (derivable) and confidence (fuzzy)."""
+
+    document_id: str | None
+    page_index: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    mapping_method: str | None
+
+
+def current_page_context_key(page: CurrentPdfPageContext | None) -> PageContextKey:
     if page is None:
-        return (None, None, None, None, None)
-    return (
-        page.get("document_id"),
-        page.get("page_index"),
-        page.get("markdown_start_line"),
-        page.get("markdown_end_line"),
-        page.get("mapping_method"),
+        return PageContextKey(None, None, None, None, None)
+    return PageContextKey(
+        document_id=page["document_id"],
+        page_index=page["page_index"],
+        markdown_start_line=page.get("markdown_start_line"),
+        markdown_end_line=page.get("markdown_end_line"),
+        mapping_method=page.get("mapping_method"),
     )
 
 
 __all__ = [
+    "PageContextKey",
     "current_page_context_key",
     "resolve_current_page_context",
 ]
