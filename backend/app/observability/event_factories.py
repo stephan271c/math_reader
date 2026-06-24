@@ -9,7 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    ObservabilityEventRecord,
+    ObservedStageEvent,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,18 +108,18 @@ class StageEventFactory:
         error_message: str | None = None,
         payload_json: dict[str, Any] | None = None,
     ) -> ObservabilityEventRecord:
+        stage_event = ObservedStageEvent(stage=stage, status=status)
         return ObservabilityEventRecord(
             level=level,
-            event_type=f"{self.event_type_prefix}.{stage}.{status}",
+            event_type=stage_event.event_type(self.event_type_prefix),
             message=message,
             logger_name=self.logger_name,
-            status=status,
+            status=stage_event.status,
             duration_ms=duration_ms,
             error_type=error_type,
             error_message=error_message,
-            payload_json=self.payload(
-                stage=stage,
-                status=status,
+            payload_json=stage_event.payload(
+                include_duration_and_error=(self.include_duration_and_error_in_payload),
                 duration_ms=duration_ms,
                 error_type=error_type,
                 error_message=error_message,
@@ -134,13 +138,10 @@ class StageEventFactory:
         error_message: str | None,
         payload_json: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"stage": stage, "status": status}
-        if self.include_duration_and_error_in_payload:
-            if duration_ms is not None:
-                payload["duration_ms"] = duration_ms
-            if error_type is not None:
-                payload["error_type"] = error_type
-            if error_message is not None:
-                payload["error_message"] = error_message
-        payload.update(payload_json or {})
-        return payload
+        return ObservedStageEvent(stage=stage, status=status).payload(
+            include_duration_and_error=self.include_duration_and_error_in_payload,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_message=error_message,
+            payload_json=payload_json,
+        )

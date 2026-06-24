@@ -132,7 +132,6 @@ class DocumentOcrService:
                 level="error",
                 error_type=type(exc).__name__,
                 error_message=str(exc),
-                payload_json={"stage": "load_source_pdf"},
             )
             raise
 
@@ -166,7 +165,6 @@ class DocumentOcrService:
             started_payload=payload,
             completed_payload=payload,
             failed_message=f"OCR {stage} failed.",
-            failed_payload={"stage": stage},
         )
 
     async def _parse_document_observed(
@@ -187,7 +185,6 @@ class DocumentOcrService:
             ),
             completed_payload=lambda result: result.summary_payload(),
             failed_message=f"OCR {stage} failed.",
-            failed_payload={"stage": stage},
         )
 
     async def _store_ocr_success_observed(
@@ -220,7 +217,6 @@ class DocumentOcrService:
                 "alignment_pages_built_or_replaced": alignment_pages_available,
             },
             failed_message=f"OCR {stage} failed.",
-            failed_payload={"stage": stage},
             exception_statuses=(
                 ObservedStageExceptionStatus(
                     exception_type=DocumentPipelineDocumentMissing,

@@ -36,7 +36,7 @@ def _request(
     )
 
 
-@pytest.mark.parametrize("parent_request_id", [None, ""])
+@pytest.mark.parametrize("parent_request_id", [None])
 def test_pipeline_task_headers_omits_absent_parent_request_id(
     parent_request_id,
 ) -> None:
@@ -46,6 +46,14 @@ def test_pipeline_task_headers_omits_absent_parent_request_id(
 def test_pipeline_task_headers_rejects_malformed_parent_request_id() -> None:
     with pytest.raises(TypeError, match="parent_request_id"):
         pipeline.pipeline_task_headers(123)
+
+
+@pytest.mark.parametrize("parent_request_id", ["", "   "])
+def test_pipeline_task_headers_rejects_empty_parent_request_id(
+    parent_request_id,
+) -> None:
+    with pytest.raises(ValueError, match="parent_request_id"):
+        pipeline.pipeline_task_headers(parent_request_id)
 
 
 @pytest.mark.parametrize("task_id", [None, ""])
@@ -118,12 +126,6 @@ def test_celery_parent_request_id_returns_none_for_absent_headers(headers) -> No
     assert pipeline.celery_parent_request_id(SimpleNamespace(headers=headers)) is None
 
 
-def test_celery_parent_request_id_returns_none_for_empty_header() -> None:
-    request = SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: ""})
-
-    assert pipeline.celery_parent_request_id(request) is None
-
-
 def test_celery_parent_request_id_rejects_malformed_headers() -> None:
     with pytest.raises(TypeError, match="headers"):
         pipeline.celery_parent_request_id(SimpleNamespace(headers=[]))
@@ -133,6 +135,16 @@ def test_celery_parent_request_id_rejects_malformed_header_values() -> None:
     request = SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: 123})
 
     with pytest.raises(TypeError, match="parent_request_id"):
+        pipeline.celery_parent_request_id(request)
+
+
+@pytest.mark.parametrize("parent_request_id", ["", "   "])
+def test_celery_parent_request_id_rejects_empty_header_values(
+    parent_request_id,
+) -> None:
+    request = SimpleNamespace(headers={PARENT_REQUEST_ID_HEADER: parent_request_id})
+
+    with pytest.raises(ValueError, match="parent_request_id"):
         pipeline.celery_parent_request_id(request)
 
 
@@ -663,6 +675,48 @@ async def test_lifecycle_records_started_and_completed_events(session_factory) -
         assert event.celery_task_id == "celery-task-id"
         assert event.parent_request_id == "req_parent"
         assert event.pipeline_phase == "ocr"
+
+
+@pytest.mark.parametrize(
+    "celery_request",
+    [
+        SimpleNamespace(retries=0, headers={}),
+        SimpleNamespace(id=None, retries=0, headers={}),
+        SimpleNamespace(id="", retries=0, headers={}),
+        SimpleNamespace(id="   ", retries=0, headers={}),
+    ],
+)
+async def test_lifecycle_requires_celery_request_id_before_operation(
+    monkeypatch,
+    celery_request,
+) -> None:
+    recorded_statuses: list[str] = []
+    operation_called = False
+
+    async def capture_lifecycle_event(**kwargs) -> None:
+        recorded_statuses.append(kwargs["status"])
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        nonlocal operation_called
+        operation_called = True
+        return PipelineTaskOutcome.COMPLETED
+
+    monkeypatch.setattr(
+        pipeline,
+        "record_pipeline_lifecycle_event",
+        capture_lifecycle_event,
+    )
+
+    with pytest.raises(ValueError, match="Celery request id"):
+        await run_pipeline_task_lifecycle(
+            document_id=uuid4(),
+            pipeline_phase="ocr",
+            celery_request=celery_request,
+            operation=operation,
+        )
+
+    assert operation_called is False
+    assert recorded_statuses == []
 
 
 async def test_lifecycle_records_started_and_skipped_events(session_factory) -> None:

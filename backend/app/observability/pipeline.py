@@ -59,10 +59,12 @@ def _pipeline_task_outcome_status(
 
 
 def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
-    if parent_request_id is None or parent_request_id == "":
+    if parent_request_id is None:
         return {}
     if not isinstance(parent_request_id, str):
         raise TypeError("parent_request_id must be a string or None.")
+    if parent_request_id.strip() == "":
+        raise ValueError("parent_request_id must be a non-empty string or None.")
     return {PARENT_REQUEST_ID_HEADER: parent_request_id}
 
 
@@ -94,6 +96,21 @@ def require_celery_task_id(celery_result: object) -> str:
         raise TypeError("Celery dispatch result id must be a string.")
     if task_id.strip() == "":
         raise ValueError("Celery dispatch result id must be a non-empty string.")
+    return task_id
+
+
+def require_celery_request_id(celery_request: object | None) -> str:
+    task_id = getattr(celery_request, "id", _MISSING)
+    if task_id is _MISSING or task_id is None:
+        raise ValueError(
+            "Celery request id is required for pipeline lifecycle observability."
+        )
+    if not isinstance(task_id, str):
+        raise TypeError("Celery request id must be a string.")
+    if task_id.strip() == "":
+        raise ValueError(
+            "Celery request id is required for pipeline lifecycle observability."
+        )
     return task_id
 
 
@@ -188,10 +205,14 @@ def celery_parent_request_id(celery_request: object | None) -> str | None:
     if not isinstance(headers, Mapping):
         raise TypeError("Celery request headers must be a mapping or None.")
     parent_request_id = headers.get(PARENT_REQUEST_ID_HEADER)
-    if parent_request_id is None or parent_request_id == "":
+    if parent_request_id is None:
         return None
     if not isinstance(parent_request_id, str):
         raise TypeError("Celery parent_request_id header must be a string or None.")
+    if parent_request_id.strip() == "":
+        raise ValueError(
+            "Celery parent_request_id header must be non-empty when present."
+        )
     return parent_request_id
 
 
@@ -204,10 +225,11 @@ async def run_pipeline_task_lifecycle(
     settings: Settings | None = None,
 ) -> PipelineTaskOutcome:
     resolved_settings = settings or get_settings()
-    correlation = _pipeline_task_correlation(
-        document_id=document_id,
+    correlation = CorrelationSnapshot(
+        document_id=parse_document_uuid(document_id),
+        celery_task_id=require_celery_request_id(celery_request),
+        parent_request_id=celery_parent_request_id(celery_request),
         pipeline_phase=pipeline_phase,
-        celery_request=celery_request,
     )
     start = perf_counter()
     retry_attempt = celery_retry_attempt(celery_request)
@@ -310,8 +332,8 @@ async def async_record_pipeline_enqueue_event(
     retry_attempt: int | None = None,
     settings: Settings | None = None,
 ) -> None:
-    correlation = _enqueue_correlation(
-        document_id=document_id,
+    correlation = CorrelationSnapshot(
+        document_id=parse_document_uuid(document_id),
         celery_task_id=celery_task_id,
         parent_request_id=parent_request_id,
         pipeline_phase=pipeline_phase,
@@ -368,35 +390,6 @@ def record_pipeline_enqueue_event(
     raise RuntimeError(
         "record_pipeline_enqueue_event() cannot be used inside a running event loop; "
         "await async_record_pipeline_enqueue_event() instead."
-    )
-
-
-def _pipeline_task_correlation(
-    *,
-    document_id: UUID | str,
-    pipeline_phase: str,
-    celery_request: object | None,
-) -> CorrelationSnapshot:
-    return CorrelationSnapshot(
-        document_id=parse_document_uuid(document_id),
-        celery_task_id=celery_task_id(celery_request),
-        parent_request_id=celery_parent_request_id(celery_request),
-        pipeline_phase=pipeline_phase,
-    )
-
-
-def _enqueue_correlation(
-    *,
-    document_id: UUID | str,
-    celery_task_id: str | None,
-    parent_request_id: str | None,
-    pipeline_phase: str,
-) -> CorrelationSnapshot:
-    return CorrelationSnapshot(
-        document_id=parse_document_uuid(document_id),
-        celery_task_id=celery_task_id,
-        parent_request_id=parent_request_id,
-        pipeline_phase=pipeline_phase,
     )
 
 

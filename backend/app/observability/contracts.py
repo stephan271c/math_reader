@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+import re
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -22,6 +23,11 @@ CORRELATION_FIELDS = (
 EVENT_CORRELATION_FIELDS = tuple(
     field for field in CORRELATION_FIELDS if field != "llm_call_id"
 )
+STAGE_EVENT_RESERVED_PAYLOAD_KEYS = frozenset(
+    ("stage", "status", "duration_ms", "error_type", "error_message")
+)
+
+_STAGE_EVENT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +134,53 @@ class ObservabilityEventRecord:
     error_type: str | None = None
     error_message: str | None = None
     payload_json: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedStageEvent:
+    stage: str
+    status: str
+
+    def __post_init__(self) -> None:
+        _validate_stage_event_token("stage", self.stage)
+        _validate_stage_event_token("status", self.status)
+
+    def event_type(self, prefix: str) -> str:
+        if not isinstance(prefix, str):
+            raise TypeError("stage event type prefix must be a string.")
+        if prefix.strip() == "":
+            raise ValueError("stage event type prefix must be a non-empty string.")
+        return f"{prefix}.{self.stage}.{self.status}"
+
+    def payload(
+        self,
+        *,
+        include_duration_and_error: bool,
+        duration_ms: int | None,
+        error_type: str | None,
+        error_message: str | None,
+        payload_json: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        caller_payload = dict(payload_json or {})
+        reserved_collisions = STAGE_EVENT_RESERVED_PAYLOAD_KEYS.intersection(
+            caller_payload
+        )
+        if reserved_collisions:
+            raise ValueError(
+                "Stage event payload cannot override reserved field(s): "
+                + ", ".join(sorted(reserved_collisions))
+            )
+
+        payload: dict[str, Any] = {"stage": self.stage, "status": self.status}
+        if include_duration_and_error:
+            if duration_ms is not None:
+                payload["duration_ms"] = duration_ms
+            if error_type is not None:
+                payload["error_type"] = error_type
+            if error_message is not None:
+                payload["error_message"] = error_message
+        payload.update(caller_payload)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,3 +421,12 @@ def _validate_optional_str(field_name: str, value: object) -> None:
 def _validate_optional_uuid(field_name: str, value: object) -> None:
     if value is not None and not isinstance(value, UUID):
         raise TypeError(f"{field_name} must be UUID or None.")
+
+
+def _validate_stage_event_token(field_name: str, value: object) -> None:
+    if not isinstance(value, str):
+        raise TypeError(f"stage event {field_name} must be a string.")
+    if _STAGE_EVENT_TOKEN_PATTERN.fullmatch(value) is None:
+        raise ValueError(
+            f"stage event {field_name} must be a non-empty safe event-name token."
+        )

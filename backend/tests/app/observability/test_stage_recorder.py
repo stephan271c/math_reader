@@ -134,6 +134,99 @@ async def test_stage_recorder_rejects_unknown_level_before_persistence(
 
 
 @pytest.mark.parametrize(
+    "payload_json",
+    [
+        {"stage": "different"},
+        {"status": "different"},
+        {"duration_ms": 99},
+        {"error_type": "DifferentError"},
+        {"error_message": "different"},
+    ],
+)
+async def test_stage_recorder_rejects_reserved_payload_key_collisions(
+    session_factory,
+    monkeypatch,
+    caplog,
+    payload_json,
+) -> None:
+    calls: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    logger = logging.getLogger("tests.stage_recorder.reserved_payload")
+    recorder = _make_pipeline_stage_recorder(session_factory, logger=logger)
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        with pytest.raises(ValueError, match="reserved field"):
+            await recorder.record(
+                stage="source_ocr",
+                status="loaded",
+                message="Statement extraction source OCR loaded.",
+                payload_json=payload_json,
+            )
+
+    assert calls == []
+    assert not any(
+        record.message == "Statement extraction source OCR loaded."
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("stage", ""),
+        ("stage", "bad stage"),
+        ("status", ""),
+        ("status", "bad status"),
+    ],
+)
+async def test_stage_recorder_rejects_blank_or_unsafe_stage_identity(
+    session_factory,
+    monkeypatch,
+    field_name,
+    value,
+) -> None:
+    calls: list[object] = []
+
+    class _ObservabilityService:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def record_event_record(self, record) -> None:
+            calls.append(record)
+
+    monkeypatch.setattr(
+        "app.observability.stage_recorder.ObservabilityService",
+        _ObservabilityService,
+    )
+    recorder = _make_pipeline_stage_recorder(
+        session_factory,
+        logger=logging.getLogger("tests.stage_recorder.invalid_identity"),
+    )
+    kwargs = {
+        "stage": "source_ocr",
+        "status": "loaded",
+        "message": "Statement extraction source OCR loaded.",
+    }
+    kwargs[field_name] = value
+
+    with pytest.raises(ValueError, match=f"stage event {field_name}"):
+        await recorder.record(**kwargs)
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(
     ("level", "expected_log_level"),
     [
         ("debug", logging.DEBUG),
