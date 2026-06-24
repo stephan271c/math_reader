@@ -20,17 +20,10 @@ class StrictSelectionRect(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def normalize_and_validate_area(self) -> Self:
+    def validate_area(self) -> Self:
         if not all(isfinite(value) for value in (self.x0, self.y0, self.x1, self.y1)):
             raise ValueError("selection coordinates must be finite")
 
-        x0, x1 = sorted((self.x0, self.x1))
-        y0, y1 = sorted((self.y0, self.y1))
-        if x1 <= x0 or y1 <= y0:
-            raise ValueError("selection rectangle must have positive area")
-
-        self.x0 = x0
-        self.y0 = y0
-        self.x1 = x1
-        self.y1 = y1
+        if self.x1 <= self.x0 or self.y1 <= self.y0:
+            raise ValueError("selection rectangle must have positive non-reversed area")
         return self

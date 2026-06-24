@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
 from typing import Any, Literal, TypeGuard
@@ -65,6 +65,10 @@ def _is_finite_non_bool_number(value: object) -> bool:
 
 class SelectionAlignmentInvariantError(ValueError):
     """Selection alignment data violated the current shard contract."""
+
+
+class SelectionGeometryError(ValueError):
+    """Selection geometry is not a canonical page-to-rect selection."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,15 +181,87 @@ class SelectionResolutionResult:
 
 
 @dataclass(frozen=True, slots=True)
-class _SelectionRect:
+class SelectionRectGeometry:
     x0: float
     y0: float
     x1: float
     y1: float
 
+    def __post_init__(self) -> None:
+        coordinates = (self.x0, self.y0, self.x1, self.y1)
+        if not all(_is_finite_non_bool_number(value) for value in coordinates):
+            raise SelectionGeometryError(
+                "SelectionRectGeometry coordinates must be finite numbers"
+            )
+        if self.x1 <= self.x0 or self.y1 <= self.y0:
+            raise SelectionGeometryError(
+                "SelectionRectGeometry requires x0 < x1 and y0 < y1"
+            )
+
     @property
     def as_tuple(self) -> tuple[float, float, float, float]:
         return self.x0, self.y0, self.x1, self.y1
+
+
+_SelectionRect = SelectionRectGeometry
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionPageGeometry:
+    page_index: int
+    rects: tuple[SelectionRectGeometry, ...]
+
+    def __post_init__(self) -> None:
+        if not _is_non_bool_int(self.page_index):
+            raise SelectionGeometryError(
+                "SelectionPageGeometry.page_index must be an integer"
+            )
+        if self.page_index < 0:
+            raise SelectionGeometryError(
+                "SelectionPageGeometry.page_index must be non-negative"
+            )
+        if not isinstance(self.rects, tuple) or not self.rects:
+            raise SelectionGeometryError(
+                "SelectionPageGeometry.rects must be a non-empty tuple"
+            )
+        if not all(isinstance(rect, SelectionRectGeometry) for rect in self.rects):
+            raise SelectionGeometryError(
+                "SelectionPageGeometry.rects must contain SelectionRectGeometry"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class SelectionGeometry:
+    pages: tuple[SelectionPageGeometry, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.pages, tuple) or not self.pages:
+            raise SelectionGeometryError(
+                "SelectionGeometry.pages must be a non-empty tuple"
+            )
+        seen_page_indices: set[int] = set()
+        for page in self.pages:
+            if not isinstance(page, SelectionPageGeometry):
+                raise SelectionGeometryError(
+                    "SelectionGeometry.pages must contain SelectionPageGeometry"
+                )
+            if page.page_index in seen_page_indices:
+                raise SelectionGeometryError(
+                    f"SelectionGeometry rejects duplicate page_index {page.page_index}"
+                )
+            seen_page_indices.add(page.page_index)
+
+    @classmethod
+    def from_pages(cls, pages: Sequence[SelectionPageGeometry]) -> "SelectionGeometry":
+        return cls(pages=tuple(pages))
+
+    @property
+    def page_indices(self) -> set[int]:
+        return {page.page_index for page in self.pages}
+
+    @property
+    def rects_by_page(self) -> Mapping[int, tuple[_SelectionRect, ...]]:
+        return {page.page_index: page.rects for page in self.pages}
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,32 +419,6 @@ def _line_overlap_ratio(
     )
 
 
-def _field(value: Any, name: str) -> Any:
-    if isinstance(value, dict):
-        return value.get(name)
-    return getattr(value, name)
-
-
-def _selection_rects_by_page(
-    pages: list[Any],
-) -> dict[int, tuple[_SelectionRect, ...]]:
-    page_rects: dict[int, tuple[_SelectionRect, ...]] = {}
-    for page in pages:
-        rects: list[_SelectionRect] = []
-        for rect in _field(page, "rects"):
-            raw_x0 = _field(rect, "x0")
-            raw_y0 = _field(rect, "y0")
-            raw_x1 = _field(rect, "x1")
-            raw_y1 = _field(rect, "y1")
-            x0, y0 = min(raw_x0, raw_x1), min(raw_y0, raw_y1)
-            x1, y1 = max(raw_x0, raw_x1), max(raw_y0, raw_y1)
-            rects.append(_SelectionRect(x0=x0, y0=y0, x1=x1, y1=y1))
-        page_index = _field(page, "page_index")
-        if rects and isinstance(page_index, int) and not isinstance(page_index, bool):
-            page_rects[page_index] = tuple(rects)
-    return page_rects
-
-
 # ---------------------------------------------------------------------------
 # Runtime alignment resolution pipeline
 # ---------------------------------------------------------------------------
@@ -377,7 +427,7 @@ def _selection_rects_by_page(
 def resolve_from_alignment_index(
     *,
     alignment: Mapping[str, Any] | SelectionAlignmentIndex,
-    pages: list[Any],
+    pages: SelectionGeometry,
     raw_text: str,
     markdown_text: str | None = None,
 ) -> SelectionResolutionResult | None:
@@ -390,14 +440,16 @@ def resolve_from_alignment_index(
     4. preserve reliable raw selection edges or fall back to raw text;
     5. classify the base resolution method and attach debug metrics.
     """
+    if not isinstance(pages, SelectionGeometry):
+        raise SelectionGeometryError(
+            "resolve_from_alignment_index requires SelectionGeometry"
+        )
+
     lines = _resolver_alignment_lines(alignment, markdown_text=markdown_text)
     if not lines:
         return None
 
-    page_rects = _selection_rects_by_page(pages)
-    if not page_rects:
-        return None
-
+    page_rects = pages.rects_by_page
     sentence_spans = split_markdown_sentences(markdown_text) if markdown_text else []
     selected_lines = _select_alignment_lines(lines, page_rects)
     if not selected_lines:
@@ -471,7 +523,7 @@ def _resolver_alignment_lines(
 
 def _select_alignment_lines(
     lines: tuple[AlignmentLineReadModel, ...],
-    page_rects: dict[int, tuple[_SelectionRect, ...]],
+    page_rects: Mapping[int, tuple[_SelectionRect, ...]],
 ) -> tuple[AlignmentLineReadModel, ...]:
     selected_lines: list[AlignmentLineReadModel] = []
     for line in lines:

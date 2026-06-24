@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 
 from doc_processing.selection.resolution import (
+    SelectionGeometry,
+    SelectionGeometryError,
     SelectionAlignmentInvariantError,
     SelectionLineRegion,
     SelectionOffsets,
+    SelectionPageGeometry,
+    SelectionRectGeometry,
     SelectionResolutionResult,
     resolve_from_alignment_index,
 )
@@ -24,18 +26,28 @@ from tests.selection_builders import (
 )
 
 
-@dataclass(frozen=True)
-class Rect:
-    x0: float
-    y0: float
-    x1: float
-    y1: float
+def _rect(
+    x0: float = 0,
+    y0: float = 0,
+    x1: float = 100,
+    y1: float = 20,
+) -> SelectionRectGeometry:
+    return SelectionRectGeometry(x0=x0, y0=y0, x1=x1, y1=y1)
 
 
-@dataclass(frozen=True)
-class PageSelection:
-    page_index: int
-    rects: list[Rect]
+def _page(
+    *,
+    page_index: int = 0,
+    rects: tuple[SelectionRectGeometry, ...] | None = None,
+) -> SelectionPageGeometry:
+    return SelectionPageGeometry(
+        page_index=page_index,
+        rects=rects if rects is not None else (_rect(),),
+    )
+
+
+def _geometry(*pages: SelectionPageGeometry) -> SelectionGeometry:
+    return SelectionGeometry.from_pages(pages)
 
 
 def test_resolve_from_alignment_index_returns_typed_result() -> None:
@@ -50,7 +62,7 @@ def test_resolve_from_alignment_index_returns_typed_result() -> None:
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        pages=_geometry(_page()),
         raw_text="Raw Line",
     )
 
@@ -59,7 +71,7 @@ def test_resolve_from_alignment_index_returns_typed_result() -> None:
     assert result.text == "Raw Line"
 
 
-def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
+def test_resolve_from_alignment_index_accepts_selection_geometry() -> None:
     alignment = alignment_page(
         [
             alignment_line(
@@ -80,7 +92,7 @@ def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        pages=_geometry(_page()),
         raw_text="For every n the sequence converges.",
     )
 
@@ -90,7 +102,7 @@ def test_resolve_from_alignment_index_accepts_structural_page_inputs() -> None:
     assert result.resolution_method == "alignment"
 
 
-def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:
+def test_resolve_from_alignment_index_rejects_raw_page_inputs() -> None:
     alignment = alignment_page(
         [
             alignment_line(
@@ -101,15 +113,110 @@ def test_resolve_from_alignment_index_accepts_mapping_page_inputs() -> None:
         ]
     )
 
-    result = resolve_from_alignment_index(
-        alignment=alignment,
-        pages=[{"page_index": 1, "rects": [{"x0": 100, "y0": 20, "x1": 0, "y1": 0}]}],
-        raw_text="Raw Line",
+    with pytest.raises(SelectionGeometryError, match="requires SelectionGeometry"):
+        resolve_from_alignment_index(
+            alignment=alignment,
+            pages=[
+                {
+                    "page_index": 1,
+                    "rects": [{"x0": 0, "y0": 0, "x1": 100, "y1": 20}],
+                }
+            ],
+            raw_text="Raw Line",
+        )
+
+
+def test_selection_geometry_exposes_canonical_page_rect_mapping() -> None:
+    geometry = SelectionGeometry.from_pages(
+        (
+            _page(page_index=2, rects=(_rect(x0=10, y0=20, x1=30, y1=40),)),
+            _page(page_index=0, rects=(_rect(x0=0, y0=0, x1=100, y1=20),)),
+        )
     )
 
-    assert result is not None
-    assert result.text == "Raw Line"
-    assert result.resolution_method == "raw_pdf_text"
+    assert geometry.page_indices == {0, 2}
+    rects_by_page = geometry.rects_by_page
+    assert rects_by_page[0][0].as_tuple == (0, 0, 100, 20)
+    assert rects_by_page[2][0].as_tuple == (10, 20, 30, 40)
+
+
+def test_selection_geometry_direct_construction_accepts_valid_multi_page_geometry() -> (
+    None
+):
+    geometry = SelectionGeometry(
+        pages=(
+            _page(page_index=0),
+            _page(page_index=2, rects=(_rect(x0=10, y0=20, x1=30, y1=40),)),
+        )
+    )
+
+    assert geometry.page_indices == {0, 2}
+
+
+def test_selection_rect_geometry_accepts_valid_rectangle() -> None:
+    rect = SelectionRectGeometry(x0=0, y0=1, x1=10, y1=20)
+
+    assert rect.as_tuple == (0, 1, 10, 20)
+
+
+@pytest.mark.parametrize(
+    ("coordinates", "match"),
+    [
+        ({"x0": True, "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
+        ({"x0": "0", "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
+        ({"x0": float("nan"), "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
+        ({"x0": float("inf"), "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
+        ({"x0": 10, "y0": 0, "x1": 0, "y1": 20}, "x0 < x1"),
+        ({"x0": 0, "y0": 20, "x1": 10, "y1": 0}, "y0 < y1"),
+        ({"x0": 0, "y0": 0, "x1": 0, "y1": 20}, "x0 < x1"),
+        ({"x0": 0, "y0": 0, "x1": 10, "y1": 0}, "y0 < y1"),
+    ],
+)
+def test_selection_rect_geometry_rejects_malformed_coordinates(
+    coordinates: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(SelectionGeometryError, match=match):
+        SelectionRectGeometry(**coordinates)
+
+
+@pytest.mark.parametrize(
+    ("page_index", "match"),
+    [
+        (-1, "non-negative"),
+        (True, "integer"),
+        ("0", "integer"),
+    ],
+)
+def test_selection_page_geometry_rejects_invalid_page_indices(
+    page_index: object,
+    match: str,
+) -> None:
+    with pytest.raises(SelectionGeometryError, match=match):
+        SelectionPageGeometry(page_index=page_index, rects=(_rect(),))
+
+
+def test_selection_page_geometry_rejects_empty_rect_tuple() -> None:
+    with pytest.raises(SelectionGeometryError, match="non-empty tuple"):
+        SelectionPageGeometry(page_index=0, rects=())
+
+
+def test_selection_geometry_from_pages_rejects_raw_page_shapes() -> None:
+    with pytest.raises(SelectionGeometryError, match="SelectionPageGeometry"):
+        SelectionGeometry.from_pages([{"page_index": 0, "rects": []}])
+
+
+def test_selection_geometry_rejects_empty_pages() -> None:
+    with pytest.raises(SelectionGeometryError, match="non-empty tuple"):
+        SelectionGeometry(pages=())
+
+
+def test_selection_geometry_rejects_duplicate_page_geometry() -> None:
+    with pytest.raises(SelectionGeometryError, match="duplicate page_index 0"):
+        _geometry(
+            _page(page_index=0, rects=(_rect(x0=0, y0=0, x1=100, y1=20),)),
+            _page(page_index=0, rects=(_rect(x0=200, y0=200, x1=300, y1=300),)),
+        )
 
 
 def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> None:
@@ -124,12 +231,7 @@ def test_resolve_from_alignment_index_returns_none_when_no_line_matches() -> Non
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[
-            PageSelection(
-                page_index=0,
-                rects=[Rect(x0=200, y0=200, x1=300, y1=300)],
-            )
-        ],
+        pages=_geometry(_page(rects=(_rect(x0=200, y0=200, x1=300, y1=300),))),
         raw_text="Some noisy text",
     )
 
@@ -141,7 +243,7 @@ def test_resolve_from_alignment_index_accepts_selection_alignment_index() -> Non
 
     result = resolve_from_alignment_index(
         alignment=SelectionAlignmentIndex(lines=(line,)),
-        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        pages=_geometry(_page()),
         raw_text="Raw Line",
     )
 
@@ -154,7 +256,7 @@ def test_resolve_from_alignment_index_returns_none_for_empty_selection_alignment
 ):
     result = resolve_from_alignment_index(
         alignment=SelectionAlignmentIndex(lines=()),
-        pages=[PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])],
+        pages=_geometry(_page()),
         raw_text="Raw Line",
     )
 
@@ -240,9 +342,7 @@ def test_resolve_from_alignment_index_rejects_non_list_alignment_lines() -> None
     ):
         resolve_from_alignment_index(
             alignment={"lines": {}},
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
         )
 
@@ -304,9 +404,7 @@ def test_resolve_from_alignment_index_rejects_line_missing_bbox() -> None:
     ):
         resolve_from_alignment_index(
             alignment=alignment_page([line]),
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
         )
 
@@ -342,9 +440,7 @@ def test_resolve_from_alignment_index_rejects_invalid_markdown_offsets(
     ):
         resolve_from_alignment_index(
             alignment=alignment,
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
         )
 
@@ -371,9 +467,7 @@ def test_resolve_from_alignment_index_rejects_null_markdown_offsets() -> None:
     ):
         resolve_from_alignment_index(
             alignment=alignment,
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
         )
 
@@ -403,9 +497,7 @@ def test_resolve_from_alignment_index_rejects_out_of_bounds_markdown_offsets() -
     ):
         resolve_from_alignment_index(
             alignment=alignment,
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
             markdown_text=markdown_text,
         )
@@ -427,9 +519,7 @@ def test_resolve_from_alignment_index_rejects_typed_out_of_bounds_markdown_offse
     ):
         resolve_from_alignment_index(
             alignment=SelectionAlignmentIndex(lines=(line,)),
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
             markdown_text=markdown_text,
         )
@@ -492,9 +582,7 @@ def test_resolve_from_alignment_index_rejects_negative_start_without_markdown_te
     ):
         resolve_from_alignment_index(
             alignment=alignment,
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
         )
 
@@ -525,8 +613,6 @@ def test_resolve_from_alignment_index_rejects_invalid_sentence_indices(
     ):
         resolve_from_alignment_index(
             alignment=alignment,
-            pages=[
-                PageSelection(page_index=0, rects=[Rect(x0=0, y0=0, x1=100, y1=20)])
-            ],
+            pages=_geometry(_page()),
             raw_text="Raw Line",
         )

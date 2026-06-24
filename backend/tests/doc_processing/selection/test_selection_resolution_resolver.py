@@ -10,6 +10,7 @@ from tests.selection_builders import (
     alignment_page,
     mapped_fragment,
     rect,
+    selection_geometry,
     selection_page,
 )
 
@@ -35,7 +36,7 @@ def test_resolve_from_alignment_index_returns_fully_mapped_line_fragments():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=20)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=20)])),
         raw_text="For every n the sequence converges.",
     )
 
@@ -92,7 +93,7 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=60)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=60)])),
         raw_text="Unmapped Line 0 Mapped Line 1 Unmapped Line 2",
     )
 
@@ -121,7 +122,7 @@ def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
         raw_text="Raw Line 0 Raw Line 1",
     )
 
@@ -160,7 +161,7 @@ def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment(
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x0=80, x1=180, y1=20)])],
+        pages=selection_geometry(selection_page(rects=[rect(x0=80, x1=180, y1=20)])),
         raw_text="G the synthetic glim indices",
         markdown_text=fragment,
     )
@@ -207,7 +208,7 @@ def test_resolve_from_alignment_index_keeps_multi_line_partial_selection_grouped
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=300, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=300, y1=40)])),
         raw_text="middle text",
         markdown_text=markdown,
     )
@@ -239,7 +240,7 @@ def test_resolve_from_alignment_index_skips_partial_expansion_when_unrelated():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x0=80, x1=180, y1=20)])],
+        pages=selection_geometry(selection_page(rects=[rect(x0=80, x1=180, y1=20)])),
         raw_text="unrelated selected text",
         markdown_text=fragment,
     )
@@ -277,7 +278,7 @@ def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=300, y1=20)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=300, y1=20)])),
         raw_text="alpha",
         markdown_text=markdown,
     )
@@ -320,7 +321,7 @@ def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
         raw_text="First half Second half",
     )
 
@@ -363,12 +364,12 @@ def test_resolve_from_alignment_index_returns_only_selected_line_fragment():
 
     second_line = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(y0=20, x1=100, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(y0=20, x1=100, y1=40)])),
         raw_text="Beta z conclusion.",
     )
     both_lines = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
         raw_text="Alpha x plus y Beta z conclusion.",
     )
 
@@ -426,7 +427,7 @@ def test_resolve_from_alignment_index_preserves_raw_prefix_when_alignment_starts
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
         raw_text=raw_text,
         markdown_text=markdown,
     )
@@ -462,7 +463,7 @@ def test_resolve_from_alignment_index_preserves_raw_edges_around_mapped_middle()
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=20)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=20)])),
         raw_text="Raw prefix. Mapped middle. Raw suffix.",
         markdown_text=markdown,
     )
@@ -496,12 +497,12 @@ def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[
+        pages=selection_geometry(
             selection_page(
                 page_index=2,
                 rects=[rect(x0=90, y0=120, x1=160, y1=136)],
             )
-        ],
+        ),
         raw_text="let glim sho",
         markdown_text=(
             '... every violet glim should make sure it reaches the zero shimmer error". '
@@ -542,7 +543,7 @@ def test_resolve_from_alignment_index_keeps_related_superset_result():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=20)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=20)])),
         raw_text="every violet glim",
         markdown_text=markdown,
     )
@@ -601,7 +602,7 @@ def test_resolve_from_alignment_index_uses_contiguous_markdown_span_for_line_gro
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=40)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=40)])),
         raw_text="First sentence. Second sentence.",
         markdown_text=markdown,
     )
@@ -653,7 +654,7 @@ def test_resolve_from_alignment_index_fills_bounded_middle_gap_from_markdown_spa
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=60)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=60)])),
         raw_text="Match 0. Raw OCR middle line Match 2.",
         markdown_text=markdown,
     )
@@ -723,7 +724,7 @@ def test_resolve_from_alignment_index_preserves_raw_outside_bounded_span():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=120)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=120)])),
         raw_text="Raw prefix 0 Raw prefix 1 Mapped A. Raw middle Mapped B. Raw suffix",
         markdown_text=markdown,
     )
@@ -765,7 +766,7 @@ def test_resolve_from_alignment_index_keeps_single_mapped_line_mixed_fallback():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=60)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=60)])),
         raw_text="Raw before Only mapped line. Raw after",
         markdown_text=markdown,
     )
@@ -806,7 +807,7 @@ def test_resolve_from_alignment_index_rejects_implausibly_large_bounded_span():
 
     result = resolve_from_alignment_index(
         alignment=alignment,
-        pages=[selection_page(rects=[rect(x1=100, y1=60)])],
+        pages=selection_geometry(selection_page(rects=[rect(x1=100, y1=60)])),
         raw_text="A short raw middle B",
         markdown_text=markdown,
     )

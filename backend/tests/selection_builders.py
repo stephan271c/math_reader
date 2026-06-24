@@ -4,6 +4,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from doc_processing.selection.alignment import ALIGNMENT_VERSION
+from doc_processing.selection.resolution import (
+    SelectionGeometry,
+    SelectionPageGeometry,
+    SelectionRectGeometry,
+)
 
 
 def mapped_fragment(
@@ -55,16 +60,20 @@ def rect(
     y0: float = 0,
     x1: float = 100,
     y1: float = 20,
-) -> dict[str, float]:
-    return {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+) -> SelectionRectGeometry:
+    return SelectionRectGeometry(x0=x0, y0=y0, x1=x1, y1=y1)
 
 
 def selection_page(
     *,
     page_index: int = 0,
-    rects: Sequence[dict[str, float]] | None = None,
-) -> dict[str, Any]:
-    return {
-        "page_index": page_index,
-        "rects": list(rects) if rects is not None else [rect()],
-    }
+    rects: Sequence[SelectionRectGeometry] | None = None,
+) -> SelectionPageGeometry:
+    return SelectionPageGeometry(
+        page_index=page_index,
+        rects=tuple(rects) if rects is not None else (rect(),),
+    )
+
+
+def selection_geometry(*pages: SelectionPageGeometry) -> SelectionGeometry:
+    return SelectionGeometry.from_pages(pages)

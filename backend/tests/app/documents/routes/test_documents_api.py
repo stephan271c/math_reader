@@ -32,7 +32,6 @@ from app.documents.serialization.documents import (
 from app.documents.schemas import SelectionResolveRequest
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
-from app.selection.geometry import StrictSelectionRect
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
@@ -100,10 +99,17 @@ def test_selection_resolve_schema_rejects_non_finite_rectangles(value: float) ->
         )
 
 
-def test_selection_resolve_schema_accepts_and_normalizes_reversed_rectangles() -> None:
-    rect = StrictSelectionRect(x0=10, y0=5, x1=0, y1=1)
-
-    assert rect.model_dump() == {"x0": 0.0, "y0": 1.0, "x1": 10.0, "y1": 5.0}
+def test_selection_resolve_schema_rejects_reversed_rectangles() -> None:
+    with pytest.raises(ValidationError, match="positive non-reversed area"):
+        SelectionResolveRequest(
+            pages=[
+                {
+                    "page_index": 0,
+                    "rects": [{"x0": 10, "y0": 5, "x1": 0, "y1": 1}],
+                }
+            ],
+            text="Selected text.",
+        )
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

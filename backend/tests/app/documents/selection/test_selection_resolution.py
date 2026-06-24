@@ -26,6 +26,7 @@ from app.documents.alignment.service import (
 )
 from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.enums import DocumentStatus
+from app.documents.exceptions import DocumentSelectionUnresolvableError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.resolution import SelectionResolutionService
@@ -376,6 +377,79 @@ async def test_resolve_with_alignment_requires_session() -> None:
             raw_text="Raw EmbedPDF text",
             session=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_alignment_rejects_empty_page_geometry(
+    session_factory,
+    monkeypatch,
+) -> None:
+    async def fail_alignment_index(self, *, source, page_indices, session):
+        del self, source, page_indices, session
+        raise AssertionError("empty selection geometry should fail before alignment")
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "require_current_alignment_index",
+        fail_alignment_index,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(DocumentSelectionUnresolvableError) as exc_info:
+            await SelectionResolutionService().resolve_with_alignment(
+                source=_selection_source(uuid4(), "Markdown."),
+                pages=[],
+                raw_text="Raw EmbedPDF text",
+                session=session,
+            )
+
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.code == "document_selection_unresolvable"
+    assert exc_info.value.details["reason"] == (
+        "SelectionGeometry.pages must be a non-empty tuple"
+    )
+
+
+@pytest.mark.asyncio
+async def test_resolve_with_alignment_rejects_duplicate_page_geometry(
+    session_factory,
+    monkeypatch,
+) -> None:
+    async def fail_alignment_index(self, *, source, page_indices, session):
+        del self, source, page_indices, session
+        raise AssertionError(
+            "duplicate selection geometry should fail before alignment"
+        )
+
+    monkeypatch.setattr(
+        AlignmentIndexService,
+        "require_current_alignment_index",
+        fail_alignment_index,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(DocumentSelectionUnresolvableError) as exc_info:
+            await SelectionResolutionService().resolve_with_alignment(
+                source=_selection_source(uuid4(), "Markdown."),
+                pages=[
+                    SelectionResolvePageRequest(
+                        page_index=0,
+                        rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
+                    ),
+                    SelectionResolvePageRequest(
+                        page_index=0,
+                        rects=[StrictSelectionRect(x0=200, y0=200, x1=300, y1=300)],
+                    ),
+                ],
+                raw_text="Raw EmbedPDF text",
+                session=session,
+            )
+
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.code == "document_selection_unresolvable"
+    assert exc_info.value.details["reason"] == (
+        "SelectionGeometry rejects duplicate page_index 0"
+    )
 
 
 @pytest.mark.asyncio
