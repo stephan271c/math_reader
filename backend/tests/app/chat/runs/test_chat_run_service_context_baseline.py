@@ -8,6 +8,7 @@ import pytest
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.models import ChatThread
 from app.chat.runs.baseline import (
+    ChatContextBaselineInvalidError,
     ensure_context_baseline,
     pdf_chat_context_baseline_from_metadata,
     selection_with_trusted_document_title,
@@ -264,7 +265,7 @@ def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
     assert pdf_chat_context_baseline_from_metadata(metadata) is None
 
 
-async def test_malformed_existing_context_baseline_rebuilds_and_persists() -> None:
+async def test_missing_context_baseline_builds_and_persists() -> None:
     document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
     loader = _FakeBaselineDocumentLoader([document])
     thread = ChatThread(
@@ -272,15 +273,6 @@ async def test_malformed_existing_context_baseline_rebuilds_and_persists() -> No
         title="Thread",
         metadata_json={
             "retained": "thread metadata",
-            "context_baseline": {
-                "initialCurrentPdfName": 7,
-                "projectDocumentIds": ["legacy-doc"],
-                "initialCurrentPdfPage": {
-                    "document_id": "legacy-doc",
-                    "page_index": False,
-                    "page_number": 1,
-                },
-            },
         },
     )
 
@@ -308,3 +300,102 @@ async def test_malformed_existing_context_baseline_rebuilds_and_persists() -> No
     }
     assert baseline["projectDocumentSnapshots"] == [document.to_metadata()]
     assert "projectDocumentIds" not in baseline
+
+
+async def test_malformed_existing_context_baseline_raises_without_rebuild() -> None:
+    document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
+    loader = _FakeBaselineDocumentLoader([document])
+    original_metadata = {
+        "retained": "thread metadata",
+        "context_baseline": {
+            "initialCurrentPdfName": 7,
+            "projectDocumentIds": ["legacy-doc"],
+            "initialCurrentPdfPage": {
+                "document_id": "legacy-doc",
+                "page_index": False,
+                "page_number": 1,
+            },
+        },
+    }
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json=original_metadata.copy(),
+    )
+
+    with pytest.raises(
+        ChatContextBaselineInvalidError,
+        match="Persisted chat context baseline metadata is invalid",
+    ):
+        await ensure_context_baseline(
+            thread=thread,
+            current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
+            current_page={
+                "document_id": "doc-fresh",
+                "page_index": 2,
+                "page_number": 3,
+            },
+            document_loader=cast(Any, loader),
+        )
+
+    assert loader.list_calls == 0
+    assert loader.session.flush_calls == 0
+    assert thread.metadata_json == original_metadata
+
+
+async def test_non_dict_thread_metadata_builds_and_persists_baseline() -> None:
+    document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
+    loader = _FakeBaselineDocumentLoader([document])
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json=cast(Any, ["not", "metadata"]),
+    )
+
+    baseline = await ensure_context_baseline(
+        thread=thread,
+        current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
+        current_page=None,
+        document_loader=cast(Any, loader),
+    )
+
+    assert loader.list_calls == 1
+    assert loader.session.flush_calls == 1
+    assert thread.metadata_json == {"context_baseline": baseline}
+    assert baseline["initialCurrentPdfName"] == "Fresh.pdf"
+    assert baseline["initialCurrentPdfDocumentId"] == "doc-fresh"
+    assert baseline["initialCurrentPdfPage"] is None
+    assert baseline["projectDocumentSnapshots"] == [document.to_metadata()]
+
+
+async def test_valid_existing_context_baseline_reuses_without_rebuild() -> None:
+    document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
+    loader = _FakeBaselineDocumentLoader([document])
+    existing_baseline = _valid_context_baseline_metadata()
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json={
+            "retained": "thread metadata",
+            "context_baseline": existing_baseline,
+        },
+    )
+
+    baseline = await ensure_context_baseline(
+        thread=thread,
+        current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
+        current_page={
+            "document_id": "doc-fresh",
+            "page_index": 2,
+            "page_number": 3,
+        },
+        document_loader=cast(Any, loader),
+    )
+
+    assert loader.list_calls == 0
+    assert loader.session.flush_calls == 0
+    assert baseline == pdf_chat_context_baseline_from_metadata(existing_baseline)
+    assert thread.metadata_json == {
+        "retained": "thread metadata",
+        "context_baseline": existing_baseline,
+    }

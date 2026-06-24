@@ -20,6 +20,10 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 
 
+class ChatContextBaselineInvalidError(RuntimeError):
+    """Raised when persisted chat context baseline metadata is malformed."""
+
+
 async def ensure_context_baseline(
     *,
     thread: ChatThread,
@@ -28,9 +32,14 @@ async def ensure_context_baseline(
     document_loader: ProjectDocumentLoader,
 ) -> PdfChatContextBaseline:
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
-    existing = metadata.get("context_baseline")
-    existing_baseline = pdf_chat_context_baseline_from_metadata(existing)
-    if existing_baseline is not None:
+    if "context_baseline" in metadata:
+        existing_baseline = pdf_chat_context_baseline_from_metadata(
+            metadata.get("context_baseline")
+        )
+        if existing_baseline is None:
+            raise ChatContextBaselineInvalidError(
+                "Persisted chat context baseline metadata is invalid."
+            )
         return existing_baseline
 
     documents = await document_loader.list()
