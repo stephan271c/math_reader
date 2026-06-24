@@ -8,9 +8,31 @@ from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.rag.drafts import RagChunkDraft, RagIndexingDraft
+from app.rag.drafts import (
+    RagChunkDraft,
+    RagEmbeddedChunk,
+    RagEmbeddedIndexingDraft,
+    RagIndexingDraft,
+)
 from app.rag.models import DocumentChunk
 from app.rag.repository import RAGRepository
+
+
+def _embedded_chunk(
+    chunk: RagChunkDraft,
+    embedding: list[float] | None = None,
+) -> RagEmbeddedChunk:
+    return RagEmbeddedChunk.from_chunk(
+        chunk=chunk,
+        embedding=embedding or [0.1, 0.0],
+    )
+
+
+def _embedded_result(
+    result: RagIndexingDraft,
+    embeddings: list[list[float]],
+) -> RagEmbeddedIndexingDraft:
+    return result.with_embeddings(embeddings)
 
 
 async def test_replace_document_chunks_computes_missing_search_text(
@@ -29,19 +51,15 @@ async def test_replace_document_chunks_computes_missing_search_text(
                 status=DocumentStatus.indexed,
             )
         )
+        chunk = RagChunkDraft(
+            chunk_id="chunk_001",
+            text="The rendered inequality α ≤ beta appears here.",
+            pdf_regions=[{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
+            line_regions=[{"page_index": 0, "bbox_2d": None, "global_line_index": 7}],
+        )
         await RAGRepository(session).replace_document_chunks(
             document_id=document_id,
-            chunks=[
-                RagChunkDraft(
-                    chunk_id="chunk_001",
-                    text="The rendered inequality α ≤ beta appears here.",
-                    pdf_regions=[{"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
-                    line_regions=[
-                        {"page_index": 0, "bbox_2d": None, "global_line_index": 7}
-                    ],
-                )
-            ],
-            embeddings=[[0.1, 0.0]],
+            embedded_chunks=[_embedded_chunk(chunk)],
         )
         await session.commit()
 
@@ -100,8 +118,7 @@ async def test_store_rag_result_does_not_update_document_lifecycle_status(
         )
         await RAGRepository(session).store_rag_result(
             document_id=document_id,
-            result=result,
-            embeddings=[[0.1, 0.0]],
+            result=_embedded_result(result, [[0.1, 0.0]]),
         )
         await session.commit()
 
@@ -174,8 +191,7 @@ async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
         )
         await RAGRepository(session).store_rag_result(
             document_id=document_id,
-            result=result,
-            embeddings=[[0.1, 0.0], [0.0, 0.1]],
+            result=_embedded_result(result, [[0.1, 0.0], [0.0, 0.1]]),
         )
         await session.commit()
 
@@ -196,6 +212,7 @@ async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
     )
     assert len(chunks) == len(result.chunks)
     assert [chunk.chunk_id for chunk in chunks] == ["chunk_001", "chunk_002"]
+    assert [list(chunk.embedding) for chunk in chunks] == [[0.1, 0.0], [0.0, 0.1]]
     assert sum(1 for chunk in chunks if chunk.is_oversized) == 1
 
 
@@ -233,8 +250,7 @@ async def test_store_rag_result_requires_existing_artifact(
         with pytest.raises(ValueError, match="OCR artifact available"):
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                result=result,
-                embeddings=[[0.1, 0.0]],
+                result=_embedded_result(result, [[0.1, 0.0]]),
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -293,8 +309,7 @@ async def test_store_rag_result_requires_ocr_artifact_before_writes(
         with pytest.raises(ValueError, match="OCR artifact available"):
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                result=result,
-                embeddings=[[0.1, 0.0]],
+                result=_embedded_result(result, [[0.1, 0.0]]),
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -358,8 +373,7 @@ async def test_store_rag_result_requires_ocr_blocks_before_writes(
         with pytest.raises(ValueError, match="OCR blocks available"):
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                result=result,
-                embeddings=[[0.1, 0.0]],
+                result=_embedded_result(result, [[0.1, 0.0]]),
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -374,7 +388,7 @@ async def test_store_rag_result_requires_ocr_blocks_before_writes(
     assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
 
 
-async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
+async def test_store_rag_result_rejects_invalid_manifest_chunk_count_before_writes(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -391,7 +405,12 @@ async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
             )
         ],
     )
-    result.rag_manifest["chunk_count"] = 2
+    invalid_result = RagEmbeddedIndexingDraft.model_construct(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 2, "oversized_chunk_count": 0},
+        chunks=_embedded_result(result, [[0.1, 0.0]]).chunks,
+    )
 
     async with session_factory() as session:
         session.add(
@@ -408,8 +427,7 @@ async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
         with pytest.raises(ValidationError, match="rag_manifest chunk_count"):
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                result=result,
-                embeddings=[[0.1, 0.0]],
+                result=invalid_result,
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -423,7 +441,7 @@ async def test_store_rag_result_rejects_mutated_manifest_chunk_count(
     assert chunks == []
 
 
-async def test_store_rag_result_rejects_mutated_manifest_oversized_count(
+async def test_store_rag_result_rejects_invalid_manifest_oversized_count_before_writes(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -440,7 +458,12 @@ async def test_store_rag_result_rejects_mutated_manifest_oversized_count(
             )
         ],
     )
-    result.rag_manifest["oversized_chunk_count"] = 1
+    invalid_result = RagEmbeddedIndexingDraft.model_construct(
+        chunk_count=1,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 1},
+        chunks=_embedded_result(result, [[0.1, 0.0]]).chunks,
+    )
 
     async with session_factory() as session:
         session.add(
@@ -457,8 +480,7 @@ async def test_store_rag_result_rejects_mutated_manifest_oversized_count(
         with pytest.raises(ValidationError, match="rag_manifest oversized_chunk_count"):
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                result=result,
-                embeddings=[[0.1, 0.0]],
+                result=invalid_result,
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -472,7 +494,7 @@ async def test_store_rag_result_rejects_mutated_manifest_oversized_count(
     assert chunks == []
 
 
-async def test_store_rag_result_rejects_mutated_chunks(
+async def test_store_rag_result_rejects_invalid_chunk_count_before_writes(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -489,13 +511,11 @@ async def test_store_rag_result_rejects_mutated_chunks(
             )
         ],
     )
-    result.chunks.append(
-        RagChunkDraft(
-            chunk_id="chunk_002",
-            text="two",
-            pdf_regions=[],
-            line_regions=[],
-        )
+    invalid_result = RagEmbeddedIndexingDraft.model_construct(
+        chunk_count=2,
+        oversized_chunk_count=0,
+        rag_manifest={"chunk_count": 2, "oversized_chunk_count": 0},
+        chunks=_embedded_result(result, [[0.1, 0.0]]).chunks,
     )
 
     async with session_factory() as session:
@@ -513,8 +533,7 @@ async def test_store_rag_result_rejects_mutated_chunks(
         with pytest.raises(ValidationError, match="chunk_count must match"):
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
-                result=result,
-                embeddings=[[0.1, 0.0], [0.0, 0.1]],
+                result=invalid_result,
             )
 
         artifact = await session.get(DocumentArtifact, document_id)
@@ -568,18 +587,19 @@ async def test_replace_document_chunks_persists_valid_region_payloads_exactly(
         )
         await RAGRepository(session).replace_document_chunks(
             document_id=document_id,
-            chunks=[
-                RagChunkDraft(
-                    chunk_id="chunk_001",
-                    text="A persisted chunk.",
-                    pdf_regions=[{"page_index": 2, "bbox_2d": [5, 6, 7, 8]}],
-                    line_regions=[
-                        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
-                        {"page_index": 2, "block_index": 4, "line_index": 5},
-                    ],
+            embedded_chunks=[
+                _embedded_chunk(
+                    RagChunkDraft(
+                        chunk_id="chunk_001",
+                        text="A persisted chunk.",
+                        pdf_regions=[{"page_index": 2, "bbox_2d": [5, 6, 7, 8]}],
+                        line_regions=[
+                            {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
+                            {"page_index": 2, "block_index": 4, "line_index": 5},
+                        ],
+                    )
                 )
             ],
-            embeddings=[[0.1, 0.0]],
         )
         await session.commit()
 

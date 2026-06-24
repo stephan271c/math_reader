@@ -2,17 +2,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Sequence
+from types import MappingProxyType
 from typing import Any
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class RagSourceOffsets(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     start: int | None = None
     end: int | None = None
@@ -34,10 +42,10 @@ class RagSourceOffsets(BaseModel):
 
 
 class RagPdfRegionDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     page_index: int = Field(ge=0)
-    bbox_2d: list[float] = Field(min_length=4, max_length=4)
+    bbox_2d: tuple[float, float, float, float] = Field(min_length=4, max_length=4)
 
     @field_validator("page_index", mode="before")
     @classmethod
@@ -51,10 +59,14 @@ class RagPdfRegionDraft(BaseModel):
 
 
 class RagLineRegionDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     page_index: int = Field(ge=0)
-    bbox_2d: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    bbox_2d: tuple[float, float, float, float] | None = Field(
+        default=None,
+        min_length=4,
+        max_length=4,
+    )
     global_line_index: int | None = Field(default=None, ge=0)
     block_index: int | None = Field(default=None, ge=0)
     line_index: int | None = Field(default=None, ge=0)
@@ -94,7 +106,7 @@ class RagLineRegionDraft(BaseModel):
 
 
 class RagChunkDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     chunk_id: str
     text: str
@@ -106,17 +118,17 @@ class RagChunkDraft(BaseModel):
     markdown_end_line: int | None = None
     page_start_index: int | None = None
     page_end_index: int | None = None
-    page_indices: list[int] | None = None
-    pdf_regions: list[RagPdfRegionDraft]
-    line_regions: list[RagLineRegionDraft]
-    statement_indices: list[int] | None = None
-    math_spans: list[str] | None = None
+    page_indices: tuple[int, ...] | None = None
+    pdf_regions: tuple[RagPdfRegionDraft, ...]
+    line_regions: tuple[RagLineRegionDraft, ...]
+    statement_indices: tuple[int, ...] | None = None
+    math_spans: tuple[str, ...] | None = None
     oversized: bool = False
     source_ocr_markdown_sha256: str | None = None
     source_ocr_blocks_sha256: str | None = None
     source_pdf_sha256: str | None = None
     chunker_version: str | None = None
-    chunker_config: dict[str, Any] | None = None
+    chunker_config: Mapping[str, Any] | None = None
 
     @field_validator(
         "markdown_start_offset",
@@ -138,6 +150,25 @@ class RagChunkDraft(BaseModel):
     @classmethod
     def _validate_strict_optional_index_list(cls, value: object) -> object:
         return _strict_optional_nonnegative_int_list(value)
+
+    @field_validator("chunker_config", mode="after")
+    @classmethod
+    def _freeze_chunker_config(
+        cls,
+        value: Mapping[str, Any] | None,
+    ) -> Mapping[str, Any] | None:
+        if value is None:
+            return value
+        return _freeze_json_mapping(value)
+
+    @field_serializer("chunker_config")
+    def _serialize_chunker_config(
+        self,
+        value: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if value is None:
+            return value
+        return _json_payload(value)
 
     @field_validator("oversized", mode="before")
     @classmethod
@@ -171,25 +202,57 @@ class RagChunkDraft(BaseModel):
         return self
 
 
-@dataclass(frozen=True)
-class RagIndexingPersistencePayload:
-    rag_manifest: dict[str, Any]
-    chunks: tuple[RagChunkDraft, ...]
+class RagEmbeddedChunk(RagChunkDraft):
+    embedding: tuple[float, ...]
+
+    @classmethod
+    def from_chunk(
+        cls,
+        *,
+        chunk: RagChunkDraft,
+        embedding: Sequence[float],
+    ) -> Self:
+        return cls.model_validate(
+            {
+                **chunk.model_dump(mode="json"),
+                "embedding": tuple(embedding),
+            }
+        )
+
+
+def rag_embedded_chunks_from_embeddings(
+    *,
+    chunks: Sequence[RagChunkDraft],
+    embeddings: Sequence[Sequence[float]],
+) -> tuple[RagEmbeddedChunk, ...]:
+    if len(chunks) != len(embeddings):
+        raise ValueError("Chunk and embedding counts must match.")
+    return tuple(
+        RagEmbeddedChunk.from_chunk(chunk=chunk, embedding=embedding)
+        for chunk, embedding in zip(chunks, embeddings)
+    )
 
 
 class RagIndexingDraft(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     chunk_count: int = Field(ge=0)
     oversized_chunk_count: int | None = Field(default=None, ge=0)
-    rag_manifest: dict[str, Any]
-    chunks: list[RagChunkDraft]
+    rag_manifest: Mapping[str, Any]
+    chunks: tuple[RagChunkDraft, ...]
 
-    def to_persistence_payload(self) -> RagIndexingPersistencePayload:
-        validated = type(self).model_validate(self.model_dump(mode="python"))
-        return RagIndexingPersistencePayload(
-            rag_manifest=validated.rag_manifest,
-            chunks=tuple(validated.chunks),
+    def with_embeddings(
+        self,
+        embeddings: Sequence[Sequence[float]],
+    ) -> RagEmbeddedIndexingDraft:
+        return RagEmbeddedIndexingDraft(
+            chunk_count=self.chunk_count,
+            oversized_chunk_count=self.oversized_chunk_count,
+            rag_manifest=self.rag_manifest,
+            chunks=rag_embedded_chunks_from_embeddings(
+                chunks=self.chunks,
+                embeddings=embeddings,
+            ),
         )
 
     @field_validator("chunk_count", mode="before")
@@ -203,6 +266,15 @@ class RagIndexingDraft(BaseModel):
         if value is None:
             return value
         return _strict_int(value)
+
+    @field_validator("rag_manifest", mode="after")
+    @classmethod
+    def _freeze_rag_manifest(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
+        return _freeze_json_mapping(value)
+
+    @field_serializer("rag_manifest")
+    def _serialize_rag_manifest(self, value: Mapping[str, Any]) -> dict[str, Any]:
+        return _json_payload(value)
 
     @model_validator(mode="after")
     def _validate_count_consistency(self) -> Self:
@@ -234,13 +306,17 @@ class RagIndexingDraft(BaseModel):
         return self
 
 
+class RagEmbeddedIndexingDraft(RagIndexingDraft):
+    chunks: tuple[RagEmbeddedChunk, ...]
+
+
 def rag_pdf_regions_to_payload(
     regions: Iterable[RagPdfRegionDraft],
 ) -> list[AppPdfRegionPayload]:
     return [
         {
             "page_index": region.page_index,
-            "bbox_2d": region.bbox_2d,
+            "bbox_2d": list(region.bbox_2d),
         }
         for region in regions
     ]
@@ -253,7 +329,7 @@ def rag_line_regions_to_payload(
     for region in regions:
         payload: AppLineRegionPayload = {
             "page_index": region.page_index,
-            "bbox_2d": region.bbox_2d,
+            "bbox_2d": list(region.bbox_2d) if region.bbox_2d is not None else None,
         }
         if region.global_line_index is not None:
             payload["global_line_index"] = region.global_line_index
@@ -383,12 +459,12 @@ def _strict_optional_positive_int(value: object) -> int | None:
     return value
 
 
-def _strict_optional_nonnegative_int_list(value: object) -> list[int] | None:
+def _strict_optional_nonnegative_int_list(value: object) -> tuple[int, ...] | None:
     if value is None:
         return value
     if not isinstance(value, list):
         raise ValueError("Value must be a list of nonnegative integers.")
-    return [_strict_nonnegative_int(item) for item in value]
+    return tuple(_strict_nonnegative_int(item) for item in value)
 
 
 def _strict_bool(value: object) -> bool:
@@ -414,4 +490,28 @@ def _bbox_2d(value: object) -> object:
     for item in value:
         if not isinstance(item, (int, float)) or isinstance(item, bool):
             raise ValueError("bbox_2d must contain exactly four numeric values.")
+    return tuple(value)
+
+
+def _freeze_json_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    return MappingProxyType(
+        {key: _freeze_json_value(item) for key, item in dict(value).items()}
+    )
+
+
+def _freeze_json_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return _freeze_json_mapping(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_json_value(item) for item in value)
+    return value
+
+
+def _json_payload(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _json_payload(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_json_payload(item) for item in value]
+    if isinstance(value, list):
+        return [_json_payload(item) for item in value]
     return value

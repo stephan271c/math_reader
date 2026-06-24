@@ -5,9 +5,11 @@ from pydantic import ValidationError
 
 from app.rag.drafts import (
     RagChunkDraft,
+    RagEmbeddedChunk,
     RagIndexingDraft,
     RagLineRegionDraft,
     RagSourceOffsets,
+    rag_embedded_chunks_from_embeddings,
     rag_indexing_draft_from_chunking_result,
     rag_line_regions_to_payload,
 )
@@ -137,8 +139,8 @@ def test_rag_indexing_draft_adapter_accepts_empty_region_lists() -> None:
         }
     )
 
-    assert draft.chunks[0].pdf_regions == []
-    assert draft.chunks[0].line_regions == []
+    assert draft.chunks[0].pdf_regions == ()
+    assert draft.chunks[0].line_regions == ()
 
 
 @pytest.mark.parametrize("field_name", ["pdf_regions", "line_regions"])
@@ -163,8 +165,55 @@ def test_rag_chunk_draft_accepts_explicit_empty_region_lists() -> None:
         line_regions=[],
     )
 
-    assert chunk.pdf_regions == []
-    assert chunk.line_regions == []
+    assert chunk.pdf_regions == ()
+    assert chunk.line_regions == ()
+
+
+def test_rag_embedded_chunks_bind_chunks_to_embeddings() -> None:
+    chunks = [
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="First chunk.",
+            pdf_regions=[],
+            line_regions=[],
+        ),
+        RagChunkDraft(
+            chunk_id="chunk_002",
+            text="Second chunk.",
+            pdf_regions=[],
+            line_regions=[],
+        ),
+    ]
+
+    embedded_chunks = rag_embedded_chunks_from_embeddings(
+        chunks=chunks,
+        embeddings=[[0.1, 0.0], [0.0, 0.1]],
+    )
+
+    assert [embedded.chunk_id for embedded in embedded_chunks] == [
+        "chunk_001",
+        "chunk_002",
+    ]
+    assert [embedded.embedding for embedded in embedded_chunks] == [
+        (0.1, 0.0),
+        (0.0, 0.1),
+    ]
+    assert isinstance(embedded_chunks[0], RagEmbeddedChunk)
+
+
+def test_rag_embedded_chunks_reject_count_mismatch() -> None:
+    chunk = RagChunkDraft(
+        chunk_id="chunk_001",
+        text="A chunk.",
+        pdf_regions=[],
+        line_regions=[],
+    )
+
+    with pytest.raises(ValueError, match="Chunk and embedding counts must match"):
+        rag_embedded_chunks_from_embeddings(
+            chunks=[chunk],
+            embeddings=[],
+        )
 
 
 @pytest.mark.parametrize(
@@ -417,8 +466,8 @@ def test_rag_chunk_draft_accepts_strict_internal_metadata_and_integer_bbox() -> 
     assert chunk.source_offsets == RagSourceOffsets(start=0, end=10)
     assert chunk.markdown_start_line == 3
     assert chunk.markdown_end_line == 3
-    assert chunk.page_indices == [1]
-    assert chunk.statement_indices == [0, 2]
+    assert chunk.page_indices == (1,)
+    assert chunk.statement_indices == (0, 2)
     assert chunk.pdf_regions[0].model_dump(mode="json") == {
         "page_index": 1,
         "bbox_2d": [1.0, 2.0, 3.0, 4.0],
@@ -601,7 +650,7 @@ def test_rag_indexing_draft_rejects_manifest_oversized_chunk_count_mismatch() ->
         )
 
 
-def test_rag_indexing_persistence_payload_returns_fresh_manifest() -> None:
+def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -> None:
     draft = RagIndexingDraft(
         chunk_count=1,
         oversized_chunk_count=0,
@@ -609,30 +658,70 @@ def test_rag_indexing_persistence_payload_returns_fresh_manifest() -> None:
             "chunk_count": 1,
             "oversized_chunk_count": 0,
             "chunker_version": "test",
+            "source_hashes": {"ocr_markdown_sha256": None},
         },
         chunks=[
             RagChunkDraft(
                 chunk_id="chunk_001",
                 text="one",
+                page_indices=[1],
                 pdf_regions=[],
                 line_regions=[],
+                statement_indices=[0, 2],
+                math_spans=["x"],
+                chunker_config={"limits": {"max_chars": 100}, "flags": [True]},
             )
         ],
     )
 
-    payload = draft.to_persistence_payload()
-    draft.rag_manifest["chunk_count"] = 2
+    with pytest.raises(ValidationError):
+        draft.chunk_count = 2
+    with pytest.raises(AttributeError):
+        draft.chunks.append(  # type: ignore[attr-defined]
+            RagChunkDraft(
+                chunk_id="chunk_002",
+                text="two",
+                pdf_regions=[],
+                line_regions=[],
+            )
+        )
+    with pytest.raises(TypeError):
+        draft.rag_manifest["chunk_count"] = 2
+    with pytest.raises(TypeError):
+        draft.rag_manifest["source_hashes"]["ocr_markdown_sha256"] = "abc"
 
-    assert payload.rag_manifest is not draft.rag_manifest
-    assert payload.rag_manifest == {
+    chunk = draft.chunks[0]
+    with pytest.raises(ValidationError):
+        chunk.text = "mutated"
+    with pytest.raises(AttributeError):
+        chunk.pdf_regions.append("region")  # type: ignore[attr-defined]
+    with pytest.raises(AttributeError):
+        chunk.line_regions.append("region")  # type: ignore[attr-defined]
+    with pytest.raises(AttributeError):
+        chunk.page_indices.append(2)  # type: ignore[union-attr]
+    with pytest.raises(AttributeError):
+        chunk.statement_indices.append(3)  # type: ignore[union-attr]
+    with pytest.raises(TypeError):
+        chunk.chunker_config["limits"]["max_chars"] = 200
+    with pytest.raises(AttributeError):
+        chunk.chunker_config["flags"].append(False)
+
+    assert draft.model_dump(mode="json")["rag_manifest"] == {
         "chunk_count": 1,
         "oversized_chunk_count": 0,
         "chunker_version": "test",
+        "source_hashes": {"ocr_markdown_sha256": None},
     }
-    assert payload.chunks == tuple(draft.chunks)
+    assert chunk.model_dump(mode="json")["page_indices"] == [1]
+    assert chunk.model_dump(mode="json")["statement_indices"] == [0, 2]
+    assert chunk.model_dump(mode="json")["math_spans"] == ["x"]
+    assert chunk.model_dump(mode="json")["chunker_config"] == {
+        "limits": {"max_chars": 100},
+        "flags": [True],
+    }
 
 
-def test_rag_indexing_persistence_payload_rejects_mutated_manifest_count() -> None:
+def test_rag_indexing_draft_with_embeddings_returns_embedded_draft() -> None:
     draft = RagIndexingDraft(
         chunk_count=1,
         oversized_chunk_count=0,
@@ -646,13 +735,17 @@ def test_rag_indexing_persistence_payload_rejects_mutated_manifest_count() -> No
             )
         ],
     )
-    draft.rag_manifest["chunk_count"] = 2
 
-    with pytest.raises(ValidationError, match="rag_manifest chunk_count"):
-        draft.to_persistence_payload()
+    embedded = draft.with_embeddings([[0.1, 0.0]])
+
+    assert embedded.chunk_count == 1
+    assert embedded.chunks[0].chunk_id == "chunk_001"
+    assert embedded.chunks[0].embedding == (0.1, 0.0)
+    with pytest.raises(ValidationError):
+        embedded.chunks[0].embedding = (0.0, 0.1)
 
 
-def test_rag_indexing_persistence_payload_rejects_mutated_chunks() -> None:
+def test_rag_indexing_draft_with_embeddings_rejects_count_mismatch() -> None:
     draft = RagIndexingDraft(
         chunk_count=1,
         oversized_chunk_count=0,
@@ -666,14 +759,6 @@ def test_rag_indexing_persistence_payload_rejects_mutated_chunks() -> None:
             )
         ],
     )
-    draft.chunks.append(
-        RagChunkDraft(
-            chunk_id="chunk_002",
-            text="two",
-            pdf_regions=[],
-            line_regions=[],
-        )
-    )
 
-    with pytest.raises(ValidationError, match="chunk_count must match"):
-        draft.to_persistence_payload()
+    with pytest.raises(ValueError, match="Chunk and embedding counts must match"):
+        draft.with_embeddings([])

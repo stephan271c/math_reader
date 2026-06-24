@@ -331,7 +331,12 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
         def __init__(self, session) -> None:
             pass
 
-        async def store_rag_result(self, *, document_id, result, embeddings) -> None:
+        async def store_rag_result(
+            self,
+            *,
+            document_id,
+            result,
+        ) -> None:
             raise DocumentPipelineDocumentMissing(
                 f"Document {document_id} was not found."
             )
@@ -384,7 +389,12 @@ async def test_rag_vector_write_failure_records_stage_error(
         def __init__(self, session) -> None:
             pass
 
-        async def store_rag_result(self, *, document_id, result, embeddings) -> None:
+        async def store_rag_result(
+            self,
+            *,
+            document_id,
+            result,
+        ) -> None:
             raise RuntimeError("vector write failed")
 
     monkeypatch.setattr("app.rag.indexing.RAGRepository", _FailingRepository)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from dataclasses import dataclass
 import logging
 from uuid import UUID
@@ -22,7 +21,7 @@ from app.documents.ocr_source import (
 from app.observability.contracts import CorrelationSnapshot
 from app.rag.embeddings import embed_texts
 from app.rag.drafts import (
-    RagChunkDraft,
+    RagEmbeddedIndexingDraft,
     RagIndexingDraft,
     rag_indexing_draft_from_chunking_result,
 )
@@ -81,14 +80,13 @@ class RAGIndexingService:
             config=config,
             recorder=recorder,
         )
-        embeddings = await self._embed_chunks_observed(
-            chunks=result.chunks,
+        embedded_result = await self._embed_chunks_observed(
+            result=result,
             recorder=recorder,
         )
         await self._store_rag_result_observed(
             document_id=document_id,
-            result=result,
-            embeddings=embeddings,
+            result=embedded_result,
             recorder=recorder,
         )
         return result
@@ -137,11 +135,11 @@ class RAGIndexingService:
     async def _embed_chunks_observed(
         self,
         *,
-        chunks: Sequence[RagChunkDraft],
+        result: RagIndexingDraft,
         recorder: PipelineStageRecorder,
-    ) -> list[list[float]]:
+    ) -> RagEmbeddedIndexingDraft:
         stage = "embedding"
-        chunk_count = len(chunks)
+        chunk_count = len(result.chunks)
         embedding_model = self.settings.embedding_model_name
         started_payload = {
             "chunk_count": chunk_count,
@@ -153,13 +151,13 @@ class RAGIndexingService:
             started_message="RAG embedding started.",
             completed_message="RAG embedding completed.",
             operation=lambda: self._embed_chunks(
-                chunks,
+                result,
                 embedding_model=embedding_model,
             ),
             started_payload=started_payload,
-            completed_payload=lambda embeddings: {
+            completed_payload=lambda embedded_result: {
                 "chunk_count": chunk_count,
-                "embedding_count": len(embeddings),
+                "embedding_count": len(embedded_result.chunks),
                 "embedding_model": embedding_model,
             },
             failed_message="RAG embedding failed.",
@@ -170,16 +168,15 @@ class RAGIndexingService:
         self,
         *,
         document_id: UUID,
-        result: RagIndexingDraft,
-        embeddings: list[list[float]],
+        result: RagEmbeddedIndexingDraft,
         recorder: PipelineStageRecorder,
     ) -> None:
         stage = "vector_write"
         payload = {
             **_chunk_payload(result),
-            "embedding_count": len(embeddings),
-            "vector_write_count": len(embeddings),
-            "upsert_count": len(embeddings),
+            "embedding_count": len(result.chunks),
+            "vector_write_count": len(result.chunks),
+            "upsert_count": len(result.chunks),
         }
         await run_observed_stage(
             recorder=recorder,
@@ -189,7 +186,6 @@ class RAGIndexingService:
             operation=lambda: self._store_rag_result(
                 document_id=document_id,
                 result=result,
-                embeddings=embeddings,
             ),
             started_payload=payload,
             completed_payload=payload,
@@ -241,29 +237,28 @@ class RAGIndexingService:
 
     async def _embed_chunks(
         self,
-        chunks: Sequence[RagChunkDraft],
+        result: RagIndexingDraft,
         *,
         embedding_model: str,
-    ) -> list[list[float]]:
-        texts = [chunk.text for chunk in chunks]
-        return (
+    ) -> RagEmbeddedIndexingDraft:
+        texts = [chunk.text for chunk in result.chunks]
+        embeddings = (
             await asyncio.to_thread(embed_texts, texts, model_name=embedding_model)
             if texts
             else []
         )
+        return result.with_embeddings(embeddings)
 
     async def _store_rag_result(
         self,
         *,
         document_id: UUID,
-        result: RagIndexingDraft,
-        embeddings: list[list[float]],
+        result: RagEmbeddedIndexingDraft,
     ) -> None:
         async with self.session_factory() as session:
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,
                 result=result,
-                embeddings=embeddings,
             )
             await DocumentPipelineStateService(session).update_status(
                 document_id,

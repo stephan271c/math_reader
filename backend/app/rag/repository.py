@@ -10,8 +10,8 @@ from app.document_pipeline.state import DocumentPipelineDocumentMissing
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.models import Document, DocumentArtifact
 from app.rag.drafts import (
-    RagChunkDraft,
-    RagIndexingDraft,
+    RagEmbeddedChunk,
+    RagEmbeddedIndexingDraft,
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
 )
@@ -27,16 +27,13 @@ class RAGRepository:
         self,
         *,
         document_id: UUID,
-        chunks: Sequence[RagChunkDraft],
-        embeddings: Sequence[list[float]],
+        embedded_chunks: Sequence[RagEmbeddedChunk],
     ) -> None:
-        if len(chunks) != len(embeddings):
-            raise ValueError("Chunk and embedding counts must match.")
-
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
-        for chunk, embedding in zip(chunks, embeddings):
+        for chunk in embedded_chunks:
+            chunk_payload = chunk.model_dump(mode="json")
             chunk_text = chunk.text
             self.session.add(
                 DocumentChunk(
@@ -55,18 +52,18 @@ class RAGRepository:
                     markdown_end_line=chunk.markdown_end_line,
                     page_start_index=chunk.page_start_index,
                     page_end_index=chunk.page_end_index,
-                    page_indices_json=chunk.page_indices,
+                    page_indices_json=chunk_payload["page_indices"],
                     pdf_regions_json=rag_pdf_regions_to_payload(chunk.pdf_regions),
                     line_regions_json=rag_line_regions_to_payload(chunk.line_regions),
-                    statement_indices_json=chunk.statement_indices,
-                    math_spans_json=chunk.math_spans,
+                    statement_indices_json=chunk_payload["statement_indices"],
+                    math_spans_json=chunk_payload["math_spans"],
                     is_oversized=chunk.oversized,
                     source_ocr_markdown_sha256=chunk.source_ocr_markdown_sha256,
                     source_ocr_blocks_sha256=chunk.source_ocr_blocks_sha256,
                     source_pdf_sha256=chunk.source_pdf_sha256,
                     chunker_version=chunk.chunker_version,
-                    chunker_config_json=chunk.chunker_config,
-                    embedding=embedding,
+                    chunker_config_json=chunk_payload["chunker_config"],
+                    embedding=list(chunk.embedding),
                 )
             )
         await self.session.flush()
@@ -75,8 +72,7 @@ class RAGRepository:
         self,
         *,
         document_id: UUID,
-        result: RagIndexingDraft,
-        embeddings: Sequence[list[float]],
+        result: RagEmbeddedIndexingDraft,
     ) -> DocumentArtifact:
         document = await self.session.get(Document, document_id)
         if document is None:
@@ -84,15 +80,14 @@ class RAGRepository:
                 f"Document {document_id} was not found."
             )
 
-        payload = result.to_persistence_payload()
+        result = RagEmbeddedIndexingDraft.model_validate(result.model_dump(mode="json"))
         artifact = await DocumentArtifactRepository(
             self.session
         ).get_required_ocr_source_artifact(document_id)
-        artifact.rag_manifest_json = payload.rag_manifest
+        artifact.rag_manifest_json = result.model_dump(mode="json")["rag_manifest"]
         await self.replace_document_chunks(
             document_id=document_id,
-            chunks=payload.chunks,
-            embeddings=embeddings,
+            embedded_chunks=result.chunks,
         )
         await self.session.flush()
         await self.session.refresh(artifact)
