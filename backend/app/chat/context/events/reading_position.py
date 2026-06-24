@@ -11,6 +11,7 @@ from app.chat.context.generated_metadata import (
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
+from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.rendering import (
     render_reading_position_context as render_page_reading_position_context,
 )
@@ -76,6 +77,49 @@ def coerce_reading_position_context_metadata(
         current_pdf_page = coerce_current_pdf_page_context(raw_page)
         if current_pdf_page is None:
             return None
+    return {
+        "reading_position": reading_position,
+        "current_pdf_page": current_pdf_page,
+    }
+
+
+def parse_reading_position_context_metadata(
+    payload: object,
+) -> ReadingPositionContextMetadata:
+    if not isinstance(payload, dict):
+        raise GeneratedContextMetadataParseError(
+            "reading_position generated context metadata must be an object"
+        )
+    if "reading_position" not in payload:
+        raise GeneratedContextMetadataParseError(
+            "reading_position generated context metadata is missing reading_position"
+        )
+    if "current_pdf_page" not in payload:
+        raise GeneratedContextMetadataParseError(
+            "reading_position generated context metadata is missing current_pdf_page"
+        )
+    if frozenset(payload) != frozenset(("reading_position", "current_pdf_page")):
+        raise GeneratedContextMetadataParseError(
+            "reading_position generated context metadata has invalid keys"
+        )
+
+    reading_position = coerce_reading_position_metadata(payload["reading_position"])
+    if reading_position is None:
+        raise GeneratedContextMetadataParseError(
+            "reading_position generated context metadata has malformed reading_position"
+        )
+
+    raw_page = payload["current_pdf_page"]
+    if raw_page is None:
+        current_pdf_page = None
+    else:
+        current_pdf_page = coerce_current_pdf_page_context(raw_page)
+        if current_pdf_page is None:
+            raise GeneratedContextMetadataParseError(
+                "reading_position generated context metadata has malformed "
+                "current_pdf_page"
+            )
+
     return {
         "reading_position": reading_position,
         "current_pdf_page": current_pdf_page,

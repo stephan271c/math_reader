@@ -9,6 +9,7 @@ from app.chat.context.generated_metadata import (
     project_document_events_context_metadata,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     project_document_context_event_from_metadata,
@@ -64,6 +65,12 @@ def coerce_project_document_events_context_metadata(
     return parsed.metadata if parsed is not None else None
 
 
+def parse_project_document_events_context_metadata(
+    payload: object,
+) -> ProjectDocumentEventsContextMetadata:
+    return parse_project_document_events_context_payload_strict(payload).metadata
+
+
 def parse_project_document_events_context_payload(
     payload: object,
 ) -> ProjectDocumentEventsContextParseResult | None:
@@ -78,6 +85,17 @@ def parse_project_document_events_context_payload(
         metadata=project_document_events_context_metadata(events),
         events=events,
     )
+
+
+def parse_project_document_events_context_payload_strict(
+    payload: object,
+) -> ProjectDocumentEventsContextParseResult:
+    parsed = parse_project_document_events_context_payload(payload)
+    if parsed is None:
+        raise GeneratedContextMetadataParseError(
+            "project-document generated context metadata is malformed"
+        )
+    return parsed
 
 
 def parse_project_document_context_events_payload(

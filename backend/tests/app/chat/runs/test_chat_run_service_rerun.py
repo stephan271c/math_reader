@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
@@ -763,6 +764,53 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
     assert malformed.replacement_plan.generated_context_drafts == ()
     assert isinstance(malformed.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" not in malformed.agent_input["messages"][0].content
+
+
+async def test_prepare_rerun_rejects_malformed_persisted_reading_position_context(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+    )
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<reading_position>bad</reading_position>",
+                metadata_json={
+                    "reading_position": {
+                        "current_pdf_name": "paper.pdf",
+                        "document_id": "doc-1",
+                    },
+                    "current_pdf_page": {"document_id": "doc-1", "page_index": True},
+                },
+                is_generated_context=True,
+                context_event="reading_position",
+                context_human_message_id=human_id,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            GeneratedContextInvariantError,
+            match="metadata is malformed",
+        ):
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_rerun_for_streaming(
+                thread_id=thread_id,
+                assistant_message_id=assistant_id,
+                payload=ChatRerunRequest(),
+            )
 
 
 async def test_prepare_rerun_omitted_selection_replays_legacy_empty_rects(

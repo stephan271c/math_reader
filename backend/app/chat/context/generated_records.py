@@ -7,9 +7,9 @@ from uuid import UUID
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.events.registry import (
-    coerce_generated_context_metadata,
     context_event_order,
     is_context_event,
+    parse_generated_context_metadata,
 )
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import (
@@ -19,6 +19,7 @@ from app.chat.context.generated_metadata import (
     ReadingPositionContextMetadata,
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
+from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.selection_types import SelectionInput
 from app.chat.enums import ChatMessageRole
 from app.statement_index.types import MentionedStatementContext
@@ -57,12 +58,13 @@ class GeneratedContextRecord:
                 human_message_id=human_message_id,
                 payload=payload,
             )
-        metadata = coerce_generated_context_metadata(event, payload)
-        if metadata is None:
+        try:
+            metadata = parse_generated_context_metadata(event, payload)
+        except GeneratedContextMetadataParseError as exc:
             raise _invariant_error(
                 message,
                 f"generated context metadata is malformed for event {event!r}",
-            )
+            ) from exc
         return _typed_generated_context_record(
             event=event,
             human_message_id=human_message_id,
@@ -229,15 +231,16 @@ def _project_document_generated_context_record(
     payload: object,
 ) -> ProjectDocumentGeneratedContext:
     from app.chat.context.events.project_documents import (
-        parse_project_document_events_context_payload,
+        parse_project_document_events_context_payload_strict,
     )
 
-    parsed = parse_project_document_events_context_payload(payload)
-    if parsed is None:
+    try:
+        parsed = parse_project_document_events_context_payload_strict(payload)
+    except GeneratedContextMetadataParseError as exc:
         raise _invariant_error(
             message,
             f"generated context metadata is malformed for event {event!r}",
-        )
+        ) from exc
     return ProjectDocumentGeneratedContext(
         event=event,
         human_message_id=human_message_id,

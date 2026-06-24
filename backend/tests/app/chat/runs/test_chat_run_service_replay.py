@@ -14,6 +14,7 @@ from app.chat.exceptions import (
     ChatCheckpointUnavailableError,
     ChatTurnReplayUnavailableError,
 )
+from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService, PreparedChatRun
@@ -170,6 +171,39 @@ async def test_prepare_edit_replay_uses_targeted_queries_and_rebuilds_context(
         page_context=page_context,
         assistant_id=assistant_id,
     )
+
+
+async def test_prepare_edit_replay_rejects_malformed_persisted_reading_position(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    (
+        thread_id,
+        human_id,
+        _assistant_id,
+        _page_context,
+    ) = await _seed_thread_with_replay_reading_position(
+        session_factory,
+        app_factory,
+        reading_position_metadata={
+            "reading_position": "bad",
+            "current_pdf_page": None,
+        },
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(
+            GeneratedContextInvariantError,
+            match="metadata is malformed",
+        ):
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=ChatEditRequest(message="new question"),
+            )
 
 
 async def test_prepare_rerun_replay_uses_targeted_queries_and_rebuilds_context(
@@ -523,6 +557,8 @@ async def test_prepare_rerun_replay_selection_contract(
 async def _seed_thread_with_replay_reading_position(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
+    *,
+    reading_position_metadata: dict[str, Any] | None = None,
 ) -> tuple[UUID, UUID, UUID, dict[str, Any]]:
     _, thread_id = await app_factory.create_thread()
     human_id, assistant_id = await app_factory.seed_messages(
@@ -552,7 +588,8 @@ async def _seed_thread_with_replay_reading_position(
                 thread_id=thread_id,
                 role=ChatMessageRole.context,
                 content="<reading_position>Current visible page: 3</reading_position>",
-                metadata_json={
+                metadata_json=reading_position_metadata
+                or {
                     "reading_position": {
                         "current_pdf_name": "paper.pdf",
                         "document_id": page_context["document_id"],

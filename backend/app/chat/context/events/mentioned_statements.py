@@ -8,6 +8,7 @@ from app.chat.context.generated_metadata import (
     mentioned_statements_context_metadata,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.rendering import render_mentioned_statements_context
 from app.statement_index.types import (
     MentionedStatementContext,
@@ -44,6 +45,17 @@ def coerce_mentioned_statements_context_metadata(
     if statements is None:
         return None
     return mentioned_statements_context_metadata(statements)
+
+
+def parse_mentioned_statements_context_metadata(
+    payload: object,
+) -> MentionedStatementsContextMetadata:
+    metadata = coerce_mentioned_statements_context_metadata(payload)
+    if metadata is None:
+        raise GeneratedContextMetadataParseError(
+            "mentioned_statements generated context metadata is malformed"
+        )
+    return metadata
 
 
 def mentioned_statements_from_generated_context_record(

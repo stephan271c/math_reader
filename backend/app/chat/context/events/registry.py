@@ -7,18 +7,22 @@ from typing import TypeGuard
 from app.chat.context.events.active_selection import (
     coerce_active_selection_context_metadata,
     active_selection_draft,
+    parse_active_selection_context_metadata,
 )
 from app.chat.context.events.mentioned_statements import (
     coerce_mentioned_statements_context_metadata,
     mentioned_statements_draft,
+    parse_mentioned_statements_context_metadata,
 )
 from app.chat.context.events.project_documents import (
     coerce_project_document_events_context_metadata,
+    parse_project_document_events_context_metadata,
     project_document_added_draft,
     project_document_changed_draft,
 )
 from app.chat.context.events.reading_position import (
     coerce_reading_position_context_metadata,
+    parse_reading_position_context_metadata,
     reading_position_draft,
     render_reading_position_context as _render_reading_position_context,
 )
@@ -26,6 +30,7 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
 )
@@ -48,6 +53,7 @@ class GeneratedContextEventDefinition:
     event: ContextEvent
     order: int
     coerce_metadata: Callable[[object], GeneratedContextMetadata | None]
+    parse_metadata: Callable[[object], GeneratedContextMetadata]
     build_draft: Callable[
         [GeneratedContextBuildInputs],
         GeneratedContextMessageDraft | None,
@@ -59,6 +65,7 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
         event="project_document_added",
         order=0,
         coerce_metadata=coerce_project_document_events_context_metadata,
+        parse_metadata=parse_project_document_events_context_metadata,
         build_draft=lambda inputs: project_document_added_draft(
             inputs.project_documents_added
         ),
@@ -67,6 +74,7 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
         event="project_document_changed",
         order=1,
         coerce_metadata=coerce_project_document_events_context_metadata,
+        parse_metadata=parse_project_document_events_context_metadata,
         build_draft=lambda inputs: project_document_changed_draft(
             inputs.project_documents_changed
         ),
@@ -75,6 +83,7 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
         event="reading_position",
         order=2,
         coerce_metadata=coerce_reading_position_context_metadata,
+        parse_metadata=parse_reading_position_context_metadata,
         build_draft=lambda inputs: reading_position_draft(
             inputs.current_pdf,
             include=inputs.include_reading_position,
@@ -84,6 +93,7 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
         event="mentioned_statements",
         order=3,
         coerce_metadata=coerce_mentioned_statements_context_metadata,
+        parse_metadata=parse_mentioned_statements_context_metadata,
         build_draft=lambda inputs: mentioned_statements_draft(
             inputs.mentioned_statements
         ),
@@ -92,6 +102,7 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
         event="active_selection",
         order=4,
         coerce_metadata=coerce_active_selection_context_metadata,
+        parse_metadata=parse_active_selection_context_metadata,
         build_draft=lambda inputs: active_selection_draft(inputs.selection),
     ),
 }
@@ -155,6 +166,23 @@ def coerce_generated_context_metadata(
     if not _has_canonical_metadata_keys(definition.event, payload):
         return None
     return definition.coerce_metadata(payload)
+
+
+def parse_generated_context_metadata(
+    event: str | None,
+    payload: object,
+) -> GeneratedContextMetadata:
+    definition = generated_context_event_definition(event)
+    if definition is None:
+        raise GeneratedContextMetadataParseError(
+            f"unknown generated context event {event!r}"
+        )
+    if not _has_canonical_metadata_keys(definition.event, payload):
+        raise GeneratedContextMetadataParseError(
+            "generated context metadata has invalid keys for event "
+            f"{definition.event!r}"
+        )
+    return definition.parse_metadata(payload)
 
 
 def _has_canonical_metadata_keys(event: ContextEvent, payload: object) -> bool:

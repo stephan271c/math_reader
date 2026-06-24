@@ -7,6 +7,7 @@ from app.chat.context.generated_metadata import (
     active_selection_context_metadata,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.rendering import render_active_selection_context
 from app.chat.context.selection_types import (
     SelectionInput,
@@ -36,6 +37,17 @@ def coerce_active_selection_context_metadata(
         return None
     selection = selection_input_from_metadata(payload.get("selection"))
     return {"selection": selection} if selection is not None else None
+
+
+def parse_active_selection_context_metadata(
+    payload: object,
+) -> ActiveSelectionContextMetadata:
+    metadata = coerce_active_selection_context_metadata(payload)
+    if metadata is None:
+        raise GeneratedContextMetadataParseError(
+            "active_selection generated context metadata is malformed"
+        )
+    return metadata
 
 
 def active_selection_from_generated_context_record(
