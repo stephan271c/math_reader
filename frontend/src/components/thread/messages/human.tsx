@@ -7,7 +7,7 @@ import {
   selectionDocumentTitle,
   type SelectionDocumentTitleSource,
 } from "@/lib/chat-scope";
-import { getContentString } from "../utils";
+import { contentToString } from "@/lib/chat-stream-state";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";
@@ -25,7 +25,7 @@ export function HumanMessage({
   onSubmitEdit?: (content: string) => void;
   projectDocuments?: SelectionDocumentTitleSource[];
 }) {
-  const contentString = getContentString(message);
+  const contentString = contentToString(message);
   const selection = message.metadata?.selection;
   const [isEditing, setIsEditing] = useState(false);
   const [isSelectionExpanded, setIsSelectionExpanded] = useState(false);

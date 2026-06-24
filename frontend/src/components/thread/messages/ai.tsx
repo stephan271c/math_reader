@@ -1,26 +1,15 @@
-import { useMemo, useState } from "react";
-import type {
-  AssistantChatMessage,
-  Message,
-  StatementSearchSourceData,
-} from "@/lib/chat-types";
+import { useState } from "react";
+import type { AssistantChatMessage } from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
-import { getContentString } from "../utils";
+import { contentToString } from "@/lib/chat-stream-state";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
-import { CommandBar } from "./shared";
+import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
-import {
-  annotateMarkdownWithCitations,
-  citationTargetsFromMessageParts,
-  fallbackSourceRow,
-  mergeCitationTargets,
-  sourceRowTargetLabel,
-  sourceRowTargetLabels,
-  type CitationTarget,
-} from "@/lib/chat-citations";
-import { cn } from "@/lib/utils";
+import type { CitationTarget } from "@/lib/chat-citations";
 import { usePdfViewer } from "@/providers/PdfViewer";
+import { CitationButton } from "@/components/thread/citation-button";
+import { useAssistantCitations } from "./use-assistant-citations";
 
 export function AssistantMessage({
   message,
@@ -41,92 +30,31 @@ export function AssistantMessage({
   statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
   hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
 }) {
-  const contentString = getContentString(message);
-  const { clearDocumentHighlights, highlightDocumentRegions } = usePdfViewer();
+  const contentString = contentToString(message);
+  const { clearDocumentHighlights, highlightBackendDocumentRegions } =
+    usePdfViewer();
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
     null,
   );
-  const ragCitationTargets = useMemo(
-    () => citationTargetsFromMessageParts(message.parts),
-    [message.parts],
-  );
-  const statementSearchSourcesByToolCallId = useMemo(
-    () => statementSearchSourcePartsByToolCallId(message.parts),
-    [message.parts],
-  );
-  const messageStatementDocumentId =
-    message.metadata?.citation_context?.current_pdf_document_id ?? null;
-  const messageStatementCitationTargets = useMemo(
-    () =>
-      messageStatementDocumentId
-        ? (statementCitationTargetsByDocument[messageStatementDocumentId] ?? [])
-        : [],
-    [messageStatementDocumentId, statementCitationTargetsByDocument],
-  );
-  const citationTargets = useMemo(
-    () =>
-      mergeCitationTargets(ragCitationTargets, messageStatementCitationTargets),
-    [messageStatementCitationTargets, ragCitationTargets],
-  );
-  const annotations = useMemo(
-    () =>
-      message.parts.map((part) =>
-        part.type === "text" && part.text
-          ? annotateMarkdownWithCitations(part.text, citationTargets, {
-              currentStatementDocumentId: messageStatementDocumentId,
-            })
-          : null,
-      ),
-    [citationTargets, messageStatementDocumentId, message.parts],
-  );
-  const explicitChunkTargetIds = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          annotations.flatMap(
-            (annotation) => annotation?.explicitChunkTargetIds ?? [],
-          ),
-        ),
-      ),
-    [annotations],
-  );
-  const sourceRow = useMemo(
-    () =>
-      fallbackSourceRow(citationTargets, {
-        explicitChunkTargetIds,
-      }),
-    [citationTargets, explicitChunkTargetIds],
-  );
-  const sourceRowFallbackIndexes = useMemo(
-    () =>
-      sourceRow?.targets.map((target, index) => {
-        const displayIndex = citationTargets.findIndex(
-          (candidate) => candidate.id === target.id,
-        );
-        return displayIndex >= 0 ? displayIndex + 1 : index + 1;
-      }) ?? [],
-    [citationTargets, sourceRow],
-  );
-  const sourceRowLabels = useMemo(
-    () =>
-      sourceRow
-        ? sourceRowTargetLabels(
-            sourceRow.targets,
-            (_target, index) => sourceRowFallbackIndexes[index] ?? index + 1,
-          )
-        : [],
-    [sourceRow, sourceRowFallbackIndexes],
+  const {
+    annotations,
+    citationTargets,
+    sourceRow,
+    statementSearchHighlightTargetsByToolCallId,
+  } = useAssistantCitations(
+    message,
+    statementCitationTargetsByDocument,
   );
 
   const handleCitationClick = (target: CitationTarget) => {
     setSelectedCitationId(target.id);
-    clearDocumentHighlights();
+    clearDocumentHighlights({ type: "all" });
     void (async () => {
       try {
         const hydratedTarget = hydrateCitationTarget
           ? await hydrateCitationTarget(target)
           : target;
-        await highlightDocumentRegions(
+        await highlightBackendDocumentRegions(
           hydratedTarget.documentId,
           hydratedTarget.regions,
           {
@@ -173,8 +101,8 @@ export function AssistantMessage({
             <ToolResult
               key={`${message.id}-${part.toolCallId}`}
               part={part}
-              statementSearchSource={
-                statementSearchSourcesByToolCallId[part.toolCallId]
+              statementSearchHighlightTargets={
+                statementSearchHighlightTargetsByToolCallId[part.toolCallId]
               }
             />
           ) : null;
@@ -184,43 +112,25 @@ export function AssistantMessage({
             <span className="min-w-0 break-words font-medium">
               {sourceRow.label}
             </span>
-            {sourceRow.targets.map((target, index) => {
+            {sourceRow.buttons.map(({ target, label, title }) => {
               const selected = selectedCitationId === target.id;
-              const label = sourceRowLabels[index] ?? String(index + 1);
-              const baseLabel = sourceRowTargetLabel(
-                target,
-                sourceRowFallbackIndexes[index] ?? index + 1,
-              );
-              const title = target.snippet ?? target.label;
-              const hasDocumentDiscriminator = label !== baseLabel;
               return (
-                <button
+                <CitationButton
                   key={target.id}
-                  type="button"
-                  className={cn(
-                    "inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 text-[11px] font-semibold leading-none transition-colors",
-                    selected
-                      ? "border-amber-600 bg-amber-500 text-white"
-                      : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
-                  )}
-                  title={
-                    hasDocumentDiscriminator
-                      ? `${target.documentTitle ?? target.documentId} - ${title}`
-                      : title
-                  }
+                  selected={selected}
+                  title={title}
                   onClick={() => handleCitationClick(target)}
                 >
                   [{label}]
-                </button>
+                </CitationButton>
               );
             })}
           </div>
         )}
         {contentString.length > 0 && canRegenerate && !isLoading && (
           <div className="opacity-0 transition-opacity group-hover:opacity-100">
-            <CommandBar
+            <AssistantActionRow
               content={contentString}
-              isAiMessage
               isLoading={isLoading}
               handleRegenerate={handleRegenerate}
             />
@@ -229,25 +139,6 @@ export function AssistantMessage({
       </div>
     </div>
   );
-}
-
-function statementSearchSourcePartsByToolCallId(
-  parts: Message["parts"],
-): Record<string, StatementSearchSourceData> {
-  const output: Record<string, StatementSearchSourceData> = {};
-  for (const part of parts) {
-    if (part.type !== "data-statement-search-source") continue;
-    const data = part.data;
-    if (
-      data &&
-      typeof data === "object" &&
-      "toolCallId" in data &&
-      typeof data.toolCallId === "string"
-    ) {
-      output[data.toolCallId] = data;
-    }
-  }
-  return output;
 }
 
 export function AssistantMessageLoading() {

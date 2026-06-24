@@ -264,16 +264,6 @@ function matchTypedCandidate<T extends StatementReferenceTarget>(
   return null;
 }
 
-function matchCandidate<T extends StatementReferenceTarget>(
-  text: string,
-  candidate: PreparedStatementCandidate<T>,
-  occupied: ReadonlyArray<readonly [number, number]>,
-): StatementReferenceMatch<T> | null {
-  return candidate.kind === "typed"
-    ? matchTypedCandidate(text, candidate, occupied)
-    : matchNameCandidate(text, candidate, occupied);
-}
-
 export function findStatementReferenceMatches<
   T extends StatementReferenceTarget,
 >(
@@ -293,7 +283,10 @@ export function findStatementReferenceMatches<
 
   for (const statement of statements) {
     if (matchedTargetIds.has(statement.target.id)) continue;
-    const match = matchCandidate(text, statement, occupied);
+    const match =
+      statement.kind === "typed"
+        ? matchTypedCandidate(text, statement, occupied)
+        : matchNameCandidate(text, statement, occupied);
     if (!match) continue;
 
     occupied.push([match.start, match.end]);

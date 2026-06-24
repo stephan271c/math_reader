@@ -3,82 +3,131 @@ import assert from "node:assert/strict";
 
 import {
   annotateMarkdownWithCitations,
-  citationDocumentIdsFromMessages,
-  citationDocumentIdsKey,
+  buildAssistantCitationProjection,
+  citationHighlightTargetsFromStatementSearchSource,
   citationTargetFromStatementDetail,
   citationUrlTransform,
   citationTargetsFromStatementCatalog,
   citationTargetsFromMessageParts,
-  extractCitationTargetsFromToolPayload,
-  fallbackSourceRow,
-  nextCitationDocumentIdsToLoad,
   sourceRowTargetLabel,
   sourceRowTargetLabels,
   type CitationTarget,
 } from "@/lib/chat-citations";
+import {
+  citationDocumentIdsFromMessages,
+  citationDocumentIdsKey,
+  nextCitationDocumentIdsToLoad,
+} from "@/lib/chat-citation-documents";
+import { CitationIndex } from "@/lib/chat-citation-index";
+import { fallbackSourceRow } from "@/lib/chat-citation-labels";
+import type { AssistantChatMessage, RagSourceData } from "@/lib/chat-types";
 import { findStatementReferenceMatches } from "@/lib/statement-reference-matcher";
 
-const retrievalOutput = [
-  {
-    document_id: "doc-1",
-    document_title: "Alpha Notes",
-    chunk_id: "chunk_001",
-    citation_id: "doc-1:chunk:chunk_001",
-    text: "Chunk one text",
-    page_indices: [0],
-    pdf_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-    line_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
-    markdown_start_line: 10,
-    markdown_end_line: 12,
-    statements: [
-      {
-        document_id: "doc-1",
-        document_title: "Alpha Notes",
-        statement_index: 4,
-        name: "Theorem 4.5",
-        statement_type: "Theorem",
-        author_label: "4.5",
-        system_number: "T4.5",
-        page_indices: [0],
-        line_regions: [{ page_index: 0, bbox_2d: [9, 10, 11, 12] }],
-        snippet: "Theorem statement.",
-      },
-    ],
-  },
-  {
-    document_id: "doc-1",
-    document_title: "Alpha Notes",
-    chunk_id: "chunk_001",
-    text: "Duplicate chunk",
-    page_indices: [0],
-  },
+function chunkCitationTarget(options: {
+  documentId: string;
+  chunkId: string;
+  documentTitle?: string;
+  documentRef?: string;
+  sourceRef?: string;
+  pageIndices?: number[];
+  snippet?: string | null;
+  markdownStartLine?: number | null;
+  markdownEndLine?: number | null;
+}): CitationTarget {
+  return {
+    id: `${options.documentId}:chunk:${options.chunkId}`,
+    kind: "chunk",
+    label: options.chunkId,
+    documentId: options.documentId,
+    ...(options.documentRef ? { documentRef: options.documentRef } : {}),
+    documentTitle: options.documentTitle,
+    chunkId: options.chunkId,
+    ...(options.sourceRef ? { sourceRef: options.sourceRef } : {}),
+    pageIndices: options.pageIndices ?? [],
+    markdownStartLine: options.markdownStartLine ?? null,
+    markdownEndLine: options.markdownEndLine ?? null,
+    regions: [],
+    snippet: options.snippet ?? null,
+  };
+}
+
+function statementCitationTarget(options: {
+  documentId: string;
+  statementIndex: number;
+  name: string;
+  documentTitle?: string;
+  statementType?: string | null;
+  authorLabel?: string | null;
+  systemNumber?: string | null;
+  aliases?: string[];
+  pageIndices?: number[];
+  snippet?: string | null;
+}): CitationTarget {
+  return {
+    id: `${options.documentId}:statement:${options.statementIndex}`,
+    kind: "statement",
+    label: options.name,
+    documentId: options.documentId,
+    documentTitle: options.documentTitle,
+    statementIndex: options.statementIndex,
+    name: options.name,
+    statementType: options.statementType ?? null,
+    authorLabel: options.authorLabel ?? null,
+    systemNumber: options.systemNumber ?? null,
+    aliases: options.aliases ?? [],
+    pageIndices: options.pageIndices ?? [],
+    markdownStartLine: null,
+    markdownEndLine: null,
+    regions: [],
+    snippet: options.snippet ?? null,
+  };
+}
+
+const retrievalTargets: CitationTarget[] = [
+  chunkCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_001",
+    pageIndices: [0],
+    snippet: "Chunk one text",
+    markdownStartLine: 10,
+    markdownEndLine: 12,
+  }),
+  statementCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    statementIndex: 4,
+    name: "Theorem 4.5",
+    statementType: "Theorem",
+    authorLabel: "4.5",
+    systemNumber: "T4.5",
+    pageIndices: [0],
+    snippet: "Theorem statement.",
+  }),
 ];
 
-const multiChunkOutput = [
-  {
-    document_id: "doc-1",
-    document_title: "Alpha Notes",
-    chunk_id: "chunk_001",
-    citation_id: "doc-1:chunk:chunk_001",
-    text: "Chunk one text",
-    page_indices: [0],
-  },
-  {
-    document_id: "doc-1",
-    document_title: "Alpha Notes",
-    chunk_id: "chunk_002",
-    citation_id: "doc-1:chunk:chunk_002",
-    text: "Chunk two text",
-    page_indices: [1],
-  },
-  {
-    document_id: "doc-1",
-    document_title: "Alpha Notes",
-    chunk_id: "chunk_003",
-    citation_id: "doc-1:chunk:chunk_003",
-    text: "Chunk three text",
-    page_indices: [2],
-  },
+const multiChunkTargets: CitationTarget[] = [
+  chunkCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_001",
+    pageIndices: [0],
+    snippet: "Chunk one text",
+  }),
+  chunkCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_002",
+    pageIndices: [1],
+    snippet: "Chunk two text",
+  }),
+  chunkCitationTarget({
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_003",
+    pageIndices: [2],
+    snippet: "Chunk three text",
+  }),
 ];
 
 const ragSourcesPart = {
@@ -106,6 +155,54 @@ const ragSourcesPart = {
     ],
   },
 };
+
+function ragSourceDataFromTarget(
+  target: CitationTarget,
+  index: number,
+): RagSourceData | null {
+  if (target.kind !== "chunk" || !target.chunkId) return null;
+  return {
+    sourceId: target.id,
+    sourceRef: target.sourceRef ?? target.chunkId,
+    documentId: target.documentId,
+    documentRef: target.documentRef ?? `D${index + 1}`,
+    documentTitle: target.documentTitle ?? "",
+    chunkId: target.chunkId,
+    citationId: target.id,
+    title: target.documentTitle ?? "",
+    pageIndices: target.pageIndices,
+    markdownStartLine: target.markdownStartLine ?? null,
+    markdownEndLine: target.markdownEndLine ?? null,
+    line_regions: [],
+    pdf_regions: [],
+    snippet: target.snippet ?? null,
+  };
+}
+
+function messageWithRagSources(
+  markdown: string,
+  targets: CitationTarget[],
+): AssistantChatMessage {
+  return {
+    id: "assistant-1",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-rag-sources",
+        id: "call-rag",
+        data: {
+          toolCallId: "call-rag",
+          sources: targets.flatMap((target, index) => {
+            const sourceData = ragSourceDataFromTarget(target, index);
+            return sourceData ? [sourceData] : [];
+          }),
+        },
+      },
+      { type: "text", text: markdown, state: "done" },
+    ],
+  };
+}
 
 const compactRetrievalOutput = [
   {
@@ -151,61 +248,6 @@ test("citation URL transform preserves citation hrefs and sanitizes unsafe urls"
   );
 });
 
-test("extractCitationTargetsFromToolPayload builds chunk and statement targets", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
-
-  assert.equal(targets.length, 2);
-  assert.deepEqual(targets[0], {
-    id: "doc-1:chunk:chunk_001",
-    kind: "chunk",
-    label: "chunk_001",
-    documentId: "doc-1",
-    documentTitle: "Alpha Notes",
-    chunkId: "chunk_001",
-    pageIndices: [0],
-    markdownStartLine: 10,
-    markdownEndLine: 12,
-    regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
-    snippet: "Chunk one text",
-  });
-  assert.deepEqual(targets[1], {
-    id: "doc-1:statement:4",
-    kind: "statement",
-    label: "Theorem 4.5",
-    documentId: "doc-1",
-    documentTitle: "Alpha Notes",
-    statementIndex: 4,
-    name: "Theorem 4.5",
-    statementType: "Theorem",
-    authorLabel: "4.5",
-    systemNumber: "T4.5",
-    aliases: [],
-    pageIndices: [0],
-    markdownStartLine: null,
-    markdownEndLine: null,
-    regions: [{ page_index: 0, bbox_2d: [9, 10, 11, 12] }],
-    snippet: "Theorem statement.",
-  });
-});
-
-test("statement payload with only proof geometry does not become a statement target", () => {
-  const targets = extractCitationTargetsFromToolPayload({
-    document_id: "doc-1",
-    document_title: "Alpha Notes",
-    statements: [
-      {
-        statement_index: 4,
-        name: "Theorem 4.5",
-        proof_page_indices: [2],
-        proof_pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
-        proof_line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-      },
-    ],
-  });
-
-  assert.deepEqual(targets, []);
-});
-
 test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
   const targets = citationTargetsFromMessageParts([
     {
@@ -249,19 +291,16 @@ test("citationTargetsFromMessageParts ignores compact RAG tool output geometry",
   assert.deepEqual(targets, []);
 });
 
-test("citationTargetsFromMessageParts keeps legacy retrieve_project_context output support", () => {
+test("citationTargetsFromMessageParts ignores retrieve_project_context output without data part", () => {
   const targets = citationTargetsFromMessageParts([
     {
       type: "tool-retrieve_project_context",
       state: "output-available",
-      output: retrievalOutput,
+      output: compactRetrievalOutput,
     },
   ]);
 
-  assert.deepEqual(
-    targets.map((target) => target.id),
-    ["doc-1:chunk:chunk_001", "doc-1:statement:4"],
-  );
+  assert.deepEqual(targets, []);
 });
 
 test("citation document id key is stable across repeated message objects", () => {
@@ -316,7 +355,7 @@ test("failed citation document loads can be marked loaded to prevent retries", (
 });
 
 test("statement names get first inline marker case-insensitively", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "theorem 4.5 implies the result. Theorem 4.5 is reused.",
     targets,
@@ -327,11 +366,10 @@ test("statement names get first inline marker case-insensitively", () => {
     annotation.markdown,
     "theorem 4.5 [2](citation:doc-1%3Astatement%3A4) implies the result. Theorem 4.5 is reused.",
   );
-  assert.deepEqual(annotation.inlineTargetIds, ["doc-1:statement:4"]);
 });
 
 test("statement names match with flexible whitespace", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "Use THEOREM    4.5 now.",
     targets,
@@ -384,7 +422,6 @@ test("statement targets without names do not use statement index fallbacks", () 
 
   assert.equal(targets[0]?.label, "Statement");
   assert.equal(annotation.markdown, "Use Theorem 4.");
-  assert.deepEqual(annotation.inlineTargetIds, []);
 });
 
 test("statement names tolerate minor statement type spelling errors", () => {
@@ -429,8 +466,7 @@ test("statement names tolerate minor statement type spelling errors", () => {
 });
 
 test("statement names match system numbers and aliases after statement type", () => {
-  const targetsWithSystemNumber =
-    extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targetsWithSystemNumber = retrievalTargets;
   const systemNumberAnnotation = annotateMarkdownWithCitations(
     "Use Theorem T4.5.",
     targetsWithSystemNumber,
@@ -464,7 +500,7 @@ test("statement names match system numbers and aliases after statement type", ()
 });
 
 test("statement matching requires the exact normalized label", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const wrongLabel = annotateMarkdownWithCitations(
     "Use Theorem 4.6.",
     targets,
@@ -556,7 +592,7 @@ test("longer statement names win over overlapping shorter names", () => {
 });
 
 test("statement matching skips code and math segments", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "`Theorem 4.5` and $Theorem 4.5$ then Theorem 4.5.",
     targets,
@@ -570,7 +606,7 @@ test("statement matching skips code and math segments", () => {
 });
 
 test("statement matching skips existing inline links", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "[Theorem 4.5](https://example.test) then Theorem 4.5.",
     targets,
@@ -584,7 +620,7 @@ test("statement matching skips existing inline links", () => {
 });
 
 test("statement matching skips image alt text", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "![Theorem 4.5](figure.png) then Theorem 4.5.",
     targets,
@@ -598,7 +634,7 @@ test("statement matching skips image alt text", () => {
 });
 
 test("statement matching skips reference-style links", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "[Theorem 4.5][thm-45] then Theorem 4.5.",
     targets,
@@ -612,56 +648,56 @@ test("statement matching skips reference-style links", () => {
 });
 
 test("explicit source token for chunk 1 leaves chunks 2 and 3 in other sources row", () => {
-  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
-  const annotation = annotateMarkdownWithCitations(
-    "This follows from [source:doc-1:chunk:chunk_001].",
-    targets,
+  const targets = multiChunkTargets;
+  const projection = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "This follows from [source:doc-1:chunk:chunk_001].",
+      targets,
+    ),
   );
-  const row = fallbackSourceRow(targets, annotation);
 
   assert.equal(
-    annotation.markdown,
+    projection.annotations[1]?.markdown,
     "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-1:chunk:chunk_001",
-  ]);
-  assert.equal(row?.label, "Other sources");
+  assert.equal(projection.sourceRow?.label, "Other sources");
   assert.deepEqual(
-    row?.targets.map((target) => target.id),
-    ["doc-1:chunk:chunk_002", "doc-1:chunk:chunk_003"],
-  );
-  assert.equal(
-    targets.findIndex((target) => target.id === row?.targets[0]?.id) + 1,
-    2,
+    projection.sourceRow?.buttons.map((button) => ({
+      id: button.target.id,
+      label: button.label,
+    })),
+    [
+      { id: "doc-1:chunk:chunk_002", label: "2" },
+      { id: "doc-1:chunk:chunk_003", label: "3" },
+    ],
   );
 });
 
 test("grouped source token renders separate chunk citation links", () => {
-  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
-  const annotation = annotateMarkdownWithCitations(
-    "This follows from [source:chunk_001, chunk_002].",
-    targets,
+  const targets = multiChunkTargets;
+  const projection = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "This follows from [source:chunk_001, chunk_002].",
+      targets,
+    ),
   );
-  const row = fallbackSourceRow(targets, annotation);
 
   assert.equal(
-    annotation.markdown,
+    projection.annotations[1]?.markdown,
     "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-1:chunk:chunk_001",
-    "doc-1:chunk:chunk_002",
-  ]);
-  assert.equal(row?.label, "Other sources");
+  assert.equal(projection.sourceRow?.label, "Other sources");
   assert.deepEqual(
-    row?.targets.map((target) => target.id),
-    ["doc-1:chunk:chunk_003"],
+    projection.sourceRow?.buttons.map((button) => ({
+      id: button.target.id,
+      label: button.label,
+    })),
+    [{ id: "doc-1:chunk:chunk_003", label: "3" }],
   );
 });
 
 test("grouped citation token renders separate chunk citation links", () => {
-  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
+  const targets = multiChunkTargets;
   const annotation = annotateMarkdownWithCitations(
     "This follows from [citation:chunk_001, chunk_002].",
     targets,
@@ -671,33 +707,152 @@ test("grouped citation token renders separate chunk citation links", () => {
     annotation.markdown,
     "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-1:chunk:chunk_001",
-    "doc-1:chunk:chunk_002",
+});
+
+test("assistant citation projection uses one index for markdown and source rows", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-1",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-rag-sources",
+        id: "call-rag",
+        data: {
+          toolCallId: "call-rag",
+          sources: [
+            {
+              sourceId: "doc-1:chunk:chunk_001",
+              sourceRef: "chunk_001",
+              documentId: "doc-1",
+              documentRef: "D1",
+              documentTitle: "Alpha Notes",
+              chunkId: "chunk_001",
+              citationId: "doc-1:chunk:chunk_001",
+              title: "Alpha Notes",
+              pageIndices: [0],
+              markdownStartLine: 10,
+              markdownEndLine: 12,
+              line_regions: [],
+              pdf_regions: [],
+              snippet: "Chunk one text",
+            },
+            {
+              sourceId: "doc-1:chunk:chunk_002",
+              sourceRef: "chunk_002",
+              documentId: "doc-1",
+              documentRef: "D1",
+              documentTitle: "Alpha Notes",
+              chunkId: "chunk_002",
+              citationId: "doc-1:chunk:chunk_002",
+              title: "Alpha Notes",
+              pageIndices: [1],
+              markdownStartLine: 20,
+              markdownEndLine: 22,
+              line_regions: [],
+              pdf_regions: [],
+              snippet: "Chunk two text",
+            },
+          ],
+        },
+      },
+      {
+        type: "text",
+        text: "Use [source:chunk_001].",
+        state: "done",
+      },
+    ],
+  };
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Use [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
+  );
+  assert.equal(projection.sourceRow?.label, "Other sources");
+  assert.deepEqual(
+    projection.sourceRow?.buttons.map((button) => ({
+      id: button.target.id,
+      label: button.label,
+      title: button.title,
+    })),
+    [
+      {
+        id: "doc-1:chunk:chunk_002",
+        label: "2",
+        title: "Chunk two text",
+      },
+    ],
+  );
+});
+
+test("statement search highlight targets share decoded region/page helpers", () => {
+  const targets = citationHighlightTargetsFromStatementSearchSource({
+    toolCallId: "call-statement",
+    document_id: "doc-1",
+    document_title: "Alpha Notes",
+    statement_index: 4,
+    name: "Lemma 4.4",
+    targets: [
+      {
+        kind: "statement",
+        label: "Highlight statement",
+        page_indices: [2],
+        line_regions: [],
+        pdf_regions: [],
+      },
+      {
+        kind: "proof",
+        label: "Highlight proof",
+        page_indices: [],
+        line_regions: [
+          {
+            page_index: 3,
+            bbox_2d: null,
+            global_line_index: 10,
+          },
+        ],
+        pdf_regions: [],
+      },
+    ],
+  });
+
+  assert.deepEqual(targets, [
+    {
+      documentId: "doc-1",
+      label: "Highlight statement",
+      regions: [],
+      pageIndices: [2],
+    },
+    {
+      documentId: "doc-1",
+      label: "Highlight proof",
+      regions: [],
+      pageIndices: [3],
+    },
   ]);
 });
 
 test("grouped aliased source refs resolve separate chunks", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_001",
-      source_ref: "D1:chunk_001",
-      citation_id: "doc-1:chunk:chunk_001",
-      text: "First chunk",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_002",
-      source_ref: "D1:chunk_002",
-      citation_id: "doc-1:chunk:chunk_002",
-      text: "Second chunk",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_001",
+      sourceRef: "D1:chunk_001",
+      pageIndices: [0],
+      snippet: "First chunk",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_002",
+      sourceRef: "D1:chunk_002",
+      pageIndices: [1],
+      snippet: "Second chunk",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:D1:chunk_001, D1:chunk_002].",
     targets,
@@ -707,68 +862,58 @@ test("grouped aliased source refs resolve separate chunks", () => {
     annotation.markdown,
     "Use [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-1:chunk:chunk_001",
-    "doc-1:chunk:chunk_002",
-  ]);
 });
 
 test("partially unresolved grouped source token stays literal", () => {
-  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
+  const targets = multiChunkTargets;
   const annotation = annotateMarkdownWithCitations(
     "Use [source:chunk_001, chunk_999].",
     targets,
   );
-  const row = fallbackSourceRow(targets, annotation);
+  const row = fallbackSourceRow(targets, { explicitChunkTargetIds: [] });
 
   assert.equal(annotation.markdown, "Use [source:chunk_001, chunk_999].");
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
   assert.equal(row?.label, "Sources");
   assert.deepEqual(
     row?.targets.map((target) => target.id),
-    [
-      "doc-1:chunk:chunk_001",
-      "doc-1:chunk:chunk_002",
-      "doc-1:chunk:chunk_003",
-    ],
+    ["doc-1:chunk:chunk_001", "doc-1:chunk:chunk_002", "doc-1:chunk:chunk_003"],
   );
 });
 
 test("ambiguous grouped source token stays literal", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_001",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_001",
-      text: "Second document",
-      page_indices: [1],
-    },
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_002",
-      text: "Second chunk",
-      page_indices: [0],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_002",
+      pageIndices: [0],
+      snippet: "Second chunk",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:chunk_001, chunk_002].",
     targets,
   );
 
   assert.equal(annotation.markdown, "Use [source:chunk_001, chunk_002].");
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
 });
 
 test("explicit source token for statement renders document title and statement name", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "Source: [source:doc-1:statement:4]",
     targets,
@@ -778,31 +923,26 @@ test("explicit source token for statement renders document title and statement n
     annotation.markdown,
     "Source: [Alpha Notes: Theorem 4.5](citation:doc-1%3Astatement%3A4)",
   );
-  assert.deepEqual(annotation.inlineTargetIds, ["doc-1:statement:4"]);
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
 });
 
 test("explicit source tokens for all chunks render no fallback row", () => {
-  const targets = extractCitationTargetsFromToolPayload(multiChunkOutput);
-  const annotation = annotateMarkdownWithCitations(
-    "[source:doc-1:chunk:chunk_001] [source:doc-1:chunk:chunk_002] [source:doc-1:chunk:chunk_003]",
-    targets,
+  const targets = multiChunkTargets;
+  const projection = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "[source:doc-1:chunk:chunk_001] [source:doc-1:chunk:chunk_002] [source:doc-1:chunk:chunk_003]",
+      targets,
+    ),
   );
 
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-1:chunk:chunk_001",
-    "doc-1:chunk:chunk_002",
-    "doc-1:chunk:chunk_003",
-  ]);
-  assert.equal(fallbackSourceRow(targets, annotation), null);
+  assert.equal(projection.sourceRow, null);
 });
 
 test("fallback source row appears when chunks exist without source tokens", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations("Plain answer.", targets);
-  const row = fallbackSourceRow(targets, annotation);
+  const row = fallbackSourceRow(targets, { explicitChunkTargetIds: [] });
 
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+  assert.equal(annotation.markdown, "Plain answer.");
   assert.equal(row?.label, "Sources");
   assert.deepEqual(
     row?.targets.map((target) => target.id),
@@ -811,35 +951,35 @@ test("fallback source row appears when chunks exist without source tokens", () =
 });
 
 test("source row labels use numeric chunk suffixes without leading zeroes", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_001",
-      text: "First chunk",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-1",
-      chunk_id: "chunk_009",
-      text: "Ninth chunk",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First chunk",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-1",
+      chunkId: "chunk_009",
+      pageIndices: [1],
+      snippet: "Ninth chunk",
+    }),
+  ];
 
   assert.equal(sourceRowTargetLabel(targets[0], 10), "1");
   assert.equal(sourceRowTargetLabel(targets[1], 10), "9");
 });
 
 test("source row labels fall back to target label and index", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      chunk_id: "appendix",
-      text: "Appendix chunk",
-      page_indices: [0],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      chunkId: "appendix",
+      pageIndices: [0],
+      snippet: "Appendix chunk",
+    }),
+  ];
   const targetWithoutLabel: CitationTarget = {
     ...targets[0],
     chunkId: undefined,
@@ -851,22 +991,22 @@ test("source row labels fall back to target label and index", () => {
 });
 
 test("source row labels add document discriminators for duplicate chunk suffixes across documents", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_001",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_001",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
 
   assert.deepEqual(
     sourceRowTargetLabels(targets, (_target, index) => index + 1),
@@ -875,22 +1015,22 @@ test("source row labels add document discriminators for duplicate chunk suffixes
 });
 
 test("source row labels add stable ordinals when document titles are duplicated", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Paper",
-      chunk_id: "chunk_001",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Paper",
-      chunk_id: "chunk_001",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
 
   assert.deepEqual(
     sourceRowTargetLabels(targets, (_target, index) => index + 1),
@@ -898,62 +1038,33 @@ test("source row labels add stable ordinals when document titles are duplicated"
   );
 });
 
-test("chunk targets ignore non-canonical citation ids and dedupe by document chunk", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_001",
-      citation_id: "doc-1:chunk:chunk_001-a",
-      text: "First chunk copy",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-1",
-      chunk_id: "chunk_001",
-      citation_id: "doc-1:chunk:chunk_001-b",
-      text: "Second chunk copy",
-      page_indices: [1],
-    },
-  ]);
-
-  assert.deepEqual(
-    targets.map((target) => target.id),
-    ["doc-1:chunk:chunk_001"],
-  );
-  assert.deepEqual(
-    sourceRowTargetLabels(targets, (_target, index) => index + 1),
-    ["1"],
-  );
-});
-
 test("source row labels leave unique and non-canonical labels unchanged", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      chunk_id: "chunk_001",
-      text: "First chunk",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      chunk_id: "chunk_002",
-      text: "Second chunk",
-      page_indices: [1],
-    },
-    {
-      document_id: "doc-3",
-      chunk_id: "section_001",
-      text: "Appendix chunk",
-      page_indices: [2],
-    },
-    {
-      document_id: "doc-4",
-      chunk_id: "first-chunk",
-      text: "Named chunk",
-      page_indices: [3],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First chunk",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      chunkId: "chunk_002",
+      pageIndices: [1],
+      snippet: "Second chunk",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-3",
+      chunkId: "section_001",
+      pageIndices: [2],
+      snippet: "Appendix chunk",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-4",
+      chunkId: "first-chunk",
+      pageIndices: [3],
+      snippet: "Named chunk",
+    }),
+  ];
 
   assert.deepEqual(
     sourceRowTargetLabels(targets, (_target, index) => index + 1),
@@ -962,7 +1073,7 @@ test("source row labels leave unique and non-canonical labels unchanged", () => 
 });
 
 test("statement name citations do not suppress chunk source row", () => {
-  const targets = extractCitationTargetsFromToolPayload(retrievalOutput);
+  const targets = retrievalTargets;
   const annotation = annotateMarkdownWithCitations(
     "Use Theorem 4.5.",
     targets,
@@ -970,10 +1081,12 @@ test("statement name citations do not suppress chunk source row", () => {
       currentStatementDocumentId: "doc-1",
     },
   );
-  const row = fallbackSourceRow(targets, annotation);
+  const row = fallbackSourceRow(targets, { explicitChunkTargetIds: [] });
 
-  assert.deepEqual(annotation.inlineTargetIds, ["doc-1:statement:4"]);
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+  assert.equal(
+    annotation.markdown,
+    "Use Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
+  );
   assert.equal(row?.label, "Sources");
   assert.deepEqual(
     row?.targets.map((target) => target.id),
@@ -982,29 +1095,28 @@ test("statement name citations do not suppress chunk source row", () => {
 });
 
 test("ambiguous bare chunk source token is not replaced and keeps fallback rows", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      chunk_id: "chunk_001",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_001",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Ambiguous [source:chunk_001].",
     targets,
   );
-  const row = fallbackSourceRow(targets, annotation);
+  const row = fallbackSourceRow(targets, { explicitChunkTargetIds: [] });
 
   assert.equal(annotation.markdown, "Ambiguous [source:chunk_001].");
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
   assert.equal(row?.label, "Sources");
   assert.deepEqual(
     row?.targets.map((target) => target.id),
@@ -1013,23 +1125,21 @@ test("ambiguous bare chunk source token is not replaced and keeps fallback rows"
 });
 
 test("document-qualified source token resolves the intended target", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      chunk_id: "chunk_001",
-      citation_id: "doc-1:chunk:chunk_001",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_001",
-      citation_id: "doc-2:chunk:chunk_001",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:doc-2:chunk:chunk_001].",
     targets,
@@ -1039,32 +1149,27 @@ test("document-qualified source token resolves the intended target", () => {
     annotation.markdown,
     "Use [Beta Notes (chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-2:chunk:chunk_001",
-  ]);
 });
 
 test("aliased source ref token resolves the intended target when chunk ids repeat", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_026",
-      source_ref: "D1:chunk_026",
-      citation_id: "doc-1:chunk:chunk_026",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_026",
-      source_ref: "D2:chunk_026",
-      citation_id: "doc-2:chunk:chunk_026",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_026",
+      sourceRef: "D1:chunk_026",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_026",
+      sourceRef: "D2:chunk_026",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:D2:chunk_026].",
     targets,
@@ -1074,91 +1179,110 @@ test("aliased source ref token resolves the intended target when chunk ids repea
     annotation.markdown,
     "Use [Beta Notes (chunk 26)](citation:doc-2%3Achunk%3Achunk_026).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-2:chunk:chunk_026",
-  ]);
 });
 
 test("duplicate source ref token stays literal when ambiguous", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_026",
-      source_ref: "D1:chunk_026",
-      citation_id: "doc-1:chunk:chunk_026",
-      text: "First result set",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_026",
-      source_ref: "D1:chunk_026",
-      citation_id: "doc-2:chunk:chunk_026",
-      text: "Second result set",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_026",
+      sourceRef: "D1:chunk_026",
+      pageIndices: [0],
+      snippet: "First result set",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_026",
+      sourceRef: "D1:chunk_026",
+      pageIndices: [1],
+      snippet: "Second result set",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:D1:chunk_026].",
     targets,
   );
 
   assert.equal(annotation.markdown, "Use [source:D1:chunk_026].");
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
 });
 
-test("legacy UUID-like source token stays literal when chunk id is ambiguous", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_026",
-      citation_id: "doc-1:chunk:chunk_026",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Beta Notes",
-      chunk_id: "chunk_026",
-      citation_id: "doc-2:chunk:chunk_026",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+test("CitationIndex resolves exact ids and only unique source refs or chunk ids", () => {
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_026",
+      sourceRef: "D1:chunk_026",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_026",
+      sourceRef: "D2:chunk_026",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
+  const index = new CitationIndex(targets);
+
+  assert.equal(
+    index.resolveSourceRef("doc-2:chunk:chunk_026")?.documentId,
+    "doc-2",
+  );
+  assert.equal(index.resolveSourceRef("D2:chunk_026")?.documentId, "doc-2");
+  assert.equal(index.resolveSourceRef("chunk_026"), null);
+  assert.deepEqual(
+    Array.from(index.documentLabels.values()).map((label) => label.label),
+    ["Alpha Notes", "Beta Notes"],
+  );
+});
+
+test("document-qualified typo source token stays literal when chunk id is ambiguous", () => {
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_026",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Beta Notes",
+      chunkId: "chunk_026",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:doc-typo:chunk:chunk_026].",
     targets,
   );
 
-  assert.equal(
-    annotation.markdown,
-    "Use [source:doc-typo:chunk:chunk_026].",
-  );
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
+  assert.equal(annotation.markdown, "Use [source:doc-typo:chunk:chunk_026].");
 });
 
 test("document-qualified source token includes ordinal when document titles are duplicated", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Paper",
-      chunk_id: "chunk_001",
-      citation_id: "doc-1:chunk:chunk_001",
-      text: "First document",
-      page_indices: [0],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Paper",
-      chunk_id: "chunk_001",
-      citation_id: "doc-2:chunk:chunk_001",
-      text: "Second document",
-      page_indices: [1],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:doc-2:chunk:chunk_001].",
     targets,
@@ -1168,46 +1292,39 @@ test("document-qualified source token includes ordinal when document titles are 
     annotation.markdown,
     "Use [Paper (D2, chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-2:chunk:chunk_001",
-  ]);
 });
 
 test("statement source token includes ordinal when document titles are duplicated", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Paper",
-      chunk_id: "chunk_001",
-      text: "First document",
-      page_indices: [0],
-      statements: [
-        {
-          document_id: "doc-1",
-          document_title: "Paper",
-          statement_index: 4,
-          name: "Theorem 4.5",
-          page_indices: [0],
-        },
-      ],
-    },
-    {
-      document_id: "doc-2",
-      document_title: "Paper",
-      chunk_id: "chunk_001",
-      text: "Second document",
-      page_indices: [1],
-      statements: [
-        {
-          document_id: "doc-2",
-          document_title: "Paper",
-          statement_index: 4,
-          name: "Theorem 4.5",
-          page_indices: [1],
-        },
-      ],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    statementCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Paper",
+      statementIndex: 4,
+      name: "Theorem 4.5",
+      pageIndices: [0],
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+    statementCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Paper",
+      statementIndex: 4,
+      name: "Theorem 4.5",
+      pageIndices: [1],
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Source: [source:doc-2:statement:4]",
     targets,
@@ -1217,20 +1334,18 @@ test("statement source token includes ordinal when document titles are duplicate
     annotation.markdown,
     "Source: [Paper (D2): Theorem 4.5](citation:doc-2%3Astatement%3A4)",
   );
-  assert.deepEqual(annotation.inlineTargetIds, ["doc-2:statement:4"]);
-  assert.deepEqual(annotation.explicitChunkTargetIds, []);
 });
 
 test("unique bare chunk source token still resolves", () => {
-  const targets = extractCitationTargetsFromToolPayload([
-    {
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      chunk_id: "chunk_unique",
-      text: "Only chunk",
-      page_indices: [0],
-    },
-  ]);
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      chunkId: "chunk_unique",
+      pageIndices: [0],
+      snippet: "Only chunk",
+    }),
+  ];
   const annotation = annotateMarkdownWithCitations(
     "Use [source:chunk_unique].",
     targets,
@@ -1240,9 +1355,6 @@ test("unique bare chunk source token still resolves", () => {
     annotation.markdown,
     "Use [Alpha Notes (chunk_unique)](citation:doc-1%3Achunk%3Achunk_unique).",
   );
-  assert.deepEqual(annotation.explicitChunkTargetIds, [
-    "doc-1:chunk:chunk_unique",
-  ]);
 });
 
 test("current-document statement target gets a marker without RAG output", () => {
@@ -1326,7 +1438,6 @@ test("statement from non-current document does not get an automatic marker", () 
   );
 
   assert.equal(annotation.markdown, "Use Theorem 4.5.");
-  assert.deepEqual(annotation.inlineTargetIds, []);
 });
 
 test("statement target does not get an automatic marker without message document context", () => {
@@ -1343,7 +1454,6 @@ test("statement target does not get an automatic marker without message document
   const annotation = annotateMarkdownWithCitations("Use Theorem 4.5.", targets);
 
   assert.equal(annotation.markdown, "Use Theorem 4.5.");
-  assert.deepEqual(annotation.inlineTargetIds, []);
 });
 
 test("duplicate statement names in current document choose lowest statement index", () => {

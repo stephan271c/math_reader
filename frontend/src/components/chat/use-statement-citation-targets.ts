@@ -7,12 +7,14 @@ import {
   listDocumentStatementCatalog,
 } from "@/lib/backend-api";
 import {
-  citationTargetFromStatementDetail,
   citationDocumentIdsFromKey,
   citationDocumentIdsFromMessages,
   citationDocumentIdsKey,
-  citationTargetsFromStatementCatalog,
   nextCitationDocumentIdsToLoad,
+} from "@/lib/chat-citation-documents";
+import {
+  citationTargetFromStatementDetail,
+  citationTargetsFromStatementCatalog,
   type CitationTarget,
 } from "@/lib/chat-citations";
 import type { Message } from "@/lib/chat-types";

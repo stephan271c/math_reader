@@ -9,6 +9,7 @@ import remarkMath from "remark-math";
 import { FC, lazy, memo, Suspense, useMemo, useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
+import { CitationButton } from "@/components/thread/citation-button";
 import { TooltipIconButton } from "@/components/thread/tooltip-icon-button";
 import {
   citationUrlTransform,
@@ -335,20 +336,14 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
         if (target) {
           const selected = selectedCitationId === target.id;
           return (
-            <button
-              type="button"
-              className={cn(
-                "mx-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 text-[11px] font-semibold leading-none align-baseline transition-colors",
-                selected
-                  ? "border-amber-600 bg-amber-500 text-white"
-                  : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100",
-                className,
-              )}
+            <CitationButton
+              className={cn("mx-0.5 align-baseline", className)}
+              selected={selected}
               title={target.snippet ?? target.label}
               onClick={() => onCitationClick?.(target)}
             >
               {linkChildren}
-            </button>
+            </CitationButton>
           );
         }
         return defaultComponents.a({

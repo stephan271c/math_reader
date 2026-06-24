@@ -11,13 +11,8 @@ import {
 import { getToolName, type UIMessagePart } from "ai";
 
 import { Button } from "@/components/ui/button";
-import { extractCitationTargetsFromToolPayload } from "@/lib/chat-citations";
-import type {
-  PdfChatDataParts,
-  PdfChatTools,
-  StatementSearchSourceData,
-} from "@/lib/chat-types";
-import { preferRegions, type RegionGeometry } from "@/lib/pdf-highlights";
+import type { CitationHighlightTarget } from "@/lib/chat-citations";
+import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
@@ -38,63 +33,15 @@ function prettyJson(value: unknown): string {
     : String(value ?? "");
 }
 
-interface ToolHighlightTarget {
-  documentId: string;
-  label: string;
-  regions: RegionGeometry[];
-  pageIndices: number[];
-}
-
-function pageIndices(value: unknown): number[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is number => Number.isInteger(item))
-    : [];
-}
-
-function statementSearchHighlightTargets(
-  source: StatementSearchSourceData | undefined,
-): ToolHighlightTarget[] {
-  if (!source) return [];
-  return source.targets.flatMap((target, index) => {
-    const regions = preferRegions({
-      line_regions: target.line_regions,
-      pdf_regions: target.pdf_regions,
-    });
-    const pages = pageIndices(target.page_indices);
-    if (!regions.length && !pages.length) return [];
-    return [
-      {
-        documentId: source.document_id,
-        label: target.label || `Highlight source ${index + 1}`,
-        regions,
-        pageIndices: pages,
-      },
-    ];
-  });
-}
-
-function fallbackHighlightTargets(part: ToolPart): ToolHighlightTarget[] {
-  if (part.state !== "output-available") return [];
-  if (getToolName(part) === "retrieve_project_context") return [];
-  return extractCitationTargetsFromToolPayload(part.output)
-    .filter((target) => target.regions.length > 0)
-    .map((target) => ({
-      documentId: target.documentId,
-      label: "Highlight source",
-      regions: target.regions,
-      pageIndices: target.pageIndices,
-    }));
-}
-
 export function ToolResult({
   part,
-  statementSearchSource,
+  statementSearchHighlightTargets,
 }: {
   part: ToolPart;
-  statementSearchSource?: StatementSearchSourceData;
+  statementSearchHighlightTargets?: CitationHighlightTarget[];
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const { highlightDocumentRegions } = usePdfViewer();
+  const { highlightBackendDocumentRegions } = usePdfViewer();
   const isDone = part.state === "output-available";
   const isError = part.state === "output-error";
   const detailId = `tool-call-details-${part.toolCallId}`;
@@ -103,9 +50,7 @@ export function ToolResult({
     : isError
       ? part.errorText
       : prettyJson(part.input);
-  const highlightTargets = statementSearchSource
-    ? statementSearchHighlightTargets(statementSearchSource)
-    : fallbackHighlightTargets(part);
+  const highlightTargets = statementSearchHighlightTargets ?? [];
 
   return (
     <div
@@ -162,7 +107,7 @@ export function ToolResult({
                   size="sm"
                   className="min-w-0 max-w-full border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
                   onClick={() =>
-                    void highlightDocumentRegions(
+                    void highlightBackendDocumentRegions(
                       target.documentId,
                       target.regions,
                       {
