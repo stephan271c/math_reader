@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -8,7 +10,7 @@ from pydantic import (
     Field,
     StrictInt,
     TypeAdapter,
-    field_validator,
+    model_validator,
 )
 
 from app.chat.context.message_metadata_types import StreamMessageMetadata
@@ -155,6 +157,100 @@ class DataSourcesChunk(StreamChunkModel):
     transient: bool | None = None
 
 
+_source_page_indices_adapter = TypeAdapter(list[StrictInt])
+
+
+@dataclass(frozen=True, slots=True)
+class SourceGeometry:
+    page_indices: list[StrictInt]
+    line_regions: list[AppLineRegionPayload]
+    pdf_regions: list[AppPdfRegionPayload]
+
+    @classmethod
+    def from_flat_payload(
+        cls,
+        payload: Mapping[str, Any],
+        *,
+        page_indices_keys: tuple[str, ...],
+    ) -> SourceGeometry:
+        page_indices = _source_page_indices_from_payload(
+            payload,
+            page_indices_keys=page_indices_keys,
+        )
+        line_regions = line_regions_to_payload(
+            normalize_line_regions_for_app(
+                payload["line_regions"],
+                field_name="line_regions",
+            )
+        )
+        pdf_regions = pdf_regions_to_payload(
+            normalize_pdf_regions_for_app(
+                payload["pdf_regions"],
+                field_name="pdf_regions",
+            )
+        )
+        return cls(
+            page_indices=page_indices,
+            line_regions=line_regions,
+            pdf_regions=pdf_regions,
+        )
+
+    def to_flat_payload(self, *, page_indices_key: str) -> dict[str, Any]:
+        return {
+            page_indices_key: self.page_indices,
+            "line_regions": self.line_regions,
+            "pdf_regions": self.pdf_regions,
+        }
+
+
+def _source_page_indices_from_payload(
+    payload: Mapping[str, Any],
+    *,
+    page_indices_keys: tuple[str, ...],
+) -> list[StrictInt]:
+    page_indices: list[StrictInt] | None = None
+    for key in page_indices_keys:
+        if key in payload:
+            checked_page_indices = _source_page_indices_adapter.validate_python(
+                payload[key]
+            )
+            if page_indices is None:
+                page_indices = checked_page_indices
+    if page_indices is not None:
+        return page_indices
+    return _source_page_indices_adapter.validate_python(None)
+
+
+def _normalize_source_geometry_payload(
+    value: Any,
+    *,
+    page_indices_keys: tuple[str, ...],
+    output_page_indices_key: str,
+) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    present_page_indices_keys = tuple(key for key in page_indices_keys if key in value)
+    if len(present_page_indices_keys) > 1:
+        return value
+    if (
+        not present_page_indices_keys
+        or "line_regions" not in value
+        or "pdf_regions" not in value
+    ):
+        return value
+    geometry = SourceGeometry.from_flat_payload(
+        value,
+        page_indices_keys=page_indices_keys,
+    )
+    normalized = dict(value)
+    for key in page_indices_keys:
+        normalized.pop(key, None)
+    normalized.update(
+        geometry.to_flat_payload(page_indices_key=output_page_indices_key)
+    )
+    return normalized
+
+
 class RagCitationSource(StreamChunkModel):
     source_id: str = Field(alias="sourceId")
     source_ref: str = Field(alias="sourceRef")
@@ -171,18 +267,13 @@ class RagCitationSource(StreamChunkModel):
     pdf_regions: list[AppPdfRegionPayload]
     snippet: str | None = None
 
-    @field_validator("line_regions", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _validate_line_regions(cls, value: Any) -> list[AppLineRegionPayload]:
-        return line_regions_to_payload(
-            normalize_line_regions_for_app(value, field_name="line_regions")
-        )
-
-    @field_validator("pdf_regions", mode="before")
-    @classmethod
-    def _validate_pdf_regions(cls, value: Any) -> list[AppPdfRegionPayload]:
-        return pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(value, field_name="pdf_regions")
+    def _normalize_source_geometry(cls, value: Any) -> Any:
+        return _normalize_source_geometry_payload(
+            value,
+            page_indices_keys=("pageIndices", "page_indices"),
+            output_page_indices_key="pageIndices",
         )
 
 
@@ -198,18 +289,13 @@ class StatementSearchSourceTarget(StreamChunkModel):
     line_regions: list[AppLineRegionPayload]
     pdf_regions: list[AppPdfRegionPayload]
 
-    @field_validator("line_regions", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _validate_line_regions(cls, value: Any) -> list[AppLineRegionPayload]:
-        return line_regions_to_payload(
-            normalize_line_regions_for_app(value, field_name="line_regions")
-        )
-
-    @field_validator("pdf_regions", mode="before")
-    @classmethod
-    def _validate_pdf_regions(cls, value: Any) -> list[AppPdfRegionPayload]:
-        return pdf_regions_to_payload(
-            normalize_pdf_regions_for_app(value, field_name="pdf_regions")
+    def _normalize_source_geometry(cls, value: Any) -> Any:
+        return _normalize_source_geometry_payload(
+            value,
+            page_indices_keys=("page_indices",),
+            output_page_indices_key="page_indices",
         )
 
 

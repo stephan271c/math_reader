@@ -10,6 +10,8 @@ from app.chat.streaming.protocol import (
     DataSourcesChunk,
     DataStatementSearchSourceChunk,
     PublicCitationSource,
+    RagCitationSource,
+    StatementSearchSourceTarget,
     StartChunk,
     TextDeltaChunk,
     ToolInputAvailableChunk,
@@ -155,6 +157,137 @@ def test_rag_sources_chunk_serializes_artifact_metadata() -> None:
             ],
         },
     }
+
+
+def _rag_source_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "sourceId": "doc-1:chunk:chunk_001",
+        "sourceRef": "chunk_001",
+        "documentId": "doc-1",
+        "documentRef": "D1",
+        "documentTitle": "Paper",
+        "chunkId": "chunk_001",
+        "citationId": "doc-1:chunk:chunk_001",
+        "title": "Paper",
+        "pageIndices": [3, -1],
+        "markdownStartLine": 20,
+        "markdownEndLine": 30,
+        "line_regions": [
+            {"page_index": 3, "bbox_2d": (1, 2, 3, 4)},
+            {"page_index": 4, "bbox_2d": None, "global_line_index": 7},
+        ],
+        "pdf_regions": [{"page_index": 3, "bbox_2d": (5, 6, 7, 8)}],
+        "snippet": "Sanitized excerpt",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _statement_target_payload(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "kind": "statement",
+        "label": "Highlight statement",
+        "page_indices": [3, -1],
+        "line_regions": [
+            {"page_index": 3, "bbox_2d": (1, 2, 3, 4)},
+            {"page_index": 4, "bbox_2d": None, "global_line_index": 7},
+        ],
+        "pdf_regions": [{"page_index": 3, "bbox_2d": (5, 6, 7, 8)}],
+    }
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "payload", "page_key"),
+    [
+        (RagCitationSource, _rag_source_payload(), "pageIndices"),
+        (StatementSearchSourceTarget, _statement_target_payload(), "page_indices"),
+    ],
+)
+def test_source_models_share_canonical_geometry_serialization(
+    model_cls: type[RagCitationSource] | type[StatementSearchSourceTarget],
+    payload: dict[str, object],
+    page_key: str,
+) -> None:
+    dumped = model_cls.model_validate(payload).model_dump(by_alias=True)
+
+    assert dumped[page_key] == [3, -1]
+    assert dumped["line_regions"] == [
+        {"page_index": 3, "bbox_2d": [1.0, 2.0, 3.0, 4.0]},
+        {"page_index": 4, "bbox_2d": None, "global_line_index": 7},
+    ]
+    assert dumped["pdf_regions"] == [{"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}]
+
+
+def test_rag_source_geometry_accepts_page_indices_field_name() -> None:
+    payload = _rag_source_payload()
+    payload["page_indices"] = payload.pop("pageIndices")
+
+    dumped = RagCitationSource.model_validate(payload).model_dump(by_alias=True)
+
+    assert dumped["pageIndices"] == [3, -1]
+
+
+def test_rag_source_geometry_rejects_duplicate_page_indices_spellings() -> None:
+    payload = _rag_source_payload(page_indices=[4])
+
+    with pytest.raises(ValidationError):
+        RagCitationSource.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "payload"),
+    [
+        (RagCitationSource, _rag_source_payload(pageIndices=[True])),
+        (RagCitationSource, _rag_source_payload(pageIndices=["3"])),
+        (StatementSearchSourceTarget, _statement_target_payload(page_indices=[True])),
+        (StatementSearchSourceTarget, _statement_target_payload(page_indices=["3"])),
+    ],
+)
+def test_source_models_reject_non_strict_page_indices(
+    model_cls: type[RagCitationSource] | type[StatementSearchSourceTarget],
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        model_cls.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "payload"),
+    [
+        (
+            RagCitationSource,
+            _rag_source_payload(
+                line_regions=[{"page_index": 3, "bbox_2d": [1, 2, 3]}],
+            ),
+        ),
+        (
+            RagCitationSource,
+            _rag_source_payload(
+                pdf_regions=[{"page_index": 3, "bbox_2d": [1, 2, 3]}],
+            ),
+        ),
+        (
+            StatementSearchSourceTarget,
+            _statement_target_payload(
+                line_regions=[{"page_index": 3, "bbox_2d": [1, 2, 3]}],
+            ),
+        ),
+        (
+            StatementSearchSourceTarget,
+            _statement_target_payload(
+                pdf_regions=[{"page_index": 3, "bbox_2d": [1, 2, 3]}],
+            ),
+        ),
+    ],
+)
+def test_source_models_reject_malformed_region_geometry(
+    model_cls: type[RagCitationSource] | type[StatementSearchSourceTarget],
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        model_cls.model_validate(payload)
 
 
 def test_rag_sources_chunk_rejects_malformed_region_geometry() -> None:
