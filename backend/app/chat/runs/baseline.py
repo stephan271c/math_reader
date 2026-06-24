@@ -10,7 +10,6 @@ from app.chat.context.project_document_context_types import (
 )
 from app.chat.context.project_documents import (
     build_project_documents_context,
-    project_document_snapshot_metadata,
 )
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
@@ -40,9 +39,7 @@ async def ensure_context_baseline(
             documents=documents,
             current_document_id=current_pdf.document_id,
         ),
-        "projectDocumentSnapshots": [
-            project_document_snapshot_metadata(document) for document in documents
-        ],
+        "projectDocumentSnapshots": [document.to_metadata() for document in documents],
         "initialCurrentPdfName": current_pdf.name,
         "initialCurrentPdfDocumentId": current_pdf.document_id,
         "initialCurrentPdfPage": current_page,

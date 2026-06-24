@@ -19,7 +19,6 @@ from app.chat.context.rendering import (
     render_project_documents_added_context,
     render_project_documents_changed_context,
 )
-from app.projects.snapshots import ProjectDocumentSnapshot
 
 if TYPE_CHECKING:
     from app.chat.context.generated_records import GeneratedContextRecord
@@ -154,24 +153,3 @@ def project_document_events_from_generated_context_record(
             f"Expected project-document generated context, got {record.event!r}."
         )
     return record.project_document_events
-
-
-def project_document_event_from_generated_context_record(
-    record: "GeneratedContextRecord",
-) -> ProjectDocumentContextEvent:
-    events = project_document_events_from_generated_context_record(record)
-    return events[0]
-
-
-def project_document_snapshots_from_generated_context_record(
-    record: "GeneratedContextRecord",
-) -> tuple[ProjectDocumentSnapshot, ...]:
-    events = project_document_events_from_generated_context_record(record)
-    return tuple(event.snapshot for event in events)
-
-
-def project_document_snapshot_from_generated_context_record(
-    record: "GeneratedContextRecord",
-) -> ProjectDocumentSnapshot:
-    snapshots = project_document_snapshots_from_generated_context_record(record)
-    return snapshots[0]

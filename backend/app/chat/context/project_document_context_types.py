@@ -115,18 +115,12 @@ def project_document_context_item_from_metadata(
     }
 
 
-def project_document_snapshot_from_metadata(
-    value: object,
-) -> ProjectDocumentSnapshot | None:
-    return ProjectDocumentSnapshot.from_metadata(value)
-
-
 def project_document_context_event_from_metadata(
     value: object,
 ) -> ProjectDocumentContextEvent | None:
     if not isinstance(value, Mapping):
         return None
-    snapshot = project_document_snapshot_from_metadata(value.get("snapshot"))
+    snapshot = ProjectDocumentSnapshot.from_metadata(value.get("snapshot"))
     item = project_document_context_item_from_metadata(
         value.get("item"),
         snapshot=snapshot,

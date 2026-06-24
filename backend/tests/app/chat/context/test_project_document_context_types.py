@@ -9,7 +9,6 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEventMetadata,
     ProjectDocumentContextItem,
     project_document_context_event_from_metadata,
-    project_document_snapshot_from_metadata,
     project_documents_context_from_metadata,
 )
 from app.projects.snapshots import (
@@ -155,20 +154,20 @@ def test_project_document_context_event_to_metadata_returns_fresh_leaf_dicts() -
     "missing_key",
     _SNAPSHOT_DIGEST_KEYS,
 )
-def test_project_document_snapshot_from_metadata_rejects_missing_digest_keys(
+def test_project_document_snapshot_domain_parser_rejects_missing_digest_keys(
     missing_key: str,
 ) -> None:
     assert (
-        project_document_snapshot_from_metadata(
+        ProjectDocumentSnapshot.from_metadata(
             _without_key(_valid_snapshot(), missing_key)
         )
         is None
     )
 
 
-def test_project_document_snapshot_from_metadata_accepts_none_digests() -> None:
+def test_project_document_snapshot_domain_parser_accepts_none_digests() -> None:
     assert (
-        project_document_snapshot_from_metadata(_valid_snapshot())
+        ProjectDocumentSnapshot.from_metadata(_valid_snapshot())
         == _valid_snapshot_object()
     )
 

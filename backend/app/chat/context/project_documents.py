@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.context.events.project_documents import (
     project_document_events_from_generated_context_record,
-    project_document_snapshots_from_generated_context_record,
 )
 from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.types import PdfChatContextBaseline
@@ -22,7 +21,6 @@ from app.chat.context.project_document_context_types import (
 )
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
-    ProjectDocumentSnapshotMetadata,
 )
 
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
@@ -125,7 +123,7 @@ async def project_document_context_diff(
         if known_snapshot is None:
             added.append(_project_document_context_event(document))
             continue
-        if _project_document_snapshot_changed(known_snapshot, document):
+        if document.changed_from(known_snapshot):
             changed.append(_project_document_context_event(document))
     return ProjectDocumentContextDiff(added=tuple(added), changed=tuple(changed))
 
@@ -146,12 +144,6 @@ def project_documents_from_turn(
     return tuple(events)
 
 
-def project_document_snapshot_metadata(
-    document: ProjectDocumentSnapshot,
-) -> ProjectDocumentSnapshotMetadata:
-    return document.to_metadata()
-
-
 def _latest_project_document_snapshots(
     *,
     baseline: PdfChatContextBaseline,
@@ -164,11 +156,8 @@ def _latest_project_document_snapshots(
             "project_document_changed",
         }:
             continue
-        record_snapshots = project_document_snapshots_from_generated_context_record(
-            record
-        )
-        for snapshot in record_snapshots:
-            snapshots[snapshot.id] = snapshot
+        for event in project_document_events_from_generated_context_record(record):
+            snapshots[event.snapshot.id] = event.snapshot
     return snapshots
 
 
@@ -195,13 +184,6 @@ def _baseline_project_document_snapshots(
             if snapshot is not None:
                 snapshots[snapshot.id] = snapshot
     return snapshots
-
-
-def _project_document_snapshot_changed(
-    baseline_snapshot: ProjectDocumentSnapshot,
-    current_snapshot: ProjectDocumentSnapshot,
-) -> bool:
-    return current_snapshot.changed_from(baseline_snapshot)
 
 
 def _ordered_documents(

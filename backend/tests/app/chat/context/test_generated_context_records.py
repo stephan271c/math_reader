@@ -35,10 +35,7 @@ from app.chat.context.events.mentioned_statements import (
 from app.chat.context.events.project_documents import (
     parse_project_document_events_context_metadata,
     parse_project_document_events_context_payload_strict,
-    project_document_event_from_generated_context_record,
     project_document_events_from_generated_context_record,
-    project_document_snapshot_from_generated_context_record,
-    project_document_snapshots_from_generated_context_record,
 )
 from app.chat.context.events.reading_position import (
     current_pdf_from_generated_context_record,
@@ -1748,7 +1745,8 @@ def test_generated_context_record_reads_project_document_event() -> None:
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
-    event = project_document_event_from_generated_context_record(record)
+    events = project_document_events_from_generated_context_record(record)
+    event = events[0]
     assert event is not None
     assert event.item["id"] == document_id
     assert event.item["status"] == "ocr_markdown_no_rag_chunks"
@@ -1791,15 +1789,7 @@ def test_generated_context_record_reads_aggregated_project_document_events() -> 
     assert record is not None
     events = project_document_events_from_generated_context_record(record)
     assert [event.item["id"] for event in events] == document_ids
-    assert [
-        snapshot.id
-        for snapshot in project_document_snapshots_from_generated_context_record(record)
-    ] == document_ids
-    assert project_document_event_from_generated_context_record(record) == events[0]
-    assert (
-        project_document_snapshot_from_generated_context_record(record)
-        == events[0].snapshot
-    )
+    assert [event.snapshot.id for event in events] == document_ids
 
 
 @pytest.mark.parametrize(
