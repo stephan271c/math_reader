@@ -59,12 +59,12 @@ _STREAM_TOOL_CHUNK_TYPES = frozenset(
 __all__ = [
     "ChatStreamArtifactContractError",
     "PersistedUiParts",
+    "ToolStepLedger",
     "ToolOutputResult",
     "required_tool_name",
     "stream_tool_input_chunk",
     "stream_tool_output_chunk",
     "tool_data_chunks",
-    "tool_input_from_args",
     "tool_output_result",
     "tool_step_title",
 ]
@@ -83,26 +83,42 @@ class ToolOutputResult:
     artifact: ToolArtifact | None = None
 
 
-@dataclass(slots=True)
-class PersistedUiParts:
-    parts: list[PersistedUiPart] = field(default_factory=list)
-    tool_part_indexes: dict[str, int] = field(default_factory=dict)
+@dataclass(frozen=True, slots=True)
+class _ToolStep:
+    tool_name: str
+    title: str
 
-    def add_tool_input(
+
+@dataclass(slots=True)
+class ToolStepLedger:
+    persisted_ui_parts: PersistedUiParts = field(
+        default_factory=lambda: PersistedUiParts()
+    )
+    _steps: dict[str, _ToolStep] = field(default_factory=dict)
+    _completed_call_ids: set[str] = field(default_factory=set)
+    _part_indexes_by_call_id: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def parts(self) -> list[PersistedUiPart]:
+        return self.persisted_ui_parts.parts
+
+    def start_tool_call(
         self,
         *,
         tool_call_id: str,
         tool_name: str,
         tool_input: dict[str, Any],
         title: str,
-    ) -> None:
+    ) -> bool:
+        if tool_call_id in self._steps:
+            return False
         checked_tool_name = required_tool_name(
             tool_name,
             context=f"Tool input for {tool_call_id!r}",
         )
-        self.parts.append({"type": "step-start"})
-        tool_part_index = len(self.parts)
-        self.parts.append(
+        self.persisted_ui_parts.parts.append({"type": "step-start"})
+        tool_part_index = len(self.persisted_ui_parts.parts)
+        self.persisted_ui_parts.parts.append(
             _persisted_tool_input_part(
                 tool_call_id=tool_call_id,
                 tool_name=checked_tool_name,
@@ -110,15 +126,49 @@ class PersistedUiParts:
                 title=title,
             )
         )
-        self.tool_part_indexes[tool_call_id] = tool_part_index
+        self._part_indexes_by_call_id[tool_call_id] = tool_part_index
+        self._steps[tool_call_id] = _ToolStep(
+            tool_name=checked_tool_name,
+            title=title,
+        )
+        return True
 
-    def apply_tool_output(
+    def is_completed(self, tool_call_id: str) -> bool:
+        return tool_call_id in self._completed_call_ids
+
+    def complete_tool_call(
+        self,
+        tool_call_id: str,
+        output_result: ToolOutputResult,
+    ) -> bool:
+        if tool_call_id in self._completed_call_ids:
+            return False
+        self._apply_tool_output(tool_call_id, output_result)
+        self._completed_call_ids.add(tool_call_id)
+        return True
+
+    def add_data_chunk(
+        self,
+        chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
+    ) -> None:
+        self.persisted_ui_parts.add_data_chunk(chunk)
+
+    def finish_uncompleted(self) -> int:
+        finished_count = 0
+        for tool_call_id in self._steps:
+            if tool_call_id in self._completed_call_ids:
+                continue
+            self._completed_call_ids.add(tool_call_id)
+            finished_count += 1
+        return finished_count
+
+    def _apply_tool_output(
         self,
         tool_call_id: str,
         output_result: ToolOutputResult,
     ) -> None:
         tool_part_index = self._required_tool_part_index(tool_call_id)
-        matching_part = self.parts[tool_part_index]
+        matching_part = self.persisted_ui_parts.parts[tool_part_index]
         checked_tool_name = required_tool_name(
             output_result.tool_name,
             context=f"Tool output for {tool_call_id!r}",
@@ -132,30 +182,31 @@ class PersistedUiParts:
                 matching_part=matching_part,
             ),
         )
-        self.parts[tool_part_index] = updated_part
+        self.persisted_ui_parts.parts[tool_part_index] = updated_part
 
     def _required_tool_part_index(self, tool_call_id: str) -> int:
-        if tool_call_id not in self.tool_part_indexes:
+        if tool_call_id not in self._part_indexes_by_call_id:
             raise ChatStreamArtifactContractError(
                 f"Tool output for {tool_call_id!r} has no registered input part."
             )
-        tool_part_index = self.tool_part_indexes[tool_call_id]
-        if not 0 <= tool_part_index < len(self.parts):
+        tool_part_index = self._part_indexes_by_call_id[tool_call_id]
+        if not 0 <= tool_part_index < len(self.persisted_ui_parts.parts):
             raise ChatStreamArtifactContractError(
                 f"Tool output for {tool_call_id!r} maps to out-of-range "
                 f"ui part index {tool_part_index}."
             )
         return tool_part_index
 
+
+@dataclass(slots=True)
+class PersistedUiParts:
+    parts: list[PersistedUiPart] = field(default_factory=list)
+
     def add_data_chunk(
         self,
         chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
     ) -> None:
         self.parts.append(_persisted_data_part(chunk))
-
-
-def tool_input_from_args(args: Any) -> dict[str, Any]:
-    return args if isinstance(args, dict) else {}
 
 
 def required_tool_name(value: object, *, context: str) -> str:

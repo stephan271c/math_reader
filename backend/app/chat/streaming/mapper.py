@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages.tool import ToolCall
 
 from app.chat.streaming.langchain_adapter import (
     content_parts_from_message_stream_part,
@@ -12,12 +13,12 @@ from app.chat.streaming.langchain_adapter import (
     stream_part,
 )
 from app.chat.streaming.tool_parts import (
-    PersistedUiParts,
+    ChatStreamArtifactContractError,
+    ToolStepLedger,
     required_tool_name,
     stream_tool_input_chunk,
     stream_tool_output_chunk,
     tool_data_chunks,
-    tool_input_from_args,
     tool_output_result,
     tool_step_title,
 )
@@ -44,9 +45,7 @@ class AssistantStreamState:
     text_part_count: int = 0
     reasoning_part_id: str | None = None
     reasoning_part_count: int = 0
-    active_steps: dict[str, str] = field(default_factory=dict)
-    completed_steps: set[str] = field(default_factory=set)
-    persisted_ui_parts: PersistedUiParts = field(default_factory=PersistedUiParts)
+    tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
 
     def append_text_delta(self, text: str) -> list[StreamChunk]:
         events: list[StreamChunk] = []
@@ -106,10 +105,7 @@ class StreamEventMapper:
 
     def finish_uncompleted_tool_steps(self) -> list[StreamChunk]:
         events: list[StreamChunk] = []
-        for tool_call_id in self.state.active_steps:
-            if tool_call_id in self.state.completed_steps:
-                continue
-            self.state.completed_steps.add(tool_call_id)
+        for _ in range(self.state.tool_steps.finish_uncompleted()):
             events.extend(self.state.finish_active_content_parts())
             events.append(FinishStepChunk())
         return events
@@ -130,23 +126,17 @@ class StreamEventMapper:
     def _events_from_ai_update_message(self, message: AIMessage) -> list[StreamChunk]:
         events: list[StreamChunk] = []
         for tool_call in message.tool_calls:
-            tool_call_id = str(tool_call.get("id") or tool_call.get("name") or uuid4())
-            if tool_call_id in self.state.active_steps:
-                continue
-            tool_name = required_tool_name(
-                tool_call.get("name"),
-                context=f"Tool input for {tool_call_id!r}",
-            )
+            tool_call_id, tool_name, tool_input = _required_tool_call_input(tool_call)
             title = tool_step_title(tool_name)
-            tool_input = tool_input_from_args(tool_call.get("args"))
 
-            self.state.active_steps[tool_call_id] = title
-            self.state.persisted_ui_parts.add_tool_input(
+            started = self.state.tool_steps.start_tool_call(
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 tool_input=tool_input,
                 title=title,
             )
+            if not started:
+                continue
             events.append(StartStepChunk())
             events.append(
                 stream_tool_input_chunk(
@@ -163,16 +153,20 @@ class StreamEventMapper:
         message: ToolMessage,
     ) -> list[StreamChunk]:
         tool_call_id = str(message.tool_call_id)
-        if tool_call_id in self.state.completed_steps:
+        if self.state.tool_steps.is_completed(tool_call_id):
             return []
 
         output_result = tool_output_result(message)
-        self.state.persisted_ui_parts.apply_tool_output(tool_call_id, output_result)
+        completed = self.state.tool_steps.complete_tool_call(
+            tool_call_id,
+            output_result,
+        )
+        if not completed:
+            return []
         data_chunks = tool_data_chunks(tool_call_id, output_result)
         for data_chunk in data_chunks:
-            self.state.persisted_ui_parts.add_data_chunk(data_chunk)
+            self.state.tool_steps.add_data_chunk(data_chunk)
 
-        self.state.completed_steps.add(tool_call_id)
         events: list[StreamChunk] = [
             stream_tool_output_chunk(tool_call_id, output_result),
             *data_chunks,
@@ -189,3 +183,23 @@ class StreamEventMapper:
             elif content_part["type"] == "text":
                 events.extend(self.state.append_text_delta(content_part["text"]))
         return events
+
+
+def _required_tool_call_input(
+    tool_call: ToolCall,
+) -> tuple[str, str, dict[str, Any]]:
+    tool_call_id = tool_call.get("id")
+    if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+        raise ChatStreamArtifactContractError(
+            "Tool input id must be a non-empty string."
+        )
+    tool_name = required_tool_name(
+        tool_call.get("name"),
+        context=f"Tool input for {tool_call_id!r}",
+    )
+    tool_input = tool_call.get("args")
+    if not isinstance(tool_input, dict):
+        raise ChatStreamArtifactContractError(
+            f"Tool input for {tool_call_id!r} args must be a mapping."
+        )
+    return tool_call_id, tool_name, tool_input

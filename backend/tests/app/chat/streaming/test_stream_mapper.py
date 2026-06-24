@@ -13,6 +13,7 @@ from app.chat.streaming.protocol import encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     PersistedUiParts,
+    ToolStepLedger,
 )
 
 from tests.app.chat_streaming_helpers import _ui_chunks
@@ -21,17 +22,17 @@ from tests.app.chat_streaming_helpers import _ui_chunks
 async def _step_events_from_updates(
     stream_data: Any,
     *,
-    active_steps: dict[str, str],
-    active_tool_part_indexes: dict[str, int],
-    completed_steps: set[str],
+    registered_steps: dict[str, object],
+    part_indexes: dict[str, int],
+    completed_call_ids: set[str],
     persisted_ui_parts: list[PersistedUiPart],
 ) -> AsyncIterator[str]:
     state = AssistantStreamState(
-        active_steps=active_steps,
-        completed_steps=completed_steps,
-        persisted_ui_parts=PersistedUiParts(
-            parts=persisted_ui_parts,
-            tool_part_indexes=active_tool_part_indexes,
+        tool_steps=ToolStepLedger(
+            persisted_ui_parts=PersistedUiParts(parts=persisted_ui_parts),
+            _steps=registered_steps,
+            _completed_call_ids=completed_call_ids,
+            _part_indexes_by_call_id=part_indexes,
         ),
     )
     mapper = StreamEventMapper(state)
@@ -193,19 +194,21 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
 
 def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
     state = AssistantStreamState(
-        active_steps={"call-list": "Listing documents"},
-        persisted_ui_parts=PersistedUiParts(
-            parts=[
-                {"type": "step-start"},
-                {
-                    "type": "tool-list_project_documents",
-                    "toolCallId": "call-list",
-                    "state": "input-available",
-                    "input": {},
-                    "title": "Listing documents",
-                },
-            ],
-            tool_part_indexes={"call-list": 1},
+        tool_steps=ToolStepLedger(
+            persisted_ui_parts=PersistedUiParts(
+                parts=[
+                    {"type": "step-start"},
+                    {
+                        "type": "tool-list_project_documents",
+                        "toolCallId": "call-list",
+                        "state": "input-available",
+                        "input": {},
+                        "title": "Listing documents",
+                    },
+                ],
+            ),
+            _steps={"call-list": object()},
+            _part_indexes_by_call_id={"call-list": 1},
         ),
     )
     mapper = StreamEventMapper(state)
@@ -234,13 +237,99 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
     assert second_events == []
 
 
+def test_stream_event_mapper_validates_duplicate_tool_input_before_skip() -> None:
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
+
+    mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "list_project_documents",
+                                    "args": {},
+                                    "id": "call-list",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+            },
+        }
+    )
+    duplicate_with_bad_args = AIMessage.model_construct(
+        content="",
+        tool_calls=[
+            {
+                "name": "list_project_documents",
+                "args": "{}",
+                "id": "call-list",
+                "type": "tool_call",
+            }
+        ],
+    )
+
+    with pytest.raises(ChatStreamArtifactContractError, match="args"):
+        mapper.events_from_agent_chunk(
+            {
+                "type": "updates",
+                "data": {
+                    "agent": {"messages": [duplicate_with_bad_args]},
+                },
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("tool_call", "message"),
+    [
+        (
+            {"name": "read_file", "args": {}, "type": "tool_call"},
+            "id must be a non-empty string",
+        ),
+        (
+            {"name": "read_file", "args": {}, "id": "", "type": "tool_call"},
+            "id must be a non-empty string",
+        ),
+        (
+            {"name": "read_file", "args": "{}", "id": "call-read", "type": "tool_call"},
+            "args must be a mapping",
+        ),
+    ],
+)
+def test_stream_event_mapper_rejects_malformed_tool_input_contract(
+    tool_call: dict[str, object],
+    message: str,
+) -> None:
+    mapper = StreamEventMapper(AssistantStreamState())
+    ai_message = AIMessage.model_construct(content="", tool_calls=[tool_call])
+
+    with pytest.raises(ChatStreamArtifactContractError, match=message):
+        mapper.events_from_agent_chunk(
+            {
+                "type": "updates",
+                "data": {"agent": {"messages": [ai_message]}},
+            }
+        )
+
+
 def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> None:
     state = AssistantStreamState(
-        active_steps={"call-rag": "Retrieving context"},
-        completed_steps={"call-rag"},
-        persisted_ui_parts=PersistedUiParts(
-            parts=[{"type": "step-start"}],
-            tool_part_indexes={"call-rag": 99},
+        tool_steps=ToolStepLedger(
+            persisted_ui_parts=PersistedUiParts(
+                parts=[
+                    {"type": "step-start"},
+                ],
+            ),
+            _steps={"call-rag": object()},
+            _completed_call_ids={"call-rag"},
+            _part_indexes_by_call_id={"call-rag": 99},
         ),
     )
     mapper = StreamEventMapper(state)
@@ -268,35 +357,39 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
 
 def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> None:
     state = AssistantStreamState(
-        active_steps={
-            "call-open": "Listing documents",
-            "call-done": "Reading PDF markdown",
-        },
-        completed_steps={"call-done"},
+        tool_steps=ToolStepLedger(
+            _steps={
+                "call-open": object(),
+                "call-done": object(),
+            },
+            _completed_call_ids={"call-done"},
+        ),
     )
     mapper = StreamEventMapper(state)
 
     events = mapper.finish_uncompleted_tool_steps()
 
     assert [event.type for event in events] == ["finish-step"]
-    assert state.completed_steps == {"call-open", "call-done"}
+    assert state.tool_steps.finish_uncompleted() == 0
 
 
 def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> None:
     state = AssistantStreamState(
-        active_steps={"call-rag": "Retrieving context"},
-        persisted_ui_parts=PersistedUiParts(
-            parts=[
-                {"type": "step-start"},
-                {
-                    "type": "tool-retrieve_project_context",
-                    "toolCallId": "call-rag",
-                    "state": "input-available",
-                    "input": {"query": "compactness"},
-                    "title": "Retrieving context",
-                },
-            ],
-            tool_part_indexes={"call-rag": 1},
+        tool_steps=ToolStepLedger(
+            persisted_ui_parts=PersistedUiParts(
+                parts=[
+                    {"type": "step-start"},
+                    {
+                        "type": "tool-retrieve_project_context",
+                        "toolCallId": "call-rag",
+                        "state": "input-available",
+                        "input": {"query": "compactness"},
+                        "title": "Retrieving context",
+                    },
+                ],
+            ),
+            _steps={"call-rag": object()},
+            _part_indexes_by_call_id={"call-rag": 1},
         ),
     )
     mapper = StreamEventMapper(state)
@@ -340,10 +433,9 @@ def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> No
             }
         )
 
-    assert state.completed_steps == set()
     finish_events = mapper.finish_uncompleted_tool_steps()
     assert [event.type for event in finish_events] == ["finish-step"]
-    assert state.completed_steps == {"call-rag"}
+    assert state.tool_steps.finish_uncompleted() == 0
 
 
 async def test_step_events_raise_on_stale_tool_part_index() -> None:
@@ -364,9 +456,9 @@ async def test_step_events_raise_on_stale_tool_part_index() -> None:
                         ]
                     }
                 },
-                active_steps={"call-list": "Listing documents"},
-                active_tool_part_indexes={"call-list": 99},
-                completed_steps=set(),
+                registered_steps={"call-list": object()},
+                part_indexes={"call-list": 99},
+                completed_call_ids=set(),
                 persisted_ui_parts=persisted_ui_parts,
             )
         ]
@@ -400,9 +492,9 @@ async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None
                         ]
                     }
                 },
-                active_steps={"call-mixed": "Using statement search"},
-                active_tool_part_indexes={"call-mixed": 1},
-                completed_steps=set(),
+                registered_steps={"call-mixed": object()},
+                part_indexes={"call-mixed": 1},
+                completed_call_ids=set(),
                 persisted_ui_parts=persisted_ui_parts,
             )
         ]
@@ -433,9 +525,9 @@ async def test_step_events_title_read_file_tool() -> None:
                     ]
                 }
             },
-            active_steps={},
-            active_tool_part_indexes={},
-            completed_steps=set(),
+            registered_steps={},
+            part_indexes={},
+            completed_call_ids=set(),
             persisted_ui_parts=[],
         )
     ]
@@ -475,9 +567,9 @@ async def test_step_events_reject_empty_tool_input_name() -> None:
                         ]
                     }
                 },
-                active_steps={},
-                active_tool_part_indexes={},
-                completed_steps=set(),
+                registered_steps={},
+                part_indexes={},
+                completed_call_ids=set(),
                 persisted_ui_parts=[],
             )
         ]
@@ -527,9 +619,9 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
                     ]
                 }
             },
-            active_steps={"call-statement": "Using statement search"},
-            active_tool_part_indexes={"call-statement": 1},
-            completed_steps=set(),
+            registered_steps={"call-statement": object()},
+            part_indexes={"call-statement": 1},
+            completed_call_ids=set(),
             persisted_ui_parts=persisted_ui_parts,
         )
     ]
@@ -612,9 +704,9 @@ async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
                     ]
                 }
             },
-            active_steps={"call-rag": "Retrieving context"},
-            active_tool_part_indexes={"call-rag": 1},
-            completed_steps=set(),
+            registered_steps={"call-rag": object()},
+            part_indexes={"call-rag": 1},
+            completed_call_ids=set(),
             persisted_ui_parts=persisted_ui_parts,
         )
     ]
@@ -670,9 +762,9 @@ async def test_step_events_title_invalid_tool() -> None:
                     ]
                 }
             },
-            active_steps={},
-            active_tool_part_indexes={},
-            completed_steps=set(),
+            registered_steps={},
+            part_indexes={},
+            completed_call_ids=set(),
             persisted_ui_parts=[],
         )
     ]

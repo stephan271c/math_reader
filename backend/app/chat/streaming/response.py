@@ -100,6 +100,9 @@ async def stream_chat_response(
             for event_chunk in mapper.events_from_agent_chunk(chunk):
                 yield encode_ui_sse_chunk(event_chunk)
 
+        for event_chunk in mapper.finish_uncompleted_tool_steps():
+            yield encode_ui_sse_chunk(event_chunk)
+
         # Reasoning is live-only: do not persist private thinking text in message
         # content or metadata_json.ui_parts for historical rehydration.
         for event_chunk in state.finish_active_content_parts():
@@ -110,7 +113,7 @@ async def stream_chat_response(
             assistant_message_id=state.assistant_message_id,
             turn_id=prepared.turn_id,
             emitted_text=state.emitted_text,
-            persisted_ui_parts=state.persisted_ui_parts.parts,
+            persisted_ui_parts=state.tool_steps.parts,
             citation_context=citation_context,
             replacement_plan=prepared.replacement_plan,
         )

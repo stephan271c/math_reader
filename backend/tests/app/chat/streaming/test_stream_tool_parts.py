@@ -7,22 +7,24 @@ from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     PersistedUiParts,
     ToolOutputResult,
+    ToolStepLedger,
     tool_data_chunks,
     tool_output_result,
 )
 
 
-def test_persisted_ui_parts_adds_tool_input_part() -> None:
-    persisted = PersistedUiParts()
+def test_tool_step_ledger_adds_tool_input_part() -> None:
+    ledger = ToolStepLedger()
 
-    persisted.add_tool_input(
+    started = ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
         tool_input={"limit": 5},
         title="Listing documents",
     )
 
-    assert persisted.parts == [
+    assert started is True
+    assert ledger.parts == [
         {"type": "step-start"},
         {
             "type": "tool-list_project_documents",
@@ -32,19 +34,18 @@ def test_persisted_ui_parts_adds_tool_input_part() -> None:
             "title": "Listing documents",
         },
     ]
-    assert persisted.tool_part_indexes == {"call-list": 1}
 
 
-def test_persisted_ui_parts_applies_successful_tool_output() -> None:
-    persisted = PersistedUiParts()
-    persisted.add_tool_input(
+def test_tool_step_ledger_applies_successful_tool_output() -> None:
+    ledger = ToolStepLedger()
+    ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
         tool_input={},
         title="Listing documents",
     )
 
-    persisted.apply_tool_output(
+    completed = ledger.complete_tool_call(
         "call-list",
         ToolOutputResult(
             status="success",
@@ -53,7 +54,8 @@ def test_persisted_ui_parts_applies_successful_tool_output() -> None:
         ),
     )
 
-    assert persisted.parts[1] == {
+    assert completed is True
+    assert ledger.parts[1] == {
         "type": "tool-list_project_documents",
         "toolCallId": "call-list",
         "state": "output-available",
@@ -63,23 +65,25 @@ def test_persisted_ui_parts_applies_successful_tool_output() -> None:
     }
 
 
-def test_persisted_ui_parts_applies_error_tool_output() -> None:
-    persisted = PersistedUiParts(
-        parts=[
-            {"type": "step-start"},
-            {
-                "type": "tool-read_file",
-                "toolCallId": "call-read",
-                "state": "output-available",
-                "input": {"document_id": "doc-1"},
-                "title": "Reading PDF markdown",
-                "output": "old output",
-            },
-        ],
-        tool_part_indexes={"call-read": 1},
+def test_tool_step_ledger_applies_error_tool_output() -> None:
+    ledger = ToolStepLedger()
+    ledger.start_tool_call(
+        tool_call_id="call-read",
+        tool_name="read_file",
+        tool_input={"document_id": "doc-1"},
+        title="Reading PDF markdown",
     )
+    ledger.complete_tool_call(
+        "call-read",
+        ToolOutputResult(
+            status="success",
+            output="old output",
+            tool_name="read_file",
+        ),
+    )
+    ledger._completed_call_ids.clear()
 
-    persisted.apply_tool_output(
+    ledger.complete_tool_call(
         "call-read",
         ToolOutputResult(
             status="error",
@@ -89,7 +93,7 @@ def test_persisted_ui_parts_applies_error_tool_output() -> None:
         ),
     )
 
-    assert persisted.parts[1] == {
+    assert ledger.parts[1] == {
         "type": "tool-read_file",
         "toolCallId": "call-read",
         "state": "output-error",
@@ -99,11 +103,11 @@ def test_persisted_ui_parts_applies_error_tool_output() -> None:
     }
 
 
-def test_persisted_ui_parts_missing_tool_call_id_raises() -> None:
-    persisted = PersistedUiParts(parts=[], tool_part_indexes={})
+def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
+    ledger = ToolStepLedger()
 
     with pytest.raises(ChatStreamArtifactContractError):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "missing-call",
             ToolOutputResult(
                 status="success",
@@ -113,14 +117,15 @@ def test_persisted_ui_parts_missing_tool_call_id_raises() -> None:
         )
 
 
-def test_persisted_ui_parts_out_of_range_tool_index_raises() -> None:
-    persisted = PersistedUiParts(
-        parts=[{"type": "step-start"}],
-        tool_part_indexes={"call-list": 99},
+def test_tool_step_ledger_out_of_range_tool_index_raises() -> None:
+    ledger = ToolStepLedger(
+        persisted_ui_parts=PersistedUiParts(parts=[{"type": "step-start"}]),
+        _steps={"call-list": object()},
+        _part_indexes_by_call_id={"call-list": 99},
     )
 
     with pytest.raises(ChatStreamArtifactContractError):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(
                 status="success",
@@ -130,14 +135,15 @@ def test_persisted_ui_parts_out_of_range_tool_index_raises() -> None:
         )
 
 
-def test_persisted_ui_parts_non_tool_part_index_raises() -> None:
-    persisted = PersistedUiParts(
-        parts=[{"type": "step-start"}],
-        tool_part_indexes={"call-list": 0},
+def test_tool_step_ledger_non_tool_part_index_raises() -> None:
+    ledger = ToolStepLedger(
+        persisted_ui_parts=PersistedUiParts(parts=[{"type": "step-start"}]),
+        _steps={"call-list": object()},
+        _part_indexes_by_call_id={"call-list": 0},
     )
 
     with pytest.raises(ChatStreamArtifactContractError):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(
                 status="success",
@@ -147,24 +153,27 @@ def test_persisted_ui_parts_non_tool_part_index_raises() -> None:
         )
 
 
-def test_persisted_ui_parts_wrong_type_with_matching_tool_call_id_raises() -> None:
-    persisted = PersistedUiParts(
-        parts=[
-            {
-                "type": "data-rag-sources",
-                "id": "call-list",
-                "toolCallId": "call-list",
-                "data": {},
-            }
-        ],
-        tool_part_indexes={"call-list": 0},
+def test_tool_step_ledger_wrong_type_with_matching_tool_call_id_raises() -> None:
+    ledger = ToolStepLedger(
+        persisted_ui_parts=PersistedUiParts(
+            parts=[
+                {
+                    "type": "data-rag-sources",
+                    "id": "call-list",
+                    "toolCallId": "call-list",
+                    "data": {},
+                }
+            ],
+        ),
+        _steps={"call-list": object()},
+        _part_indexes_by_call_id={"call-list": 0},
     )
 
     with pytest.raises(
         ChatStreamArtifactContractError,
         match="call-list.*data-rag-sources",
     ):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(
                 status="success",
@@ -174,7 +183,7 @@ def test_persisted_ui_parts_wrong_type_with_matching_tool_call_id_raises() -> No
         )
 
 
-def test_persisted_ui_parts_wrong_tool_part_type_with_matching_tool_call_id_raises() -> (
+def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises() -> (
     None
 ):
     persisted_part = {
@@ -185,13 +194,14 @@ def test_persisted_ui_parts_wrong_tool_part_type_with_matching_tool_call_id_rais
         "title": "Reading PDF markdown",
         "output": "old output",
     }
-    persisted = PersistedUiParts(
-        parts=[persisted_part.copy()],
-        tool_part_indexes={"call-list": 0},
+    ledger = ToolStepLedger(
+        persisted_ui_parts=PersistedUiParts(parts=[persisted_part.copy()]),
+        _steps={"call-list": object()},
+        _part_indexes_by_call_id={"call-list": 0},
     )
 
     with pytest.raises(ChatStreamArtifactContractError) as exc_info:
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(
                 status="success",
@@ -204,30 +214,31 @@ def test_persisted_ui_parts_wrong_tool_part_type_with_matching_tool_call_id_rais
     assert "call-list" in error
     assert "tool-list_project_documents" in error
     assert "tool-read_file" in error
-    assert persisted.parts[0] == persisted_part
+    assert ledger.parts[0] == persisted_part
 
 
-def test_persisted_ui_parts_stream_tool_chunk_with_matching_tool_call_id_raises() -> (
-    None
-):
-    persisted = PersistedUiParts(
-        parts=[
-            {
-                "type": "tool-input-available",
-                "toolCallId": "call-list",
-                "toolName": "list_project_documents",
-                "input": {},
-                "title": "Listing documents",
-            }
-        ],
-        tool_part_indexes={"call-list": 0},
+def test_tool_step_ledger_stream_tool_chunk_with_matching_tool_call_id_raises() -> None:
+    ledger = ToolStepLedger(
+        persisted_ui_parts=PersistedUiParts(
+            parts=[
+                {
+                    "type": "tool-input-available",
+                    "toolCallId": "call-list",
+                    "toolName": "list_project_documents",
+                    "input": {},
+                    "title": "Listing documents",
+                }
+            ],
+        ),
+        _steps={"call-list": object()},
+        _part_indexes_by_call_id={"call-list": 0},
     )
 
     with pytest.raises(
         ChatStreamArtifactContractError,
         match="call-list.*tool-input-available",
     ):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(
                 status="success",
@@ -237,22 +248,25 @@ def test_persisted_ui_parts_stream_tool_chunk_with_matching_tool_call_id_raises(
         )
 
 
-def test_persisted_ui_parts_mismatched_tool_call_id_raises() -> None:
-    persisted = PersistedUiParts(
-        parts=[
-            {
-                "type": "tool-list_project_documents",
-                "toolCallId": "other-call",
-                "state": "input-available",
-                "input": {},
-                "title": "Listing documents",
-            }
-        ],
-        tool_part_indexes={"call-list": 0},
+def test_tool_step_ledger_mismatched_tool_call_id_raises() -> None:
+    ledger = ToolStepLedger(
+        persisted_ui_parts=PersistedUiParts(
+            parts=[
+                {
+                    "type": "tool-list_project_documents",
+                    "toolCallId": "other-call",
+                    "state": "input-available",
+                    "input": {},
+                    "title": "Listing documents",
+                }
+            ],
+        ),
+        _steps={"call-list": object()},
+        _part_indexes_by_call_id={"call-list": 0},
     )
 
     with pytest.raises(ChatStreamArtifactContractError):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(
                 status="success",
@@ -262,9 +276,9 @@ def test_persisted_ui_parts_mismatched_tool_call_id_raises() -> None:
         )
 
 
-def test_persisted_ui_parts_empty_tool_output_name_raises() -> None:
-    persisted = PersistedUiParts()
-    persisted.add_tool_input(
+def test_tool_step_ledger_empty_tool_output_name_raises() -> None:
+    ledger = ToolStepLedger()
+    ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
         tool_input={},
@@ -275,7 +289,7 @@ def test_persisted_ui_parts_empty_tool_output_name_raises() -> None:
         ChatStreamArtifactContractError,
         match="Tool output for 'call-list' tool name must be a non-empty string",
     ):
-        persisted.apply_tool_output(
+        ledger.complete_tool_call(
             "call-list",
             ToolOutputResult(status="success", output=[], tool_name=""),
         )

@@ -68,6 +68,88 @@ async def test_stream_error_after_open_tool_step_propagates(client, app) -> None
     assert [message["role"] for message in messages] == ["human"]
 
 
+async def test_chat_stream_closes_unfinished_tool_step_before_persistence(
+    client,
+    app,
+) -> None:
+    class UnfinishedToolAgent:
+        async def astream(
+            self,
+            agent_input: PdfTurnAgentInput,
+            *,
+            config: dict,
+            context: dict,
+            stream_mode: object,
+            version: str,
+        ) -> AsyncIterator[dict]:
+            del agent_input, config, context, stream_mode, version
+            yield {
+                "type": "updates",
+                "data": {
+                    "agent": {
+                        "messages": [
+                            AIMessage(
+                                content="",
+                                tool_calls=[
+                                    {
+                                        "name": "list_project_documents",
+                                        "args": {},
+                                        "id": "call-list",
+                                        "type": "tool_call",
+                                    }
+                                ],
+                            )
+                        ]
+                    }
+                },
+            }
+
+    app.state.pdf_chat_agent = UnfinishedToolAgent()
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Unfinished tool"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Start a tool"},
+    )
+
+    assert response.status_code == 200
+    assert_chunk_types(
+        response.text,
+        [
+            "start",
+            "start-step",
+            "tool-input-available",
+            "finish-step",
+            "message-metadata",
+            "finish",
+            "[DONE]",
+        ],
+    )
+    chunks = _ui_chunks(response.text)
+    assert (
+        sum(
+            1
+            for chunk in chunks
+            if isinstance(chunk, dict) and chunk["type"] == "finish-step"
+        )
+        == 1
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    tool_part = messages[-1]["metadata_json"]["ui_parts"][1]
+    assert tool_part == {
+        "type": "tool-list_project_documents",
+        "toolCallId": "call-list",
+        "state": "input-available",
+        "input": {},
+        "title": "Listing documents",
+    }
+
+
 async def test_chat_restarts_reasoning_after_tool_step_finish(client, app) -> None:
     class ReasoningToolAgent:
         async def astream(
