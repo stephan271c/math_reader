@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessageChunk, SystemMessage
 
 from app.chat.agent.runtime_config import pdf_chat_agent_config
@@ -12,7 +13,6 @@ from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from tests.app.chat_streaming_helpers import (
     assert_chunk_types,
     assert_empty_success_chunks,
-    assert_stream_error_chunks,
     _create_chat_thread,
     _EmptyAgent,
     _FailingAgent,
@@ -139,13 +139,11 @@ async def test_stream_error_does_not_persist_assistant_message(client, app) -> N
     project = (await client.post("/api/v1/projects", json={"name": "Errors"})).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "This should fail"},
-    )
-
-    assert response.status_code == 200
-    assert_stream_error_chunks(response.text, error_text="bad llm configuration")
+    with pytest.raises(RuntimeError, match="bad llm configuration"):
+        await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+            json={"message": "This should fail"},
+        )
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
@@ -183,17 +181,16 @@ async def test_system_message_stream_chunk_is_rejected_without_leaking_content(
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Do not leak context"},
-    )
+    with pytest.raises(RuntimeError) as exc_info:
+        await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+            json={"message": "Do not leak context"},
+        )
 
-    assert response.status_code == 200
-    assert_stream_error_chunks(
-        response.text,
-        error_text="Internal system messages cannot be streamed to the UI.",
+    assert "Internal system messages cannot be streamed to the UI." in str(
+        exc_info.value
     )
-    assert "private generated context" not in response.text
+    assert "private generated context" not in str(exc_info.value)
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")

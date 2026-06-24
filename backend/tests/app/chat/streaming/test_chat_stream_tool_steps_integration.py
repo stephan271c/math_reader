@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.agent.input_types import PdfTurnAgentInput
@@ -9,14 +10,13 @@ from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 from tests.app.chat_streaming_helpers import (
     assert_chunk_types,
-    assert_stream_error_chunks,
     _create_chat_thread,
     _message_stream_part,
     _ui_chunks,
 )
 
 
-async def test_stream_error_closes_open_tool_step(client, app) -> None:
+async def test_stream_error_after_open_tool_step_propagates(client, app) -> None:
     class FailingAfterToolStartAgent:
         async def astream(
             self,
@@ -56,25 +56,11 @@ async def test_stream_error_closes_open_tool_step(client, app) -> None:
     ).json()
     thread = await _create_chat_thread(client, project["id"])
 
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-        json={"message": "Start a tool then fail"},
-    )
-
-    assert response.status_code == 200
-    assert_stream_error_chunks(
-        response.text,
-        error_text="tool step failed",
-        expected_types=[
-            "start",
-            "start-step",
-            "tool-input-available",
-            "finish-step",
-            "error",
-            "finish",
-            "[DONE]",
-        ],
-    )
+    with pytest.raises(RuntimeError, match="tool step failed"):
+        await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+            json={"message": "Start a tool then fail"},
+        )
 
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from time import perf_counter
 from uuid import UUID
@@ -21,11 +20,9 @@ from app.chat.streaming.persistence import (
     stream_message_metadata,
 )
 from app.chat.streaming.protocol import (
-    ErrorChunk,
     FinishChunk,
     MessageMetadataChunk,
     StartChunk,
-    StreamChunk,
     encode_ui_done,
     encode_ui_sse_chunk,
 )
@@ -38,8 +35,6 @@ __all__ = [
     "stream_chat_response",
     "stream_headers",
 ]
-
-logger = logging.getLogger(__name__)
 
 
 def stream_headers() -> dict[str, str]:
@@ -67,26 +62,64 @@ async def stream_chat_response(
     error_message: str | None = None
     try:
         request_id = require_request_id(request)
+        thread_id = prepared.thread_id
         correlation = _stream_correlation(
             request_id=request_id,
             prepared=prepared,
             assistant_message_id=state.assistant_message_id,
         )
-        async for chunk in _stream_agent_chunks(
-            request=request,
-            prepared=prepared,
-            state=state,
-            correlation=correlation,
+        agent = await get_pdf_chat_agent(request)
+        mapper = StreamEventMapper(state)
+        citation_context = citation_context_from_chat_context(prepared.context)
+        message_metadata = stream_message_metadata(
+            assistant_message_id=state.assistant_message_id,
+            citation_context=citation_context,
+        )
+
+        yield encode_ui_sse_chunk(
+            StartChunk(
+                messageId=str(state.assistant_message_id),
+                messageMetadata=message_metadata,
+            )
+        )
+
+        async for chunk in agent.astream(
+            prepared.agent_input,
+            config=pdf_chat_agent_config(
+                str(thread_id),
+                checkpoint_id=prepared.checkpoint_id,
+                turn_id=str(prepared.turn_id),
+            ),
+            context=_agent_context_with_observability(
+                prepared=prepared,
+                correlation=correlation,
+            ),
+            stream_mode=["updates", "messages"],
+            version="v2",
         ):
-            if isinstance(chunk, ErrorChunk):
-                status = "failed"
-                error_type = "ChatStreamError"
-                error_message = chunk.error_text
-            if isinstance(chunk, FinishChunk) and chunk.finish_reason == "error":
-                status = "failed"
-                error_type = error_type or "ChatStreamError"
-            yield encode_ui_sse_chunk(chunk)
-        status = status or "completed"
+            for event_chunk in mapper.events_from_agent_chunk(chunk):
+                yield encode_ui_sse_chunk(event_chunk)
+
+        # Reasoning is live-only: do not persist private thinking text in message
+        # content or metadata_json.ui_parts for historical rehydration.
+        for event_chunk in state.finish_active_content_parts():
+            yield encode_ui_sse_chunk(event_chunk)
+
+        await persist_assistant_message(
+            thread_id=thread_id,
+            assistant_message_id=state.assistant_message_id,
+            turn_id=prepared.turn_id,
+            emitted_text=state.emitted_text,
+            persisted_ui_parts=state.persisted_ui_parts.parts,
+            citation_context=citation_context,
+            replacement_plan=prepared.replacement_plan,
+        )
+
+        yield encode_ui_sse_chunk(
+            MessageMetadataChunk(messageMetadata=message_metadata)
+        )
+        yield encode_ui_sse_chunk(FinishChunk(finishReason="stop"))
+        status = "completed"
         yield encode_ui_done()
     except (asyncio.CancelledError, GeneratorExit) as exc:
         status = "cancelled"
@@ -110,70 +143,6 @@ async def stream_chat_response(
                 error_type=error_type,
                 error_message=error_message,
             )
-
-
-async def _stream_agent_chunks(
-    *,
-    request: Request,
-    prepared: PreparedChatRun,
-    state: AssistantStreamState,
-    correlation: CorrelationSnapshot,
-) -> AsyncIterator[StreamChunk]:
-    agent = await get_pdf_chat_agent(request)
-    thread_id = prepared.thread_id
-    mapper = StreamEventMapper(state)
-    citation_context = citation_context_from_chat_context(prepared.context)
-    message_metadata = stream_message_metadata(
-        assistant_message_id=state.assistant_message_id,
-        citation_context=citation_context,
-    )
-
-    yield StartChunk(
-        messageId=str(state.assistant_message_id),
-        messageMetadata=message_metadata,
-    )
-
-    try:
-        async for chunk in agent.astream(
-            prepared.agent_input,
-            config=pdf_chat_agent_config(
-                str(thread_id),
-                checkpoint_id=prepared.checkpoint_id,
-                turn_id=str(prepared.turn_id),
-            ),
-            context=_agent_context_with_observability(
-                prepared=prepared,
-                correlation=correlation,
-            ),
-            stream_mode=["updates", "messages"],
-            version="v2",
-        ):
-            for event_chunk in mapper.events_from_agent_chunk(chunk):
-                yield event_chunk
-
-        # Reasoning is live-only: do not persist private thinking text in message
-        # content or metadata_json.ui_parts for historical rehydration.
-        for event_chunk in mapper.finish_active_content_parts():
-            yield event_chunk
-
-        await persist_assistant_message(
-            thread_id=thread_id,
-            assistant_message_id=state.assistant_message_id,
-            turn_id=prepared.turn_id,
-            emitted_text=state.emitted_text,
-            persisted_ui_parts=state.persisted_ui_parts.parts,
-            citation_context=citation_context,
-            replacement_plan=prepared.replacement_plan,
-        )
-
-        yield MessageMetadataChunk(messageMetadata=message_metadata)
-        yield FinishChunk(finishReason="stop")
-    except Exception as exc:
-        logger.exception("PDF chat stream failed for thread %s", thread_id)
-        for event_chunk in mapper.finish_uncompleted_tool_steps():
-            yield event_chunk
-        yield ErrorChunk(errorText=str(exc))
-        yield FinishChunk(finishReason="error")
 
 
 def _stream_correlation(

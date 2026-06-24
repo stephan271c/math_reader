@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime_config import pdf_chat_agent_config
@@ -10,7 +11,6 @@ from app.chat.repository import ChatRepository
 
 from tests.app.chat_streaming_helpers import (
     assert_empty_success_chunks,
-    assert_stream_error_chunks,
     _CountingStreamingChatModel,
     _create_chat_thread,
     _EmptyAgent,
@@ -41,13 +41,12 @@ async def test_rerun_stream_error_keeps_existing_turn(client, app) -> None:
     ).json()
 
     app.state.pdf_chat_agent = _FailingAgent()
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[-1]['id']}/rerun/stream",
-        json={"selection": None},
-    )
+    with pytest.raises(RuntimeError, match="bad llm configuration"):
+        await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[-1]['id']}/rerun/stream",
+            json={"selection": None},
+        )
 
-    assert response.status_code == 200
-    assert_stream_error_chunks(response.text, error_text="bad llm configuration")
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
@@ -77,13 +76,12 @@ async def test_edit_stream_error_keeps_existing_turn(client, app) -> None:
     ).json()
 
     app.state.pdf_chat_agent = _FailingAgent()
-    response = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[0]['id']}/edit/stream",
-        json={"message": "Edited text", "selection": None},
-    )
+    with pytest.raises(RuntimeError, match="bad llm configuration"):
+        await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[0]['id']}/edit/stream",
+            json={"message": "Edited text", "selection": None},
+        )
 
-    assert response.status_code == 200
-    assert_stream_error_chunks(response.text, error_text="bad llm configuration")
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()

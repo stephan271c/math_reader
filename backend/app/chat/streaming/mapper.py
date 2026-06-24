@@ -104,16 +104,13 @@ class StreamEventMapper:
             return self._events_from_message_chunk(stream_data)
         return []
 
-    def finish_active_content_parts(self) -> list[StreamChunk]:
-        return self.state.finish_active_content_parts()
-
     def finish_uncompleted_tool_steps(self) -> list[StreamChunk]:
         events: list[StreamChunk] = []
         for tool_call_id in self.state.active_steps:
             if tool_call_id in self.state.completed_steps:
                 continue
             self.state.completed_steps.add(tool_call_id)
-            events.extend(self.finish_active_content_parts())
+            events.extend(self.state.finish_active_content_parts())
             events.append(FinishStepChunk())
         return events
 
@@ -180,7 +177,7 @@ class StreamEventMapper:
             stream_tool_output_chunk(tool_call_id, output_result),
             *data_chunks,
         ]
-        events.extend(self.finish_active_content_parts())
+        events.extend(self.state.finish_active_content_parts())
         events.append(FinishStepChunk())
         return events
 

@@ -16,7 +16,6 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 
 
-_STREAM_ERROR_CHUNK_TYPES = ("start", "error", "finish", "[DONE]")
 _EMPTY_SUCCESS_CHUNK_TYPES = ("start", "message-metadata", "finish", "[DONE]")
 
 
@@ -42,32 +41,6 @@ def _chunk_types(body: str) -> list[str]:
 
 def assert_chunk_types(body: str, expected: list[str] | tuple[str, ...]) -> None:
     assert _chunk_types(body) == list(expected)
-
-
-def assert_stream_error_chunks(
-    body: str,
-    *,
-    error_text: str,
-    expected_types: list[str] | tuple[str, ...] = _STREAM_ERROR_CHUNK_TYPES,
-) -> None:
-    chunks = _ui_chunks(body)
-    assert [
-        chunk if isinstance(chunk, str) else chunk["type"] for chunk in chunks
-    ] == list(expected_types)
-    assert chunks[0] == _expected_start_chunk(chunks[0])
-    assert chunks[-1] == "[DONE]"
-    assert chunks[-2] == {"type": "finish", "finishReason": "error"}
-
-    error_chunks = [
-        chunk
-        for chunk in chunks
-        if isinstance(chunk, dict) and chunk.get("type") == "error"
-    ]
-    assert error_chunks == [{"type": "error", "errorText": error_text}]
-
-    for chunk in chunks[1:-2]:
-        if isinstance(chunk, dict) and chunk["type"] in {"start-step", "finish-step"}:
-            assert chunk == {"type": chunk["type"]}
 
 
 def assert_empty_success_chunks(body: str) -> None:
