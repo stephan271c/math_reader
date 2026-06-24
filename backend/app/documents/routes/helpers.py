@@ -22,16 +22,6 @@ async def require_basic_document(
     return document
 
 
-async def require_read_document(
-    repository: DocumentsRepository,
-    document_id: UUID,
-):
-    document = await repository.get_for_read(document_id)
-    if document is None:
-        raise DocumentNotFoundError()
-    return document
-
-
 async def require_pdf_read_document(
     repository: DocumentsRepository,
     document_id: UUID,

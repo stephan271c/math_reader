@@ -10,8 +10,8 @@ from app.api.extraction_config import resolve_request_extraction_config
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
 from app.document_pipeline.dispatch import DocumentPipelineDispatchError
+from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.routes.helpers import require_read_document
 from app.documents.schemas import DocumentRead
 from app.documents.serialization.documents import serialize_document
 from app.ingestion.exceptions import DocumentOcrEnqueueError
@@ -43,7 +43,9 @@ async def get_document(
     document_id: UUID, session: AsyncSession = Depends(get_session)
 ) -> DocumentRead:
     repository = DocumentsRepository(session)
-    document = await require_read_document(repository, document_id)
+    document = await repository.get_for_read(document_id)
+    if document is None:
+        raise DocumentNotFoundError()
     return serialize_document(document)
 
 

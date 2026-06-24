@@ -150,6 +150,32 @@ def _chat_anchor_context():
     )()
 
 
+async def test_get_document_returns_serialized_document(client, app_factory) -> None:
+    document_id = await app_factory.create_document(
+        title="Readable Document",
+        original_filename="readable.pdf",
+        status=DocumentStatus.uploaded,
+    )
+
+    response = await client.get(f"/api/v1/documents/{document_id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["id"] == str(document_id)
+    assert payload["title"] == "Readable Document"
+    assert payload["original_filename"] == "readable.pdf"
+    assert payload["file_size"] == 1
+    assert payload["status"] == "uploaded"
+    assert payload["project_ids"] == []
+
+
+async def test_get_document_returns_404_when_missing(client) -> None:
+    response = await client.get(f"/api/v1/documents/{uuid4()}")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "document_not_found"
+
+
 async def test_project_document_listing_does_not_load_large_artifact_fields(
     session_factory,
     app_factory,
