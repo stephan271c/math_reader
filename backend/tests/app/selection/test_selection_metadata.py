@@ -140,7 +140,7 @@ def test_selection_input_from_metadata_parses_full_selection() -> None:
         ],
         "selection_expansion": {
             "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": None, "end": 8},
+            "expanded_offsets": {"start": 1, "end": 8},
             "threshold": 0.5,
             "expanded_statement_indices": [1, 2],
             "expanded_statement_names": ["Theorem 1"],
@@ -188,7 +188,7 @@ def test_selection_input_from_metadata_parses_full_selection() -> None:
         ],
         "selection_expansion": {
             "original_offsets": {"start": 1, "end": 5},
-            "expanded_offsets": {"start": None, "end": 8},
+            "expanded_offsets": {"start": 1, "end": 8},
             "threshold": 0.5,
             "expanded_statement_indices": [1, 2],
             "expanded_statement_names": ["Theorem 1"],
@@ -309,19 +309,70 @@ def test_selection_input_from_metadata_rejects_malformed_statements() -> None:
     )
 
 
-def test_selection_input_from_metadata_rejects_malformed_expansion() -> None:
+@pytest.mark.parametrize(
+    "selection_expansion",
+    [
+        {
+            "original_offsets": {"start": None, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 2},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": None, "end": 2},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 2, "end": 1},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": -1, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 2},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 2},
+            "threshold": 0.5,
+            "expanded_statement_indices": [False],
+        },
+        {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 2},
+            "threshold": 0.5,
+            "expanded_statement_indices": [-1],
+        },
+        {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 2},
+            "threshold": float("inf"),
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 0, "end": 1},
+            "expanded_offsets": {"start": 0, "end": 2},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+            "unexpected": "field",
+        },
+    ],
+)
+def test_selection_input_from_metadata_rejects_malformed_expansion(
+    selection_expansion: dict[str, object],
+) -> None:
     assert (
         selection_input_from_metadata(
             {
                 "document_id": "doc-1",
                 "text": "selected",
                 "pages": [],
-                "selection_expansion": {
-                    "original_offsets": {"start": 0, "end": 1},
-                    "expanded_offsets": {"start": 0, "end": 2},
-                    "threshold": 0.5,
-                    "expanded_statement_indices": [False],
-                },
+                "selection_expansion": selection_expansion,
             }
         )
         is None

@@ -1,7 +1,7 @@
 import type { Message } from "@/lib/chat-types";
 import type {
   ActiveSelectionRequest,
-  SelectionExpansionInput,
+  ActiveSelectionExpansionRequest,
   SelectionDebugMetrics,
   SelectionStatementInput,
 } from "@/lib/api-client/types.gen";
@@ -139,7 +139,7 @@ export interface PendingSelectionInput {
   document_title?: string | null;
   pages: SelectionPage[];
   raw_pdf_text?: string | null;
-  selection_expansion?: SelectionExpansionInput | null;
+  selection_expansion?: ActiveSelectionExpansionRequest | null;
   // Resolved OCR markdown text, enriched with client-side alignment metadata.
   text: string;
   sentence_indices?: number[];
@@ -266,7 +266,7 @@ function toPendingSelectionInput(
 export interface ResolvedPendingSelectionData {
   pages?: SelectionPage[] | null;
   raw_pdf_text?: string | null;
-  selection_expansion?: SelectionExpansionInput | null;
+  selection_expansion?: ActiveSelectionExpansionRequest | null;
   text: string;
   sentence_indices?: number[];
   source_offsets?: { start: number | null; end: number | null };

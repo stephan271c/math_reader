@@ -5,6 +5,26 @@ export type ClientOptions = {
 };
 
 /**
+ * ActiveSelectionExpansionRequest
+ */
+export type ActiveSelectionExpansionRequest = {
+    expanded_offsets: SelectionOffsetRange;
+    /**
+     * Expanded Statement Indices
+     */
+    expanded_statement_indices: Array<number>;
+    /**
+     * Expanded Statement Names
+     */
+    expanded_statement_names?: Array<string>;
+    original_offsets: SelectionOffsetRange;
+    /**
+     * Threshold
+     */
+    threshold: number;
+};
+
+/**
  * ActiveSelectionPageRequest
  */
 export type ActiveSelectionPageRequest = {
@@ -61,12 +81,12 @@ export type ActiveSelectionRequest = {
      * Raw Pdf Text
      */
     raw_pdf_text?: string | null;
-    selection_expansion?: SelectionExpansionInput | null;
+    selection_expansion?: ActiveSelectionExpansionRequest | null;
     /**
      * Sentence Indices
      */
     sentence_indices?: Array<number> | null;
-    source_offsets?: AppDocumentsSchemasSelectionOffsetRange | null;
+    source_offsets?: SelectionOffsetRange | null;
     /**
      * Statements
      */
@@ -397,7 +417,7 @@ export type DocumentChatAnchorCreate = {
      * Sentence Indices
      */
     sentence_indices?: Array<number> | null;
-    source_offsets?: AppDocumentsSchemasSelectionOffsetRange | null;
+    source_offsets?: SelectionOffsetRange | null;
     /**
      * Thread Id
      */
@@ -450,7 +470,7 @@ export type DocumentChatAnchorRead = {
      * Sentence Indices
      */
     sentence_indices?: Array<number> | null;
-    source_offsets?: SelectionOffsetRangeOutput | null;
+    source_offsets?: SelectionOffsetRange | null;
     /**
      * Thread Id
      */
@@ -1106,7 +1126,7 @@ export type ResolvedSelectionResponse = {
      * Sentence Indices
      */
     sentence_indices: Array<number>;
-    source_offsets: SelectionOffsetRangeOutput;
+    source_offsets: SelectionOffsetRange;
     /**
      * Statements
      */
@@ -1195,7 +1215,7 @@ export type SelectionDebugMetrics = {
  * SelectionExpansion
  */
 export type SelectionExpansion = {
-    expanded_offsets: SelectionOffsetRangeOutput;
+    expanded_offsets: SelectionOffsetRange;
     /**
      * Expanded Statement Indices
      */
@@ -1204,27 +1224,7 @@ export type SelectionExpansion = {
      * Expanded Statement Names
      */
     expanded_statement_names?: Array<string>;
-    original_offsets: SelectionOffsetRangeOutput;
-    /**
-     * Threshold
-     */
-    threshold: number;
-};
-
-/**
- * SelectionExpansionInput
- */
-export type SelectionExpansionInput = {
-    expanded_offsets: AppChatContextSelectionTypesSelectionOffsetRange;
-    /**
-     * Expanded Statement Indices
-     */
-    expanded_statement_indices: Array<number>;
-    /**
-     * Expanded Statement Names
-     */
-    expanded_statement_names?: Array<string>;
-    original_offsets: AppChatContextSelectionTypesSelectionOffsetRange;
+    original_offsets: SelectionOffsetRange;
     /**
      * Threshold
      */
@@ -1278,7 +1278,7 @@ export type SelectionMarkdownLocationInput = {
 /**
  * SelectionOffsetRange
  */
-export type SelectionOffsetRangeOutput = {
+export type SelectionOffsetRange = {
     /**
      * End
      */
@@ -2050,34 +2050,6 @@ export type UsageThreadGroup = {
      * Total Tokens
      */
     total_tokens: number;
-};
-
-/**
- * SelectionOffsetRange
- */
-export type AppChatContextSelectionTypesSelectionOffsetRange = {
-    /**
-     * End
-     */
-    end: number | null;
-    /**
-     * Start
-     */
-    start: number | null;
-};
-
-/**
- * SelectionOffsetRange
- */
-export type AppDocumentsSchemasSelectionOffsetRange = {
-    /**
-     * End
-     */
-    end: number | null;
-    /**
-     * Start
-     */
-    start: number | null;
 };
 
 export type GetChatThreadData = {

@@ -114,10 +114,125 @@ def test_chat_run_request_rejects_invalid_active_selection(
         ChatRunRequest(message="question", selection=selection)
 
 
+@pytest.mark.parametrize(
+    "selection_expansion",
+    [
+        {
+            "original_offsets": {"start": None, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": -1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": True, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": None, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": -8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": False},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 9, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [False],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [-1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+            "unexpected": "field",
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": float("inf"),
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": float("nan"),
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": True,
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": "0.5",
+            "expanded_statement_indices": [1],
+        },
+        {
+            "original_offsets": {"start": 1, "end": 5},
+            "expanded_offsets": {"start": 1, "end": 8},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1],
+            "expanded_statement_names": None,
+        },
+    ],
+)
+def test_chat_run_request_rejects_invalid_selection_expansion(
+    selection_expansion: dict[str, object],
+) -> None:
+    selection = _valid_chat_selection() | {
+        "selection_expansion": selection_expansion,
+    }
+
+    with pytest.raises(ValidationError):
+        ChatRunRequest(message="question", selection=selection)
+
+
 def test_chat_run_request_preserves_resolved_selection_fields() -> None:
     selection = _valid_chat_selection() | {
         "source_offsets": {"start": 1, "end": 14},
         "sentence_indices": [0, 2],
+        "selection_expansion": {
+            "original_offsets": {"start": 1, "end": 14},
+            "expanded_offsets": {"start": 1, "end": 22},
+            "threshold": 0.5,
+            "expanded_statement_indices": [1, 2],
+            "expanded_statement_names": ["Theorem 1"],
+        },
     }
 
     request = ChatRunRequest(message="question", selection=selection)
@@ -128,6 +243,13 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
         "end": 14,
     }
     assert request.selection.to_selection_input()["sentence_indices"] == [0, 2]
+    assert request.selection.to_selection_input()["selection_expansion"] == {
+        "original_offsets": {"start": 1, "end": 14},
+        "expanded_offsets": {"start": 1, "end": 22},
+        "threshold": 0.5,
+        "expanded_statement_indices": [1, 2],
+        "expanded_statement_names": ["Theorem 1"],
+    }
 
 
 async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_context(

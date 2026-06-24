@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import ValidationError
@@ -17,6 +18,16 @@ from app.selection_debug_metrics import (
     sanitize_selection_debug_metrics,
 )
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
+
+_SELECTION_EXPANSION_KEYS = frozenset(
+    (
+        "original_offsets",
+        "expanded_offsets",
+        "threshold",
+        "expanded_statement_indices",
+        "expanded_statement_names",
+    )
+)
 
 
 class RectInput(TypedDict):
@@ -155,6 +166,9 @@ def selection_input_from_metadata(value: object) -> SelectionInput | None:
         if debug_metrics is None:
             clean["debug_metrics"] = None
         else:
+            # Debug metrics are best-effort telemetry. Invalid metric fields are
+            # sanitized or dropped here, then logged and stripped from persisted
+            # human-message selection metadata by app.chat.runs.message_metadata.
             sanitized_metrics = sanitize_selection_debug_metrics(debug_metrics)
             if sanitized_metrics is not None:
                 clean["debug_metrics"] = sanitized_metrics
@@ -279,14 +293,16 @@ def _selection_expansion_from_metadata(
         return None
     if not isinstance(value, Mapping):
         return None
-    original_offsets = _selection_offset_range_from_metadata(
+    if not frozenset(value).issubset(_SELECTION_EXPANSION_KEYS):
+        return None
+    original_offsets = _strict_selection_offset_range_from_metadata(
         value.get("original_offsets")
     )
-    expanded_offsets = _selection_offset_range_from_metadata(
+    expanded_offsets = _strict_selection_offset_range_from_metadata(
         value.get("expanded_offsets")
     )
-    threshold = number_from_metadata(value.get("threshold"))
-    expanded_indices = strict_int_list_from_metadata(
+    threshold = _finite_number_from_metadata(value.get("threshold"))
+    expanded_indices = _non_negative_strict_int_list_from_metadata(
         value.get("expanded_statement_indices")
     )
     if (
@@ -310,20 +326,6 @@ def _selection_expansion_from_metadata(
     return cast(SelectionExpansionInput, expansion)
 
 
-def _selection_offset_range_from_metadata(
-    value: object,
-) -> SelectionOffsetRange | None:
-    if not isinstance(value, Mapping) or "start" not in value or "end" not in value:
-        return None
-    start = value.get("start")
-    end = value.get("end")
-    if (start is not None and not is_strict_int(start)) or (
-        end is not None and not is_strict_int(end)
-    ):
-        return None
-    return {"start": start, "end": end}
-
-
 def _strict_selection_offset_range_from_metadata(
     value: object,
 ) -> SelectionOffsetRange | None:
@@ -334,6 +336,13 @@ def _strict_selection_offset_range_from_metadata(
     except ValidationError:
         return None
     return cast(SelectionOffsetRange, offsets.model_dump(mode="json"))
+
+
+def _finite_number_from_metadata(value: object) -> float | None:
+    number = number_from_metadata(value)
+    if number is None or not math.isfinite(number):
+        return None
+    return number
 
 
 def _non_negative_strict_int_list_from_metadata(value: object) -> list[int] | None:

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.chat.enums import ChatMessageRole
 from app.chat.context.selection_types import (
@@ -22,6 +23,7 @@ from app.selection_debug_metrics import (
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 SentenceIndex = Annotated[int, Field(strict=True, ge=0)]
+StrictString = Annotated[str, Field(strict=True)]
 
 
 class ChatThreadCreate(BaseModel):
@@ -95,6 +97,36 @@ class ActiveSelectionPageRequest(BaseModel):
     rects: list[ActiveSelectionRectRequest] = Field(min_length=1)
 
 
+class ActiveSelectionExpansionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    original_offsets: SelectionOffsetRange
+    expanded_offsets: SelectionOffsetRange
+    threshold: float = Field(allow_inf_nan=False)
+    expanded_statement_indices: list[SentenceIndex]
+    expanded_statement_names: list[StrictString] = Field(default_factory=list)
+
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def reject_invalid_threshold(cls, value: object) -> object:
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError("selection expansion threshold must be a finite number")
+        if not math.isfinite(float(value)):
+            raise ValueError("selection expansion threshold must be finite")
+        return value
+
+    def to_selection_expansion_input(self) -> SelectionExpansionInput:
+        expansion: dict[str, object] = {
+            "original_offsets": self.original_offsets.model_dump(mode="json"),
+            "expanded_offsets": self.expanded_offsets.model_dump(mode="json"),
+            "threshold": self.threshold,
+            "expanded_statement_indices": list(self.expanded_statement_indices),
+        }
+        if "expanded_statement_names" in self.model_fields_set:
+            expansion["expanded_statement_names"] = list(self.expanded_statement_names)
+        return cast(SelectionExpansionInput, expansion)
+
+
 class ActiveSelectionRequest(BaseModel):
     document_id: str = Field(min_length=1)
     document_title: str | None = None
@@ -104,7 +136,7 @@ class ActiveSelectionRequest(BaseModel):
     source_offsets: SelectionOffsetRange | None = None
     sentence_indices: list[SentenceIndex] | None = None
     statements: list[SelectionStatementInput] | None = None
-    selection_expansion: SelectionExpansionInput | None = None
+    selection_expansion: ActiveSelectionExpansionRequest | None = None
     debug_metrics: SelectionDebugMetrics | None = None
 
     @field_validator("document_id", "text")
@@ -115,7 +147,12 @@ class ActiveSelectionRequest(BaseModel):
         return value
 
     def to_selection_input(self) -> SelectionInput:
-        return cast(SelectionInput, self.model_dump(exclude_none=True))
+        selection = self.model_dump(exclude_none=True)
+        if self.selection_expansion is not None:
+            selection["selection_expansion"] = (
+                self.selection_expansion.to_selection_expansion_input()
+            )
+        return cast(SelectionInput, selection)
 
 
 class ChatRunRequest(BaseModel):

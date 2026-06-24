@@ -964,6 +964,7 @@ def test_generated_context_metadata_canonicalization_migration(
     single_context_id = uuid4()
     malformed_project_context_id = uuid4()
     active_context_id = uuid4()
+    valid_active_context_id = uuid4()
     reading_context_id = uuid4()
     reading_bool_page_context_id = uuid4()
     mentioned_context_id = uuid4()
@@ -1202,6 +1203,44 @@ def test_generated_context_metadata_canonicalization_migration(
                     "context_human_message_id": human_id,
                 },
                 {
+                    "id": valid_active_context_id,
+                    "thread_id": thread_id,
+                    "role": "context",
+                    "content": "Valid selection",
+                    "metadata_json": {
+                        "generated_context": True,
+                        "context_event": "active_selection",
+                        "human_message_id": str(human_id),
+                        "ignored": "removed",
+                        "selection": {
+                            "document_id": first_document_id,
+                            "pages": [],
+                            "text": "selected",
+                            "statements": [
+                                {
+                                    "statement_index": 1,
+                                    "name": "Theorem 1",
+                                    "references": [2],
+                                    "reference_names": ["Lemma 1"],
+                                    "coverage": 0.75,
+                                }
+                            ],
+                            "selection_expansion": {
+                                "original_offsets": {"start": 1, "end": 5},
+                                "expanded_offsets": {"start": 0, "end": 8},
+                                "threshold": 0.5,
+                                "expanded_statement_indices": [1, 2],
+                                "expanded_statement_names": ["Theorem 1"],
+                            },
+                            "debug_metrics": {"selected_line_count": 2},
+                        },
+                    },
+                    "turn_id": None,
+                    "is_generated_context": True,
+                    "context_event": "active_selection",
+                    "context_human_message_id": human_id,
+                },
+                {
                     "id": reading_context_id,
                     "thread_id": thread_id,
                     "role": "context",
@@ -1346,6 +1385,7 @@ def test_generated_context_metadata_canonicalization_migration(
                             single_context_id,
                             malformed_project_context_id,
                             active_context_id,
+                            valid_active_context_id,
                             reading_context_id,
                             reading_bool_page_context_id,
                             mentioned_context_id,
@@ -1426,7 +1466,8 @@ def test_generated_context_metadata_canonicalization_migration(
         ]
     }
     assert rows[malformed_project_context_id] == {"project_document_events": []}
-    assert rows[active_context_id] == {
+    assert rows[active_context_id] == {}
+    assert rows[valid_active_context_id] == {
         "selection": {
             "document_id": first_document_id,
             "pages": [],
@@ -1442,7 +1483,7 @@ def test_generated_context_metadata_canonicalization_migration(
             ],
             "selection_expansion": {
                 "original_offsets": {"start": 1, "end": 5},
-                "expanded_offsets": {"start": None, "end": 8},
+                "expanded_offsets": {"start": 0, "end": 8},
                 "threshold": 0.5,
                 "expanded_statement_indices": [1, 2],
                 "expanded_statement_names": ["Theorem 1"],

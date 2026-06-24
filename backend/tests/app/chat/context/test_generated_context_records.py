@@ -1149,7 +1149,7 @@ def test_generated_context_metadata_parses_active_selection() -> None:
             ],
             "selection_expansion": {
                 "original_offsets": {"start": 1, "end": 5},
-                "expanded_offsets": {"start": None, "end": 8},
+                "expanded_offsets": {"start": 1, "end": 8},
                 "threshold": 0.5,
                 "expanded_statement_indices": [1, 2],
                 "expanded_statement_names": ["Theorem 1"],
@@ -1182,7 +1182,7 @@ def test_generated_context_metadata_parses_active_selection() -> None:
             ],
             "selection_expansion": {
                 "original_offsets": {"start": 1, "end": 5},
-                "expanded_offsets": {"start": None, "end": 8},
+                "expanded_offsets": {"start": 1, "end": 8},
                 "threshold": 0.5,
                 "expanded_statement_indices": [1, 2],
                 "expanded_statement_names": ["Theorem 1"],
@@ -1226,6 +1226,17 @@ def test_generated_context_metadata_parses_active_selection() -> None:
             "selection": {
                 **_valid_selection(),
                 "selection_expansion": {
+                    "original_offsets": {"start": None, "end": 1},
+                    "expanded_offsets": {"start": 0, "end": 2},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [1],
+                },
+            }
+        },
+        {
+            "selection": {
+                **_valid_selection(),
+                "selection_expansion": {
                     "original_offsets": {"start": 0, "end": 1},
                     "expanded_offsets": {"start": 0, "end": 2},
                     "threshold": 0.5,
@@ -1233,9 +1244,21 @@ def test_generated_context_metadata_parses_active_selection() -> None:
                 },
             }
         },
+        {
+            "selection": {
+                **_valid_selection(),
+                "selection_expansion": {
+                    "original_offsets": {"start": 0, "end": 1},
+                    "expanded_offsets": {"start": 0, "end": 2},
+                    "threshold": 0.5,
+                    "expanded_statement_indices": [1],
+                    "unexpected": "field",
+                },
+            }
+        },
     ],
 )
-def test_generated_context_metadata_rejects_boolean_selection_numbers(
+def test_generated_context_metadata_rejects_malformed_selection_numbers(
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="active_selection"):

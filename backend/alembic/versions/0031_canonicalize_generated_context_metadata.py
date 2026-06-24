@@ -7,6 +7,7 @@ Create Date: 2026-06-03 00:00:00.000000
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from alembic import op
@@ -54,6 +55,16 @@ _OCR_MARKDOWN_STATUSES = {
     "indexing_failed",
     "statement_failed",
 }
+_SELECTION_EXPANSION_KEYS = frozenset(
+    (
+        "original_offsets",
+        "expanded_offsets",
+        "threshold",
+        "expanded_statement_indices",
+        "expanded_statement_names",
+    )
+)
+_SELECTION_OFFSET_RANGE_KEYS = frozenset(("start", "end"))
 
 
 def _json_type(dialect_name: str):
@@ -237,10 +248,14 @@ def _coerce_selection_expansion(value: object) -> dict[str, Any] | None:
         return None
     if not isinstance(value, dict):
         return None
+    if not frozenset(value).issubset(_SELECTION_EXPANSION_KEYS):
+        return None
     original_offsets = _coerce_selection_offset_range(value.get("original_offsets"))
     expanded_offsets = _coerce_selection_offset_range(value.get("expanded_offsets"))
-    threshold = _coerce_number(value.get("threshold"))
-    expanded_indices = _coerce_strict_int_list(value.get("expanded_statement_indices"))
+    threshold = _coerce_finite_number(value.get("threshold"))
+    expanded_indices = _coerce_non_negative_strict_int_list(
+        value.get("expanded_statement_indices")
+    )
     if (
         original_offsets is None
         or expanded_offsets is None
@@ -263,13 +278,21 @@ def _coerce_selection_expansion(value: object) -> dict[str, Any] | None:
 
 
 def _coerce_selection_offset_range(value: object) -> dict[str, int | None] | None:
-    if not isinstance(value, dict) or "start" not in value or "end" not in value:
+    if not isinstance(value, dict) or frozenset(value) != _SELECTION_OFFSET_RANGE_KEYS:
         return None
     start = value.get("start")
     end = value.get("end")
     if (start is not None and not _is_strict_int(start)) or (
         end is not None and not _is_strict_int(end)
     ):
+        return None
+    if start is None and end is None:
+        return {"start": start, "end": end}
+    if start is None or end is None:
+        return None
+    if start < 0 or end < 0:
+        return None
+    if end <= start:
         return None
     return {"start": start, "end": end}
 
@@ -280,12 +303,26 @@ def _coerce_number(value: object) -> float | None:
     return float(value)
 
 
+def _coerce_finite_number(value: object) -> float | None:
+    number = _coerce_number(value)
+    if number is None or not math.isfinite(number):
+        return None
+    return number
+
+
 def _coerce_strict_int_list(value: object) -> list[int] | None:
     if not isinstance(value, list):
         return None
     if not all(_is_strict_int(item) for item in value):
         return None
     return list(value)
+
+
+def _coerce_non_negative_strict_int_list(value: object) -> list[int] | None:
+    indices = _coerce_strict_int_list(value)
+    if indices is None or any(index < 0 for index in indices):
+        return None
+    return indices
 
 
 def _coerce_required_string_list(value: object) -> list[str] | None:
