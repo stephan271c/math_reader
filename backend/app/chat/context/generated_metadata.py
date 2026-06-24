@@ -101,11 +101,14 @@ def coerce_reading_position_metadata(
 ) -> ReadingPositionMetadata | None:
     if not isinstance(value, Mapping):
         return None
-    current_pdf_name_valid, current_pdf_name = _optional_string_field(
+    current_pdf_name_valid, current_pdf_name = _required_nullable_string_field(
         value,
         "current_pdf_name",
     )
-    document_id_valid, document_id = _optional_string_field(value, "document_id")
+    document_id_valid, document_id = _required_nullable_string_field(
+        value,
+        "document_id",
+    )
     if not current_pdf_name_valid or not document_id_valid:
         return None
     return {
@@ -185,6 +188,18 @@ def _optional_string_field(
 ) -> tuple[bool, str | None]:
     if key not in metadata:
         return True, None
+    value = metadata[key]
+    if value is None or isinstance(value, str):
+        return True, value
+    return False, None
+
+
+def _required_nullable_string_field(
+    metadata: Mapping[str, object],
+    key: str,
+) -> tuple[bool, str | None]:
+    if key not in metadata:
+        return False, None
     value = metadata[key]
     if value is None or isinstance(value, str):
         return True, value

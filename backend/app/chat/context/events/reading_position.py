@@ -60,16 +60,25 @@ def reading_position_draft(
 def coerce_reading_position_context_metadata(
     payload: object,
 ) -> ReadingPositionContextMetadata | None:
-    if not isinstance(payload, dict) or "reading_position" not in payload:
+    if (
+        not isinstance(payload, dict)
+        or "reading_position" not in payload
+        or "current_pdf_page" not in payload
+    ):
         return None
     reading_position = coerce_reading_position_metadata(payload.get("reading_position"))
     if reading_position is None:
         return None
+    raw_page = payload["current_pdf_page"]
+    if raw_page is None:
+        current_pdf_page = None
+    else:
+        current_pdf_page = coerce_current_pdf_page_context(raw_page)
+        if current_pdf_page is None:
+            return None
     return {
         "reading_position": reading_position,
-        "current_pdf_page": coerce_current_pdf_page_context(
-            payload.get("current_pdf_page")
-        ),
+        "current_pdf_page": current_pdf_page,
     }
 
 

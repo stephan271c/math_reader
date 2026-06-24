@@ -489,6 +489,90 @@ def test_generated_context_record_reads_valid_reading_position() -> None:
     assert current_pdf_from_message.page == page
 
 
+def test_generated_context_record_reads_reading_position_with_null_page() -> None:
+    human_id = uuid4()
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>Current document: paper.pdf</reading_position>",
+        metadata_json={
+            "reading_position": {
+                "current_pdf_name": "paper.pdf",
+                "document_id": "doc-1",
+            },
+            "current_pdf_page": None,
+        },
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=human_id,
+    )
+
+    record = GeneratedContextRecord.from_message(message)
+
+    assert record is not None
+    assert isinstance(record, ReadingPositionGeneratedContext)
+    assert record.current_pdf.name == "paper.pdf"
+    assert record.current_pdf.document_id == "doc-1"
+    assert record.current_pdf.page is None
+    assert current_pdf_page_from_context_message(message) is None
+
+
+def test_generated_context_record_rejects_malformed_reading_position_page() -> None:
+    metadata = {
+        "reading_position": {
+            "current_pdf_name": "paper.pdf",
+            "document_id": "doc-1",
+        },
+        "current_pdf_page": {
+            "document_id": "doc-1",
+            "page_index": True,
+            "page_number": 3,
+        },
+    }
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>Current visible page: 3</reading_position>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=uuid4(),
+    )
+
+    assert (
+        generated_context_metadata_from_persisted("reading_position", metadata) is None
+    )
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
+
+
+def test_generated_context_record_rejects_missing_reading_position_page_key() -> None:
+    metadata = {
+        "reading_position": {
+            "current_pdf_name": "paper.pdf",
+            "document_id": "doc-1",
+        },
+    }
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<reading_position>Current document: paper.pdf</reading_position>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="reading_position",
+        context_human_message_id=uuid4(),
+    )
+
+    assert (
+        generated_context_metadata_from_persisted("reading_position", metadata) is None
+    )
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        GeneratedContextRecord.from_message(message)
+
+
 def test_generated_context_record_rejects_payload_identity_keys() -> None:
     message = ChatMessage(
         id=uuid4(),
@@ -902,7 +986,7 @@ def test_draft_from_persisted_context_message_rejects_malformed_reading_position
         thread_id=uuid4(),
         role=ChatMessageRole.context,
         content="<reading_position>bad</reading_position>",
-        metadata_json={"reading_position": "bad"},
+        metadata_json={"reading_position": "bad", "current_pdf_page": None},
         is_generated_context=True,
         context_event="reading_position",
         context_human_message_id=uuid4(),
@@ -917,12 +1001,14 @@ def test_draft_from_persisted_context_message_rejects_malformed_reading_position
     [
         {"current_pdf_name": 7, "document_id": "doc-1"},
         {"current_pdf_name": "Paper.pdf", "document_id": False},
+        {"document_id": "doc-1"},
+        {"current_pdf_name": "Paper.pdf"},
     ],
 )
-def test_generated_context_metadata_rejects_wrong_type_reading_position_fields(
+def test_generated_context_metadata_rejects_invalid_reading_position_fields(
     reading_position: dict[str, object],
 ) -> None:
-    metadata = {"reading_position": reading_position}
+    metadata = {"reading_position": reading_position, "current_pdf_page": None}
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
