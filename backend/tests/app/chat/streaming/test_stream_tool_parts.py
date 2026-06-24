@@ -6,6 +6,8 @@ from langchain_core.messages import ToolMessage
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     PersistedUiParts,
+    RagSourcesArtifact,
+    StatementSearchSourcesArtifact,
     ToolOutputResult,
     ToolStepLedger,
     tool_data_chunks,
@@ -321,6 +323,7 @@ def test_statement_search_data_part_persistence() -> None:
         )
     )
 
+    assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
     chunks = tool_data_chunks("call-statement", output_result)
     persisted = PersistedUiParts()
     persisted.add_data_chunk(chunks[0])
@@ -371,6 +374,7 @@ def test_rag_sources_data_part_persistence() -> None:
         )
     )
 
+    assert isinstance(output_result.artifact, RagSourcesArtifact)
     chunks = tool_data_chunks("call-rag", output_result)
     persisted = PersistedUiParts()
     persisted.add_data_chunk(chunks[0])
@@ -431,6 +435,87 @@ def test_rag_sources_artifact_rejects_numeric_coercion(
         )
 
 
+def test_rag_sources_artifact_rejects_non_list_sources() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="artifact.sources must be a list",
+    ):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": None, "sources": "bad"},
+            )
+        )
+
+
+def test_rag_sources_artifact_rejects_invalid_tool_call_id() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="artifact.toolCallId must be a string or null",
+    ):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": object(), "sources": []},
+            )
+        )
+
+
+def test_rag_sources_artifact_rejects_missing_and_extra_keys() -> None:
+    with pytest.raises(ChatStreamArtifactContractError, match="unexpected fields"):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": None, "sources": [], "extra": True},
+            )
+        )
+
+    with pytest.raises(ChatStreamArtifactContractError, match="missing required"):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": None},
+            )
+        )
+
+
+def test_rag_sources_artifact_rejects_malformed_region_data() -> None:
+    source = {
+        "sourceId": "doc-1:chunk:chunk_001",
+        "sourceRef": "chunk_001",
+        "documentId": "doc-1",
+        "documentRef": "D1",
+        "documentTitle": "Doc One",
+        "chunkId": "chunk_001",
+        "citationId": "doc-1:chunk:chunk_001",
+        "title": "Doc One",
+        "pageIndices": [2],
+        "markdownStartLine": 20,
+        "markdownEndLine": 30,
+        "line_regions": [{"page_index": True, "bbox_2d": [1, 2, 3, 4]}],
+        "pdf_regions": [],
+        "snippet": "Chunk preview",
+    }
+
+    with pytest.raises(ChatStreamArtifactContractError, match="malformed"):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": None, "sources": [source]},
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -464,6 +549,113 @@ def test_statement_search_artifact_rejects_numeric_coercion(
         artifact["targets"][0][field] = value
 
     with pytest.raises(ChatStreamArtifactContractError):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-statement",
+                artifact=artifact,
+            )
+        )
+
+
+def test_statement_search_artifact_rejects_non_list_targets() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="artifact.targets must be a list",
+    ):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-statement",
+                artifact={
+                    "toolCallId": None,
+                    "document_id": "doc-1",
+                    "document_title": "Doc One",
+                    "statement_index": 4,
+                    "name": "Lemma 4.4",
+                    "targets": "bad",
+                },
+            )
+        )
+
+
+def test_statement_search_artifact_rejects_invalid_tool_call_id() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match="artifact.toolCallId must be a string or null",
+    ):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-statement",
+                artifact={
+                    "toolCallId": object(),
+                    "document_id": "doc-1",
+                    "document_title": "Doc One",
+                    "statement_index": 4,
+                    "name": "Lemma 4.4",
+                    "targets": [],
+                },
+            )
+        )
+
+
+def test_statement_search_artifact_rejects_missing_and_extra_keys() -> None:
+    artifact = {
+        "toolCallId": None,
+        "document_id": "doc-1",
+        "document_title": "Doc One",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [],
+    }
+
+    with pytest.raises(ChatStreamArtifactContractError, match="unexpected fields"):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-statement",
+                artifact={**artifact, "extra": True},
+            )
+        )
+
+    missing_targets = {
+        key: value for key, value in artifact.items() if key != "targets"
+    }
+    with pytest.raises(ChatStreamArtifactContractError, match="missing required"):
+        tool_output_result(
+            ToolMessage(
+                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                name="statement_search",
+                tool_call_id="call-statement",
+                artifact=missing_targets,
+            )
+        )
+
+
+def test_statement_search_artifact_rejects_malformed_region_data() -> None:
+    artifact = {
+        "toolCallId": None,
+        "document_id": "doc-1",
+        "document_title": "Doc One",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [
+            {
+                "kind": "statement",
+                "label": "Highlight statement",
+                "page_indices": [2],
+                "line_regions": [{"page_index": True, "bbox_2d": [1, 2, 3, 4]}],
+                "pdf_regions": [],
+            }
+        ],
+    }
+
+    with pytest.raises(ChatStreamArtifactContractError, match="malformed"):
         tool_output_result(
             ToolMessage(
                 content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
@@ -583,3 +775,94 @@ def test_statement_search_no_match_allows_null_output_and_artifact() -> None:
     assert output_result.output is None
     assert output_result.artifact is None
     assert tool_data_chunks("call-no-match", output_result) == ()
+
+
+def test_successful_rag_output_requires_parsed_artifact_for_data_chunks() -> None:
+    with pytest.raises(ChatStreamArtifactContractError, match="parsed RAG"):
+        tool_data_chunks(
+            "call-rag",
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="retrieve_project_context",
+                artifact=None,
+            ),
+        )
+
+    with pytest.raises(ChatStreamArtifactContractError, match="parsed RAG"):
+        tool_data_chunks(
+            "call-rag",
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="retrieve_project_context",
+                artifact={"toolCallId": None, "sources": []},
+            ),
+        )
+
+    with pytest.raises(ChatStreamArtifactContractError, match="parsed RAG"):
+        tool_data_chunks(
+            "call-rag",
+            ToolOutputResult(
+                status="success",
+                output=[],
+                tool_name="retrieve_project_context",
+                artifact=StatementSearchSourcesArtifact(
+                    document_id="doc-1",
+                    document_title="Doc One",
+                    statement_index=4,
+                    name="Lemma 4.4",
+                    targets=(),
+                ),
+            ),
+        )
+
+
+def test_successful_statement_search_output_requires_parsed_artifact_for_data_chunks() -> (
+    None
+):
+    with pytest.raises(
+        ChatStreamArtifactContractError, match="parsed statement-search"
+    ):
+        tool_data_chunks(
+            "call-statement",
+            ToolOutputResult(
+                status="success",
+                output={"name": "Lemma 4.4"},
+                tool_name="statement_search",
+                artifact=None,
+            ),
+        )
+
+    with pytest.raises(
+        ChatStreamArtifactContractError, match="parsed statement-search"
+    ):
+        tool_data_chunks(
+            "call-statement",
+            ToolOutputResult(
+                status="success",
+                output={"name": "Lemma 4.4"},
+                tool_name="statement_search",
+                artifact={
+                    "toolCallId": None,
+                    "document_id": "doc-1",
+                    "document_title": "Doc One",
+                    "statement_index": 4,
+                    "name": "Lemma 4.4",
+                    "targets": [],
+                },
+            ),
+        )
+
+    with pytest.raises(
+        ChatStreamArtifactContractError, match="parsed statement-search"
+    ):
+        tool_data_chunks(
+            "call-statement",
+            ToolOutputResult(
+                status="success",
+                output={"name": "Lemma 4.4"},
+                tool_name="statement_search",
+                artifact=RagSourcesArtifact(sources=()),
+            ),
+        )
