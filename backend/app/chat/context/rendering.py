@@ -174,25 +174,23 @@ def render_mentioned_statements_context(
     for statement in statements:
         lines.append(f"- {escape(statement['name'], quote=True)}")
         line_range = _format_line_range(
-            statement.get("markdown_start_line"),
-            statement.get("markdown_end_line"),
+            statement["markdown_start_line"],
+            statement["markdown_end_line"],
         )
         if line_range is not None:
             lines.append(f"  markdown_lines: {line_range}")
         proof_line_range = _format_line_range(
-            statement.get("proof_markdown_start_line"),
-            statement.get("proof_markdown_end_line"),
+            statement["proof_markdown_start_line"],
+            statement["proof_markdown_end_line"],
         )
         if proof_line_range is not None:
             lines.append(f"  proof_markdown_lines: {proof_line_range}")
-        references = _list_of_renderable_statement_links(
-            statement.get("reference_names")
-        )
+        references = _list_of_renderable_statement_links(statement["reference_names"])
         if references:
             lines.append(
                 f"  references: {escape(_format_statement_links(references), quote=True)}"
             )
-        used_by = _list_of_renderable_statement_links(statement.get("used_by_names"))
+        used_by = _list_of_renderable_statement_links(statement["used_by_names"])
         if used_by:
             lines.append(
                 f"  used_by: {escape(_format_statement_links(used_by), quote=True)}"

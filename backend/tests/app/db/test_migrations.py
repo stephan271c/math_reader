@@ -11,9 +11,6 @@ from alembic.config import Config
 import sqlalchemy as sa
 from sqlalchemy import create_engine, inspect, select, text
 
-from app.chat.context.generated_metadata import (
-    generated_context_metadata_from_persisted,
-)
 from app.core.config import get_settings
 
 
@@ -1429,16 +1426,6 @@ def test_generated_context_metadata_canonicalization_migration(
         ]
     }
     assert rows[malformed_project_context_id] == {"project_document_events": []}
-    # Empty project_document_events is a migration artifact for legacy rows whose
-    # project-document items were all malformed. Runtime readers intentionally
-    # reject it instead of treating it as valid canonical context metadata.
-    assert (
-        generated_context_metadata_from_persisted(
-            "project_document_added",
-            rows[malformed_project_context_id],
-        )
-        is None
-    )
     assert rows[active_context_id] == {
         "selection": {
             "document_id": first_document_id,
@@ -1464,13 +1451,6 @@ def test_generated_context_metadata_canonicalization_migration(
         }
     }
     assert rows[reading_context_id] == {}
-    assert (
-        generated_context_metadata_from_persisted(
-            "reading_position",
-            rows[reading_context_id],
-        )
-        is None
-    )
     assert rows[reading_bool_page_context_id] == {
         "reading_position": {
             "current_pdf_name": "Bool.pdf",

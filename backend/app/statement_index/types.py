@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, NotRequired, TypedDict
+from collections.abc import Mapping, Sequence
+from typing import Any, NotRequired, TypeGuard, TypedDict
 
 from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
@@ -16,6 +17,148 @@ class MentionedStatementContext(TypedDict):
     markdown_end_line: int | None
     proof_markdown_start_line: int | None
     proof_markdown_end_line: int | None
+
+
+_MENTIONED_STATEMENT_CONTEXT_KEYS = frozenset(
+    (
+        "document_id",
+        "document_title",
+        "statement_index",
+        "name",
+        "reference_names",
+        "used_by_names",
+        "markdown_start_line",
+        "markdown_end_line",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+    )
+)
+
+_MENTIONED_STATEMENT_LINE_KEYS = (
+    "markdown_start_line",
+    "markdown_end_line",
+    "proof_markdown_start_line",
+    "proof_markdown_end_line",
+)
+
+
+def mentioned_statement_context_from_metadata(
+    value: object,
+) -> MentionedStatementContext | None:
+    if not _is_mentioned_statement_context_mapping(value):
+        return None
+
+    document_id = value["document_id"]
+    document_title = value["document_title"]
+    statement_index = value["statement_index"]
+    name = value["name"]
+    if (
+        not isinstance(document_id, str)
+        or not isinstance(document_title, str)
+        or not _is_strict_int(statement_index)
+        or not isinstance(name, str)
+    ):
+        return None
+
+    line_fields: dict[str, int | None] = {}
+    for key in _MENTIONED_STATEMENT_LINE_KEYS:
+        valid, line = _required_nullable_strict_int_field(value, key)
+        if not valid:
+            return None
+        line_fields[key] = line
+
+    reference_names = _required_string_list_field(value, "reference_names")
+    used_by_names = _required_string_list_field(value, "used_by_names")
+    if reference_names is None or used_by_names is None:
+        return None
+
+    return {
+        "document_id": document_id,
+        "document_title": document_title,
+        "statement_index": statement_index,
+        "name": name,
+        "reference_names": reference_names,
+        "used_by_names": used_by_names,
+        "markdown_start_line": line_fields["markdown_start_line"],
+        "markdown_end_line": line_fields["markdown_end_line"],
+        "proof_markdown_start_line": line_fields["proof_markdown_start_line"],
+        "proof_markdown_end_line": line_fields["proof_markdown_end_line"],
+    }
+
+
+def mentioned_statement_contexts_from_metadata(
+    value: object,
+) -> tuple[MentionedStatementContext, ...] | None:
+    if not isinstance(value, list) or not value:
+        return None
+
+    statements: list[MentionedStatementContext] = []
+    for item in value:
+        statement = mentioned_statement_context_from_metadata(item)
+        if statement is None:
+            return None
+        statements.append(statement)
+    return tuple(statements)
+
+
+def mentioned_statement_context_to_metadata(
+    statement: MentionedStatementContext,
+) -> MentionedStatementContext:
+    return {
+        "document_id": statement["document_id"],
+        "document_title": statement["document_title"],
+        "statement_index": statement["statement_index"],
+        "name": statement["name"],
+        "reference_names": list(statement["reference_names"]),
+        "used_by_names": list(statement["used_by_names"]),
+        "markdown_start_line": statement["markdown_start_line"],
+        "markdown_end_line": statement["markdown_end_line"],
+        "proof_markdown_start_line": statement["proof_markdown_start_line"],
+        "proof_markdown_end_line": statement["proof_markdown_end_line"],
+    }
+
+
+def mentioned_statement_contexts_to_metadata(
+    statements: Sequence[MentionedStatementContext],
+) -> list[MentionedStatementContext]:
+    return [
+        mentioned_statement_context_to_metadata(statement) for statement in statements
+    ]
+
+
+def _is_mentioned_statement_context_mapping(
+    value: object,
+) -> TypeGuard[Mapping[str, object]]:
+    return (
+        isinstance(value, Mapping)
+        and frozenset(value) == _MENTIONED_STATEMENT_CONTEXT_KEYS
+    )
+
+
+def _is_strict_int(value: object) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _required_nullable_strict_int_field(
+    metadata: Mapping[str, object],
+    key: str,
+) -> tuple[bool, int | None]:
+    value = metadata[key]
+    if value is None:
+        return True, None
+    if _is_strict_int(value):
+        return True, value
+    return False, None
+
+
+def _required_string_list_field(
+    metadata: Mapping[str, object],
+    key: str,
+) -> list[str] | None:
+    value = metadata[key]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return None
+    return list(value)
 
 
 class StatementContextResult(TypedDict):

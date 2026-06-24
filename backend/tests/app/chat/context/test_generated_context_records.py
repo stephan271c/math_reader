@@ -10,6 +10,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
+    coerce_generated_context_metadata,
     context_event_order,
     generated_context_event_definition,
     generated_context_event_definitions,
@@ -19,7 +20,6 @@ from app.chat.context.generated import draft_from_persisted_context_message
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
     active_selection_context_metadata,
-    generated_context_metadata_from_persisted,
     mentioned_statements_context_metadata,
     project_document_events_context_metadata,
     reading_position_context_metadata,
@@ -312,9 +312,13 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     assert project_document_events_context_metadata([event]) == {
         "project_document_events": [event.to_metadata()]
     }
-    assert mentioned_statements_context_metadata([statement]) == {
-        "mentioned_statements": [statement]
-    }
+    mentioned_statement_metadata = mentioned_statements_context_metadata([statement])
+    assert mentioned_statement_metadata == {"mentioned_statements": [statement]}
+    assert mentioned_statement_metadata["mentioned_statements"][0] is not statement
+
+    assert mentioned_statements_context_metadata(
+        [{**statement, "unexpected": "ignored"}]
+    ) == {"mentioned_statements": [statement]}
 
 
 def test_build_generated_context_drafts_writes_project_document_events() -> None:
@@ -541,9 +545,7 @@ def test_generated_context_record_rejects_malformed_reading_position_page() -> N
         context_human_message_id=uuid4(),
     )
 
-    assert (
-        generated_context_metadata_from_persisted("reading_position", metadata) is None
-    )
+    assert coerce_generated_context_metadata("reading_position", metadata) is None
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         GeneratedContextRecord.from_message(message)
 
@@ -566,9 +568,7 @@ def test_generated_context_record_rejects_missing_reading_position_page_key() ->
         context_human_message_id=uuid4(),
     )
 
-    assert (
-        generated_context_metadata_from_persisted("reading_position", metadata) is None
-    )
+    assert coerce_generated_context_metadata("reading_position", metadata) is None
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         GeneratedContextRecord.from_message(message)
 
@@ -836,7 +836,7 @@ def test_generated_context_record_active_selection_rejects_malformed_selection()
         GeneratedContextRecord.from_message(message)
 
 
-def test_generated_context_metadata_from_persisted_validates_active_selection() -> None:
+def test_generated_context_metadata_coerces_active_selection() -> None:
     metadata = {
         "selection": {
             **_valid_selection(),
@@ -860,7 +860,7 @@ def test_generated_context_metadata_from_persisted_validates_active_selection() 
         },
     }
 
-    parsed = generated_context_metadata_from_persisted("active_selection", metadata)
+    parsed = coerce_generated_context_metadata("active_selection", metadata)
 
     assert parsed == {
         "selection": {
@@ -897,11 +897,9 @@ def test_generated_context_metadata_from_persisted_validates_active_selection() 
     assert parsed["selection"] is not metadata["selection"]
 
 
-def test_generated_context_metadata_from_persisted_rejects_boolean_selection_numbers() -> (
-    None
-):
+def test_generated_context_metadata_rejects_boolean_selection_numbers() -> None:
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             "active_selection",
             {
                 "selection": {
@@ -914,7 +912,7 @@ def test_generated_context_metadata_from_persisted_rejects_boolean_selection_num
         is None
     )
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             "active_selection",
             {
                 "selection": {
@@ -932,7 +930,7 @@ def test_generated_context_metadata_from_persisted_rejects_boolean_selection_num
         is None
     )
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             "active_selection",
             {
                 "selection": {
@@ -944,7 +942,7 @@ def test_generated_context_metadata_from_persisted_rejects_boolean_selection_num
         is None
     )
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             "active_selection",
             {
                 "selection": {
@@ -1020,9 +1018,7 @@ def test_generated_context_metadata_rejects_invalid_reading_position_fields(
         context_human_message_id=uuid4(),
     )
 
-    assert (
-        generated_context_metadata_from_persisted("reading_position", metadata) is None
-    )
+    assert coerce_generated_context_metadata("reading_position", metadata) is None
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1100,7 +1096,7 @@ def test_generated_context_metadata_rejects_empty_project_document_events(
     event: str,
 ) -> None:
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             event,
             {"project_document_events": []},
         )
@@ -1175,7 +1171,7 @@ def test_non_empty_project_document_events_parse_and_reconstruct(
         context_human_message_id=uuid4(),
     )
 
-    parsed = generated_context_metadata_from_persisted(event, metadata)
+    parsed = coerce_generated_context_metadata(event, metadata)
     draft = draft_from_persisted_context_message(message)
 
     assert parsed == metadata
@@ -1283,7 +1279,50 @@ def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines
     )
 
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
+            "mentioned_statements",
+            metadata,
+        )
+        is None
+    )
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
+
+
+@pytest.mark.parametrize(
+    "line_field",
+    [
+        "markdown_start_line",
+        "markdown_end_line",
+        "proof_markdown_start_line",
+        "proof_markdown_end_line",
+    ],
+)
+def test_generated_metadata_rejects_mentioned_statement_items_with_missing_lines(
+    line_field: str,
+) -> None:
+    document_id = str(uuid4())
+    statement = _valid_mentioned_statement(document_id)
+    malformed_statement = {
+        **statement,
+        "statement_index": 2,
+        "name": "Theorem 2",
+    }
+    malformed_statement.pop(line_field)
+    metadata = {"mentioned_statements": [statement, malformed_statement]}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<mentioned_statements>Theorem 1</mentioned_statements>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=uuid4(),
+    )
+
+    assert (
+        coerce_generated_context_metadata(
             "mentioned_statements",
             metadata,
         )
@@ -1327,7 +1366,7 @@ def test_generated_metadata_rejects_mentioned_statement_relationship_lists(
     )
 
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             "mentioned_statements",
             metadata,
         )
@@ -1337,12 +1376,12 @@ def test_generated_metadata_rejects_mentioned_statement_relationship_lists(
         draft_from_persisted_context_message(message)
 
 
-def test_generated_metadata_accepts_absent_mentioned_statement_relationship_lists() -> (
-    None
-):
+@pytest.mark.parametrize("relationship_field", ["reference_names", "used_by_names"])
+def test_generated_metadata_rejects_absent_mentioned_statement_relationship_lists(
+    relationship_field: str,
+) -> None:
     statement = _valid_mentioned_statement(str(uuid4()))
-    statement.pop("reference_names")
-    statement.pop("used_by_names")
+    statement.pop(relationship_field)
     metadata = {"mentioned_statements": [statement]}
     message = ChatMessage(
         id=uuid4(),
@@ -1354,25 +1393,40 @@ def test_generated_metadata_accepts_absent_mentioned_statement_relationship_list
         context_event="mentioned_statements",
         context_human_message_id=uuid4(),
     )
-    expected_metadata = {
-        "mentioned_statements": [
-            {
-                **statement,
-                "reference_names": [],
-                "used_by_names": [],
-            }
-        ]
-    }
 
-    parsed = generated_context_metadata_from_persisted(
-        "mentioned_statements",
-        metadata,
+    assert (
+        coerce_generated_context_metadata(
+            "mentioned_statements",
+            metadata,
+        )
+        is None
     )
-    draft = draft_from_persisted_context_message(message)
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
-    assert parsed == expected_metadata
-    assert draft is not None
-    assert draft.metadata_json == expected_metadata
+
+def test_generated_metadata_rejects_empty_mentioned_statements() -> None:
+    metadata = {"mentioned_statements": []}
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<mentioned_statements></mentioned_statements>",
+        metadata_json=metadata,
+        is_generated_context=True,
+        context_event="mentioned_statements",
+        context_human_message_id=uuid4(),
+    )
+
+    assert (
+        coerce_generated_context_metadata(
+            "mentioned_statements",
+            metadata,
+        )
+        is None
+    )
+    with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
+        draft_from_persisted_context_message(message)
 
 
 def test_generated_context_record_rejects_malformed_payload_at_boundary() -> None:
@@ -1502,7 +1556,7 @@ def test_generated_context_metadata_rejects_malformed_project_document_event(
     event_metadata: object,
 ) -> None:
     assert (
-        generated_context_metadata_from_persisted(
+        coerce_generated_context_metadata(
             "project_document_added",
             {"project_document_events": [event_metadata]},
         )
