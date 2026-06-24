@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.chat.context.events.registry as registry
 from app.chat.enums import ChatMessageRole
 from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
@@ -14,7 +15,7 @@ from app.chat.context.events.registry import (
     generated_context_event_definition,
     generated_context_event_definitions,
     is_context_event,
-    parse_generated_context_metadata,
+    parse_generated_context_record,
 )
 from app.chat.context.generated import draft_from_persisted_context_message
 from app.chat.context.current_pdf import CurrentPdfContext
@@ -24,6 +25,7 @@ from app.chat.context.generated_metadata import (
     project_document_events_context_metadata,
     reading_position_context_metadata,
 )
+from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.events.active_selection import (
     active_selection_from_generated_context_record,
@@ -176,16 +178,6 @@ def test_generated_records_has_no_direct_event_specific_imports() -> None:
     assert "_project_document_generated_context_record" not in source
 
 
-def test_generated_context_event_definition_parses_persisted_metadata() -> None:
-    selection = _valid_selection()
-    definition = generated_context_event_definition("active_selection")
-
-    assert definition is not None
-    assert definition.parse_metadata({"selection": selection}) == {
-        "selection": selection
-    }
-
-
 @pytest.mark.parametrize(
     ("event", "metadata", "expected_type"),
     [
@@ -236,17 +228,16 @@ def test_generated_context_event_definition_parses_persisted_metadata() -> None:
         ),
     ],
 )
-def test_generated_context_event_definition_parses_typed_record(
+def test_parse_generated_context_record_parses_typed_record(
     event: str,
     metadata,
     expected_type: type[GeneratedContextRecord],
 ) -> None:
     document_id = str(uuid4())
     human_id = uuid4()
-    definition = generated_context_event_definition(event)
 
-    assert definition is not None
-    record = definition.parse_record(
+    record = parse_generated_context_record(
+        event,
         human_id,
         metadata(document_id),
     )
@@ -254,6 +245,11 @@ def test_generated_context_event_definition_parses_typed_record(
     assert isinstance(record, expected_type)
     assert record.event == event
     assert record.human_message_id == human_id
+
+
+def test_parse_generated_context_record_rejects_unknown_events() -> None:
+    with pytest.raises(GeneratedContextMetadataParseError, match="unknown"):
+        parse_generated_context_record("unknown", uuid4(), {})
 
 
 @pytest.mark.parametrize(
@@ -412,6 +408,37 @@ def test_build_generated_context_drafts_returns_registry_ordered_drafts() -> Non
         "mentioned_statements",
         "active_selection",
     ]
+
+
+def test_build_generated_context_drafts_rejects_mismatched_registry_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    definition = registry.generated_context_event_definition("active_selection")
+    assert definition is not None
+    monkeypatch.setattr(
+        registry,
+        "generated_context_event_definitions",
+        lambda: (
+            registry.GeneratedContextEventDefinition(
+                event="active_selection",
+                order=definition.order,
+                record_parser=definition.record_parser,
+                build_draft=lambda _inputs: GeneratedContextMessageDraft(
+                    event="reading_position",
+                    content="mismatch",
+                    metadata_json={},
+                ),
+            ),
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="active_selection"):
+        build_generated_context_drafts(
+            GeneratedContextBuildInputs(
+                selection=None,
+                current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
+            )
+        )
 
 
 def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
@@ -808,7 +835,7 @@ def test_generated_context_record_rejects_malformed_reading_position_page() -> N
     )
 
     with pytest.raises(GeneratedContextMetadataParseError, match="current_pdf_page"):
-        parse_generated_context_metadata("reading_position", metadata)
+        parse_reading_position_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         GeneratedContextRecord.from_message(message)
 
@@ -832,7 +859,7 @@ def test_generated_context_record_rejects_missing_reading_position_page_key() ->
     )
 
     with pytest.raises(GeneratedContextMetadataParseError, match="current_pdf_page"):
-        parse_generated_context_metadata("reading_position", metadata)
+        parse_reading_position_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         GeneratedContextRecord.from_message(message)
 
@@ -1125,7 +1152,7 @@ def test_generated_context_metadata_parses_active_selection() -> None:
         },
     }
 
-    parsed = parse_generated_context_metadata("active_selection", metadata)
+    parsed = parse_active_selection_context_metadata(metadata)
 
     assert parsed == {
         "selection": {
@@ -1206,7 +1233,7 @@ def test_generated_context_metadata_rejects_boolean_selection_numbers(
     metadata: dict[str, object],
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="active_selection"):
-        parse_generated_context_metadata("active_selection", metadata)
+        parse_active_selection_context_metadata(metadata)
 
 
 def test_draft_from_persisted_context_message_rejects_unknown_events() -> None:
@@ -1268,7 +1295,7 @@ def test_generated_context_metadata_rejects_invalid_reading_position_fields(
     )
 
     with pytest.raises(GeneratedContextMetadataParseError, match="reading_position"):
-        parse_generated_context_metadata("reading_position", metadata)
+        parse_reading_position_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1338,15 +1365,9 @@ def test_draft_from_persisted_context_message_reconstructs_project_document_even
     }
 
 
-@pytest.mark.parametrize(
-    "event",
-    ["project_document_added", "project_document_changed"],
-)
-def test_generated_context_metadata_rejects_empty_project_document_events(
-    event: str,
-) -> None:
+def test_generated_context_metadata_rejects_empty_project_document_events() -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="project-document"):
-        parse_generated_context_metadata(event, {"project_document_events": []})
+        parse_project_document_events_context_metadata({"project_document_events": []})
 
 
 def test_empty_project_document_events_fail_persisted_draft_reconstruction() -> None:
@@ -1441,7 +1462,7 @@ def test_non_empty_project_document_events_parse_and_reconstruct(
         context_human_message_id=uuid4(),
     )
 
-    parsed = parse_generated_context_metadata(event, metadata)
+    parsed = parse_project_document_events_context_metadata(metadata)
     draft = draft_from_persisted_context_message(message)
 
     assert parsed == metadata
@@ -1552,7 +1573,7 @@ def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines
         GeneratedContextMetadataParseError,
         match="mentioned_statements",
     ):
-        parse_generated_context_metadata("mentioned_statements", metadata)
+        parse_mentioned_statements_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1567,9 +1588,8 @@ def test_mentioned_statement_parser_rejects_bool_statement_index() -> None:
         GeneratedContextMetadataParseError,
         match="mentioned_statements",
     ):
-        parse_generated_context_metadata(
-            "mentioned_statements",
-            {"mentioned_statements": [statement]},
+        parse_mentioned_statements_context_metadata(
+            {"mentioned_statements": [statement]}
         )
 
 
@@ -1609,7 +1629,7 @@ def test_generated_metadata_rejects_mentioned_statement_items_with_missing_lines
         GeneratedContextMetadataParseError,
         match="mentioned_statements",
     ):
-        parse_generated_context_metadata("mentioned_statements", metadata)
+        parse_mentioned_statements_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1651,7 +1671,7 @@ def test_generated_metadata_rejects_mentioned_statement_relationship_lists(
         GeneratedContextMetadataParseError,
         match="mentioned_statements",
     ):
-        parse_generated_context_metadata("mentioned_statements", metadata)
+        parse_mentioned_statements_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1678,7 +1698,7 @@ def test_generated_metadata_rejects_absent_mentioned_statement_relationship_list
         GeneratedContextMetadataParseError,
         match="mentioned_statements",
     ):
-        parse_generated_context_metadata("mentioned_statements", metadata)
+        parse_mentioned_statements_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1700,7 +1720,7 @@ def test_generated_metadata_rejects_empty_mentioned_statements() -> None:
         GeneratedContextMetadataParseError,
         match="mentioned_statements",
     ):
-        parse_generated_context_metadata("mentioned_statements", metadata)
+        parse_mentioned_statements_context_metadata(metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
 
@@ -1825,8 +1845,7 @@ def test_generated_context_metadata_rejects_malformed_project_document_event(
     event_metadata: object,
 ) -> None:
     with pytest.raises(GeneratedContextMetadataParseError, match="project-document"):
-        parse_generated_context_metadata(
-            "project_document_added",
+        parse_project_document_events_context_metadata(
             {"project_document_events": [event_metadata]},
         )
 
