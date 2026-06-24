@@ -26,7 +26,6 @@ from app.chat.context.events.reading_position import (
     parse_reading_position_generated_context_record,
     parse_reading_position_context_metadata,
     reading_position_draft,
-    render_reading_position_context as _render_reading_position_context,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_context_event_types import ContextEvent
@@ -152,12 +151,6 @@ def build_generated_context_drafts(
         if (draft := definition.build_draft(inputs)) is not None
     ]
     return tuple(sorted(drafts, key=lambda draft: context_event_order(draft.event)))
-
-
-def render_reading_position_context(
-    current_pdf: CurrentPdfContext,
-) -> str | None:
-    return _render_reading_position_context(current_pdf)
 
 
 def parse_generated_context_metadata(

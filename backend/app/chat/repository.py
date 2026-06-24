@@ -282,12 +282,7 @@ class ChatRepository:
         if message is None:
             return None
         record = required_generated_context_record_from_message(message)
-        current_pdf = current_pdf_from_generated_context_record(record)
-        return CurrentPdfContext(
-            name=current_pdf.name,
-            document_id=current_pdf.document_id,
-            page=current_pdf.page,
-        )
+        return current_pdf_from_generated_context_record(record)
 
     async def list_project_document_generated_context_records(
         self,

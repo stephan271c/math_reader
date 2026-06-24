@@ -39,9 +39,6 @@ from app.chat.context.events.project_documents import (
 )
 from app.chat.context.events.reading_position import (
     current_pdf_from_generated_context_record,
-    current_pdf_page_from_context_message,
-    current_pdf_page_from_generated_context_record,
-    current_pdf_record_from_context_message,
     parse_reading_position_context_metadata,
 )
 from app.chat.context.parse_errors import GeneratedContextMetadataParseError
@@ -322,7 +319,7 @@ def test_event_specific_strict_parser_rejects_extra_top_level_keys(
         parser({**metadata(document_id), "extra": "value"})
 
 
-def test_generated_context_delegates_event_dispatch_to_registry() -> None:
+def test_generated_context_uses_record_boundary_for_event_dispatch() -> None:
     source = (BACKEND_ROOT / "app/chat/context/generated.py").read_text()
     tree = ast.parse(source)
     import_from_nodes = [
@@ -332,15 +329,25 @@ def test_generated_context_delegates_event_dispatch_to_registry() -> None:
     ]
     imported_modules = {node.module for node in import_from_nodes}
 
-    assert "app.chat.context.events.registry" in imported_modules
+    assert "app.chat.context.generated_records" in imported_modules
 
     direct_event_imports = {
         node.module
         for node in import_from_nodes
-        if node.module.startswith("app.chat.context.events.")
-        and node.module != "app.chat.context.events.registry"
+        if node.module.startswith("app.chat.context.events")
     }
     assert direct_event_imports == set()
+
+    from_message_calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "from_message"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "GeneratedContextRecord"
+    ]
+    assert from_message_calls
 
 
 def test_build_generated_context_drafts_returns_registry_ordered_drafts() -> None:
@@ -660,9 +667,7 @@ def test_generated_context_record_reads_valid_reading_position() -> None:
     assert isinstance(record, ReadingPositionGeneratedContext)
     assert record.event == "reading_position"
     assert record.human_message_id == human_id
-    assert current_pdf_page_from_generated_context_record(record) == page
     current_pdf = current_pdf_from_generated_context_record(record)
-    assert current_pdf is not None
     assert current_pdf.name == "paper.pdf"
     assert current_pdf.document_id == "doc-1"
     assert current_pdf.page == page
@@ -676,9 +681,11 @@ def test_generated_context_record_reads_valid_reading_position() -> None:
     assert record.human_message_id_str() == str(human_id)
     assert is_generated_context_message(message) is True
     assert context_event(message) == "reading_position"
-    assert current_pdf_page_from_context_message(message) == page
-    current_pdf_from_message = current_pdf_record_from_context_message(message)
-    assert current_pdf_from_message is not None
+    record_from_message = GeneratedContextRecord.from_message(message)
+    assert record_from_message is not None
+    current_pdf_from_message = current_pdf_from_generated_context_record(
+        record_from_message
+    )
     assert current_pdf_from_message.name == "paper.pdf"
     assert current_pdf_from_message.document_id == "doc-1"
     assert current_pdf_from_message.page == page
@@ -710,7 +717,9 @@ def test_generated_context_record_reads_reading_position_with_null_page() -> Non
     assert record.current_pdf.name == "paper.pdf"
     assert record.current_pdf.document_id == "doc-1"
     assert record.current_pdf.page is None
-    assert current_pdf_page_from_context_message(message) is None
+    record_from_message = GeneratedContextRecord.from_message(message)
+    assert record_from_message is not None
+    assert current_pdf_from_generated_context_record(record_from_message).page is None
 
 
 def test_strict_reading_position_parser_accepts_null_page() -> None:
@@ -944,9 +953,7 @@ def test_generated_context_record_sort_key_uses_event_order() -> None:
     )
 
 
-def test_current_pdf_page_from_context_message_rejects_non_reading_position_events() -> (
-    None
-):
+def test_current_pdf_from_context_record_rejects_non_reading_position_events() -> None:
     message = ChatMessage(
         id=uuid4(),
         thread_id=uuid4(),
@@ -958,11 +965,14 @@ def test_current_pdf_page_from_context_message_rejects_non_reading_position_even
         context_human_message_id=uuid4(),
     )
 
+    record = GeneratedContextRecord.from_message(message)
+
+    assert record is not None
     with pytest.raises(
         GeneratedContextInvariantError,
         match="Expected reading_position",
     ):
-        current_pdf_page_from_context_message(message)
+        current_pdf_from_generated_context_record(record)
 
 
 def test_generated_context_record_rejects_wrong_typed_accessor() -> None:

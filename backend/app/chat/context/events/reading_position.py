@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -17,18 +16,9 @@ from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.rendering import (
     render_reading_position_context as render_page_reading_position_context,
 )
-from app.chat.context.types import CurrentPdfPageContext
 
 if TYPE_CHECKING:
     from app.chat.context.generated_records import GeneratedContextRecord
-    from app.chat.models import ChatMessage
-
-
-@dataclass(frozen=True, slots=True)
-class CurrentPdfRecordContext:
-    name: str | None = None
-    document_id: str | None = None
-    page: CurrentPdfPageContext | None = None
 
 
 def render_reading_position_context(current_pdf: CurrentPdfContext) -> str | None:
@@ -125,7 +115,7 @@ def parse_reading_position_generated_context_record(
 
 def current_pdf_from_generated_context_record(
     record: "GeneratedContextRecord",
-) -> CurrentPdfRecordContext:
+) -> CurrentPdfContext:
     from app.chat.context.generated_records import (
         GeneratedContextInvariantError,
         ReadingPositionGeneratedContext,
@@ -135,46 +125,4 @@ def current_pdf_from_generated_context_record(
         raise GeneratedContextInvariantError(
             f"Expected reading_position generated context, got {record.event!r}."
         )
-    current_pdf = record.current_pdf
-    return CurrentPdfRecordContext(
-        name=current_pdf.name,
-        document_id=current_pdf.document_id,
-        page=current_pdf.page,
-    )
-
-
-def current_pdf_page_from_generated_context_record(
-    record: "GeneratedContextRecord",
-) -> CurrentPdfPageContext | None:
-    from app.chat.context.generated_records import (
-        GeneratedContextInvariantError,
-        ReadingPositionGeneratedContext,
-    )
-
-    if not isinstance(record, ReadingPositionGeneratedContext):
-        raise GeneratedContextInvariantError(
-            f"Expected reading_position generated context, got {record.event!r}."
-        )
-    return record.current_pdf.page
-
-
-def current_pdf_record_from_context_message(
-    message: "ChatMessage",
-) -> CurrentPdfRecordContext | None:
-    from app.chat.context.generated_records import GeneratedContextRecord
-
-    record = GeneratedContextRecord.from_message(message)
-    if record is None:
-        return None
-    return current_pdf_from_generated_context_record(record)
-
-
-def current_pdf_page_from_context_message(
-    message: "ChatMessage",
-) -> CurrentPdfPageContext | None:
-    from app.chat.context.generated_records import GeneratedContextRecord
-
-    record = GeneratedContextRecord.from_message(message)
-    if record is None:
-        return None
-    return current_pdf_page_from_generated_context_record(record)
+    return record.current_pdf
