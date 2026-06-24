@@ -1,13 +1,66 @@
 import type { DocumentRead } from "@/lib/backend-api";
+import {
+  documentStatusLabel,
+  documentStatusLabelForDocument,
+  isDocumentRetryableFailure,
+} from "@/lib/document-status";
 import type {
   ViewerDocumentSnapshot,
   ViewerState,
 } from "@/lib/pdf-viewer-state";
+import {
+  backendDocumentIdForViewerDocument,
+  localUploadCanRetry,
+  openViewerDocumentIdForBackendId,
+} from "@/lib/pdf-viewer-state";
+
+export type DocumentListItemActionIcon = "open" | "refresh";
+
+export interface DocumentListItemAction {
+  disabled?: boolean;
+  icon?: DocumentListItemActionIcon;
+  id: string;
+  label: string;
+  loading?: boolean;
+  variant: "primary" | "secondary" | "outline";
+  onClick?: () => void;
+}
+
+export interface ProjectDocumentListItem {
+  active: boolean;
+  closeAction?: {
+    label: string;
+    onClick: () => void;
+  };
+  error?: string | null;
+  id: string;
+  open: boolean;
+  primaryAction: DocumentListItemAction;
+  retryActions: DocumentListItemAction[];
+  statusLabel: string;
+  title: string;
+}
+
+export interface LocalDocumentListItem {
+  active: boolean;
+  closeAction: {
+    label: string;
+    onClick: () => void;
+  };
+  id: string;
+  primaryAction: DocumentListItemAction;
+  retryUploadAction?: {
+    label: string;
+    onClick: () => void;
+  };
+  statusIcon: "uploading" | "synced" | null;
+  statusLabel: string;
+  title?: string;
+}
 
 export function getLocalViewerDocuments(options: {
   projectDocuments: DocumentRead[];
   viewerState: ViewerState;
-  resolveDocumentId: (viewerId: string) => string;
 }): ViewerDocumentSnapshot[] {
   const projectDocumentIds = new Set(
     options.projectDocuments.map((document) => document.id),
@@ -23,11 +76,203 @@ export function getLocalViewerDocuments(options: {
       }
       return {
         document,
-        resolvedDocumentId: options.resolveDocumentId(documentId),
+        backendDocumentId: backendDocumentIdForViewerDocument(document),
       };
     })
     .filter(
-      ({ resolvedDocumentId }) => !projectDocumentIds.has(resolvedDocumentId),
+      ({ backendDocumentId }) =>
+        !backendDocumentId || !projectDocumentIds.has(backendDocumentId),
     )
     .map(({ document }) => document);
+}
+
+function projectDocumentStatusLabel(
+  document: DocumentRead,
+  viewerDocument: ViewerDocumentSnapshot | undefined,
+) {
+  if (
+    viewerDocument?.status === "loading" ||
+    viewerDocument?.status === "error"
+  ) {
+    return documentStatusLabel(viewerDocument.status);
+  }
+
+  return documentStatusLabelForDocument(document);
+}
+
+function projectDocumentRetryActions(options: {
+  document: DocumentRead;
+  retrying: boolean;
+  onRetryProcessing: (
+    document: DocumentRead,
+    options?: { forceRefresh?: boolean },
+  ) => void;
+}): DocumentListItemAction[] {
+  if (!isDocumentRetryableFailure(options.document)) {
+    return [];
+  }
+
+  if (options.document.status === "statement_failed") {
+    return [
+      {
+        disabled: options.retrying,
+        icon: "refresh",
+        id: `${options.document.id}:resume-extraction`,
+        label: "Resume extraction",
+        loading: options.retrying,
+        variant: "outline",
+        onClick: () => options.onRetryProcessing(options.document),
+      },
+      {
+        disabled: options.retrying,
+        icon: "refresh",
+        id: `${options.document.id}:restart-extraction`,
+        label: "Restart extraction",
+        loading: options.retrying,
+        variant: "outline",
+        onClick: () =>
+          options.onRetryProcessing(options.document, { forceRefresh: true }),
+      },
+    ];
+  }
+
+  return [
+    {
+      disabled: options.retrying,
+      icon: "refresh",
+      id: `${options.document.id}:retry-processing`,
+      label:
+        options.document.status === "failed" ? "Retry OCR" : "Retry processing",
+      loading: options.retrying,
+      variant: "outline",
+      onClick: () => options.onRetryProcessing(options.document),
+    },
+  ];
+}
+
+export function buildProjectDocumentListItems(options: {
+  activateDocument: (documentId: string) => void;
+  closeDocument: (documentId: string) => void;
+  isReady: boolean;
+  onRetryProcessing: (
+    document: DocumentRead,
+    options?: { forceRefresh?: boolean },
+  ) => void;
+  openDocument: (document: DocumentRead) => void;
+  projectDocuments: DocumentRead[];
+  retryingDocumentIds: Set<string>;
+  viewerState: ViewerState;
+}): ProjectDocumentListItem[] {
+  return options.projectDocuments.map((document) => {
+    const openDocumentViewerId = openViewerDocumentIdForBackendId(
+      options.viewerState,
+      document.id,
+    );
+    const open = !!openDocumentViewerId;
+    const active = options.viewerState.activeDocumentId === openDocumentViewerId;
+    const viewerDocument = openDocumentViewerId
+      ? options.viewerState.documents[openDocumentViewerId]
+      : options.viewerState.documents[document.id];
+    const viewerId = openDocumentViewerId || document.id;
+
+    const primaryAction: DocumentListItemAction = !open
+      ? {
+          disabled: !options.isReady,
+          icon: "open",
+          id: `${document.id}:open`,
+          label: "Open",
+          variant: "primary",
+          onClick: () => options.openDocument(document),
+        }
+      : active
+        ? {
+            disabled: true,
+            id: `${document.id}:active`,
+            label: "Active",
+            variant: "secondary",
+          }
+        : {
+            id: `${document.id}:activate`,
+            label: "Activate",
+            variant: "outline",
+            onClick: () => options.activateDocument(viewerId),
+          };
+
+    return {
+      active,
+      closeAction: open
+        ? {
+            label: `Close ${document.title}`,
+            onClick: () => options.closeDocument(viewerId),
+          }
+        : undefined,
+      error: viewerDocument?.error,
+      id: document.id,
+      open,
+      primaryAction,
+      retryActions: projectDocumentRetryActions({
+        document,
+        retrying: options.retryingDocumentIds.has(document.id),
+        onRetryProcessing: options.onRetryProcessing,
+      }),
+      statusLabel: projectDocumentStatusLabel(document, viewerDocument),
+      title: document.title,
+    };
+  });
+}
+
+export function buildLocalDocumentListItems(options: {
+  activateDocument: (documentId: string) => void;
+  closeDocument: (documentId: string) => void;
+  projectDocuments: DocumentRead[];
+  retryUpload: (viewerDocumentId: string) => void;
+  viewerState: ViewerState;
+}): LocalDocumentListItem[] {
+  return getLocalViewerDocuments(options).map((document) => {
+    const uploadState = document.upload.status;
+    const active = options.viewerState.activeDocumentId === document.id;
+
+    return {
+      active,
+      closeAction: {
+        label: `Close ${document.name}`,
+        onClick: () => options.closeDocument(document.id),
+      },
+      id: document.id,
+      primaryAction: active
+        ? {
+            disabled: true,
+            id: `${document.id}:active`,
+            label: "Active",
+            variant: "secondary",
+          }
+        : {
+            id: `${document.id}:activate`,
+            label: "Activate",
+            variant: "outline",
+            onClick: () => options.activateDocument(document.id),
+          },
+      retryUploadAction: localUploadCanRetry(document)
+        ? {
+            label: "Retry upload",
+            onClick: () => options.retryUpload(document.id),
+          }
+        : undefined,
+      statusIcon:
+        uploadState === "uploading" || uploadState === "synced"
+          ? uploadState
+          : null,
+      statusLabel:
+        document.status === "loading"
+          ? "loading"
+          : uploadState === "uploading"
+            ? "uploading…"
+            : uploadState === "error"
+              ? "local only"
+              : uploadState === "synced"
+                ? "synced"
+                : document.status,
+      title: document.name,
+    };
+  });
 }

@@ -40,14 +40,15 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     setProjectId,
     createProject,
     deleteProject,
+    getProjectOwnershipToken,
+    isProjectOwnershipTokenCurrent,
     renameProject,
     projects,
     projectDocuments,
     loading,
     refreshProjectDocuments,
   } = useProject();
-  const { getThreads, threads, setThreads, threadsLoading, setThreadsLoading } =
-    useThreads();
+  const { loadThreads, removeThread, threads, threadsLoading } = useThreads();
   const {
     viewerState,
     openDocument,
@@ -56,7 +57,6 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     activateDocument,
     closeDocument,
     isReady,
-    resolveDocumentId,
     removeChatAnchorsForThread,
   } = usePdfViewer();
   const extractionSettings = useExtractionSettings();
@@ -68,27 +68,14 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   });
 
   useEffect(() => {
-    let cancelled = false;
-    setThreadsLoading(true);
-    getThreads()
-      .then((items) => {
-        if (!cancelled) {
-          setThreads(items);
-        }
-      })
-      .catch((error) => {
-        logApiError("Failed to load threads", error);
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setThreadsLoading(false);
-        }
-      });
+    loadThreads().catch((error) => {
+      logApiError("Failed to load threads", error);
+    });
+  }, [loadThreads]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [getThreads, setThreads, setThreadsLoading]);
+  useEffect(() => {
+    setThreadPendingDelete(null);
+  }, [projectId]);
 
   const threadItems = useMemo(
     () =>
@@ -106,13 +93,16 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const handleDeleteThread = async () => {
     if (!threadPendingDelete || deletingThreadId) return;
     const target = threadPendingDelete;
+    const targetProjectToken = getProjectOwnershipToken();
 
     setDeletingThreadId(target.id);
     try {
       await deleteProjectChatThreadForApi(apiUrl, projectId, target.id);
-      setThreads((current) =>
-        current.filter((thread) => thread.id !== target.id),
-      );
+      if (!isProjectOwnershipTokenCurrent(targetProjectToken)) {
+        setThreadPendingDelete(null);
+        return;
+      }
+      removeThread(target.id, targetProjectToken);
       removeChatAnchorsForThread(target.id);
       if (threadId === target.id) {
         await setThreadId(null);
@@ -123,27 +113,25 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       });
     } catch (error) {
       logApiError("Failed to delete thread", error);
+      if (!isProjectOwnershipTokenCurrent(targetProjectToken)) {
+        setThreadPendingDelete(null);
+        return;
+      }
       const message =
         error instanceof Error ? error.message : "Thread deletion failed.";
       toast.error("Could not delete thread", {
         description: message,
       });
-      getThreads()
-        .then(setThreads)
-        .catch((refreshError) => {
-          logApiError("Failed to refresh threads", refreshError);
-        });
+      loadThreads().catch((refreshError) => {
+        logApiError("Failed to refresh threads", refreshError);
+      });
     } finally {
       setDeletingThreadId(null);
     }
   };
 
   const handleDeleteProject = async (targetProjectId: string) => {
-    const deletingActiveProject = targetProjectId === projectId;
     await deleteProject(targetProjectId);
-    if (!deletingActiveProject) return;
-    setThreads([]);
-    setThreadsLoading(false);
   };
 
   return (
@@ -201,7 +189,6 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               isReady={isReady}
               openDocument={openDocument}
               projectDocuments={projectDocuments}
-              resolveDocumentId={resolveDocumentId}
               retryingDocumentIds={retryingDocumentIds}
               retryUpload={retryUpload}
               viewerState={viewerState}

@@ -83,6 +83,14 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
     page.getByRole("button", { name: "Rename project Created Project" }),
   ).toBeVisible();
 
+  await page.getByRole("button", { name: "Delete project" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Created Project");
+  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Rename project Blur Saved Project" }),
+  ).toBeVisible();
+
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByPlaceholder("Project name").fill("Temporary Project");
   await page.keyboard.press("Escape");
@@ -214,7 +222,11 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
   );
   await page.evaluate((documentId) => {
     window.__mathReaderSetPendingSelection?.({
-      document_id: documentId,
+      identity: {
+        type: "backend",
+        backendDocumentId: documentId,
+        viewerDocumentId: documentId,
+      },
       document_title: "Indexed Paper",
       pages: [
         {
@@ -360,4 +372,25 @@ test("pdf chat anchors render, track viewport changes, and select their thread",
         : 0;
     })
     .toBeGreaterThan(8);
+});
+
+test("empty project switcher exits auto-create mode after creating the first project", async ({
+  page,
+}) => {
+  await setupSidebarWorkflowMocks(page, { emptyProjects: true });
+  await seedExtractionSettings(page);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Projects" }).click();
+
+  await expect(page.getByPlaceholder("Project name")).toBeVisible();
+  await expect(page.getByRole("button", { name: "New project" })).toBeHidden();
+
+  await page.getByPlaceholder("Project name").fill("First Project");
+  await page.getByRole("button", { name: "Create project" }).click();
+
+  await expect(
+    page.getByRole("button", { name: "Rename project First Project" }),
+  ).toBeVisible();
+  await expect(page.getByPlaceholder("Project name")).toBeHidden();
 });

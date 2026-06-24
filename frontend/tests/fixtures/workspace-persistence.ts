@@ -8,6 +8,12 @@ import {
   installMockApi,
   type MockApiHandler,
 } from "./api-core";
+import {
+  documentFixture as baseDocumentFixture,
+  projectFixture,
+  twoPagePdfBuffer,
+} from "./api-factories";
+import { apiRoutes, matchApiRoute } from "./api-routes";
 
 const WORKSPACE_STORAGE_KEY = "math-reader:workspace-state";
 export const now = "2026-06-01T12:00:00.000Z";
@@ -59,8 +65,8 @@ declare global {
 }
 
 const projects: ProjectRead[] = [
-  { id: PROJECT_BETA_ID, name: "Beta Newest Project" },
-  { id: PROJECT_ALPHA_ID, name: "Alpha Persisted Project" },
+  projectFixture(PROJECT_BETA_ID, "Beta Newest Project"),
+  projectFixture(PROJECT_ALPHA_ID, "Alpha Persisted Project"),
 ];
 
 type WorkspacePersistenceState = {
@@ -75,18 +81,11 @@ function documentFixture(
   title: string,
   projectId: string,
 ): DocumentRead {
-  return {
-    checksum_sha256: `${id}-sha256`,
-    created_at: now,
-    file_size: 2048,
-    id,
-    original_filename: `${title}.pdf`,
-    processing_progress: null,
-    project_ids: [projectId],
-    status: "indexed",
-    title,
-    updated_at: now,
-  };
+  return baseDocumentFixture(id, title, "indexed", {
+    fileSize: 2048,
+    now,
+    projectIds: [projectId],
+  });
 }
 
 function documentsByProject(): Partial<Record<string, DocumentRead[]>> {
@@ -123,38 +122,6 @@ export function persistedProjectAWorkspace(): WorkspaceState {
   };
 }
 
-function createTwoPagePdfBuffer(): Buffer {
-  const pageOneStream = "BT /F1 24 Tf 72 720 Td (Alpha page 1) Tj ET\n";
-  const pageTwoStream = "BT /F1 24 Tf 72 720 Td (Alpha page 2) Tj ET\n";
-  const objects = [
-    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-    "2 0 obj\n<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>\nendobj\n",
-    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>\nendobj\n",
-    `4 0 obj\n<< /Length ${Buffer.byteLength(pageOneStream, "ascii")} >>\nstream\n${pageOneStream}endstream\nendobj\n`,
-    "5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>\nendobj\n",
-    `6 0 obj\n<< /Length ${Buffer.byteLength(pageTwoStream, "ascii")} >>\nstream\n${pageTwoStream}endstream\nendobj\n`,
-    "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-  ];
-
-  let pdf = "%PDF-1.4\n";
-  const offsets = [0];
-  for (const object of objects) {
-    offsets.push(Buffer.byteLength(pdf, "ascii"));
-    pdf += object;
-  }
-
-  const xrefStart = Buffer.byteLength(pdf, "ascii");
-  pdf += `xref\n0 ${objects.length + 1}\n`;
-  pdf += "0000000000 65535 f \n";
-  for (const offset of offsets.slice(1)) {
-    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\n`;
-  pdf += `startxref\n${xrefStart}\n%%EOF\n`;
-
-  return Buffer.from(pdf, "ascii");
-}
-
 function createWorkspacePersistenceState(): WorkspacePersistenceState {
   const documents = documentsByProject();
 
@@ -163,7 +130,7 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     log: {
       documentPdfRequests: [],
     },
-    pdfBuffer: createTwoPagePdfBuffer(),
+    pdfBuffer: twoPagePdfBuffer(),
     validDocumentIds: new Set(
       Object.values(documents).flatMap((projectDocuments) =>
         (projectDocuments ?? []).map((document) => document.id),
@@ -174,12 +141,12 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
 
 function projectHandlers(): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      if (path !== "/api/v1/projects" || method !== "GET") {
+    async (context) => {
+      if (!matchApiRoute(context, apiRoutes.listProjects)) {
         return false;
       }
 
-      await fulfillJson(route, projects);
+      await fulfillJson(context.route, projects);
       return true;
     },
   ];
@@ -187,12 +154,14 @@ function projectHandlers(): MockApiHandler[] {
 
 function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      const documentsMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/documents$/,
+    async (context) => {
+      const { route } = context;
+      const documentsMatch = matchApiRoute(
+        context,
+        apiRoutes.listProjectDocuments,
       );
-      if (documentsMatch && method === "GET") {
-        const projectDocuments = state.documents[documentsMatch[1]];
+      if (documentsMatch) {
+        const projectDocuments = state.documents[documentsMatch.projectId];
         if (!projectDocuments) {
           await fulfillJson(
             route,
@@ -205,9 +174,9 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         return true;
       }
 
-      const pdfMatch = path.match(/^\/api\/v1\/documents\/([^/]+)\/pdf$/);
-      if (pdfMatch && method === "GET") {
-        const documentId = pdfMatch[1];
+      const pdfMatch = matchApiRoute(context, apiRoutes.getDocumentPdf);
+      if (pdfMatch) {
+        const documentId = pdfMatch.documentId;
         state.log.documentPdfRequests.push(documentId);
         if (!state.validDocumentIds.has(documentId)) {
           await fulfillJson(
@@ -235,15 +204,17 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
 
 function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      const threadsMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/chat\/threads$/,
+    async (context) => {
+      const { route } = context;
+      const threadsMatch = matchApiRoute(
+        context,
+        apiRoutes.listProjectChatThreads,
       );
-      if (!threadsMatch || method !== "GET") {
+      if (!threadsMatch) {
         return false;
       }
 
-      if (!state.documents[threadsMatch[1]]) {
+      if (!state.documents[threadsMatch.projectId]) {
         await fulfillJson(
           route,
           errorResponse("project_not_found", "Project not found."),
@@ -261,15 +232,17 @@ function chatAnchorHandlers(
   state: WorkspacePersistenceState,
 ): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      const chatAnchorsMatch = path.match(
-        /^\/api\/v1\/documents\/([^/]+)\/chat-anchors$/,
+    async (context) => {
+      const { route } = context;
+      const chatAnchorsMatch = matchApiRoute(
+        context,
+        apiRoutes.listDocumentChatAnchors,
       );
-      if (!chatAnchorsMatch || method !== "GET") {
+      if (!chatAnchorsMatch) {
         return false;
       }
 
-      if (!state.validDocumentIds.has(chatAnchorsMatch[1])) {
+      if (!state.validDocumentIds.has(chatAnchorsMatch.documentId)) {
         await fulfillJson(
           route,
           errorResponse("document_not_found", "Document not found."),

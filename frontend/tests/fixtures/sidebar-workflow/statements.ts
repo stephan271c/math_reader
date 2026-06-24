@@ -3,11 +3,8 @@ import type {
   DocumentStatementDetailRead,
   ExtractionPipelineConfig,
 } from "../../../src/lib/api-client/types.gen";
-import {
-  errorResponse,
-  fulfillJson,
-  type MockApiHandler,
-} from "../api-core";
+import { errorResponse, fulfillJson, type MockApiHandler } from "../api-core";
+import { apiRoutes, matchApiRoute } from "../api-routes";
 import {
   documentFixture,
   hasResolvableExtractionConfig,
@@ -18,12 +15,14 @@ export function statementHandlers(
   state: SidebarWorkflowState,
 ): MockApiHandler[] {
   return [
-    async ({ method, path, request, route, url }) => {
-      const resumeMatch = path.match(
-        /^\/api\/v1\/documents\/([^/]+)\/statements\/resume$/,
+    async (context) => {
+      const { request, route, url } = context;
+      const resumeMatch = matchApiRoute(
+        context,
+        apiRoutes.resumeDocumentStatements,
       );
-      if (resumeMatch && method === "POST") {
-        if (!state.knownDocumentIds.has(resumeMatch[1])) {
+      if (resumeMatch) {
+        if (!state.knownDocumentIds.has(resumeMatch.documentId)) {
           await fulfillJson(
             route,
             errorResponse("document_not_found", "Document not found."),
@@ -56,21 +55,26 @@ export function statementHandlers(
           return true;
         }
         state.log.resumeRequests.push(
-          `${resumeMatch[1]}?${url.searchParams.toString()}`,
+          `${resumeMatch.documentId}?${url.searchParams.toString()}`,
         );
         state.log.resumeBodies.push(body);
         await fulfillJson(
           route,
-          documentFixture(resumeMatch[1], "Statement Failed", "statements_ready"),
+          documentFixture(
+            resumeMatch.documentId,
+            "Statement Failed",
+            "statements_ready",
+          ),
         );
         return true;
       }
 
-      const catalogMatch = path.match(
-        /^\/api\/v1\/documents\/([^/]+)\/statement-catalog$/,
+      const catalogMatch = matchApiRoute(
+        context,
+        apiRoutes.listDocumentStatementCatalog,
       );
-      if (catalogMatch && method === "GET") {
-        if (!state.knownDocumentIds.has(catalogMatch[1])) {
+      if (catalogMatch) {
+        if (!state.knownDocumentIds.has(catalogMatch.documentId)) {
           await fulfillJson(
             route,
             errorResponse("document_not_found", "Document not found."),
@@ -82,7 +86,7 @@ export function statementHandlers(
           {
             aliases: [],
             author_label: null,
-            document_id: catalogMatch[1],
+            document_id: catalogMatch.documentId,
             document_title: "Indexed Paper",
             name: "Lemma 1",
             statement_index: 0,
@@ -94,11 +98,12 @@ export function statementHandlers(
         return true;
       }
 
-      const statementDetailMatch = path.match(
-        /^\/api\/v1\/documents\/([^/]+)\/statements\/([^/]+)$/,
+      const statementDetailMatch = matchApiRoute(
+        context,
+        apiRoutes.getDocumentStatementDetail,
       );
-      if (statementDetailMatch && method === "GET") {
-        if (!state.knownDocumentIds.has(statementDetailMatch[1])) {
+      if (statementDetailMatch) {
+        if (!state.knownDocumentIds.has(statementDetailMatch.documentId)) {
           await fulfillJson(
             route,
             errorResponse("document_not_found", "Document not found."),
@@ -109,7 +114,7 @@ export function statementHandlers(
         const statement: DocumentStatementDetailRead = {
           aliases: [],
           author_label: null,
-          document_id: statementDetailMatch[1],
+          document_id: statementDetailMatch.documentId,
           document_title: "Indexed Paper",
           line_regions: [{ bbox_2d: [1, 2, 3, 4], page_index: 0 }],
           markdown_end_line: 3,
@@ -119,7 +124,7 @@ export function statementHandlers(
           pdf_regions: [],
           proof_text: null,
           references: [],
-          statement_index: Number(statementDetailMatch[2]),
+          statement_index: Number(statementDetailMatch.statementIndex),
           statement_text: "Lemma 1 statement.",
           statement_type: "lemma",
           system_number: null,

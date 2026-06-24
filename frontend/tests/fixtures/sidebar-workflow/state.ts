@@ -1,9 +1,17 @@
 import type { DocumentRead, ProjectRead } from "../../../src/lib/backend-api";
+import type { PendingSelectionInput } from "../../../src/lib/chat-scope";
 import type {
   ChatThreadRead,
   DocumentChatAnchorRead,
   ExtractionPipelineConfig,
 } from "../../../src/lib/api-client/types.gen";
+import {
+  chatAnchorFixture as baseChatAnchorFixture,
+  documentFixture as baseDocumentFixture,
+  projectFixture,
+  samplePdfBase64,
+  threadFixture as baseThreadFixture,
+} from "../api-factories";
 
 export const now = "2026-05-31T12:00:00.000Z";
 
@@ -28,8 +36,7 @@ export const MESSAGE_STREAMED_ID = "44444444-4444-4444-8444-444444444444";
 
 const ANCHOR_THEOREM_ID = "55555555-5555-4555-8555-555555555551";
 
-export const samplePdfBase64 =
-  "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCA3NCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDcyIDcyMCBUZCAoU2FtcGxlIFBERiB0ZXh0IGZvciBwZW5kaW5nIHNlbGVjdGlvbikgVGogRVQKZW5kc3RyZWFtCmVuZG9iago1IDAgb2JqCjw8IC9UeXBlIC9Gb250IC9TdWJ0eXBlIC9UeXBlMSAvQmFzZUZvbnQgL0hlbHZldGljYSA+PgplbmRvYmoKeHJlZgowIDYKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDExNSAwMDAwMCBuIAowMDAwMDAwMjQxIDAwMDAwIG4gCjAwMDAwMDAzNjUgMDAwMDAgbiAKdHJhaWxlcgo8PCAvUm9vdCAxIDAgUiAvU2l6ZSA2ID4+CnN0YXJ0eHJlZgo0MzUKJSVFT0YK";
+export { samplePdfBase64 };
 
 export type SidebarWorkflowRequestLog = {
   editBodies: unknown[];
@@ -52,15 +59,7 @@ export type SidebarWorkflowState = {
 declare global {
   interface Window {
     __mathReaderSetPendingSelection?: (
-      selection: {
-        document_id: string;
-        document_title: string;
-        pages: Array<{
-          page_index: number;
-          rects: Array<{ x0: number; x1: number; y0: number; y1: number }>;
-        }>;
-        text: string;
-      } | null,
+      selection: PendingSelectionInput | null,
     ) => void;
     __mathReaderLastHighlight?: {
       documentId: string;
@@ -74,18 +73,10 @@ export function documentFixture(
   title: string,
   status: DocumentRead["status"],
 ): DocumentRead {
-  return {
-    checksum_sha256: `${id}-sha256`,
-    created_at: now,
-    file_size: 1234,
-    id,
-    original_filename: `${title}.pdf`,
-    processing_progress: null,
-    project_ids: [PROJECT_ALPHA_ID],
-    status,
-    title,
-    updated_at: now,
-  };
+  return baseDocumentFixture(id, title, status, {
+    now,
+    projectIds: [PROJECT_ALPHA_ID],
+  });
 }
 
 export function threadFixture(
@@ -94,34 +85,17 @@ export function threadFixture(
   preview: string,
   projectId = PROJECT_ALPHA_ID,
 ): ChatThreadRead {
-  return {
-    created_at: now,
-    id,
-    preview,
-    project_id: projectId,
-    title,
-    updated_at: now,
-  };
+  return baseThreadFixture(id, title, preview, projectId, now);
 }
 
 export function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
-  return {
-    created_at: now,
-    document_id: documentId,
-    id: ANCHOR_THEOREM_ID,
-    message_id: MESSAGE_ASSISTANT_ID,
-    pages: [
-      {
-        page_index: 0,
-        rects: [{ x0: 72, x1: 280, y0: 690, y1: 724 }],
-      },
-    ],
-    selected_text: "Anchor theorem text",
-    sentence_indices: null,
-    source_offsets: null,
-    thread_id: THREAD_FIRST_ID,
-    updated_at: now,
-  };
+  return baseChatAnchorFixture(
+    ANCHOR_THEOREM_ID,
+    documentId,
+    THREAD_FIRST_ID,
+    MESSAGE_ASSISTANT_ID,
+    now,
+  );
 }
 
 export function createSidebarWorkflowState(): SidebarWorkflowState {
@@ -156,8 +130,8 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       uploadedFiles: [],
     },
     projects: [
-      { id: PROJECT_ALPHA_ID, name: "Alpha Project" },
-      { id: PROJECT_BETA_ID, name: "Beta Project" },
+      projectFixture(PROJECT_ALPHA_ID, "Alpha Project"),
+      projectFixture(PROJECT_BETA_ID, "Beta Project"),
     ],
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [

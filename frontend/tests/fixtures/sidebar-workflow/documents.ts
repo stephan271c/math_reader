@@ -7,20 +7,23 @@ import {
 import {
   DOC_UPLOADED_ID,
   documentFixture,
-  samplePdfBase64,
   type SidebarWorkflowState,
 } from "./state";
+import { apiRoutes, matchApiRoute } from "../api-routes";
+import { samplePdfBuffer } from "../api-factories";
 
 export function documentHandlers(
   state: SidebarWorkflowState,
 ): MockApiHandler[] {
   return [
-    async ({ method, path, request, route }) => {
-      const documentsMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/documents$/,
+    async (context) => {
+      const { request, route } = context;
+      const documentsMatch = matchApiRoute(
+        context,
+        apiRoutes.listProjectDocuments,
       );
-      if (documentsMatch && method === "GET") {
-        const documents = state.documentsByProject[documentsMatch[1]];
+      if (documentsMatch) {
+        const documents = state.documentsByProject[documentsMatch.projectId];
         if (!documents) {
           await fulfillJson(
             route,
@@ -33,11 +36,13 @@ export function documentHandlers(
         return true;
       }
 
-      const uploadMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/documents\/upload$/,
+      const uploadMatch = matchApiRoute(
+        context,
+        apiRoutes.uploadProjectDocument,
       );
-      if (uploadMatch && method === "POST") {
-        const projectDocuments = state.documentsByProject[uploadMatch[1]];
+      if (uploadMatch) {
+        const projectDocuments =
+          state.documentsByProject[uploadMatch.projectId];
         if (!projectDocuments) {
           await fulfillJson(
             route,
@@ -54,7 +59,7 @@ export function documentHandlers(
         state.log.uploadedFiles.push(fileNameMatch?.[1] ?? title);
         const document = documentFixture(DOC_UPLOADED_ID, title, "indexed");
         state.knownDocumentIds.add(document.id);
-        state.documentsByProject[uploadMatch[1]] = [
+        state.documentsByProject[uploadMatch.projectId] = [
           document,
           ...projectDocuments,
         ];
@@ -62,9 +67,9 @@ export function documentHandlers(
         return true;
       }
 
-      const retryMatch = path.match(/^\/api\/v1\/documents\/([^/]+)\/ocr\/retry$/);
-      if (retryMatch && method === "POST") {
-        if (!state.knownDocumentIds.has(retryMatch[1])) {
+      const retryMatch = matchApiRoute(context, apiRoutes.retryDocumentOcr);
+      if (retryMatch) {
+        if (!state.knownDocumentIds.has(retryMatch.documentId)) {
           await fulfillJson(
             route,
             errorResponse("document_not_found", "Document not found."),
@@ -72,17 +77,17 @@ export function documentHandlers(
           );
           return true;
         }
-        state.log.retryOcrDocumentIds.push(retryMatch[1]);
+        state.log.retryOcrDocumentIds.push(retryMatch.documentId);
         await fulfillJson(
           route,
-          documentFixture(retryMatch[1], "Failed OCR", "ocr_ready"),
+          documentFixture(retryMatch.documentId, "Failed OCR", "ocr_ready"),
         );
         return true;
       }
 
-      const pdfMatch = path.match(/^\/api\/v1\/documents\/([^/]+)\/pdf$/);
-      if (pdfMatch && method === "GET") {
-        if (!state.knownDocumentIds.has(pdfMatch[1])) {
+      const pdfMatch = matchApiRoute(context, apiRoutes.getDocumentPdf);
+      if (pdfMatch) {
+        if (!state.knownDocumentIds.has(pdfMatch.documentId)) {
           await fulfillJson(
             route,
             errorResponse("document_not_found", "Document not found."),
@@ -91,7 +96,7 @@ export function documentHandlers(
           return true;
         }
         await route.fulfill({
-          body: Buffer.from(samplePdfBase64, "base64"),
+          body: samplePdfBuffer(),
           headers: {
             ...corsHeaders,
             "content-type": "application/pdf",

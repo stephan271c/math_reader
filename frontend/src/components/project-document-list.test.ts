@@ -4,9 +4,17 @@ import { createElement, type ComponentProps } from "react";
 import { renderToString } from "react-dom/server";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import {
+  createLocalUploadViewerDocumentSnapshot,
+  createProjectViewerDocumentSnapshot,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import { ProjectDocumentList } from "./navigation/project-document-list";
-import { getLocalViewerDocuments } from "./navigation/project-document-list-contracts";
+import {
+  buildLocalDocumentListItems,
+  buildProjectDocumentListItems,
+  getLocalViewerDocuments,
+} from "./navigation/project-document-list-contracts";
 
 type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
 
@@ -34,7 +42,6 @@ function projectDocumentListProps(
     onRetryProcessing: async () => {},
     openDocument: async () => {},
     projectDocuments: [],
-    resolveDocumentId: (id) => id,
     retryingDocumentIds: new Set(),
     retryUpload: () => {},
     viewerState: {
@@ -51,20 +58,19 @@ test("getLocalViewerDocuments returns open local documents with snapshots", () =
     openDocumentIds: ["temp-1"],
     activeDocumentId: "temp-1",
     documents: {
-      "temp-1": {
-        id: "temp-1",
+      "temp-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "temp-1",
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        uploadStatus: "uploading",
-      },
+        upload: { status: "uploading" },
+      }),
     },
   };
 
   assert.deepEqual(
     getLocalViewerDocuments({
       projectDocuments: [],
-      resolveDocumentId: (id) => id,
       viewerState,
     }),
     [viewerState.documents["temp-1"]],
@@ -76,7 +82,6 @@ test("getLocalViewerDocuments surfaces missing local document snapshots", () => 
     () =>
       getLocalViewerDocuments({
         projectDocuments: [],
-        resolveDocumentId: (id) => id,
         viewerState: {
           openDocumentIds: ["temp-1"],
           activeDocumentId: "temp-1",
@@ -92,7 +97,6 @@ test("getLocalViewerDocuments surfaces missing project document snapshots", () =
     () =>
       getLocalViewerDocuments({
         projectDocuments: [documentFixture("doc-1")],
-        resolveDocumentId: (id) => id,
         viewerState: {
           openDocumentIds: ["doc-1"],
           activeDocumentId: "doc-1",
@@ -108,28 +112,52 @@ test("getLocalViewerDocuments excludes project documents from local cards", () =
     openDocumentIds: ["doc-1", "temp-1"],
     activeDocumentId: "temp-1",
     documents: {
-      "doc-1": {
+      "doc-1": createProjectViewerDocumentSnapshot({
         id: "doc-1",
         name: "Project.pdf",
         status: "loaded",
         error: null,
-      },
-      "temp-1": {
-        id: "temp-1",
+      }),
+      "temp-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "temp-1",
         name: "Local.pdf",
         status: "loaded",
         error: null,
-      },
+        upload: { status: "uploading" },
+      }),
     },
   };
 
   assert.deepEqual(
     getLocalViewerDocuments({
       projectDocuments: [documentFixture("doc-1")],
-      resolveDocumentId: (id) => id,
       viewerState,
     }),
     [viewerState.documents["temp-1"]],
+  );
+});
+
+test("getLocalViewerDocuments excludes synced local uploads linked to project documents", () => {
+  const viewerState: ViewerState = {
+    openDocumentIds: ["temp-1"],
+    activeDocumentId: "temp-1",
+    documents: {
+      "temp-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "temp-1",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "synced", backendDocumentId: "doc-1" },
+      }),
+    },
+  };
+
+  assert.deepEqual(
+    getLocalViewerDocuments({
+      projectDocuments: [documentFixture("doc-1")],
+      viewerState,
+    }),
+    [],
   );
 });
 
@@ -161,13 +189,13 @@ test("ProjectDocumentList renders valid local document cards", () => {
           openDocumentIds: ["temp-1"],
           activeDocumentId: "temp-1",
           documents: {
-            "temp-1": {
-              id: "temp-1",
+            "temp-1": createLocalUploadViewerDocumentSnapshot({
+              viewerId: "temp-1",
               name: "Local.pdf",
               status: "loaded",
               error: null,
-              uploadStatus: "uploading",
-            },
+              upload: { status: "uploading" },
+            }),
           },
         },
       }),
@@ -177,4 +205,115 @@ test("ProjectDocumentList renders valid local document cards", () => {
   assert.match(html, /Local\.pdf/);
   assert.match(html, /uploading/);
   assert.match(html, /Active/);
+});
+
+test("buildProjectDocumentListItems maps backend documents to open viewer ids", () => {
+  const document = documentFixture("doc-1");
+  const activatedDocumentIds: string[] = [];
+  const closedDocumentIds: string[] = [];
+  const viewerState: ViewerState = {
+    openDocumentIds: ["temp-1"],
+    activeDocumentId: null,
+    documents: {
+      "temp-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "temp-1",
+        name: "Project.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "synced", backendDocumentId: "doc-1" },
+      }),
+    },
+  };
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: (documentId) => activatedDocumentIds.push(documentId),
+    closeDocument: (documentId) => closedDocumentIds.push(documentId),
+    isReady: true,
+    onRetryProcessing: () => {},
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerState,
+  });
+
+  assert.equal(item.open, true);
+  assert.equal(item.primaryAction.label, "Activate");
+
+  item.primaryAction.onClick?.();
+  item.closeAction?.onClick();
+
+  assert.deepEqual(activatedDocumentIds, ["temp-1"]);
+  assert.deepEqual(closedDocumentIds, ["temp-1"]);
+});
+
+test("buildProjectDocumentListItems exposes statement extraction retry actions", () => {
+  const document: DocumentRead = {
+    ...documentFixture("doc-1"),
+    status: "statement_failed",
+  };
+  const retryRequests: Array<{ forceRefresh?: boolean } | undefined> = [];
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    isReady: true,
+    onRetryProcessing: (_document, options) => retryRequests.push(options),
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(["doc-1"]),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.deepEqual(
+    item.retryActions.map((action) => ({
+      disabled: action.disabled,
+      label: action.label,
+      loading: action.loading,
+    })),
+    [
+      { disabled: true, label: "Resume extraction", loading: true },
+      { disabled: true, label: "Restart extraction", loading: true },
+    ],
+  );
+
+  item.retryActions[0]?.onClick?.();
+  item.retryActions[1]?.onClick?.();
+
+  assert.deepEqual(retryRequests, [undefined, { forceRefresh: true }]);
+});
+
+test("buildLocalDocumentListItems exposes local upload retry policy", () => {
+  const retriedDocumentIds: string[] = [];
+  const viewerState: ViewerState = {
+    openDocumentIds: ["temp-1"],
+    activeDocumentId: null,
+    documents: {
+      "temp-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "temp-1",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "error", message: "Upload failed" },
+      }),
+    },
+  };
+
+  const [item] = buildLocalDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    projectDocuments: [],
+    retryUpload: (documentId) => retriedDocumentIds.push(documentId),
+    viewerState,
+  });
+
+  assert.equal(item.statusLabel, "local only");
+  assert.equal(item.retryUploadAction?.label, "Retry upload");
+
+  item.retryUploadAction?.onClick();
+
+  assert.deepEqual(retriedDocumentIds, ["temp-1"]);
 });

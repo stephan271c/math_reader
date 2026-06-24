@@ -25,8 +25,15 @@ export {
 
 export async function setupSidebarWorkflowMocks(
   page: Page,
+  options: { emptyProjects?: boolean } = {},
 ): Promise<SidebarWorkflowRequestLog> {
   const state = createSidebarWorkflowState();
+  if (options.emptyProjects) {
+    state.documentsByProject = {};
+    state.knownDocumentIds = new Set();
+    state.projects = [];
+    state.threadsByProject = {};
+  }
 
   await installMockApi(page, [
     ...projectHandlers(state),

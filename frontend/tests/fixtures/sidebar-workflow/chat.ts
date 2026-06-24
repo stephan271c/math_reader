@@ -7,6 +7,7 @@ import {
   fulfillJson,
   type MockApiHandler,
 } from "../api-core";
+import { apiRoutes, matchApiRoute } from "../api-routes";
 import {
   DOC_INDEXED_ID,
   findThread,
@@ -118,12 +119,14 @@ function threadMessages(threadId: string): ChatMessageRead[] {
 
 export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
-    async ({ method, path, request, route }) => {
-      const messagesMatch = path.match(
-        /^\/api\/v1\/chat\/threads\/([^/]+)\/messages$/,
+    async (context) => {
+      const { request, route } = context;
+      const messagesMatch = matchApiRoute(
+        context,
+        apiRoutes.listChatThreadMessages,
       );
-      if (messagesMatch && method === "GET") {
-        if (!findThread(state, messagesMatch[1])) {
+      if (messagesMatch) {
+        if (!findThread(state, messagesMatch.threadId)) {
           await fulfillJson(
             route,
             errorResponse("thread_not_found", "Thread not found."),
@@ -131,15 +134,13 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        await fulfillJson(route, threadMessages(messagesMatch[1]));
+        await fulfillJson(route, threadMessages(messagesMatch.threadId));
         return true;
       }
 
-      const runStreamMatch = path.match(
-        /^\/api\/v1\/chat\/threads\/([^/]+)\/runs\/stream$/,
-      );
-      if (runStreamMatch && method === "POST") {
-        if (!findThread(state, runStreamMatch[1])) {
+      const runStreamMatch = matchApiRoute(context, apiRoutes.streamChatRun);
+      if (runStreamMatch) {
+        if (!findThread(state, runStreamMatch.threadId)) {
           await fulfillJson(
             route,
             errorResponse("thread_not_found", "Thread not found."),
@@ -162,11 +163,12 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         return true;
       }
 
-      const rerunMatch = path.match(
-        /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/rerun\/stream$/,
+      const rerunMatch = matchApiRoute(
+        context,
+        apiRoutes.rerunChatMessageStream,
       );
-      if (rerunMatch && method === "POST") {
-        if (!findThread(state, rerunMatch[1])) {
+      if (rerunMatch) {
+        if (!findThread(state, rerunMatch.threadId)) {
           await fulfillJson(
             route,
             errorResponse("thread_not_found", "Thread not found."),
@@ -174,7 +176,11 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        if (![MESSAGE_ASSISTANT_ID, MESSAGE_STREAMED_ID].includes(rerunMatch[2])) {
+        if (
+          ![MESSAGE_ASSISTANT_ID, MESSAGE_STREAMED_ID].includes(
+            rerunMatch.assistantMessageId,
+          )
+        ) {
           await fulfillJson(
             route,
             errorResponse("message_not_found", "Message not found."),
@@ -187,11 +193,9 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         return true;
       }
 
-      const editMatch = path.match(
-        /^\/api\/v1\/chat\/threads\/([^/]+)\/messages\/([^/]+)\/edit\/stream$/,
-      );
-      if (editMatch && method === "POST") {
-        if (!findThread(state, editMatch[1])) {
+      const editMatch = matchApiRoute(context, apiRoutes.editChatMessageStream);
+      if (editMatch) {
+        if (!findThread(state, editMatch.threadId)) {
           await fulfillJson(
             route,
             errorResponse("thread_not_found", "Thread not found."),
@@ -199,7 +203,7 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        if (editMatch[2] !== MESSAGE_HUMAN_ID) {
+        if (editMatch.humanMessageId !== MESSAGE_HUMAN_ID) {
           await fulfillJson(
             route,
             errorResponse("message_not_found", "Message not found."),

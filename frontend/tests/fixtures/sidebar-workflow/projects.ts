@@ -1,24 +1,22 @@
 import {
   errorResponse,
   fulfillJson,
+  fulfillNoContent,
   type MockApiHandler,
 } from "../api-core";
-import {
-  PROJECT_CREATED_ID,
-  type SidebarWorkflowState,
-} from "./state";
+import { PROJECT_CREATED_ID, type SidebarWorkflowState } from "./state";
+import { apiRoutes, matchApiRoute } from "../api-routes";
 
-export function projectHandlers(
-  state: SidebarWorkflowState,
-): MockApiHandler[] {
+export function projectHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
-    async ({ method, path, request, route }) => {
-      if (path === "/api/v1/projects" && method === "GET") {
+    async (context) => {
+      const { request, route } = context;
+      if (matchApiRoute(context, apiRoutes.listProjects)) {
         await fulfillJson(route, state.projects);
         return true;
       }
 
-      if (path === "/api/v1/projects" && method === "POST") {
+      if (matchApiRoute(context, apiRoutes.createProject)) {
         const body = request.postDataJSON() as { name: string };
         const project = { id: PROJECT_CREATED_ID, name: body.name };
         state.projects.unshift(project);
@@ -28,11 +26,11 @@ export function projectHandlers(
         return true;
       }
 
-      const projectMatch = path.match(/^\/api\/v1\/projects\/([^/]+)$/);
-      if (projectMatch && method === "PATCH") {
+      const projectMatch = matchApiRoute(context, apiRoutes.updateProject);
+      if (projectMatch) {
         const body = request.postDataJSON() as { name: string };
         const project = state.projects.find(
-          (item) => item.id === projectMatch[1],
+          (item) => item.id === projectMatch.projectId,
         );
         if (!project) {
           await fulfillJson(
@@ -44,6 +42,30 @@ export function projectHandlers(
         }
         project.name = body.name;
         await fulfillJson(route, project);
+        return true;
+      }
+
+      const deleteProjectMatch = matchApiRoute(
+        context,
+        apiRoutes.deleteProject,
+      );
+      if (deleteProjectMatch) {
+        const projectIndex = state.projects.findIndex(
+          (item) => item.id === deleteProjectMatch.projectId,
+        );
+        if (projectIndex === -1) {
+          await fulfillJson(
+            route,
+            errorResponse("project_not_found", "Project not found."),
+            404,
+          );
+          return true;
+        }
+
+        state.projects.splice(projectIndex, 1);
+        delete state.documentsByProject[deleteProjectMatch.projectId];
+        delete state.threadsByProject[deleteProjectMatch.projectId];
+        await fulfillNoContent(route);
         return true;
       }
 

@@ -9,17 +9,18 @@ import {
   threadFixture,
   type SidebarWorkflowState,
 } from "./state";
+import { apiRoutes, matchApiRoute } from "../api-routes";
 
-export function threadHandlers(
-  state: SidebarWorkflowState,
-): MockApiHandler[] {
+export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
-    async ({ method, path, request, route }) => {
-      const threadsMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/chat\/threads$/,
+    async (context) => {
+      const { request, route } = context;
+      const threadsMatch = matchApiRoute(
+        context,
+        apiRoutes.listProjectChatThreads,
       );
-      if (threadsMatch && method === "GET") {
-        const projectThreads = state.threadsByProject[threadsMatch[1]];
+      if (threadsMatch) {
+        const projectThreads = state.threadsByProject[threadsMatch.projectId];
         if (!projectThreads) {
           await fulfillJson(
             route,
@@ -32,8 +33,12 @@ export function threadHandlers(
         return true;
       }
 
-      if (threadsMatch && method === "POST") {
-        const projectId = threadsMatch[1];
+      const createThreadMatch = matchApiRoute(
+        context,
+        apiRoutes.createProjectChatThread,
+      );
+      if (createThreadMatch) {
+        const projectId = createThreadMatch.projectId;
         const projectThreads = state.threadsByProject[projectId];
         if (!projectThreads) {
           await fulfillJson(
@@ -55,11 +60,12 @@ export function threadHandlers(
         return true;
       }
 
-      const deleteThreadMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/chat\/threads\/([^/]+)$/,
+      const deleteThreadMatch = matchApiRoute(
+        context,
+        apiRoutes.deleteProjectChatThread,
       );
-      if (deleteThreadMatch && method === "DELETE") {
-        const projectId = deleteThreadMatch[1];
+      if (deleteThreadMatch) {
+        const projectId = deleteThreadMatch.projectId;
         const projectThreads = state.threadsByProject[projectId];
         if (!projectThreads) {
           await fulfillJson(
@@ -71,7 +77,8 @@ export function threadHandlers(
         }
         const index = projectThreads.findIndex(
           (thread) =>
-            thread.id === deleteThreadMatch[2] && thread.project_id === projectId,
+            thread.id === deleteThreadMatch.threadId &&
+            thread.project_id === projectId,
         );
         if (index < 0) {
           await fulfillJson(

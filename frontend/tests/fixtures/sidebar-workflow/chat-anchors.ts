@@ -1,8 +1,5 @@
-import {
-  errorResponse,
-  fulfillJson,
-  type MockApiHandler,
-} from "../api-core";
+import { errorResponse, fulfillJson, type MockApiHandler } from "../api-core";
+import { apiRoutes, matchApiRoute } from "../api-routes";
 import {
   chatAnchorFixture,
   DOC_INDEXED_ID,
@@ -13,15 +10,17 @@ export function chatAnchorHandlers(
   state: SidebarWorkflowState,
 ): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      const chatAnchorsMatch = path.match(
-        /^\/api\/v1\/documents\/([^/]+)\/chat-anchors$/,
+    async (context) => {
+      const { route } = context;
+      const chatAnchorsMatch = matchApiRoute(
+        context,
+        apiRoutes.listDocumentChatAnchors,
       );
-      if (!chatAnchorsMatch || method !== "GET") {
+      if (!chatAnchorsMatch) {
         return false;
       }
 
-      if (!state.knownDocumentIds.has(chatAnchorsMatch[1])) {
+      if (!state.knownDocumentIds.has(chatAnchorsMatch.documentId)) {
         await fulfillJson(
           route,
           errorResponse("document_not_found", "Document not found."),
@@ -31,8 +30,8 @@ export function chatAnchorHandlers(
       }
       await fulfillJson(
         route,
-        chatAnchorsMatch[1] === DOC_INDEXED_ID
-          ? [chatAnchorFixture(chatAnchorsMatch[1])]
+        chatAnchorsMatch.documentId === DOC_INDEXED_ID
+          ? [chatAnchorFixture(chatAnchorsMatch.documentId)]
           : [],
       );
       return true;
