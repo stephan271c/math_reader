@@ -85,11 +85,11 @@ def captured_document_tasks(
         )
 
     monkeypatch.setattr(
-        "app.ingestion.ingest.enqueue_document_ocr",
+        "app.document_pipeline.dispatch.enqueue_document_ocr",
         enqueue_ocr,
     )
     monkeypatch.setattr(
-        "app.ingestion.ingest.enqueue_document_statements",
+        "app.document_pipeline.dispatch.enqueue_document_statements",
         enqueue_statements,
     )
     return captures

@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from decimal import Decimal
 import logging
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -28,6 +29,16 @@ def capture_app_logger(caplog, level: int, logger_name: str):
         yield
     finally:
         app_logger.removeHandler(caplog.handler)
+
+
+def _llm_usage_record(**overrides: Any) -> LlmUsageRecord:
+    kwargs: dict[str, Any] = {
+        "operation": "test_operation",
+        "success": True,
+        "correlation": CorrelationSnapshot(),
+    }
+    kwargs.update(overrides)
+    return LlmUsageRecord(**kwargs)
 
 
 async def test_observability_service_records_event_with_explicit_correlation(
@@ -544,6 +555,78 @@ def test_correlation_snapshot_has_no_empty_string_serialization_disagreement() -
     assert snapshot.to_payload_fields()["request_id"] == "req-consistent"
 
 
+@pytest.mark.parametrize(
+    "field_name",
+    (
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+    ),
+)
+@pytest.mark.parametrize("value", (-1, True, False, 1.2, "1"))
+def test_llm_usage_record_rejects_invalid_token_counts(
+    field_name: str,
+    value: object,
+) -> None:
+    with pytest.raises((TypeError, ValueError), match=field_name):
+        _llm_usage_record(**{field_name: value})
+
+
+@pytest.mark.parametrize("value", (-1, True, False, 1.2, "1"))
+def test_llm_usage_record_rejects_invalid_duration_ms(value: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="duration_ms"):
+        _llm_usage_record(duration_ms=value)
+
+
+@pytest.mark.parametrize("value", (Decimal("-0.01"), -1, "-0.01"))
+def test_llm_usage_record_rejects_negative_cost(value: object) -> None:
+    with pytest.raises(ValueError, match="cost_usd"):
+        _llm_usage_record(cost_usd=value)
+
+
+@pytest.mark.parametrize("currency", ("usd1", "US", ""))
+def test_llm_usage_record_rejects_invalid_currency(currency: str) -> None:
+    with pytest.raises(ValueError, match="currency"):
+        _llm_usage_record(cost_usd=Decimal("0.01"), currency=currency)
+
+
+def test_llm_usage_record_normalizes_cost_currency_and_derived_total() -> None:
+    record = _llm_usage_record(
+        input_tokens=10,
+        output_tokens=6,
+        cost_usd="0.0012",
+        currency="usd",
+    )
+
+    assert record.total_tokens == 16
+    assert record.metrics.total_tokens == 16
+    assert record.cost_usd == Decimal("0.0012")
+    assert record.metrics.cost_usd == Decimal("0.0012")
+    assert record.currency == "USD"
+    assert record.metrics.currency == "USD"
+
+
+def test_llm_usage_record_rejects_total_less_than_input_output_components() -> None:
+    with pytest.raises(ValueError, match="total_tokens"):
+        _llm_usage_record(input_tokens=10, output_tokens=6, total_tokens=15)
+
+
+def test_llm_usage_record_allows_provider_total_with_detail_token_fields() -> None:
+    record = _llm_usage_record(
+        input_tokens=10,
+        cached_input_tokens=7,
+        output_tokens=6,
+        reasoning_tokens=5,
+        total_tokens=16,
+    )
+
+    assert record.total_tokens == 16
+    assert record.metrics.cached_input_tokens == 7
+    assert record.metrics.reasoning_tokens == 5
+
+
 async def test_observability_service_persists_typed_event_record_with_redaction(
     session_factory,
 ) -> None:
@@ -625,7 +708,9 @@ async def test_observability_service_persists_typed_llm_usage_record_with_redact
             input_tokens=10,
             output_tokens=6,
             total_tokens=16,
+            cost_usd=Decimal("0.00000001"),
             cost_source='headers={"apiToken":"cost-secret"} total_tokens=16',
+            currency="usd",
             error_message="Authorization: Bearer llm-error-secret",
             raw_usage_json={"prompt_tokens": 10, "total_tokens": 16},
             raw_response_metadata_json={"api_key": "raw-response-secret"},
@@ -649,6 +734,8 @@ async def test_observability_service_persists_typed_llm_usage_record_with_redact
     assert event.input_tokens == 10
     assert event.output_tokens == 6
     assert event.total_tokens == 16
+    assert event.cost_usd == Decimal("0.00000001")
+    assert event.currency == "USD"
     assert event.raw_usage_json == {"prompt_tokens": 10, "total_tokens": 16}
     serialized = str(
         {

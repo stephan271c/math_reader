@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -9,6 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
+from app.observability.contracts import LlmUsageMetrics
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 
@@ -67,6 +67,7 @@ class ObservabilityRepository:
         *,
         operation: str,
         success: bool,
+        metrics: LlmUsageMetrics,
         request_id: str | None = None,
         parent_request_id: str | None = None,
         celery_task_id: str | None = None,
@@ -79,15 +80,7 @@ class ObservabilityRepository:
         llm_call_id: str | None = None,
         provider: str | None = None,
         model: str | None = None,
-        input_tokens: int | None = None,
-        cached_input_tokens: int | None = None,
-        output_tokens: int | None = None,
-        reasoning_tokens: int | None = None,
-        total_tokens: int | None = None,
-        cost_usd: Decimal | None = None,
         cost_source: str | None = None,
-        currency: str = "USD",
-        duration_ms: int | None = None,
         error_type: str | None = None,
         error_message: str | None = None,
         raw_usage_json: dict[str, Any] | None = None,
@@ -108,21 +101,14 @@ class ObservabilityRepository:
             operation=operation,
             provider=provider,
             model=model,
-            input_tokens=input_tokens,
-            cached_input_tokens=cached_input_tokens,
-            output_tokens=output_tokens,
-            reasoning_tokens=reasoning_tokens,
-            total_tokens=total_tokens,
-            cost_usd=cost_usd,
             cost_source=cost_source,
-            currency=currency,
-            duration_ms=duration_ms,
             success=success,
             error_type=error_type,
             error_message=error_message,
             raw_usage_json=raw_usage_json,
             raw_response_metadata_json=raw_response_metadata_json,
             observability_metadata_json=observability_metadata_json,
+            **metrics.to_db_kwargs(),
         )
         self.session.add(event)
         await self.session.flush()
