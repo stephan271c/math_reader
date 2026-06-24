@@ -1,29 +1,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildRunContext, type PendingSelection } from "@/lib/chat-scope";
+import {
+  buildRunContext,
+  createPendingSelection,
+  type PendingSelection,
+} from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import type {
   SubmitOptions,
   SubmitPayload,
 } from "@/providers/stream-contracts";
+import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
 import { submitChatPanelDraft } from "./chat-panel-submit";
 
-const selection: PendingSelection = {
-  document_id: "doc-1",
+const selection: PendingSelection = createPendingSelection({
+  identity: {
+    type: "backend",
+    backendDocumentId: "doc-1",
+    viewerDocumentId: "viewer-doc-1",
+  },
   document_title: "Paper.pdf",
   pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
   text: "Selected text",
-};
+});
 
 const context = buildRunContext("project-1", selection, "Paper.pdf", "doc-1");
+const chatSelection = context.selection;
 
 test("chat panel submit without active project preserves draft inputs", () => {
   const events: string[] = [];
   const state = {
     activeRunHumanMessageId: "existing-human" as string | null,
     assistantTextReceived: true,
-    highlightClearedFor: null as string | null,
+    highlightClearedFor: null as ClearDocumentHighlightsTarget | null,
     input: "Explain this selection",
     pendingSelection: selection as PendingSelection | null,
   };
@@ -126,7 +136,7 @@ test("chat panel submit with active project executes submit side effects in orde
   const state = {
     activeRunHumanMessageId: "existing-human" as string | null,
     assistantTextReceived: true,
-    highlightClearedFor: null as string | null,
+    highlightClearedFor: null as ClearDocumentHighlightsTarget | null,
     input: "Explain this selection",
     pendingSelection: selection as PendingSelection | null,
   };
@@ -134,7 +144,7 @@ test("chat panel submit with active project executes submit side effects in orde
     | {
         activeRunHumanMessageId: string | null;
         assistantTextReceived: boolean;
-        highlightClearedFor: string | null;
+        highlightClearedFor: ClearDocumentHighlightsTarget | null;
         input: string;
         pendingSelection: PendingSelection | null;
       }
@@ -148,9 +158,13 @@ test("chat panel submit with active project executes submit side effects in orde
       assert.equal(runSelection, selection);
       return context;
     },
-    clearDocumentHighlights: (documentId) => {
-      events.push(`clear-highlights:${documentId}`);
-      state.highlightClearedFor = documentId;
+    clearDocumentHighlights: (target) => {
+      events.push(
+        target.type === "backend"
+          ? `clear-backend-highlights:${target.backendDocumentId}`
+          : `clear-highlights:${target.type}`,
+      );
+      state.highlightClearedFor = target;
     },
     createMessageId: () => {
       events.push("message-id");
@@ -193,7 +207,7 @@ test("chat panel submit with active project executes submit side effects in orde
     parts: [{ type: "text", text: "Explain this selection" }],
     metadata: {
       backend_message_id: "h1",
-      selection,
+      selection: chatSelection ?? undefined,
     },
   };
 
@@ -204,7 +218,7 @@ test("chat panel submit with active project executes submit side effects in orde
     "reset-assistant",
     "submit",
     "clear-draft",
-    "clear-highlights:doc-1",
+    "clear-backend-highlights:doc-1",
     "clear-selection",
   ]);
   assert.deepEqual(stateAtSubmit, {
@@ -222,8 +236,90 @@ test("chat panel submit with active project executes submit side effects in orde
   assert.deepEqual(state, {
     activeRunHumanMessageId: "h1",
     assistantTextReceived: false,
-    highlightClearedFor: "doc-1",
+    highlightClearedFor: { type: "backend", backendDocumentId: "doc-1" },
     input: "",
     pendingSelection: null,
   });
+});
+
+test("chat panel submit clears viewer-only selection without sending it to chat", () => {
+  const viewerOnlySelection: PendingSelection = createPendingSelection({
+    identity: {
+      type: "viewer",
+      viewerDocumentId: "viewer-local-1",
+    },
+    document_title: "Local Paper.pdf",
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "Selected local text",
+  });
+  const events: string[] = [];
+  let submittedPayload: SubmitPayload | undefined;
+  let submittedOptions: SubmitOptions | undefined;
+
+  submitChatPanelDraft({
+    buildRunContextForSelection: (runSelection) => {
+      events.push("context");
+      assert.equal(runSelection, viewerOnlySelection);
+      return buildRunContext("project-1", runSelection, "Local Paper.pdf", null);
+    },
+    clearDocumentHighlights: (target) => {
+      events.push(
+        target.type === "viewer"
+          ? `clear-viewer-highlights:${target.viewerDocumentId}`
+          : `clear-highlights:${target.type}`,
+      );
+    },
+    createMessageId: () => {
+      events.push("message-id");
+      return "h-local";
+    },
+    input: "Explain this selection",
+    isLoading: false,
+    pendingSelection: viewerOnlySelection,
+    projectId: "project-1",
+    setActiveRunHumanMessageId: (messageId) => {
+      events.push(`active:${messageId ?? "null"}`);
+    },
+    setAssistantTextReceived: () => {
+      events.push("reset-assistant");
+    },
+    setInput: () => {
+      events.push("clear-draft");
+    },
+    setPendingSelection: (nextSelection) => {
+      events.push(nextSelection === null ? "clear-selection" : "set-selection");
+    },
+    showMissingProjectToast: () => {
+      assert.fail("successful submit should not emit missing-project toast");
+    },
+    submit: (payload, options) => {
+      events.push("submit");
+      submittedPayload = payload;
+      submittedOptions = options;
+    },
+  });
+
+  assert.deepEqual(events, [
+    "message-id",
+    "context",
+    "active:h-local",
+    "reset-assistant",
+    "submit",
+    "clear-draft",
+    "clear-viewer-highlights:viewer-local-1",
+    "clear-selection",
+  ]);
+  assert.deepEqual(submittedPayload, {
+    messages: [
+      {
+        id: "h-local",
+        role: "user",
+        parts: [{ type: "text", text: "Explain this selection" }],
+        metadata: {
+          backend_message_id: "h-local",
+        },
+      },
+    ],
+  });
+  assert.equal(submittedOptions?.context.selection, null);
 });

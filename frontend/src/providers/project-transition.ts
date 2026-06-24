@@ -1,0 +1,446 @@
+import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
+import type { ProjectDocumentLoadEvent } from "./project-document-load";
+
+export type ProjectOwnershipToken = Readonly<{
+  projectId: string;
+  revision: number;
+}>;
+
+export type ProjectDocumentListState = {
+  documents: DocumentRead[];
+  error: unknown | null;
+  loadGeneration: number;
+  projectId: string;
+  projectSourceKey: string;
+  status: "idle" | "loading" | "ready" | "error";
+};
+
+export type ProjectSessionState = {
+  activeProjectId: string;
+  projectDocuments: ProjectDocumentListState;
+  projectSourceKey: string;
+  projects: ProjectRead[];
+  projectsLoading: boolean;
+};
+
+export const PROJECT_TRANSITION_RESET_ORDER = [
+  "threadState",
+  "viewerState",
+  "chatState",
+] as const;
+
+export type ProjectTransitionResetOperation =
+  (typeof PROJECT_TRANSITION_RESET_ORDER)[number];
+
+export type ProjectTransitionResetOperations = Record<
+  ProjectTransitionResetOperation,
+  boolean
+>;
+
+export type ProjectTransitionResetContext = {
+  nextProjectId: string;
+  previousProjectId: string;
+  projectChanged: boolean;
+  projectSourceChanged: boolean;
+  projectToken: ProjectOwnershipToken;
+};
+
+export type ProjectTransitionResetHandler = (
+  context: ProjectTransitionResetContext,
+) => void;
+
+export type ProjectTransitionCommand =
+  | {
+      project: ProjectRead;
+      projectSourceKey: string;
+      type: "create-active-project";
+    }
+  | { projectId: string; projectSourceKey: string; type: "delete-project" }
+  | { projectSourceKey: string; type: "project-source-loading" }
+  | { projectId: string; type: "switch-project" }
+  | {
+      projectSourceKey: string;
+      projects: ProjectRead[];
+      requestedProjectId: string;
+      type: "restore-from-query";
+    }
+  | {
+      projectSourceKey: string;
+      projects: ProjectRead[];
+      requestedProjectId: string;
+      type: "restore-from-workspace";
+    };
+
+export type ProjectTransitionOptions = {
+  persistWorkspace?: boolean;
+  resetScopedQuery?: boolean;
+  updateUrl?: boolean;
+};
+
+export type ProjectTransitionEffectPlan = {
+  nextProjectId: string;
+  persistWorkspace: boolean;
+  previousProjectId: string;
+  projectChanged: boolean;
+  projectContextChanged: boolean;
+  projectSourceChanged: boolean;
+  refreshDocuments: boolean;
+  removeWorkspaceProjectIds: string[];
+  resetOperations: ProjectTransitionResetOperations;
+  resetScopedQuery: boolean;
+  updateUrl: boolean;
+  validWorkspaceProjectIds: string[] | null;
+};
+
+export type ProjectTransitionResult = {
+  effects: ProjectTransitionEffectPlan;
+  state: ProjectSessionState;
+};
+
+export type ProjectSessionAction =
+  | { type: "projectsLoading" }
+  | { error: unknown; projectSourceKey: string; type: "projectsLoadFailed" }
+  | { project: ProjectRead; projectSourceKey: string; type: "projectRenamed" }
+  | ProjectDocumentLoadEvent;
+
+export const initialProjectSessionState: ProjectSessionState = {
+  activeProjectId: "",
+  projectDocuments: {
+    documents: [],
+    error: null,
+    loadGeneration: 0,
+    projectId: "",
+    projectSourceKey: "",
+    status: "idle",
+  },
+  projectSourceKey: "",
+  projects: [],
+  projectsLoading: true,
+};
+
+export function normalizeActiveProjectId(
+  projects: ProjectRead[],
+  requestedProjectId: string | null | undefined,
+): string {
+  if (!requestedProjectId) {
+    return projects[0]?.id ?? "";
+  }
+  return projects.some((project) => project.id === requestedProjectId)
+    ? requestedProjectId
+    : (projects[0]?.id ?? "");
+}
+
+function projectDocumentStateForProject(
+  projectId: string,
+  projectSourceKey = "",
+): ProjectDocumentListState {
+  return {
+    documents: [],
+    error: null,
+    loadGeneration: 0,
+    projectId,
+    projectSourceKey,
+    status: projectId ? "idle" : "ready",
+  };
+}
+
+function applyActiveProjectId(
+  state: ProjectSessionState,
+  activeProjectId: string,
+  options: { resetDocuments?: boolean } = {},
+): ProjectSessionState {
+  const shouldResetDocuments =
+    options.resetDocuments || state.activeProjectId !== activeProjectId;
+  if (state.activeProjectId === activeProjectId && !shouldResetDocuments) {
+    return state;
+  }
+  return {
+    ...state,
+    activeProjectId,
+    projectDocuments: shouldResetDocuments
+      ? projectDocumentStateForProject(activeProjectId, state.projectSourceKey)
+      : state.projectDocuments,
+  };
+}
+
+function transitionStateForCommand(
+  state: ProjectSessionState,
+  command: ProjectTransitionCommand,
+): ProjectSessionState {
+  switch (command.type) {
+    case "create-active-project": {
+      const projects = [
+        command.project,
+        ...state.projects.filter((item) => item.id !== command.project.id),
+      ];
+      return {
+        ...state,
+        activeProjectId: command.project.id,
+        projectDocuments: projectDocumentStateForProject(
+          command.project.id,
+          state.projectSourceKey,
+        ),
+        projects,
+      };
+    }
+    case "delete-project": {
+      const projects = state.projects.filter(
+        (project) => project.id !== command.projectId,
+      );
+      const requestedActiveProjectId =
+        state.activeProjectId === command.projectId
+          ? (projects[0]?.id ?? "")
+          : state.activeProjectId;
+      return applyActiveProjectId(
+        { ...state, projects },
+        normalizeActiveProjectId(projects, requestedActiveProjectId),
+      );
+    }
+    case "project-source-loading": {
+      const projectSourceChanged =
+        state.projectSourceKey !== command.projectSourceKey;
+      return {
+        ...state,
+        projectDocuments: projectSourceChanged
+          ? projectDocumentStateForProject(
+              state.activeProjectId,
+              command.projectSourceKey,
+            )
+          : state.projectDocuments,
+        projectSourceKey: command.projectSourceKey,
+        projectsLoading: true,
+      };
+    }
+    case "restore-from-query":
+    case "restore-from-workspace": {
+      const projectSourceChanged =
+        state.projectSourceKey !== command.projectSourceKey;
+      const nextState = {
+        ...state,
+        projectSourceKey: command.projectSourceKey,
+        projects: command.projects,
+        projectsLoading: false,
+      };
+      return applyActiveProjectId(
+        nextState,
+        normalizeActiveProjectId(command.projects, command.requestedProjectId),
+        { resetDocuments: projectSourceChanged },
+      );
+    }
+    case "switch-project":
+      return applyActiveProjectId(
+        state,
+        normalizeActiveProjectId(state.projects, command.projectId),
+      );
+  }
+}
+
+function staleProjectSourceOwnedCommand(
+  state: ProjectSessionState,
+  command: ProjectTransitionCommand,
+): boolean {
+  if (command.type === "project-source-loading") {
+    return false;
+  }
+  if (!("projectSourceKey" in command) || !state.projectSourceKey) {
+    return false;
+  }
+  return state.projectSourceKey !== command.projectSourceKey;
+}
+
+function noopProjectTransitionResult(
+  state: ProjectSessionState,
+): ProjectTransitionResult {
+  return {
+    effects: {
+      nextProjectId: state.activeProjectId,
+      persistWorkspace: false,
+      previousProjectId: state.activeProjectId,
+      projectChanged: false,
+      projectContextChanged: false,
+      projectSourceChanged: false,
+      refreshDocuments: false,
+      removeWorkspaceProjectIds: [],
+      resetOperations: {
+        chatState: false,
+        threadState: false,
+        viewerState: false,
+      },
+      resetScopedQuery: false,
+      updateUrl: false,
+      validWorkspaceProjectIds: null,
+    },
+    state,
+  };
+}
+
+function projectDocumentLoadMatches(
+  state: ProjectSessionState,
+  action: ProjectDocumentLoadEvent,
+): boolean {
+  return (
+    state.projectDocuments.projectId === action.projectId &&
+    state.projectDocuments.projectSourceKey === action.projectSourceKey &&
+    state.projectDocuments.loadGeneration === action.loadGeneration
+  );
+}
+
+export function planProjectTransition(
+  state: ProjectSessionState,
+  command: ProjectTransitionCommand,
+  options: ProjectTransitionOptions = {},
+): ProjectTransitionResult {
+  if (staleProjectSourceOwnedCommand(state, command)) {
+    return noopProjectTransitionResult(state);
+  }
+
+  const nextState = transitionStateForCommand(state, command);
+  const projectChanged = state.activeProjectId !== nextState.activeProjectId;
+  const projectSourceChanged =
+    (command.type === "project-source-loading" ||
+      command.type === "restore-from-query" ||
+      command.type === "restore-from-workspace") &&
+    state.projectSourceKey !== command.projectSourceKey;
+  const projectContextChanged =
+    projectChanged ||
+    (projectSourceChanged &&
+      Boolean(state.activeProjectId || nextState.activeProjectId));
+  const sourceReloadAfterHydration =
+    projectSourceChanged &&
+    Boolean(state.projectSourceKey) &&
+    Boolean(nextState.activeProjectId);
+  const resetScopedQuery =
+    (projectChanged && Boolean(options.resetScopedQuery)) ||
+    sourceReloadAfterHydration;
+  const removeWorkspaceProjectIds =
+    command.type === "delete-project" ? [command.projectId] : [];
+  const validWorkspaceProjectIds =
+    command.type === "restore-from-query" ||
+    command.type === "restore-from-workspace"
+      ? command.projects.map((project) => project.id)
+      : null;
+  const persistWorkspace =
+    command.type === "project-source-loading"
+      ? false
+      : (options.persistWorkspace ?? true);
+  const updateUrl =
+    Boolean(options.updateUrl) &&
+    (command.type !== "delete-project" || projectChanged);
+
+  return {
+    effects: {
+      nextProjectId: nextState.activeProjectId,
+      persistWorkspace,
+      previousProjectId: state.activeProjectId,
+      projectChanged,
+      projectContextChanged,
+      projectSourceChanged,
+      refreshDocuments:
+        Boolean(nextState.activeProjectId) && projectContextChanged,
+      removeWorkspaceProjectIds,
+      resetOperations: {
+        chatState: projectContextChanged,
+        threadState: projectContextChanged,
+        viewerState: projectContextChanged,
+      },
+      resetScopedQuery,
+      updateUrl,
+      validWorkspaceProjectIds,
+    },
+    state: nextState,
+  };
+}
+
+export function projectSessionReducer(
+  state: ProjectSessionState,
+  action: ProjectSessionAction,
+): ProjectSessionState {
+  switch (action.type) {
+    case "projectsLoading":
+      return { ...state, projectsLoading: true };
+    case "projectsLoadFailed":
+      if (state.projectSourceKey !== action.projectSourceKey) {
+        return state;
+      }
+      return { ...state, projectsLoading: false };
+    case "projectRenamed":
+      if (state.projectSourceKey !== action.projectSourceKey) {
+        return state;
+      }
+      return {
+        ...state,
+        projects: state.projects.map((item) =>
+          item.id === action.project.id ? action.project : item,
+        ),
+      };
+    case "documentsLoading":
+      if (
+        state.activeProjectId !== action.projectId ||
+        state.projectSourceKey !== action.projectSourceKey
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        projectDocuments: {
+          documents: [],
+          error: null,
+          loadGeneration: action.loadGeneration,
+          projectId: action.projectId,
+          projectSourceKey: action.projectSourceKey,
+          status: "loading",
+        },
+      };
+    case "documentsRefreshStarted":
+      if (
+        state.activeProjectId !== action.projectId ||
+        state.projectSourceKey !== action.projectSourceKey
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        projectDocuments: {
+          ...state.projectDocuments,
+          loadGeneration: action.loadGeneration,
+          projectId: action.projectId,
+          projectSourceKey: action.projectSourceKey,
+        },
+      };
+    case "documentsLoaded":
+      if (!projectDocumentLoadMatches(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        projectDocuments: {
+          documents: action.documents,
+          error: null,
+          loadGeneration: action.loadGeneration,
+          projectId: action.projectId,
+          projectSourceKey: action.projectSourceKey,
+          status: "ready",
+        },
+      };
+    case "documentsLoadFailed":
+      if (!projectDocumentLoadMatches(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        projectDocuments: {
+          documents: [],
+          error: action.error,
+          loadGeneration: action.loadGeneration,
+          projectId: action.projectId,
+          projectSourceKey: action.projectSourceKey,
+          status: "error",
+        },
+      };
+    case "documentsRefreshFailed":
+      if (!projectDocumentLoadMatches(state, action)) {
+        return state;
+      }
+      return state;
+  }
+}

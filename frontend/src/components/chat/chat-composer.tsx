@@ -20,7 +20,10 @@ interface ChatComposerProps {
 }
 
 export function ChatComposer(props: ChatComposerProps) {
-  const formId = useId();
+  const composerId = useId();
+  const formId = `${composerId}-form`;
+  const hideToolCallsId = `${composerId}-render-tool-calls`;
+  const showReasoningId = `${composerId}-render-reasoning`;
 
   return (
     <div className="w-full min-w-0 max-w-full rounded-3xl border border-slate-200 bg-slate-50 shadow-sm">
@@ -49,12 +52,12 @@ export function ChatComposer(props: ChatComposerProps) {
         <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
           <div className="flex min-w-0 items-center space-x-2">
             <Switch
-              id="render-tool-calls"
+              id={hideToolCallsId}
               checked={props.hideToolCalls}
               onCheckedChange={props.onHideToolCallsChange}
             />
             <Label
-              htmlFor="render-tool-calls"
+              htmlFor={hideToolCallsId}
               className="text-sm text-slate-600"
             >
               Hide Steps
@@ -62,12 +65,12 @@ export function ChatComposer(props: ChatComposerProps) {
           </div>
           <div className="flex min-w-0 items-center space-x-2">
             <Switch
-              id="render-reasoning"
+              id={showReasoningId}
               checked={props.showReasoning}
               onCheckedChange={props.onShowReasoningChange}
             />
             <Label
-              htmlFor="render-reasoning"
+              htmlFor={showReasoningId}
               className="text-sm text-slate-600"
             >
               Show Reasoning

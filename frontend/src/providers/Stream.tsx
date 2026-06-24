@@ -4,46 +4,38 @@ import React, {
   useContext,
   ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { useQueryState } from "nuqs";
-import { toast } from "sonner";
 
-import {
-  createProjectChatThreadForApi,
-  editChatMessage,
-  listChatThreadMessagesForApi,
-  readChatSse,
-  rerunChatMessage,
-  streamChatRun,
-  type ChatUiMessageStream,
-} from "@/lib/chat-api";
-import { createDocumentChatAnchor as createDocumentChatAnchorForApi } from "@/lib/backend-api";
+import { listChatThreadMessagesForApi } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
-import {
-  buildChatRunContextWithPdfDelta,
-  type ChatPdfContextSnapshot,
-} from "@/lib/chat-pdf-context-delta";
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
+import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
-import {
-  contentToString,
-  upsertStreamingAssistantMessage,
-} from "@/lib/chat-stream-state";
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
 import { usePdfViewer } from "./PdfViewer";
 import {
-  buildValidatedChatEditMessages,
-  buildValidatedChatRerunMessages,
   requireSubmitHumanMessage,
   type StateType,
   type SubmitOptions,
   type SubmitPayload,
 } from "./stream-contracts";
-import { startValidatedChatMutation } from "./stream-provider-actions";
+import {
+  commitChatRunControllerThread,
+  createChatMutationRunner,
+  stopChatRunControllers,
+  type ChatRunControllerStore,
+} from "./stream-provider-actions";
+import {
+  chatSessionReducer,
+  initialChatSessionState,
+  type ChatSessionAction,
+} from "./chat-session-state";
 
 export type {
   StateType,
@@ -51,9 +43,10 @@ export type {
   SubmitPayload,
 } from "./stream-contracts";
 
-type RunStreamingOptions = {
-  onError?: () => void;
-};
+export {
+  chatSessionReducer,
+  initialChatSessionState,
+} from "./chat-session-state";
 
 interface StreamContextType {
   messages: Message[];
@@ -75,13 +68,7 @@ interface StreamContextType {
 
 const StreamContext = createContext<StreamContextType | undefined>(undefined);
 
-function upsertThreadAtTop(
-  threads: ChatThread[],
-  thread: ChatThread,
-): ChatThread[] {
-  return [thread, ...threads.filter((item) => item.id !== thread.id)];
-}
-
+const EMPTY_MESSAGES: Message[] = [];
 const getMessagesMetadata = () => undefined;
 const setBranch = () => undefined;
 
@@ -89,23 +76,84 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
   const [threadId, setThreadId] = useQueryState("threadId");
-  const { apiUrl, projectId } = useProject();
-  const { getThreads, setThreads } = useThreads();
-  const { refreshDocumentChatAnchors } = usePdfViewer();
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-  const abortController = useRef<AbortController | null>(null);
+  const {
+    apiUrl,
+    getProjectOwnershipToken,
+    isProjectOwnershipTokenCurrent,
+    projectId,
+    registerProjectTransitionResetHandler,
+  } = useProject();
+  const { loadThreads, upsertThreadAtTop } = useThreads();
+  const { refreshBackendDocumentChatAnchors } = usePdfViewer();
+  const [session, setSession] = useState(initialChatSessionState);
+  const sessionRef = useRef(initialChatSessionState);
+  const abortControllersByRunId = useRef<Map<string, AbortController>>(
+    new Map(),
+  );
+  const pendingRunIds = useRef<Set<string>>(new Set());
+  const runIdsByThread = useRef<Map<string, string>>(new Map());
+  const nextChatRunSequence = useRef(0);
   const skipInitialFetchForThreadId = useRef<string | null>(null);
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
+  const controllerStore = useMemo<ChatRunControllerStore>(
+    () => ({
+      abortControllersByRunId: abortControllersByRunId.current,
+      pendingRunIds: pendingRunIds.current,
+      runIdsByThread: runIdsByThread.current,
+    }),
+    [],
+  );
+
+  const messages = useMemo(
+    () =>
+      threadId
+        ? (session.messagesByThread[threadId] ?? EMPTY_MESSAGES)
+        : session.pendingProjectId === projectId
+          ? session.pendingMessages
+          : EMPTY_MESSAGES,
+    [
+      projectId,
+      session.messagesByThread,
+      session.pendingMessages,
+      session.pendingProjectId,
+      threadId,
+    ],
+  );
+  const error = threadId ? (session.errorByThread[threadId] ?? null) : null;
+  const runState = threadId
+    ? (session.runStateByThread[threadId] ?? "idle")
+    : session.pendingProjectId === projectId
+      ? session.pendingRunState
+      : "idle";
+  const isLoading = runState === "creatingThread" || runState === "streaming";
+
+  const createChatRunId = useCallback(() => {
+    nextChatRunSequence.current += 1;
+    return `chat-run-${nextChatRunSequence.current}`;
+  }, []);
+
+  const dispatch = useCallback((action: ChatSessionAction) => {
+    const previousSession = sessionRef.current;
+    const nextSession = chatSessionReducer(previousSession, action);
+    sessionRef.current = nextSession;
+    setSession(nextSession);
+    return nextSession !== previousSession;
+  }, []);
 
   useEffect(() => {
+    const projectOwnershipToken = getProjectOwnershipToken();
+    dispatch({
+      type: "activeThreadChanged",
+      projectId,
+      projectToken: projectOwnershipToken,
+      threadId: threadId ?? null,
+    });
     if (!threadId) {
-      setMessages([]);
       return;
     }
+    commitChatRunControllerThread(controllerStore, threadId);
     if (skipInitialFetchForThreadId.current === threadId) {
       skipInitialFetchForThreadId.current = null;
       return;
@@ -113,85 +161,114 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     let cancelled = false;
     listChatThreadMessagesForApi(apiUrl, threadId)
       .then((items) => {
-        if (!cancelled) setMessages(items);
+        if (!cancelled) {
+          dispatch({
+            type: "messagesLoaded",
+            projectId,
+            projectToken: projectOwnershipToken,
+            threadId,
+            messages: items,
+          });
+        }
       })
       .catch((err) => {
         if (!cancelled) {
           logApiError("Failed to load chat messages", err);
-          setError(err instanceof Error ? err : new Error(String(err)));
+          dispatch({
+            type: "messagesLoadFailed",
+            projectId,
+            projectToken: projectOwnershipToken,
+            threadId,
+            error: err instanceof Error ? err : new Error(String(err)),
+          });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [apiUrl, threadId]);
+  }, [
+    apiUrl,
+    controllerStore,
+    dispatch,
+    getProjectOwnershipToken,
+    projectId,
+    threadId,
+  ]);
 
   const stop = useCallback(() => {
-    abortController.current?.abort();
-    abortController.current = null;
-    setIsLoading(false);
-  }, []);
+    const targetThreadId = threadId ?? null;
+    const runId = targetThreadId
+      ? session.runIdByThread[targetThreadId]
+      : session.pendingRunId;
+    if (runId) {
+      dispatch({
+        type: "runStopped",
+        projectId,
+        projectToken: getProjectOwnershipToken(),
+        runId,
+        threadId: targetThreadId,
+      });
+    }
+    stopChatRunControllers(controllerStore, targetThreadId);
+  }, [
+    controllerStore,
+    getProjectOwnershipToken,
+    dispatch,
+    projectId,
+    session.pendingRunId,
+    session.runIdByThread,
+    threadId,
+  ]);
 
-  useEffect(() => {
-    lastSentPdfContextByThread.current.clear();
-  }, [projectId]);
-
-  const processStreamResponse = useCallback(
-    async (activeThreadId: string, source: ChatUiMessageStream) => {
-      try {
-        for await (const assistant of readChatSse(source)) {
-          if (assistant.parts.length === 0) {
-            continue;
-          }
-          setMessages((current) =>
-            upsertStreamingAssistantMessage(current, assistant),
-          );
-        }
-      } finally {
-        if (activeThreadId) {
-          void getThreads()
-            .then(setThreads)
-            .catch((error) => {
-              logApiError("Failed to refresh threads", error);
-            });
+  useLayoutEffect(() => {
+    return registerProjectTransitionResetHandler("chatState", (transition) => {
+      for (const runId of pendingRunIds.current) {
+        const controller = abortControllersByRunId.current.get(runId);
+        if (controller) {
+          controller.abort();
         }
       }
-    },
-    [getThreads, setThreads],
-  );
+      pendingRunIds.current.clear();
+      for (const controller of abortControllersByRunId.current.values()) {
+        controller.abort();
+      }
+      abortControllersByRunId.current.clear();
+      runIdsByThread.current.clear();
+      dispatch({
+        type: "activeProjectChanged",
+        projectId: transition.nextProjectId,
+        projectToken: transition.projectToken,
+      });
+      lastSentPdfContextByThread.current.clear();
+    });
+  }, [dispatch, registerProjectTransitionResetHandler]);
 
-  const runStreamingRequest = useCallback(
-    (
-      start: (
-        signal: AbortSignal,
-      ) => Promise<{ source: ChatUiMessageStream; threadId: string }>,
-      options?: RunStreamingOptions,
-    ) => {
-      setError(null);
-      setIsLoading(true);
-      const controller = new AbortController();
-      abortController.current = controller;
-
-      void start(controller.signal)
-        .then(({ source, threadId: activeThreadId }) =>
-          processStreamResponse(activeThreadId, source),
-        )
-        .catch((err) => {
-          if ((err as Error).name === "AbortError") return;
-          const nextError = err instanceof Error ? err : new Error(String(err));
-          logApiError("Chat request failed", err);
-          options?.onError?.();
-          setError(nextError);
-          toast.error("Chat request failed", {
-            description: nextError.message,
-          });
-        })
-        .finally(() => {
-          setIsLoading(false);
-          abortController.current = null;
-        });
-    },
-    [processStreamResponse],
+  const chatMutationRunner = useMemo(
+    () =>
+      createChatMutationRunner({
+        apiUrl,
+        controllerStore,
+        dispatch,
+        isProjectCurrent: isProjectOwnershipTokenCurrent,
+        lastSentPdfContextByThread: lastSentPdfContextByThread.current,
+        loadThreads,
+        markThreadMessagesPreloaded: (activeThreadId) => {
+          skipInitialFetchForThreadId.current = activeThreadId;
+        },
+        refreshBackendDocumentChatAnchors,
+        selectThread: setThreadId,
+        upsertThreadAtTop,
+      }),
+    [
+      apiUrl,
+      controllerStore,
+      dispatch,
+      isProjectOwnershipTokenCurrent,
+      loadThreads,
+      refreshBackendDocumentChatAnchors,
+      setThreadId,
+      upsertThreadAtTop,
+    ],
   );
 
   const submit = useCallback(
@@ -202,86 +279,25 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         throw new Error("Cannot submit chat run: active project is required.");
       }
 
-      const userText = contentToString(humanMessage);
-      if (!userText.trim()) return;
-
-      setError(null);
-      const optimisticValues = options.optimisticValues;
-      if (optimisticValues) {
-        setMessages(
-          (current) => optimisticValues({ messages: current }).messages,
-        );
-      } else {
-        setMessages((current) => [...current, humanMessage]);
-      }
-
-      runStreamingRequest(async (signal) => {
-        let activeThreadId = threadId;
-        if (!activeThreadId) {
-          const thread = await createProjectChatThreadForApi(
-            apiUrl,
-            projectId,
-            userText,
-          );
-          activeThreadId = thread.id;
-          setThreads((current) => upsertThreadAtTop(current, thread));
-          skipInitialFetchForThreadId.current = thread.id;
-          setThreadId(thread.id);
-        }
-
-        const pdfDelta = buildChatRunContextWithPdfDelta(
-          context,
-          lastSentPdfContextByThread.current.get(activeThreadId),
-        );
-        const source = await streamChatRun(
-          apiUrl,
-          activeThreadId,
-          userText,
-          pdfDelta.context,
-          humanMessage.id,
-          signal,
-        );
-        lastSentPdfContextByThread.current.set(
-          activeThreadId,
-          pdfDelta.nextSnapshot,
-        );
-        if (context.selection && humanMessage.id) {
-          createDocumentChatAnchorForApi(
-            apiUrl,
-            context.selection.document_id,
-            {
-              thread_id: activeThreadId,
-              message_id: humanMessage.id,
-              selected_text: context.selection.text,
-              pages: context.selection.pages,
-              source_offsets: context.selection.source_offsets ?? null,
-              sentence_indices: context.selection.sentence_indices ?? null,
-            },
-          )
-            .then(() =>
-              refreshDocumentChatAnchors(context.selection!.document_id),
-            )
-            .catch((error) => {
-              logApiError("Failed to create chat anchor", error);
-              const message =
-                error instanceof Error
-                  ? error.message
-                  : "Unable to create chat anchor.";
-              toast.warning("Chat anchor was not saved", {
-                description: message,
-              });
-            });
-        }
-        return { source, threadId: activeThreadId };
+      const projectOwnershipToken = getProjectOwnershipToken();
+      const runId = createChatRunId();
+      chatMutationRunner.submit({
+        context,
+        humanMessage,
+        messages,
+        optimisticValues: options.optimisticValues,
+        projectId,
+        projectToken: projectOwnershipToken,
+        runId,
+        threadId: threadId ?? null,
       });
     },
     [
-      apiUrl,
+      chatMutationRunner,
+      createChatRunId,
+      getProjectOwnershipToken,
+      messages,
       projectId,
-      refreshDocumentChatAnchors,
-      runStreamingRequest,
-      setThreadId,
-      setThreads,
       threadId,
     ],
   );
@@ -289,29 +305,27 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const rerun = useCallback(
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
-      startValidatedChatMutation({
+      const runId = createChatRunId();
+      const projectOwnershipToken = getProjectOwnershipToken();
+      chatMutationRunner.rerun({
+        assistantMessageId,
         context,
-        getNextMessages: (currentMessages) =>
-          buildValidatedChatRerunMessages({
-            assistantMessageId,
-            messages: currentMessages,
-          }),
-        lastSentPdfContextByThread: lastSentPdfContextByThread.current,
         messages,
-        request: (requestContext, signal) =>
-          rerunChatMessage(
-            apiUrl,
-            threadId,
-            assistantMessageId,
-            requestContext,
-            signal,
-          ),
-        runStreamingRequest,
-        setMessages,
+        projectId,
+        projectToken: projectOwnershipToken,
+        runId,
         threadId,
       });
     },
-    [apiUrl, isLoading, messages, runStreamingRequest, threadId],
+    [
+      chatMutationRunner,
+      createChatRunId,
+      getProjectOwnershipToken,
+      isLoading,
+      messages,
+      projectId,
+      threadId,
+    ],
   );
 
   const edit = useCallback(
@@ -319,31 +333,28 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       if (!threadId || isLoading) return;
       const trimmedMessage = message.trim();
       if (!trimmedMessage) return;
-      startValidatedChatMutation({
+      const runId = createChatRunId();
+      const projectOwnershipToken = getProjectOwnershipToken();
+      chatMutationRunner.edit({
         context,
-        getNextMessages: (currentMessages) =>
-          buildValidatedChatEditMessages({
-            content: trimmedMessage,
-            humanMessageId,
-            messages: currentMessages,
-          }),
-        lastSentPdfContextByThread: lastSentPdfContextByThread.current,
+        humanMessageId,
+        message: trimmedMessage,
         messages,
-        request: (requestContext, signal) =>
-          editChatMessage(
-            apiUrl,
-            threadId,
-            humanMessageId,
-            trimmedMessage,
-            requestContext,
-            signal,
-          ),
-        runStreamingRequest,
-        setMessages,
+        projectId,
+        projectToken: projectOwnershipToken,
+        runId,
         threadId,
       });
     },
-    [apiUrl, isLoading, messages, runStreamingRequest, threadId],
+    [
+      chatMutationRunner,
+      createChatRunId,
+      getProjectOwnershipToken,
+      isLoading,
+      messages,
+      projectId,
+      threadId,
+    ],
   );
 
   const values = useMemo<StateType>(() => ({ messages }), [messages]);

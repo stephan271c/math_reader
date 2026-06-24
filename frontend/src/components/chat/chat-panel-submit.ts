@@ -1,13 +1,15 @@
 import {
+  backendSelectionForChat,
   buildHumanMessage,
-  buildSubmitPayload,
   type ChatRunContext,
+  highlightTargetForPendingSelection,
   type PendingSelection,
 } from "@/lib/chat-scope";
 import type {
   SubmitOptions,
   SubmitPayload,
 } from "@/providers/stream-contracts";
+import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
 
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
@@ -15,7 +17,7 @@ export function submitChatPanelDraft(options: {
   buildRunContextForSelection: (
     selection: PendingSelection | null,
   ) => ChatRunContext;
-  clearDocumentHighlights: (documentId: string) => void;
+  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   createMessageId: () => string;
   input: string;
   isLoading: boolean;
@@ -40,14 +42,16 @@ export function submitChatPanelDraft(options: {
   const newHumanMessage = buildHumanMessage(
     options.createMessageId(),
     options.input,
-    options.pendingSelection,
+    backendSelectionForChat(options.pendingSelection),
   );
   const context = options.buildRunContextForSelection(options.pendingSelection);
 
   options.setActiveRunHumanMessageId(newHumanMessage.id ?? null);
   options.setAssistantTextReceived(false);
 
-  options.submit(buildSubmitPayload([newHumanMessage]), {
+  const payload: SubmitPayload = { messages: [newHumanMessage] };
+
+  options.submit(payload, {
     context,
     optimisticValues: (prev) => ({
       messages: [...prev.messages, newHumanMessage],
@@ -56,7 +60,9 @@ export function submitChatPanelDraft(options: {
 
   options.setInput("");
   if (options.pendingSelection) {
-    options.clearDocumentHighlights(options.pendingSelection.document_id);
+    options.clearDocumentHighlights(
+      highlightTargetForPendingSelection(options.pendingSelection),
+    );
   }
   options.setPendingSelection(null);
 }

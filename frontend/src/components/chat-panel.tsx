@@ -1,6 +1,12 @@
 "use client";
 
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { v4 as uuidv4 } from "uuid";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
@@ -13,7 +19,10 @@ import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
 import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
-import { selectionDocumentTitle } from "@/lib/chat-scope";
+import {
+  highlightTargetForPendingSelection,
+  pendingSelectionDocumentTitle,
+} from "@/lib/chat-scope";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -52,7 +61,7 @@ export function ChatPanel() {
     useStatementCitationTargets({ apiUrl, messages });
 
   const pendingSelectionTitle = pendingSelection
-    ? selectionDocumentTitle(pendingSelection, projectDocuments)
+    ? pendingSelectionDocumentTitle(pendingSelection, projectDocuments)
     : null;
 
   useEffect(() => {
@@ -135,6 +144,22 @@ export function ChatPanel() {
     stream.edit(messageId, content, buildCurrentRunContext());
   };
 
+  const handleHideToolCallsChange = useCallback(
+    (nextHideToolCalls: boolean) => {
+      if (nextHideToolCalls === (hideToolCalls ?? false)) return;
+      setHideToolCalls(nextHideToolCalls);
+    },
+    [hideToolCalls, setHideToolCalls],
+  );
+
+  const handleShowReasoningChange = useCallback(
+    (nextShowReasoning: boolean) => {
+      if (nextShowReasoning === (showReasoning ?? false)) return;
+      setShowReasoning(nextShowReasoning);
+    },
+    [showReasoning, setShowReasoning],
+  );
+
   const chatStarted = !!threadId || !!messages.length;
   const latestAssistantMessageId = [...messages]
     .reverse()
@@ -164,7 +189,9 @@ export function ChatPanel() {
                 pendingSelection={pendingSelection}
                 title={pendingSelectionTitle}
                 onClear={() => {
-                  clearDocumentHighlights(pendingSelection.document_id);
+                  clearDocumentHighlights(
+                    highlightTargetForPendingSelection(pendingSelection),
+                  );
                   setPendingSelection(null);
                 }}
               />
@@ -178,9 +205,9 @@ export function ChatPanel() {
               isLoading={isLoading}
               showReasoning={showReasoning ?? false}
               onCancel={() => stream.stop()}
-              onHideToolCallsChange={setHideToolCalls}
+              onHideToolCallsChange={handleHideToolCallsChange}
               onInputChange={setInput}
-              onShowReasoningChange={setShowReasoning}
+              onShowReasoningChange={handleShowReasoningChange}
               onSubmit={handleSubmit}
             />
           </div>

@@ -7,41 +7,73 @@ type ProjectDocumentLoader = (
 
 interface LoadProjectDocumentsOptions {
   apiUrl: string;
+  dispatch: (event: ProjectDocumentLoadEvent) => void;
   isCancelled?: () => boolean;
   listProjectDocuments: ProjectDocumentLoader;
+  loadGeneration?: number;
+  notifyLoading?: boolean;
   onError?: (error: unknown) => void;
   projectId: string;
-  setProjectDocuments: (documents: DocumentRead[]) => void;
-  setProjectDocumentsLoaded: (loaded: boolean) => void;
+  projectSourceKey?: string;
 }
+
+export type ProjectDocumentLoadOwnership = {
+  loadGeneration: number;
+  projectId: string;
+  projectSourceKey: string;
+};
+
+export type ProjectDocumentLoadEvent =
+  | ({ type: "documentsLoading" } & ProjectDocumentLoadOwnership)
+  | ({ type: "documentsRefreshStarted" } & ProjectDocumentLoadOwnership)
+  | ({
+      documents: DocumentRead[];
+      type: "documentsLoaded";
+    } & ProjectDocumentLoadOwnership)
+  | ({
+      error: unknown;
+      type: "documentsLoadFailed";
+    } & ProjectDocumentLoadOwnership)
+  | ({
+      error: unknown;
+      type: "documentsRefreshFailed";
+    } & ProjectDocumentLoadOwnership);
 
 export async function loadActiveProjectDocuments({
   apiUrl,
+  dispatch,
   isCancelled = () => false,
   listProjectDocuments,
+  loadGeneration = 0,
+  notifyLoading = true,
   onError,
   projectId,
-  setProjectDocuments,
-  setProjectDocumentsLoaded,
+  projectSourceKey = apiUrl,
 }: LoadProjectDocumentsOptions) {
+  const ownership = { loadGeneration, projectId, projectSourceKey };
+
   if (!projectId) {
-    setProjectDocuments([]);
-    setProjectDocumentsLoaded(true);
+    dispatch({ type: "documentsLoaded", documents: [], ...ownership });
     return;
   }
 
-  setProjectDocuments([]);
-  setProjectDocumentsLoaded(false);
+  if (notifyLoading) {
+    dispatch({ type: "documentsLoading", ...ownership });
+  } else {
+    dispatch({ type: "documentsRefreshStarted", ...ownership });
+  }
 
   try {
     const items = await listProjectDocuments(apiUrl, projectId);
     if (isCancelled()) return;
-    setProjectDocuments(items);
-    setProjectDocumentsLoaded(true);
+    dispatch({ type: "documentsLoaded", documents: items, ...ownership });
   } catch (error) {
     if (isCancelled()) return;
     onError?.(error);
-    setProjectDocuments([]);
-    setProjectDocumentsLoaded(true);
+    dispatch({
+      type: notifyLoading ? "documentsLoadFailed" : "documentsRefreshFailed",
+      error,
+      ...ownership,
+    });
   }
 }

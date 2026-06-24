@@ -1,7 +1,3 @@
-import {
-  removeMessageAndFollowing,
-  replaceHumanMessageAndRemoveFollowing,
-} from "@/lib/chat-stream-state";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 
@@ -26,26 +22,4 @@ export function requireSubmitHumanMessage(payload: SubmitPayload): Message {
     throw new Error("Cannot submit chat run: user message is required.");
   }
   return humanMessage;
-}
-
-export function buildValidatedChatRerunMessages(options: {
-  assistantMessageId: string;
-  messages: Message[];
-}): Message[] {
-  return removeMessageAndFollowing(
-    options.messages,
-    options.assistantMessageId,
-  );
-}
-
-export function buildValidatedChatEditMessages(options: {
-  content: string;
-  humanMessageId: string;
-  messages: Message[];
-}): Message[] {
-  return replaceHumanMessageAndRemoveFollowing(
-    options.messages,
-    options.humanMessageId,
-    options.content,
-  );
 }

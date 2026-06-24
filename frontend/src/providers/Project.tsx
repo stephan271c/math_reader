@@ -26,21 +26,63 @@ import {
   type ProjectRead,
 } from "@/lib/backend-api";
 import {
+  createPendingSelection,
   parseDocumentIds,
   serializeDocumentIds,
   type PendingSelection,
+  type PendingSelectionInput,
 } from "@/lib/chat-scope";
 import { isDocumentProcessing } from "@/lib/document-status";
 import { logApiError } from "@/lib/frontend-logger";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { loadActiveProjectDocuments } from "./project-document-load";
+import {
+  PROJECT_TRANSITION_RESET_ORDER,
+  initialProjectSessionState,
+  normalizeActiveProjectId,
+  planProjectTransition,
+  projectSessionReducer,
+  type ProjectOwnershipToken,
+  type ProjectSessionAction,
+  type ProjectSessionState,
+  type ProjectTransitionEffectPlan,
+  type ProjectTransitionResetHandler,
+  type ProjectTransitionResetOperation,
+} from "./project-transition";
 
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
+
+export {
+  PROJECT_TRANSITION_RESET_ORDER,
+  initialProjectSessionState,
+  normalizeActiveProjectId,
+  planProjectTransition,
+  projectSessionReducer,
+} from "./project-transition";
+
+type ProjectTransitionResetHandlerSets = Record<
+  ProjectTransitionResetOperation,
+  Set<ProjectTransitionResetHandler>
+>;
+
+function createProjectTransitionResetHandlerSets(): ProjectTransitionResetHandlerSets {
+  return {
+    chatState: new Set(),
+    threadState: new Set(),
+    viewerState: new Set(),
+  };
+}
 
 interface ProjectContextType {
   apiUrl: string;
   assistantId: string;
   projectId: string;
+  getProjectOwnershipToken: () => ProjectOwnershipToken;
+  isProjectOwnershipTokenCurrent: (token: ProjectOwnershipToken) => boolean;
+  registerProjectTransitionResetHandler: (
+    operation: ProjectTransitionResetOperation,
+    handler: ProjectTransitionResetHandler,
+  ) => () => void;
   setProjectId: (projectId: string) => void;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
@@ -63,7 +105,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [assistantId] = useQueryState("assistantId", {
     defaultValue: DEFAULT_ASSISTANT_ID,
   });
-  const [projectId, _setProjectId] = useQueryState("projectId", {
+  const [queryProjectId, _setProjectId] = useQueryState("projectId", {
     defaultValue: "",
   });
   const [documentIdsQuery, setDocumentIdsQuery] = useQueryState("documentIds", {
@@ -72,12 +114,22 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [, setThreadId] = useQueryState("threadId");
   const searchParams = useSearchParams();
   const hasProjectIdQuery = searchParams.has("projectId");
+  const projectOwnershipTokenRef = useRef<ProjectOwnershipToken>({
+    projectId: queryProjectId,
+    revision: 0,
+  });
 
-  const [projects, setProjects] = useState<ProjectRead[]>([]);
-  const [projectDocuments, setProjectDocuments] = useState<DocumentRead[]>([]);
-  const [projectDocumentsLoaded, setProjectDocumentsLoaded] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const previousProjectId = useRef(projectId);
+  const [session, setSession] = useState<ProjectSessionState>(
+    initialProjectSessionState,
+  );
+  const sessionRef = useRef<ProjectSessionState>(initialProjectSessionState);
+  const pendingProjectIdRef = useRef<string | null>(null);
+  const documentLoadGenerationRef = useRef(0);
+  const projectTransitionResetHandlersRef =
+    useRef<ProjectTransitionResetHandlerSets>(
+      createProjectTransitionResetHandlerSets(),
+    );
+  const activeProjectId = session.activeProjectId;
   const setWorkspaceActiveProjectId = useWorkspaceStateStore(
     (state) => state.setActiveProjectId,
   );
@@ -88,92 +140,284 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     (state) => state.removeProjectWorkspace,
   );
 
+  const advanceProjectOwnershipToken = useCallback(
+    (nextProjectId: string, forceRevision = false) => {
+      const current = projectOwnershipTokenRef.current;
+      if (current.projectId === nextProjectId && !forceRevision) {
+        return current;
+      }
+      const nextToken = {
+        projectId: nextProjectId,
+        revision: current.revision + 1,
+      };
+      projectOwnershipTokenRef.current = nextToken;
+      return nextToken;
+    },
+    [],
+  );
+
+  const getProjectOwnershipToken = useCallback(
+    () => ({ ...projectOwnershipTokenRef.current }),
+    [],
+  );
+
+  const isProjectOwnershipTokenCurrent = useCallback(
+    (token: ProjectOwnershipToken) => {
+      const current = projectOwnershipTokenRef.current;
+      return (
+        current.projectId === token.projectId &&
+        current.revision === token.revision
+      );
+    },
+    [],
+  );
+
+  const resetScopedProjectQuery = useCallback(() => {
+    setThreadId(null);
+    setDocumentIdsQuery("");
+  }, [setDocumentIdsQuery, setThreadId]);
+
+  const registerProjectTransitionResetHandler = useCallback(
+    (
+      operation: ProjectTransitionResetOperation,
+      handler: ProjectTransitionResetHandler,
+    ) => {
+      projectTransitionResetHandlersRef.current[operation].add(handler);
+      return () => {
+        projectTransitionResetHandlersRef.current[operation].delete(handler);
+      };
+    },
+    [],
+  );
+
+  const dispatchProjectSessionAction = useCallback(
+    (action: ProjectSessionAction) => {
+      const nextSession = projectSessionReducer(sessionRef.current, action);
+      sessionRef.current = nextSession;
+      setSession(nextSession);
+    },
+    [],
+  );
+
+  const refreshDocumentsForProject = useCallback(
+    (projectId: string, options: { notifyLoading?: boolean } = {}) => {
+      const projectSourceKey = apiUrl;
+      const generation = documentLoadGenerationRef.current + 1;
+      documentLoadGenerationRef.current = generation;
+      void loadActiveProjectDocuments({
+        apiUrl,
+        dispatch: dispatchProjectSessionAction,
+        isCancelled: () => documentLoadGenerationRef.current !== generation,
+        listProjectDocuments,
+        loadGeneration: generation,
+        notifyLoading: options.notifyLoading,
+        onError: (error) => {
+          logApiError("Failed to load project documents", error);
+        },
+        projectId,
+        projectSourceKey,
+      });
+    },
+    [apiUrl, dispatchProjectSessionAction],
+  );
+
+  const executeProjectTransitionEffects = useCallback(
+    (plan: ProjectTransitionEffectPlan) => {
+      const projectToken = advanceProjectOwnershipToken(
+        plan.nextProjectId,
+        plan.projectContextChanged,
+      );
+      const resetContext = {
+        nextProjectId: plan.nextProjectId,
+        previousProjectId: plan.previousProjectId,
+        projectChanged: plan.projectChanged,
+        projectSourceChanged: plan.projectSourceChanged,
+        projectToken,
+      };
+
+      if (plan.validWorkspaceProjectIds) {
+        pruneWorkspaceProjects(plan.validWorkspaceProjectIds);
+      }
+      for (const projectIdToRemove of plan.removeWorkspaceProjectIds) {
+        removeProjectWorkspace(projectIdToRemove);
+      }
+      for (const operation of PROJECT_TRANSITION_RESET_ORDER) {
+        if (!plan.resetOperations[operation]) {
+          continue;
+        }
+        for (const reset of Array.from(
+          projectTransitionResetHandlersRef.current[operation],
+        )) {
+          reset(resetContext);
+        }
+      }
+      if (plan.resetScopedQuery) {
+        resetScopedProjectQuery();
+      }
+      if (plan.persistWorkspace) {
+        setWorkspaceActiveProjectId(plan.nextProjectId || null);
+      }
+      if (plan.updateUrl) {
+        pendingProjectIdRef.current = plan.nextProjectId;
+        _setProjectId(plan.nextProjectId);
+      }
+      if (plan.refreshDocuments) {
+        refreshDocumentsForProject(plan.nextProjectId);
+      }
+    },
+    [
+      _setProjectId,
+      advanceProjectOwnershipToken,
+      pruneWorkspaceProjects,
+      refreshDocumentsForProject,
+      removeProjectWorkspace,
+      resetScopedProjectQuery,
+      setWorkspaceActiveProjectId,
+    ],
+  );
+
+  const commitActiveProjectTransition = useCallback(
+    (
+      command: Parameters<typeof planProjectTransition>[1],
+      options: Parameters<typeof planProjectTransition>[2] = {},
+    ) => {
+      const transition = planProjectTransition(
+        sessionRef.current,
+        command,
+        options,
+      );
+      sessionRef.current = transition.state;
+      setSession(transition.state);
+      executeProjectTransitionEffects(transition.effects);
+    },
+    [executeProjectTransitionEffects],
+  );
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const projectSourceKey = apiUrl;
+    commitActiveProjectTransition({
+      type: "project-source-loading",
+      projectSourceKey,
+    });
     listProjects(apiUrl)
       .then((items) => {
         if (cancelled) return;
-        setProjects(items);
+        const validProjectIdSet = new Set(items.map((item) => item.id));
 
-        const validProjectIds = items.map((item) => item.id);
-        const validProjectIdSet = new Set(validProjectIds);
-        pruneWorkspaceProjects(validProjectIds);
+        let nextProjectId = "";
+        let updateUrl = false;
+        let transitionType: "restore-from-query" | "restore-from-workspace" =
+          "restore-from-query";
 
         if (!items.length) {
-          setWorkspaceActiveProjectId(null);
-          return;
-        }
-
-        if (!projectId) {
+          updateUrl = hasProjectIdQuery;
+        } else if (!queryProjectId) {
           const persistedProjectId =
             useWorkspaceStateStore.getState().activeProjectId;
-          const nextProjectId =
+          nextProjectId =
             !hasProjectIdQuery &&
             persistedProjectId &&
             validProjectIdSet.has(persistedProjectId)
               ? persistedProjectId
               : items[0].id;
-          setWorkspaceActiveProjectId(nextProjectId);
-          _setProjectId(nextProjectId);
-          return;
+          updateUrl = true;
+          transitionType =
+            !hasProjectIdQuery &&
+            persistedProjectId &&
+            validProjectIdSet.has(persistedProjectId)
+              ? "restore-from-workspace"
+              : "restore-from-query";
+        } else {
+          nextProjectId = normalizeActiveProjectId(items, queryProjectId);
+          updateUrl = nextProjectId !== queryProjectId;
         }
 
-        if (validProjectIdSet.has(projectId)) {
-          setWorkspaceActiveProjectId(projectId);
-        }
+        commitActiveProjectTransition(
+          {
+            type: transitionType,
+            requestedProjectId: nextProjectId,
+            projectSourceKey,
+            projects: items,
+          },
+          { updateUrl },
+        );
       })
       .catch((error) => {
+        if (cancelled) return;
+        dispatchProjectSessionAction({
+          type: "projectsLoadFailed",
+          error,
+          projectSourceKey,
+        });
         logApiError("Failed to load projects", error);
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
       });
 
     return () => {
       cancelled = true;
     };
   }, [
-    _setProjectId,
     apiUrl,
+    commitActiveProjectTransition,
+    dispatchProjectSessionAction,
     hasProjectIdQuery,
-    projectId,
-    pruneWorkspaceProjects,
-    setWorkspaceActiveProjectId,
+    queryProjectId,
   ]);
 
   useEffect(() => {
-    let cancelled = false;
-    void loadActiveProjectDocuments({
-      apiUrl,
-      isCancelled: () => cancelled,
-      listProjectDocuments,
-      onError: (error) => {
-        logApiError("Failed to load project documents", error);
-      },
-      projectId,
-      setProjectDocuments,
-      setProjectDocumentsLoaded,
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [apiUrl, projectId]);
-
-  useEffect(() => {
-    if (!projectId || !projectDocuments.some(isDocumentProcessing)) {
+    if (pendingProjectIdRef.current === queryProjectId) {
+      pendingProjectIdRef.current = null;
+      return;
+    }
+    if (activeProjectId === queryProjectId) {
+      return;
+    }
+    if (pendingProjectIdRef.current !== null) {
       return;
     }
 
+    commitActiveProjectTransition(
+      { type: "switch-project", projectId: queryProjectId },
+      {
+        resetScopedQuery: Boolean(activeProjectId),
+      },
+    );
+  }, [activeProjectId, commitActiveProjectTransition, queryProjectId]);
+
+  useEffect(() => {
+    const currentSession = sessionRef.current;
+    if (
+      currentSession.projectDocuments.projectId !== activeProjectId ||
+      currentSession.projectDocuments.status !== "idle"
+    ) {
+      return;
+    }
+    refreshDocumentsForProject(activeProjectId);
+  }, [activeProjectId, refreshDocumentsForProject]);
+
+  useEffect(() => {
+    if (
+      !activeProjectId ||
+      !session.projectDocuments.documents.some(isDocumentProcessing)
+    ) {
+      return;
+    }
+
+    const pollingProjectId = activeProjectId;
+    const pollingLoadGeneration = session.projectDocuments.loadGeneration;
+    const pollingProjectSourceKey = session.projectDocuments.projectSourceKey;
     let cancelled = false;
     const pollProjectDocuments = () => {
-      listProjectDocuments(apiUrl, projectId)
+      listProjectDocuments(apiUrl, pollingProjectId)
         .then((items) => {
           if (!cancelled) {
-            setProjectDocuments(items);
+            dispatchProjectSessionAction({
+              type: "documentsLoaded",
+              documents: items,
+              loadGeneration: pollingLoadGeneration,
+              projectId: pollingProjectId,
+              projectSourceKey: pollingProjectSourceKey,
+            });
           }
         })
         .catch((error) => {
@@ -192,15 +436,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [apiUrl, projectDocuments, projectId]);
-
-  useEffect(() => {
-    if (previousProjectId.current && previousProjectId.current !== projectId) {
-      setThreadId(null);
-      setDocumentIdsQuery("");
-    }
-    previousProjectId.current = projectId;
-  }, [projectId, setDocumentIdsQuery, setThreadId]);
+  }, [
+    activeProjectId,
+    apiUrl,
+    dispatchProjectSessionAction,
+    session.projectDocuments.documents,
+    session.projectDocuments.loadGeneration,
+    session.projectDocuments.projectSourceKey,
+  ]);
 
   const selectedDocumentIds = useMemo(
     () => parseDocumentIds(documentIdsQuery),
@@ -209,10 +452,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const setProjectId = useCallback(
     (nextProjectId: string) => {
-      setWorkspaceActiveProjectId(nextProjectId);
-      _setProjectId(nextProjectId);
+      commitActiveProjectTransition(
+        { type: "switch-project", projectId: nextProjectId },
+        {
+          resetScopedQuery: true,
+          updateUrl: true,
+        },
+      );
     },
-    [_setProjectId, setWorkspaceActiveProjectId],
+    [commitActiveProjectTransition],
   );
 
   const setSelectedDocumentIds = useCallback(
@@ -228,16 +476,18 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       if (!trimmedName) {
         throw new Error("Project name is required.");
       }
+      const projectSourceKey = apiUrl;
       const project = await createProjectRequest(apiUrl, trimmedName);
-      setProjects((current) => [
-        project,
-        ...current.filter((item) => item.id !== project.id),
-      ]);
-      setWorkspaceActiveProjectId(project.id);
-      _setProjectId(project.id);
+      commitActiveProjectTransition(
+        { type: "create-active-project", project, projectSourceKey },
+        {
+          resetScopedQuery: true,
+          updateUrl: true,
+        },
+      );
       return project;
     },
-    [_setProjectId, apiUrl, setWorkspaceActiveProjectId],
+    [apiUrl, commitActiveProjectTransition],
   );
 
   const renameProject = useCallback(
@@ -251,70 +501,62 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         targetProjectId,
         trimmedName,
       );
-      setProjects((current) =>
-        current.map((item) => (item.id === project.id ? project : item)),
-      );
+      dispatchProjectSessionAction({
+        type: "projectRenamed",
+        project,
+        projectSourceKey: apiUrl,
+      });
       return project;
     },
-    [apiUrl],
+    [apiUrl, dispatchProjectSessionAction],
   );
 
   const deleteProject = useCallback(
     async (targetProjectId: string): Promise<void> => {
+      const projectSourceKey = apiUrl;
       await deleteProjectRequest(apiUrl, targetProjectId);
-      removeProjectWorkspace(targetProjectId);
-      const remainingProjects = projects.filter(
-        (project) => project.id !== targetProjectId,
+      commitActiveProjectTransition(
+        {
+          type: "delete-project",
+          projectId: targetProjectId,
+          projectSourceKey,
+        },
+        {
+          resetScopedQuery: true,
+          updateUrl: true,
+        },
       );
-      setProjects(remainingProjects);
-      if (targetProjectId !== projectId) {
-        return;
-      }
-      const nextProjectId = remainingProjects[0]?.id ?? "";
-      setThreadId(null);
-      setDocumentIdsQuery("");
-      setProjectDocuments([]);
-      setProjectDocumentsLoaded(false);
-      setWorkspaceActiveProjectId(nextProjectId || null);
-      _setProjectId(nextProjectId);
     },
-    [
-      _setProjectId,
-      apiUrl,
-      projectId,
-      projects,
-      removeProjectWorkspace,
-      setDocumentIdsQuery,
-      setThreadId,
-      setWorkspaceActiveProjectId,
-    ],
+    [apiUrl, commitActiveProjectTransition],
   );
 
   const refreshProjectDocuments = useCallback(
     (projectIdOverride?: string) => {
-      const targetProjectId = projectIdOverride ?? projectId;
+      const targetProjectId = projectIdOverride ?? activeProjectId;
       if (!targetProjectId) return;
-      listProjectDocuments(apiUrl, targetProjectId)
-        .then((items) => setProjectDocuments(items))
-        .catch((error) => {
-          logApiError("Failed to refresh project documents", error);
-        });
+      if (targetProjectId !== sessionRef.current.activeProjectId) return;
+      refreshDocumentsForProject(targetProjectId, { notifyLoading: false });
     },
-    [apiUrl, projectId],
+    [activeProjectId, refreshDocumentsForProject],
   );
 
   const value = useMemo<ProjectContextType>(
     () => ({
       apiUrl,
       assistantId,
-      projectId,
+      projectId: activeProjectId,
+      getProjectOwnershipToken,
+      isProjectOwnershipTokenCurrent,
+      registerProjectTransitionResetHandler,
       setProjectId,
       selectedDocumentIds,
       setSelectedDocumentIds,
-      projects,
-      projectDocuments,
-      projectDocumentsLoaded,
-      loading,
+      projects: session.projects,
+      projectDocuments: session.projectDocuments.documents,
+      projectDocumentsLoaded:
+        session.projectDocuments.status === "ready" ||
+        session.projectDocuments.status === "error",
+      loading: session.projectsLoading,
       createProject,
       deleteProject,
       renameProject,
@@ -322,15 +564,18 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     }),
     [
       apiUrl,
+      activeProjectId,
       assistantId,
-      projectId,
+      getProjectOwnershipToken,
+      isProjectOwnershipTokenCurrent,
+      registerProjectTransitionResetHandler,
       setProjectId,
       selectedDocumentIds,
       setSelectedDocumentIds,
-      projects,
-      projectDocuments,
-      projectDocumentsLoaded,
-      loading,
+      session.projects,
+      session.projectDocuments.documents,
+      session.projectDocuments.status,
+      session.projectsLoading,
       createProject,
       deleteProject,
       renameProject,
@@ -373,10 +618,14 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
 
     const testWindow = window as typeof window & {
       __mathReaderSetPendingSelection?: (
-        selection: PendingSelection | null,
+        selection: PendingSelectionInput | null,
       ) => void;
     };
-    testWindow.__mathReaderSetPendingSelection = setPendingSelection;
+    testWindow.__mathReaderSetPendingSelection = (selection) => {
+      setPendingSelection(
+        selection ? createPendingSelection(selection) : null,
+      );
+    };
 
     return () => {
       delete testWindow.__mathReaderSetPendingSelection;
