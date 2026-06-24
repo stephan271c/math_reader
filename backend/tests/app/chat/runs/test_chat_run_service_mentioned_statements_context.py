@@ -84,7 +84,18 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
         )
 
     assert [record.event for record in records] == ["mentioned_statements"]
-    assert records[0].metadata_json["mentioned_statements"][0]["name"] == "Lemma 4.5"
+    assert records[0].metadata_json["mentioned_statements"][0] == {
+        "document_id": str(document_id),
+        "document_title": "OCR document",
+        "statement_index": 1,
+        "name": "Lemma 4.5",
+        "reference_names": ["Theorem 4.1"],
+        "used_by_names": [],
+        "markdown_start_line": 120,
+        "markdown_end_line": 128,
+        "proof_markdown_start_line": 129,
+        "proof_markdown_end_line": 160,
+    }
 
 
 async def test_prepare_new_run_injects_mentions_for_document_added_after_baseline(

@@ -62,6 +62,10 @@ from app.chat.context.generated_records import (
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.models import ChatMessage
 from app.projects.snapshots import ProjectDocumentSnapshot
+from app.statement_index.types import (
+    mentioned_statement_context_from_metadata,
+    mentioned_statement_contexts_to_metadata,
+)
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[4]
@@ -462,9 +466,16 @@ def test_generated_context_metadata_builders_emit_canonical_payloads() -> None:
     assert mentioned_statement_metadata == {"mentioned_statements": [statement]}
     assert mentioned_statement_metadata["mentioned_statements"][0] is not statement
 
-    assert mentioned_statements_context_metadata(
-        [{**statement, "unexpected": "ignored"}]
-    ) == {"mentioned_statements": [statement]}
+    with pytest.raises(ValueError, match="non-canonical"):
+        mentioned_statements_context_metadata([{**statement, "unexpected": "value"}])
+
+
+def test_mentioned_statement_metadata_serializers_reject_empty_sequences() -> None:
+    with pytest.raises(ValueError, match="non-canonical"):
+        mentioned_statement_contexts_to_metadata([])
+
+    with pytest.raises(ValueError, match="non-canonical"):
+        mentioned_statements_context_metadata([])
 
 
 def test_build_generated_context_drafts_writes_project_document_events() -> None:
@@ -505,6 +516,18 @@ def test_build_generated_context_drafts_skips_empty_project_document_events() ->
         draft.event not in {"project_document_added", "project_document_changed"}
         for draft in drafts
     )
+
+
+def test_build_generated_context_drafts_skips_empty_mentioned_statements() -> None:
+    drafts = build_generated_context_drafts(
+        GeneratedContextBuildInputs(
+            selection=None,
+            current_pdf=CurrentPdfContext(name=None, document_id=None, page=None),
+            mentioned_statements=[],
+        )
+    )
+
+    assert all(draft.event != "mentioned_statements" for draft in drafts)
 
 
 def test_current_pdf_page_coercion_rejects_boolean_integers() -> None:
@@ -1475,6 +1498,22 @@ def test_generated_metadata_rejects_mentioned_statement_items_with_invalid_lines
         parse_generated_context_metadata("mentioned_statements", metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         draft_from_persisted_context_message(message)
+
+
+def test_mentioned_statement_parser_rejects_bool_statement_index() -> None:
+    statement = _valid_mentioned_statement(str(uuid4()))
+    statement["statement_index"] = True
+
+    assert mentioned_statement_context_from_metadata(statement) is None
+
+    with pytest.raises(
+        GeneratedContextMetadataParseError,
+        match="mentioned_statements",
+    ):
+        parse_generated_context_metadata(
+            "mentioned_statements",
+            {"mentioned_statements": [statement]},
+        )
 
 
 @pytest.mark.parametrize(

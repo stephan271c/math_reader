@@ -244,9 +244,18 @@ async def test_prepare_rerun_preserves_original_mentioned_statement_context(
     assert f'document_id="{second_document_id}"' not in mention_drafts[0].content
     assert "markdown_lines: 10-11" in mention_drafts[0].content
     assert "markdown_lines: 50-51" not in mention_drafts[0].content
-    assert mention_drafts[0].metadata_json["mentioned_statements"][0][
-        "document_id"
-    ] == str(first_document_id)
+    assert mention_drafts[0].metadata_json["mentioned_statements"][0] == {
+        "document_id": str(first_document_id),
+        "document_title": "OCR document",
+        "statement_index": 0,
+        "name": "Lemma 4.5",
+        "reference_names": [],
+        "used_by_names": [],
+        "markdown_start_line": 10,
+        "markdown_end_line": 11,
+        "proof_markdown_start_line": None,
+        "proof_markdown_end_line": None,
+    }
 
 
 async def test_prepare_rerun_preserves_absent_mentioned_statement_context(

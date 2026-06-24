@@ -104,23 +104,17 @@ def mentioned_statement_contexts_from_metadata(
 def mentioned_statement_context_to_metadata(
     statement: MentionedStatementContext,
 ) -> MentionedStatementContext:
-    return {
-        "document_id": statement["document_id"],
-        "document_title": statement["document_title"],
-        "statement_index": statement["statement_index"],
-        "name": statement["name"],
-        "reference_names": list(statement["reference_names"]),
-        "used_by_names": list(statement["used_by_names"]),
-        "markdown_start_line": statement["markdown_start_line"],
-        "markdown_end_line": statement["markdown_end_line"],
-        "proof_markdown_start_line": statement["proof_markdown_start_line"],
-        "proof_markdown_end_line": statement["proof_markdown_end_line"],
-    }
+    parsed = mentioned_statement_context_from_metadata(statement)
+    if parsed is None:
+        raise ValueError("mentioned statement context has non-canonical shape")
+    return parsed
 
 
 def mentioned_statement_contexts_to_metadata(
     statements: Sequence[MentionedStatementContext],
 ) -> list[MentionedStatementContext]:
+    if not statements:
+        raise ValueError("mentioned statement contexts have non-canonical shape")
     return [
         mentioned_statement_context_to_metadata(statement) for statement in statements
     ]
