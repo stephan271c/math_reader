@@ -16,146 +16,27 @@ import {
   uiMessageChunkSchema,
   type UIMessageChunk,
 } from "ai";
-import { z } from "zod";
 import type { ChatRunContext } from "./chat-scope";
-import type {
-  ChatMessageSelection,
-  ChatThread,
-  PdfChatMetadata,
-  PdfChatMessage,
-} from "./chat-types";
+import type { ChatThread, PdfChatMessage } from "./chat-types";
 import { ApiError, toApiError } from "./api-errors";
+import {
+  decodeCitationContext,
+  decodeMessageSelection,
+  decodePersistedUiParts,
+} from "./chat-metadata";
+import {
+  buildEditChatMessageStreamUrl,
+  buildRerunChatMessageStreamUrl,
+  buildStreamChatRunUrl,
+} from "./api-routes";
 
 export interface ChatUiMessageStream {
   messages: AsyncIterable<PdfChatMessage>;
   requestId?: string;
 }
 
-function messageSelection(
-  message: ChatMessageRead,
-): ChatMessageSelection | undefined {
-  const selection = message.metadata_json?.selection;
-  if (
-    message.role !== "human" ||
-    typeof selection !== "object" ||
-    selection === null
-  ) {
-    return undefined;
-  }
-  return selection as ChatMessageSelection;
-}
-
-const textStateSchema = z.enum(["streaming", "done"]).optional();
-const persistedStepStartPartSchema = z
-  .object({ type: z.literal("step-start") })
-  .passthrough();
-const persistedTextPartSchema = z
-  .object({
-    type: z.union([z.literal("text"), z.literal("reasoning")]),
-    text: z.string(),
-    state: textStateSchema,
-  })
-  .passthrough();
-const persistedToolBaseSchema = z
-  .object({
-    type: z.string().startsWith("tool-"),
-    toolCallId: z.string().min(1),
-    title: z.string().optional(),
-  })
-  .passthrough();
-function hasOwnKey(value: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
-const persistedToolPartSchema = z.union([
-  persistedToolBaseSchema.extend({
-    state: z.literal("input-streaming"),
-    output: z.never().optional(),
-    errorText: z.never().optional(),
-  }),
-  persistedToolBaseSchema
-    .extend({
-      state: z.literal("input-available"),
-      input: z.unknown(),
-      output: z.never().optional(),
-      errorText: z.never().optional(),
-    })
-    .refine((part) => hasOwnKey(part, "input")),
-  persistedToolBaseSchema
-    .extend({
-      state: z.literal("output-available"),
-      input: z.unknown(),
-      output: z.unknown(),
-      errorText: z.never().optional(),
-    })
-    .refine((part) => hasOwnKey(part, "input") && hasOwnKey(part, "output")),
-  persistedToolBaseSchema
-    .extend({
-      state: z.literal("output-error"),
-      input: z.unknown(),
-      output: z.never().optional(),
-      errorText: z.string(),
-    })
-    .refine((part) => hasOwnKey(part, "input")),
-]);
-const persistedStatementSearchSourcePartSchema = z
-  .object({
-    type: z.literal("data-statement-search-source"),
-    id: z.string().optional(),
-    data: z
-      .object({
-        toolCallId: z.string().min(1),
-      })
-      .passthrough(),
-  })
-  .passthrough();
-const persistedRagSourcesPartSchema = z
-  .object({
-    type: z.literal("data-rag-sources"),
-    id: z.string().optional(),
-    data: z
-      .object({
-        toolCallId: z.string().min(1),
-        sources: z.array(z.unknown()),
-      })
-      .passthrough(),
-  })
-  .passthrough();
-const persistedUiPartSchema = z.union([
-  persistedStepStartPartSchema,
-  persistedTextPartSchema,
-  persistedToolPartSchema,
-  persistedStatementSearchSourcePartSchema,
-  persistedRagSourcesPartSchema,
-]);
-
-function isPersistedUiPart(part: unknown): boolean {
-  return persistedUiPartSchema.safeParse(part).success;
-}
-
-function persistedUiParts(message: ChatMessageRead): PdfChatMessage["parts"] {
-  const parts = message.metadata_json?.ui_parts;
-  return Array.isArray(parts)
-    ? (parts.filter(isPersistedUiPart) as PdfChatMessage["parts"])
-    : [];
-}
-
-function citationContext(
-  message: ChatMessageRead,
-): PdfChatMetadata["citation_context"] | undefined {
-  const context = message.metadata_json?.citation_context;
-  if (typeof context !== "object" || context === null) {
-    return undefined;
-  }
-  const documentId = (context as { current_pdf_document_id?: unknown })
-    .current_pdf_document_id;
-  return typeof documentId === "string" && documentId.trim()
-    ? { current_pdf_document_id: documentId.trim() }
-    : undefined;
-}
-
 function toMessage(message: ChatMessageRead): PdfChatMessage {
-  const selection = messageSelection(message);
+  const selection = decodeMessageSelection(message);
   if (message.role === "human") {
     return {
       id: message.id,
@@ -167,7 +48,7 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
       parts: [{ type: "text", text: message.content }],
     };
   }
-  const assistantCitationContext = citationContext(message);
+  const assistantCitationContext = decodeCitationContext(message);
   return {
     id: message.id,
     role: "assistant",
@@ -178,7 +59,7 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
         : {}),
     },
     parts: [
-      ...persistedUiParts(message),
+      ...decodePersistedUiParts(message),
       ...(message.content
         ? ([{ type: "text", text: message.content, state: "done" }] as const)
         : []),
@@ -205,12 +86,14 @@ export async function createProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
   title: string,
+  signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
     return await createProjectChatThread({
       baseUrl: apiUrl,
       body: { title: defaultThreadTitle(title) },
       path: { project_id: projectId },
+      signal,
       throwOnError: true,
     });
   } catch (error) {
@@ -266,33 +149,6 @@ function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
     agentBaseUrl: context.agentBaseUrl,
     agentReasoningEffort: context.agentReasoningEffort,
   };
-}
-
-function editRunBody(
-  context: ChatRunContext,
-  message: string,
-): ChatEditRequest {
-  return {
-    ...rerunRunBody(context),
-    message,
-  };
-}
-
-function streamRunBody(
-  context: ChatRunContext,
-  message: string,
-  humanMessageId?: string,
-): ChatRunRequest {
-  return {
-    ...rerunRunBody(context),
-    message,
-    selection: context.selection,
-    ...(humanMessageId ? { message_id: humanMessageId } : {}),
-  };
-}
-
-function streamUrl(apiUrl: string, path: string): string {
-  return `${apiUrl.replace(/\/$/, "")}/api/v1${path}`;
 }
 
 function parseUiMessageChunkStream(
@@ -396,9 +252,16 @@ export async function streamChatRun(
   humanMessageId?: string,
   signal?: AbortSignal,
 ): Promise<ChatUiMessageStream> {
+  const body: ChatRunRequest = {
+    ...rerunRunBody(context),
+    message,
+    selection: context.selection,
+    ...(humanMessageId ? { message_id: humanMessageId } : {}),
+  };
+
   return postUiMessageStream(
-    streamUrl(apiUrl, `/chat/threads/${threadId}/runs/stream`),
-    streamRunBody(context, message, humanMessageId),
+    buildStreamChatRunUrl(apiUrl, { thread_id: threadId }),
+    body,
     signal,
   );
 }
@@ -411,10 +274,10 @@ export async function rerunChatMessage(
   signal?: AbortSignal,
 ): Promise<ChatUiMessageStream> {
   return postUiMessageStream(
-    streamUrl(
-      apiUrl,
-      `/chat/threads/${threadId}/messages/${assistantMessageId}/rerun/stream`,
-    ),
+    buildRerunChatMessageStreamUrl(apiUrl, {
+      assistant_message_id: assistantMessageId,
+      thread_id: threadId,
+    }),
     rerunRunBody(context),
     signal,
   );
@@ -428,12 +291,17 @@ export async function editChatMessage(
   context: ChatRunContext,
   signal?: AbortSignal,
 ): Promise<ChatUiMessageStream> {
+  const body: ChatEditRequest = {
+    ...rerunRunBody(context),
+    message,
+  };
+
   return postUiMessageStream(
-    streamUrl(
-      apiUrl,
-      `/chat/threads/${threadId}/messages/${humanMessageId}/edit/stream`,
-    ),
-    editRunBody(context, message),
+    buildEditChatMessageStreamUrl(apiUrl, {
+      human_message_id: humanMessageId,
+      thread_id: threadId,
+    }),
+    body,
     signal,
   );
 }

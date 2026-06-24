@@ -8,6 +8,12 @@ import {
   installMockApi,
   type MockApiHandler,
 } from "./api-core";
+import {
+  documentFixture,
+  projectFixture,
+  threadFixture,
+} from "./api-factories";
+import { apiRoutes, matchApiRoute } from "./api-routes";
 
 const now = "2026-05-31T12:00:00.000Z";
 
@@ -26,35 +32,26 @@ function createFullscreenModalState(): FullscreenModalState {
   return {
     documentsByProject: {
       [PROJECT_ALPHA_ID]: [
-        {
-          checksum_sha256: `${DOC_INDEXED_ID}-sha256`,
-          created_at: now,
-          file_size: 1234,
-          id: DOC_INDEXED_ID,
-          original_filename: "Indexed Paper.pdf",
-          processing_progress: null,
-          project_ids: [PROJECT_ALPHA_ID],
-          status: "indexed",
-          title: "Indexed Paper",
-          updated_at: now,
-        },
+        documentFixture(DOC_INDEXED_ID, "Indexed Paper", "indexed", {
+          now,
+          projectIds: [PROJECT_ALPHA_ID],
+        }),
       ],
       [PROJECT_BETA_ID]: [],
     },
     projects: [
-      { id: PROJECT_ALPHA_ID, name: "Alpha Project" },
-      { id: PROJECT_BETA_ID, name: "Beta Project" },
+      projectFixture(PROJECT_ALPHA_ID, "Alpha Project"),
+      projectFixture(PROJECT_BETA_ID, "Beta Project"),
     ],
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [
-        {
-          created_at: now,
-          id: THREAD_FIRST_ID,
-          preview: "First thread preview",
-          project_id: PROJECT_ALPHA_ID,
-          title: "First thread",
-          updated_at: now,
-        },
+        threadFixture(
+          THREAD_FIRST_ID,
+          "First thread",
+          "First thread preview",
+          PROJECT_ALPHA_ID,
+          now,
+        ),
       ],
       [PROJECT_BETA_ID]: [],
     },
@@ -63,12 +60,12 @@ function createFullscreenModalState(): FullscreenModalState {
 
 function projectHandlers(state: FullscreenModalState): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      if (path !== "/api/v1/projects" || method !== "GET") {
+    async (context) => {
+      if (!matchApiRoute(context, apiRoutes.listProjects)) {
         return false;
       }
 
-      await fulfillJson(route, state.projects);
+      await fulfillJson(context.route, state.projects);
       return true;
     },
   ];
@@ -76,15 +73,17 @@ function projectHandlers(state: FullscreenModalState): MockApiHandler[] {
 
 function documentHandlers(state: FullscreenModalState): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      const documentsMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/documents$/,
+    async (context) => {
+      const { route } = context;
+      const documentsMatch = matchApiRoute(
+        context,
+        apiRoutes.listProjectDocuments,
       );
-      if (!documentsMatch || method !== "GET") {
+      if (!documentsMatch) {
         return false;
       }
 
-      const documents = state.documentsByProject[documentsMatch[1]];
+      const documents = state.documentsByProject[documentsMatch.projectId];
       if (!documents) {
         await fulfillJson(
           route,
@@ -101,15 +100,17 @@ function documentHandlers(state: FullscreenModalState): MockApiHandler[] {
 
 function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
   return [
-    async ({ method, path, route }) => {
-      const threadsMatch = path.match(
-        /^\/api\/v1\/projects\/([^/]+)\/chat\/threads$/,
+    async (context) => {
+      const { route } = context;
+      const threadsMatch = matchApiRoute(
+        context,
+        apiRoutes.listProjectChatThreads,
       );
-      if (!threadsMatch || method !== "GET") {
+      if (!threadsMatch) {
         return false;
       }
 
-      const threads = state.threadsByProject[threadsMatch[1]];
+      const threads = state.threadsByProject[threadsMatch.projectId];
       if (!threads) {
         await fulfillJson(
           route,

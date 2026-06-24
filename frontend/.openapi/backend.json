@@ -109,6 +109,31 @@
               }
             ]
           },
+          "sentence_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sentence Indices"
+          },
+          "source_offsets": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/app__documents__schemas__SelectionOffsetRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "statements": {
             "anyOf": [
               {
@@ -836,14 +861,12 @@
           "source_offsets": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/app__documents__schemas__SelectionOffsetRange"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Source Offsets"
+            ]
           },
           "thread_id": {
             "format": "uuid",
@@ -945,14 +968,12 @@
           "source_offsets": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/SelectionOffsetRange-Output"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Source Offsets"
+            ]
           },
           "thread_id": {
             "format": "uuid",
@@ -2278,7 +2299,7 @@
             "type": "array"
           },
           "source_offsets": {
-            "$ref": "#/components/schemas/SelectionOffsetRange"
+            "$ref": "#/components/schemas/SelectionOffsetRange-Output"
           },
           "statements": {
             "items": {
@@ -2312,7 +2333,6 @@
         "type": "object"
       },
       "SelectionDebugMetrics": {
-        "additionalProperties": false,
         "properties": {
           "expanded_statement_indices": {
             "items": {
@@ -2327,11 +2347,11 @@
           },
           "final_resolution_method": {
             "enum": [
-              "selection_alignment",
-              "selection_alignment_mixed",
+              "alignment",
+              "alignment_mixed",
               "raw_pdf_text",
-              "selection_alignment_statement_expanded",
-              "selection_alignment_mixed_statement_expanded",
+              "alignment_statement_expanded",
+              "alignment_mixed_statement_expanded",
               "raw_pdf_text_statement_expanded"
             ],
             "title": "Final Resolution Method",
@@ -2367,11 +2387,11 @@
           },
           "resolution_method": {
             "enum": [
-              "selection_alignment",
-              "selection_alignment_mixed",
+              "alignment",
+              "alignment_mixed",
               "raw_pdf_text",
-              "selection_alignment_statement_expanded",
-              "selection_alignment_mixed_statement_expanded",
+              "alignment_statement_expanded",
+              "alignment_mixed_statement_expanded",
               "raw_pdf_text_statement_expanded"
             ],
             "title": "Resolution Method",
@@ -2407,7 +2427,7 @@
       "SelectionExpansion": {
         "properties": {
           "expanded_offsets": {
-            "$ref": "#/components/schemas/SelectionOffsetRange"
+            "$ref": "#/components/schemas/SelectionOffsetRange-Output"
           },
           "expanded_statement_indices": {
             "items": {
@@ -2424,7 +2444,7 @@
             "type": "array"
           },
           "original_offsets": {
-            "$ref": "#/components/schemas/SelectionOffsetRange"
+            "$ref": "#/components/schemas/SelectionOffsetRange-Output"
           },
           "threshold": {
             "title": "Threshold",
@@ -2443,7 +2463,7 @@
       "SelectionExpansionInput": {
         "properties": {
           "expanded_offsets": {
-            "$ref": "#/components/schemas/SelectionOffsetRange"
+            "$ref": "#/components/schemas/app__chat__context__selection_types__SelectionOffsetRange"
           },
           "expanded_statement_indices": {
             "items": {
@@ -2460,7 +2480,7 @@
             "type": "array"
           },
           "original_offsets": {
-            "$ref": "#/components/schemas/SelectionOffsetRange"
+            "$ref": "#/components/schemas/app__chat__context__selection_types__SelectionOffsetRange"
           },
           "threshold": {
             "title": "Threshold",
@@ -2588,7 +2608,8 @@
         "title": "SelectionMarkdownLocationInput",
         "type": "object"
       },
-      "SelectionOffsetRange": {
+      "SelectionOffsetRange-Output": {
+        "additionalProperties": false,
         "properties": {
           "end": {
             "anyOf": [
@@ -3839,6 +3860,71 @@
           "thread_id"
         ],
         "title": "UsageThreadGroup",
+        "type": "object"
+      },
+      "app__chat__context__selection_types__SelectionOffsetRange": {
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "SelectionOffsetRange",
+        "type": "object"
+      },
+      "app__documents__schemas__SelectionOffsetRange": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "SelectionOffsetRange",
         "type": "object"
       }
     }

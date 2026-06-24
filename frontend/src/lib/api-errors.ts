@@ -7,10 +7,6 @@ type ApiErrorOptions = {
   requestId?: string;
 };
 
-type LegacyDetailError = {
-  detail: string;
-};
-
 export class ApiError extends Error {
   code?: string;
   details?: Record<string, unknown>;
@@ -43,10 +39,6 @@ export function isErrorResponse(value: unknown): value is ErrorResponse {
     typeof error.request_id === "string" &&
     (error.details === undefined || isRecord(error.details))
   );
-}
-
-function isLegacyDetailError(value: unknown): value is LegacyDetailError {
-  return isRecord(value) && typeof value.detail === "string";
 }
 
 function isAbortError(value: unknown): value is { name: "AbortError" } {
@@ -84,9 +76,6 @@ export function toApiError(error: unknown, fallback: string): Error {
   }
   if (error instanceof Error) {
     return error;
-  }
-  if (isLegacyDetailError(error)) {
-    return new ApiError(error.detail, { cause: error });
   }
   return new ApiError(unknownMessage(error, fallback), { cause: error });
 }

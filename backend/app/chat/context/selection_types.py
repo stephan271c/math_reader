@@ -3,12 +3,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NotRequired, TypedDict, cast
 
+from pydantic import ValidationError
+
 from app.chat.context.metadata_coercion import (
     is_strict_int,
     number_from_metadata,
     strict_int_list_from_metadata,
     string_list_from_metadata,
 )
+from app.documents.schemas import SelectionOffsetRange as SelectionOffsetRangeModel
 from app.selection_debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
@@ -75,6 +78,8 @@ class SelectionInput(TypedDict):
     pages: list[SelectionPageInput]
     text: str
     raw_pdf_text: NotRequired[str | None]
+    source_offsets: NotRequired[SelectionOffsetRange | None]
+    sentence_indices: NotRequired[list[int] | None]
     statements: NotRequired[list[SelectionStatementInput]]
     selection_expansion: NotRequired[SelectionExpansionInput | None]
     debug_metrics: NotRequired[SelectionDebugMetrics | None]
@@ -114,6 +119,24 @@ def selection_input_from_metadata(value: object) -> SelectionInput | None:
         if optional_text is not None and not isinstance(optional_text, str):
             return None
         clean[key] = optional_text
+
+    if "source_offsets" in value:
+        source_offsets = _strict_selection_offset_range_from_metadata(
+            value.get("source_offsets")
+        )
+        if source_offsets is None and value.get("source_offsets") is not None:
+            return None
+        clean["source_offsets"] = source_offsets
+
+    if "sentence_indices" in value:
+        sentence_indices = value.get("sentence_indices")
+        if sentence_indices is None:
+            clean["sentence_indices"] = None
+        else:
+            indices = _non_negative_strict_int_list_from_metadata(sentence_indices)
+            if indices is None:
+                return None
+            clean["sentence_indices"] = indices
 
     if "statements" in value:
         statements = _selection_statements_from_metadata(value.get("statements"))
@@ -299,3 +322,22 @@ def _selection_offset_range_from_metadata(
     ):
         return None
     return {"start": start, "end": end}
+
+
+def _strict_selection_offset_range_from_metadata(
+    value: object,
+) -> SelectionOffsetRange | None:
+    if value is None:
+        return None
+    try:
+        offsets = SelectionOffsetRangeModel.model_validate(value)
+    except ValidationError:
+        return None
+    return cast(SelectionOffsetRange, offsets.model_dump(mode="json"))
+
+
+def _non_negative_strict_int_list_from_metadata(value: object) -> list[int] | None:
+    indices = strict_int_list_from_metadata(value)
+    if indices is None or any(index < 0 for index in indices):
+        return None
+    return indices

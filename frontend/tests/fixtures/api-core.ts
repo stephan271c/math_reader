@@ -46,7 +46,11 @@ export async function installMockApi(
       }
     }
 
-    await fulfillJson(route, { detail: unhandledDetail(context) }, 500);
+    await fulfillJson(
+      route,
+      errorResponse("unhandled_mock_route", unhandledDetail(context)),
+      500,
+    );
   });
 }
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from app.chat.context.selection_types import (
     SelectionMarkdownLocationInput,
     selection_input_from_metadata,
@@ -320,6 +322,50 @@ def test_selection_input_from_metadata_rejects_malformed_expansion() -> None:
                     "threshold": 0.5,
                     "expanded_statement_indices": [False],
                 },
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("sentence_indices", [[-1], [0, -1]])
+def test_selection_input_from_metadata_rejects_negative_sentence_indices(
+    sentence_indices: list[int],
+) -> None:
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [],
+                "sentence_indices": sentence_indices,
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "source_offsets",
+    [
+        {"start": -1, "end": 4},
+        {"start": 0, "end": -4},
+        {"start": 4, "end": 4},
+        {"start": 5, "end": 4},
+        {"start": None, "end": 4},
+        {"start": 0, "end": None},
+    ],
+)
+def test_selection_input_from_metadata_rejects_malformed_source_offsets(
+    source_offsets: dict[str, int | None],
+) -> None:
+    assert (
+        selection_input_from_metadata(
+            {
+                "document_id": "doc-1",
+                "text": "selected",
+                "pages": [],
+                "source_offsets": source_offsets,
             }
         )
         is None

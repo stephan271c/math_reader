@@ -99,6 +99,10 @@ def _valid_chat_selection() -> dict[str, object]:
             ]
         },
         {"text": " \n\t "},
+        {"source_offsets": {"start": "1", "end": 4}},
+        {"source_offsets": {"start": 4, "end": 1}},
+        {"sentence_indices": ["1"]},
+        {"sentence_indices": [-1]},
     ],
 )
 def test_chat_run_request_rejects_invalid_active_selection(
@@ -108,6 +112,22 @@ def test_chat_run_request_rejects_invalid_active_selection(
 
     with pytest.raises(ValidationError):
         ChatRunRequest(message="question", selection=selection)
+
+
+def test_chat_run_request_preserves_resolved_selection_fields() -> None:
+    selection = _valid_chat_selection() | {
+        "source_offsets": {"start": 1, "end": 14},
+        "sentence_indices": [0, 2],
+    }
+
+    request = ChatRunRequest(message="question", selection=selection)
+
+    assert request.selection is not None
+    assert request.selection.to_selection_input()["source_offsets"] == {
+        "start": 1,
+        "end": 14,
+    }
+    assert request.selection.to_selection_input()["sentence_indices"] == [0, 2]
 
 
 async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_context(

@@ -13,6 +13,7 @@ from app.chat.context.selection_types import (
     SelectionStatementInput,
 )
 from app.core.schemas import ORMModel
+from app.documents.schemas import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from app.selection_debug_metrics import (
     SelectionDebugMetrics,
@@ -20,6 +21,7 @@ from app.selection_debug_metrics import (
 )
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
+SentenceIndex = Annotated[int, Field(strict=True, ge=0)]
 
 
 class ChatThreadCreate(BaseModel):
@@ -58,6 +60,8 @@ class ChatMessageRead(ORMModel):
     thread_id: UUID
     role: ChatMessageRole
     content: str
+    # Chat metadata is intentionally extensible persisted JSON. Known keys are
+    # validated at the runtime decoding boundary in app.chat.context before use.
     metadata_json: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
@@ -97,6 +101,8 @@ class ActiveSelectionRequest(BaseModel):
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1)
     raw_pdf_text: str | None = None
+    source_offsets: SelectionOffsetRange | None = None
+    sentence_indices: list[SentenceIndex] | None = None
     statements: list[SelectionStatementInput] | None = None
     selection_expansion: SelectionExpansionInput | None = None
     debug_metrics: SelectionDebugMetrics | None = None

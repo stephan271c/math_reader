@@ -23,9 +23,9 @@ export interface DocumentSummary {
 export interface RetrievalResult {
   document_id: string;
   document_title: string;
-  document_ref?: string;
+  document_ref: string;
   chunk_id: string;
-  source_ref?: string;
+  source_ref: string;
   citation_id: string;
   score: number;
   text: string;
@@ -35,19 +35,29 @@ export interface RetrievalResult {
     start_offset: number | null;
     end_offset: number | null;
   };
-  statements?: RetrievalStatementResult[];
+  statements: RetrievalStatementResult[];
 }
 
 export interface RetrievalStatementResult {
   name: string;
-  statement_type?: string | null;
-  author_label?: string | null;
-  system_number?: string | null;
+  statement_type: string | null;
+  author_label: string | null;
+  system_number: string | null;
+  statement: string;
+  proof: string | null;
   reference_names: string[];
   used_by_names: string[];
   markdown_location: {
     start_line: number | null;
     end_line: number | null;
+    start_offset?: number | null;
+    end_offset?: number | null;
+  };
+  proof_markdown_location: {
+    start_line: number | null;
+    end_line: number | null;
+    start_offset?: number | null;
+    end_offset?: number | null;
   };
 }
 
@@ -109,11 +119,11 @@ export interface PublicCitationSource {
 }
 
 export interface StatementSearchSourceTarget {
-  kind: string;
+  kind: "statement" | "proof";
   label: string;
-  page_indices?: number[];
-  line_regions?: RegionGeometry[];
-  pdf_regions?: RegionGeometry[];
+  page_indices: number[];
+  line_regions: RegionGeometry[];
+  pdf_regions: RegionGeometry[];
 }
 
 export interface StatementSearchSourceData {

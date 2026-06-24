@@ -46,12 +46,7 @@ export type ExtractionPipelineSettings = {
   chunkLimit?: number;
   reasoningEffort?: string;
 };
-export type ResolvedSelection = Omit<
-  ResolvedSelectionResponse,
-  "source_offsets"
-> & {
-  source_offsets: { start: number | null; end: number | null };
-};
+export type ResolvedSelection = ResolvedSelectionResponse;
 
 function completeExtractionSettings(
   settings?: ExtractionPipelineSettings,
@@ -356,7 +351,7 @@ export async function resolveDocumentSelection(
   documentId: string,
   payload: SelectionResolveRequest,
 ): Promise<ResolvedSelection> {
-  const resolved = await withRequestError("Selection resolution failed", () =>
+  return withRequestError("Selection resolution failed", () =>
     resolveDocumentSelectionRequest({
       baseUrl: apiUrl,
       body: payload,
@@ -364,11 +359,4 @@ export async function resolveDocumentSelection(
       throwOnError: true,
     }),
   );
-  return {
-    ...resolved,
-    source_offsets: {
-      start: resolved.source_offsets.start ?? null,
-      end: resolved.source_offsets.end ?? null,
-    },
-  };
 }

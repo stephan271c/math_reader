@@ -63,6 +63,11 @@ export type ActiveSelectionRequest = {
     raw_pdf_text?: string | null;
     selection_expansion?: SelectionExpansionInput | null;
     /**
+     * Sentence Indices
+     */
+    sentence_indices?: Array<number> | null;
+    source_offsets?: AppDocumentsSchemasSelectionOffsetRange | null;
+    /**
      * Statements
      */
     statements?: Array<SelectionStatementInput> | null;
@@ -392,12 +397,7 @@ export type DocumentChatAnchorCreate = {
      * Sentence Indices
      */
     sentence_indices?: Array<number> | null;
-    /**
-     * Source Offsets
-     */
-    source_offsets?: {
-        [key: string]: unknown;
-    } | null;
+    source_offsets?: AppDocumentsSchemasSelectionOffsetRange | null;
     /**
      * Thread Id
      */
@@ -450,12 +450,7 @@ export type DocumentChatAnchorRead = {
      * Sentence Indices
      */
     sentence_indices?: Array<number> | null;
-    /**
-     * Source Offsets
-     */
-    source_offsets?: {
-        [key: string]: unknown;
-    } | null;
+    source_offsets?: SelectionOffsetRangeOutput | null;
     /**
      * Thread Id
      */
@@ -1111,7 +1106,7 @@ export type ResolvedSelectionResponse = {
      * Sentence Indices
      */
     sentence_indices: Array<number>;
-    source_offsets: SelectionOffsetRange;
+    source_offsets: SelectionOffsetRangeOutput;
     /**
      * Statements
      */
@@ -1141,7 +1136,7 @@ export type SelectionDebugMetrics = {
     /**
      * Final Resolution Method
      */
-    final_resolution_method?: 'selection_alignment' | 'selection_alignment_mixed' | 'raw_pdf_text' | 'selection_alignment_statement_expanded' | 'selection_alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
+    final_resolution_method?: 'alignment' | 'alignment_mixed' | 'raw_pdf_text' | 'alignment_statement_expanded' | 'alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
     /**
      * Has Source Offsets
      */
@@ -1173,7 +1168,7 @@ export type SelectionDebugMetrics = {
     /**
      * Resolution Method
      */
-    resolution_method?: 'selection_alignment' | 'selection_alignment_mixed' | 'raw_pdf_text' | 'selection_alignment_statement_expanded' | 'selection_alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
+    resolution_method?: 'alignment' | 'alignment_mixed' | 'raw_pdf_text' | 'alignment_statement_expanded' | 'alignment_mixed_statement_expanded' | 'raw_pdf_text_statement_expanded';
     /**
      * Resolved Text Length
      */
@@ -1200,7 +1195,7 @@ export type SelectionDebugMetrics = {
  * SelectionExpansion
  */
 export type SelectionExpansion = {
-    expanded_offsets: SelectionOffsetRange;
+    expanded_offsets: SelectionOffsetRangeOutput;
     /**
      * Expanded Statement Indices
      */
@@ -1209,7 +1204,7 @@ export type SelectionExpansion = {
      * Expanded Statement Names
      */
     expanded_statement_names?: Array<string>;
-    original_offsets: SelectionOffsetRange;
+    original_offsets: SelectionOffsetRangeOutput;
     /**
      * Threshold
      */
@@ -1220,7 +1215,7 @@ export type SelectionExpansion = {
  * SelectionExpansionInput
  */
 export type SelectionExpansionInput = {
-    expanded_offsets: SelectionOffsetRange;
+    expanded_offsets: AppChatContextSelectionTypesSelectionOffsetRange;
     /**
      * Expanded Statement Indices
      */
@@ -1229,7 +1224,7 @@ export type SelectionExpansionInput = {
      * Expanded Statement Names
      */
     expanded_statement_names?: Array<string>;
-    original_offsets: SelectionOffsetRange;
+    original_offsets: AppChatContextSelectionTypesSelectionOffsetRange;
     /**
      * Threshold
      */
@@ -1283,7 +1278,7 @@ export type SelectionMarkdownLocationInput = {
 /**
  * SelectionOffsetRange
  */
-export type SelectionOffsetRange = {
+export type SelectionOffsetRangeOutput = {
     /**
      * End
      */
@@ -2055,6 +2050,34 @@ export type UsageThreadGroup = {
      * Total Tokens
      */
     total_tokens: number;
+};
+
+/**
+ * SelectionOffsetRange
+ */
+export type AppChatContextSelectionTypesSelectionOffsetRange = {
+    /**
+     * End
+     */
+    end: number | null;
+    /**
+     * Start
+     */
+    start: number | null;
+};
+
+/**
+ * SelectionOffsetRange
+ */
+export type AppDocumentsSchemasSelectionOffsetRange = {
+    /**
+     * End
+     */
+    end: number | null;
+    /**
+     * Start
+     */
+    start: number | null;
 };
 
 export type GetChatThreadData = {

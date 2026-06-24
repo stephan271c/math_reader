@@ -126,6 +126,51 @@ def test_openapi_documents_chat_stream_responses(app) -> None:
         assert content["text/event-stream"]["schema"] == {"type": "string"}
 
 
+def _references_selection_offset_range(schema_fragment: dict) -> bool:
+    candidates = schema_fragment.get("anyOf", [schema_fragment])
+    return any(
+        isinstance(candidate, dict)
+        and "SelectionOffsetRange" in str(candidate.get("$ref", ""))
+        for candidate in candidates
+    )
+
+
+def test_openapi_chat_anchor_source_offsets_use_typed_schema(app) -> None:
+    schema = app.openapi()
+
+    for schema_name in ("DocumentChatAnchorCreate", "DocumentChatAnchorRead"):
+        source_offsets = schema["components"]["schemas"][schema_name]["properties"][
+            "source_offsets"
+        ]
+        assert _references_selection_offset_range(source_offsets)
+        assert not any(
+            candidate.get("additionalProperties") is True
+            for candidate in source_offsets.get("anyOf", [source_offsets])
+            if isinstance(candidate, dict)
+        )
+
+
+def test_openapi_active_selection_exposes_resolved_selection_fields(app) -> None:
+    schema = app.openapi()
+    properties = schema["components"]["schemas"]["ActiveSelectionRequest"]["properties"]
+
+    assert _references_selection_offset_range(properties["source_offsets"])
+    sentence_indices = properties["sentence_indices"]["anyOf"][0]
+    assert sentence_indices["type"] == "array"
+    assert sentence_indices["items"]["type"] == "integer"
+    assert sentence_indices["items"]["minimum"] == 0
+
+
+def test_openapi_chat_message_metadata_remains_extensible(app) -> None:
+    schema = app.openapi()
+    metadata_json = schema["components"]["schemas"]["ChatMessageRead"]["properties"][
+        "metadata_json"
+    ]
+
+    object_schema = metadata_json["anyOf"][0]
+    assert object_schema == {"additionalProperties": True, "type": "object"}
+
+
 def test_openapi_declares_shared_error_response_schema(app) -> None:
     schema = app.openapi()
 

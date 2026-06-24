@@ -28,12 +28,6 @@ test("toApiError maps structured error responses", () => {
   assert.equal((error as ApiError).requestId, "req_test");
 });
 
-test("toApiError keeps legacy detail errors readable", () => {
-  const error = toApiError({ detail: "Legacy failure." }, "Request failed");
-
-  assert.equal(error.message, "Legacy failure.");
-});
-
 test("toApiError falls back to serialized unknown errors", () => {
   const error = toApiError({ issue: "unknown" }, "Request failed");
 
