@@ -7,7 +7,6 @@ higher-level recorders decide when an event should also be logged.
 
 from __future__ import annotations
 
-from decimal import Decimal
 import logging
 from typing import Any
 
@@ -38,37 +37,6 @@ class ObservabilityService:
         self.session_factory = session_factory
         self.settings = settings
 
-    async def record_event(
-        self,
-        *,
-        event_type: str,
-        message: str,
-        level: str = "info",
-        logger_name: str | None = None,
-        correlation: CorrelationSnapshot,
-        status: str | None = None,
-        duration_ms: int | None = None,
-        error_type: str | None = None,
-        error_message: str | None = None,
-        payload_json: dict[str, Any] | None = None,
-        raise_on_error: bool = False,
-    ) -> None:
-        await self.record_event_record(
-            ObservabilityEventRecord(
-                event_type=event_type,
-                message=message,
-                level=level,
-                logger_name=logger_name,
-                correlation=correlation,
-                status=status,
-                duration_ms=duration_ms,
-                error_type=error_type,
-                error_message=error_message,
-                payload_json=payload_json,
-            ),
-            raise_on_error=raise_on_error,
-        )
-
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
@@ -84,6 +52,7 @@ class ObservabilityService:
             error_message=record.error_message,
             payload_json=record.payload_json,
         )
+        correlation_db_kwargs = record.correlation.to_event_db_kwargs()
         try:
             async with self.session_factory() as session:
                 repository = ObservabilityRepository(session)
@@ -97,46 +66,13 @@ class ObservabilityService:
                     error_type=sanitized["error_type"],
                     error_message=sanitized["error_message"],
                     payload_json=sanitized["payload_json"],
-                    **record.correlation.to_event_db_kwargs(),
+                    **correlation_db_kwargs,
                 )
                 await session.commit()
         except Exception:
             if raise_on_error:
                 raise
             logger.warning("Failed to record observability event.", exc_info=True)
-
-    async def record_event_in_session(
-        self,
-        *,
-        session: AsyncSession,
-        event_type: str,
-        message: str,
-        level: str = "info",
-        logger_name: str | None = None,
-        correlation: CorrelationSnapshot,
-        status: str | None = None,
-        duration_ms: int | None = None,
-        error_type: str | None = None,
-        error_message: str | None = None,
-        payload_json: dict[str, Any] | None = None,
-        raise_on_error: bool = False,
-    ) -> None:
-        await self.record_event_record_in_session(
-            session=session,
-            record=ObservabilityEventRecord(
-                event_type=event_type,
-                message=message,
-                level=level,
-                logger_name=logger_name,
-                correlation=correlation,
-                status=status,
-                duration_ms=duration_ms,
-                error_type=error_type,
-                error_message=error_message,
-                payload_json=payload_json,
-            ),
-            raise_on_error=raise_on_error,
-        )
 
     async def record_event_record_in_session(
         self,
@@ -154,6 +90,7 @@ class ObservabilityService:
             error_message=record.error_message,
             payload_json=record.payload_json,
         )
+        correlation_db_kwargs = record.correlation.to_event_db_kwargs()
         try:
             async with session.begin_nested():
                 repository = ObservabilityRepository(session)
@@ -167,7 +104,7 @@ class ObservabilityService:
                     error_type=sanitized["error_type"],
                     error_message=sanitized["error_message"],
                     payload_json=sanitized["payload_json"],
-                    **record.correlation.to_event_db_kwargs(),
+                    **correlation_db_kwargs,
                 )
         except Exception:
             if raise_on_error:
@@ -191,74 +128,27 @@ class ObservabilityService:
     ) -> None:
         if not failed and not slow:
             return
-        await self.record_event(
-            event_type="http.request",
-            message=f"{method} {route_path or path} completed with {status_code}",
-            level="error" if failed else "warning",
-            logger_name="app.observability.middleware",
-            status=str(status_code),
-            duration_ms=duration_ms,
-            error_type=error_type,
-            error_message=error_message,
-            correlation=correlation,
-            payload_json={
-                "method": method,
-                "path": path,
-                "route_path": route_path,
-                "status_code": status_code,
-                "client_host": client_host,
-                "failed": failed,
-                "slow": slow,
-            },
-        )
-
-    async def record_llm_usage(
-        self,
-        *,
-        operation: str,
-        success: bool,
-        correlation: CorrelationSnapshot,
-        provider: str | None = None,
-        model: str | None = None,
-        input_tokens: int | None = None,
-        cached_input_tokens: int | None = None,
-        output_tokens: int | None = None,
-        reasoning_tokens: int | None = None,
-        total_tokens: int | None = None,
-        cost_usd: Decimal | None = None,
-        cost_source: str | None = None,
-        currency: str = "USD",
-        duration_ms: int | None = None,
-        error_type: str | None = None,
-        error_message: str | None = None,
-        raw_usage_json: dict[str, Any] | None = None,
-        raw_response_metadata_json: dict[str, Any] | None = None,
-        observability_metadata_json: dict[str, Any] | None = None,
-        raise_on_error: bool = False,
-    ) -> None:
-        await self.record_llm_usage_record(
-            LlmUsageRecord(
-                operation=operation,
-                success=success,
-                correlation=correlation,
-                provider=provider,
-                model=model,
-                input_tokens=input_tokens,
-                cached_input_tokens=cached_input_tokens,
-                output_tokens=output_tokens,
-                reasoning_tokens=reasoning_tokens,
-                total_tokens=total_tokens,
-                cost_usd=cost_usd,
-                cost_source=cost_source,
-                currency=currency,
+        await self.record_event_record(
+            ObservabilityEventRecord(
+                event_type="http.request",
+                message=f"{method} {route_path or path} completed with {status_code}",
+                level="error" if failed else "warning",
+                logger_name="app.observability.middleware",
+                status=str(status_code),
                 duration_ms=duration_ms,
                 error_type=error_type,
                 error_message=error_message,
-                raw_usage_json=raw_usage_json,
-                raw_response_metadata_json=raw_response_metadata_json,
-                observability_metadata_json=observability_metadata_json,
-            ),
-            raise_on_error=raise_on_error,
+                correlation=correlation,
+                payload_json={
+                    "method": method,
+                    "path": path,
+                    "route_path": route_path,
+                    "status_code": status_code,
+                    "client_host": client_host,
+                    "failed": failed,
+                    "slow": slow,
+                },
+            )
         )
 
     async def record_llm_usage_record(
@@ -281,6 +171,7 @@ class ObservabilityService:
             raw_response_metadata_json=record.raw_response_metadata_json,
             observability_metadata_json=record.observability_metadata_json,
         )
+        correlation_db_kwargs = record.correlation.to_llm_usage_db_kwargs()
         try:
             async with self.session_factory() as session:
                 repository = ObservabilityRepository(session)
@@ -298,7 +189,7 @@ class ObservabilityService:
                     observability_metadata_json=sanitized[
                         "observability_metadata_json"
                     ],
-                    **record.correlation.to_llm_usage_db_kwargs(),
+                    **correlation_db_kwargs,
                 )
                 await session.commit()
         except Exception:
