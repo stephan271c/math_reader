@@ -7,6 +7,7 @@ import {
   type AgentSettingsInput,
   type PendingSelection,
 } from "@/lib/chat-scope";
+import { documentCanSendToChatContext } from "@/lib/pdf-viewer-state";
 import { useSettingsStore } from "@/lib/settings-store";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
@@ -23,7 +24,7 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { viewerState, currentPageByDocument, resolveDocumentId } =
+  const { viewerState, currentPageByDocument, backendDocumentIdForViewerId } =
     usePdfViewer();
 
   const currentPdfName = viewerState.activeDocumentId
@@ -34,9 +35,8 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     : null;
   const currentPdfDocumentId =
     viewerState.activeDocumentId &&
-    activeViewerDocument?.uploadStatus !== "uploading" &&
-    activeViewerDocument?.uploadStatus !== "error"
-      ? resolveDocumentId(viewerState.activeDocumentId)
+    documentCanSendToChatContext(activeViewerDocument)
+      ? backendDocumentIdForViewerId(viewerState.activeDocumentId)
       : null;
   const currentPdfPageNumber = viewerState.activeDocumentId
     ? (currentPageByDocument[viewerState.activeDocumentId] ?? null)

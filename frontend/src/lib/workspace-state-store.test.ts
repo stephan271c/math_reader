@@ -3,17 +3,18 @@ import assert from "node:assert/strict";
 
 import {
   filterProjectWorkspaceDocuments,
-  migrateWorkspaceState,
+  normalizeWorkspaceState,
   normalizeProjectWorkspaceState,
+  projectWorkspaceContentEquals,
   pruneWorkspaceProjectsState,
 } from "./workspace-state-store";
 
 test("workspace migration handles missing or invalid state", () => {
-  assert.deepEqual(migrateWorkspaceState(null), {
+  assert.deepEqual(normalizeWorkspaceState(null), {
     activeProjectId: null,
     projects: {},
   });
-  assert.deepEqual(migrateWorkspaceState("bad"), {
+  assert.deepEqual(normalizeWorkspaceState("bad"), {
     activeProjectId: null,
     projects: {},
   });
@@ -97,4 +98,24 @@ test("document filtering falls back when active document is stale", () => {
 
   assert.deepEqual(filtered.openDocumentIds, ["doc-1", "doc-2"]);
   assert.equal(filtered.activeDocumentId, "doc-1");
+});
+
+test("workspace content equality ignores timestamp-only persistence churn", () => {
+  assert.equal(
+    projectWorkspaceContentEquals(
+      {
+        activeDocumentId: "doc-2",
+        openDocumentIds: ["doc-1", "doc-2"],
+        pageByDocumentId: { "doc-1": 4 },
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        activeDocumentId: "doc-2",
+        openDocumentIds: ["doc-1", "doc-2"],
+        pageByDocumentId: { "doc-1": 4 },
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+    ),
+    true,
+  );
 });

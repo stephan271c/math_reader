@@ -18,6 +18,15 @@ export interface PdfViewportRect {
   };
 }
 
+export interface ChatAnchorRefreshOptions {
+  isCurrent?: () => boolean;
+}
+
+export type ClearDocumentHighlightsTarget =
+  | { type: "all" }
+  | { type: "backend"; backendDocumentId: string }
+  | { type: "viewer"; viewerDocumentId: string };
+
 export interface PdfViewerContextType {
   viewerKey: string;
   viewerRef: RefObject<PDFViewerRef | null>;
@@ -26,7 +35,10 @@ export interface PdfViewerContextType {
   chatAnchorsByDocument: Record<string, DocumentChatAnchorRead[]>;
   isReady: boolean;
   onViewerReady: (registry: PluginRegistry) => void;
-  refreshDocumentChatAnchors: (documentId: string) => Promise<void>;
+  refreshBackendDocumentChatAnchors: (
+    backendDocumentId: string,
+    options?: ChatAnchorRefreshOptions,
+  ) => Promise<void>;
   removeChatAnchorsForThread: (threadId: string) => void;
   openDocument: (
     document: DocumentRead,
@@ -37,7 +49,7 @@ export interface PdfViewerContextType {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
-  resolveDocumentId: (viewerId: string) => string;
+  backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
   setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
   getPageRectContentPosition: (
     documentId: string,
@@ -52,12 +64,12 @@ export interface PdfViewerContextType {
     documentId: string,
     listener: () => void,
   ) => () => void;
-  highlightDocumentRegions: (
-    documentId: string,
+  highlightBackendDocumentRegions: (
+    backendDocumentId: string,
     regions: RegionGeometry[],
     options?: { pageIndices?: number[] },
   ) => Promise<void>;
-  clearDocumentHighlights: (documentId?: string) => void;
+  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
 }
 
 export interface OpenDocumentOptions {

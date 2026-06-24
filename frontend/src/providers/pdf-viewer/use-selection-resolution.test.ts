@@ -10,13 +10,17 @@ import { renderToString } from "react-dom/server";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
-import type { PendingSelection } from "@/lib/chat-scope";
+import { createPendingSelection, type PendingSelection } from "@/lib/chat-scope";
 import type { RegionGeometry } from "@/lib/pdf-highlights";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import {
+  createLocalUploadViewerDocumentSnapshot,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import type {
   EmbedPdfFormattedSelection,
   EmbedPdfSelectionCapability,
 } from "./embedpdf-capabilities";
+import type { ClearDocumentHighlightsTarget } from "./types";
 import { useSelectionResolution } from "./use-selection-resolution";
 
 type SelectionControls = ReturnType<typeof useSelectionResolution>;
@@ -28,7 +32,7 @@ type FetchCall = {
 };
 
 type HighlightEvent =
-  | { documentId?: string; type: "clear" }
+  | { target: ClearDocumentHighlightsTarget; type: "clear" }
   | { documentId: string; regions: RegionGeometry[]; type: "highlight" };
 
 const rawSelectionPages = [
@@ -56,12 +60,16 @@ const formattedSelection: EmbedPdfFormattedSelection[] = [
   },
 ];
 
-const existingPendingSelection: PendingSelection = {
-  document_id: "backend-doc",
+const existingPendingSelection: PendingSelection = createPendingSelection({
+  identity: {
+    type: "backend",
+    backendDocumentId: "backend-doc",
+    viewerDocumentId: "viewer-doc",
+  },
   document_title: "Active Paper.pdf",
   pages: rawSelectionPages,
   text: "Existing selection",
-};
+});
 
 function createDeferred<T>(): {
   promise: Promise<T>;
@@ -177,31 +185,43 @@ function createSelectionCapability({
   };
 }
 
+function syncedLocalDocument(options: {
+  backendDocumentId: string;
+  name: string;
+  viewerId: string;
+}): ViewerState["documents"][string] {
+  return createLocalUploadViewerDocumentSnapshot({
+    viewerId: options.viewerId,
+    name: options.name,
+    status: "loaded",
+    error: null,
+    upload: {
+      status: "synced",
+      backendDocumentId: options.backendDocumentId,
+    },
+  });
+}
+
 function createSelectionHarness({
-  idMap = new Map([["viewer-doc", "backend-doc"]]),
   initialPendingSelection = null,
   viewerDocuments = {
-    "viewer-doc": {
-      error: null,
-      id: "viewer-doc",
+    "viewer-doc": syncedLocalDocument({
+      backendDocumentId: "backend-doc",
       name: "Active Paper.pdf",
-      status: "loaded" as const,
-    },
+      viewerId: "viewer-doc",
+    }),
   },
 }: {
-  idMap?: Map<string, string>;
   initialPendingSelection?: PendingSelection | null;
   viewerDocuments?: ViewerState["documents"];
 } = {}): {
   controls: SelectionControls;
   getPendingSelection: () => PendingSelection | null;
   highlightEvents: HighlightEvent[];
-  idMapRef: RefObject<Map<string, string>>;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 } {
   let pendingSelection = initialPendingSelection;
   const highlightEvents: HighlightEvent[] = [];
-  const idMapRef = createRef(idMap);
   const viewerDocumentsRef = createRef(viewerDocuments);
   const setPendingSelection: Dispatch<
     SetStateAction<PendingSelection | null>
@@ -214,13 +234,12 @@ function createSelectionHarness({
   function Harness() {
     controls = useSelectionResolution({
       apiUrl: "http://api.test",
-      clearDocumentHighlights: (documentId) => {
-        highlightEvents.push({ documentId, type: "clear" });
+      clearDocumentHighlights: (target) => {
+        highlightEvents.push({ target, type: "clear" });
       },
       highlightOpenDocumentRegions: (documentId, regions) => {
         highlightEvents.push({ documentId, regions, type: "highlight" });
       },
-      idMapRef,
       setPendingSelection,
       viewerDocumentsRef,
     });
@@ -234,7 +253,6 @@ function createSelectionHarness({
     controls,
     getPendingSelection: () => pendingSelection,
     highlightEvents,
-    idMapRef,
     viewerDocumentsRef,
   };
 }
@@ -312,7 +330,11 @@ test("selection resolution posts raw geometry and applies expanded resolved meta
       resolution_method: "selection_alignment",
       text_match_score: 0.95,
     },
-    document_id: "backend-doc",
+    identity: {
+      type: "backend",
+      backendDocumentId: "backend-doc",
+      viewerDocumentId: "viewer-doc",
+    },
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 1, rects: [{ x0: 4, x1: 6, y0: 5, y1: 7 }] }],
     raw_pdf_text: "Raw PDF text",
@@ -353,10 +375,58 @@ test("resolved selections without expansion clear transient viewer highlights", 
   );
 
   assert.deepEqual(highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
-  assert.equal(getPendingSelection()?.document_id, "backend-doc");
+  assert.deepEqual(getPendingSelection()?.identity, {
+    type: "backend",
+    backendDocumentId: "backend-doc",
+    viewerDocumentId: "viewer-doc",
+  });
   assert.equal(getPendingSelection()?.text, "Resolved markdown");
+});
+
+test("local-only selections preserve explicit viewer identity without backend resolution", async (t) => {
+  const calls = installSelectionResolveFetch(t, () => {
+    throw new Error("Local-only selection should not call the backend");
+  });
+  const { controls, getPendingSelection, highlightEvents } =
+    createSelectionHarness({
+      viewerDocuments: {
+        "viewer-local": createLocalUploadViewerDocumentSnapshot({
+          viewerId: "viewer-local",
+          name: "Local Paper.pdf",
+          status: "loaded",
+          error: null,
+          upload: {
+            status: "error",
+            message: "Upload failed",
+          },
+        }),
+      },
+    });
+
+  await controls.syncPendingSelection(
+    createSelectionCapability(),
+    "viewer-local",
+    true,
+  );
+
+  assert.equal(calls.length, 0);
+  assert.deepEqual(highlightEvents, [
+    {
+      target: { type: "viewer", viewerDocumentId: "viewer-local" },
+      type: "clear",
+    },
+  ]);
+  assert.deepEqual(getPendingSelection(), {
+    identity: {
+      type: "viewer",
+      viewerDocumentId: "viewer-local",
+    },
+    document_title: "Local Paper.pdf",
+    pages: rawSelectionPages,
+    text: "Raw PDF text",
+  });
 });
 
 test("malformed viewer selection clears pending selection and viewer highlights", async (t) => {
@@ -385,7 +455,7 @@ test("malformed viewer selection clears pending selection and viewer highlights"
   assert.equal(calls.length, 0);
   assert.equal(getPendingSelection(), null);
   assert.deepEqual(highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });
 
@@ -409,7 +479,7 @@ test("selected-text capture failure clears pending selection and viewer highligh
   assert.equal(calls.length, 0);
   assert.equal(getPendingSelection(), null);
   assert.deepEqual(highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });
 
@@ -439,10 +509,14 @@ test("backend resolution failure preserves raw PDF selection as mapped fallback"
     "Selection resolution failed",
   );
   assert.deepEqual(highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
   assert.deepEqual(getPendingSelection(), {
-    document_id: "backend-doc",
+    identity: {
+      type: "backend",
+      backendDocumentId: "backend-doc",
+      viewerDocumentId: "viewer-doc",
+    },
     document_title: "Active Paper.pdf",
     pages: rawSelectionPages,
     text: "Raw PDF text",
@@ -483,7 +557,7 @@ test("stale selected-text capture does not resolve or mutate after cancel", asyn
   assert.equal(calls.length, 0);
   assert.equal(getPendingSelection(), null);
   assert.deepEqual(highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });
 
@@ -522,22 +596,35 @@ test("stale backend resolution does not update pending selection or highlights",
 
   assert.equal(getPendingSelection(), null);
   assert.deepEqual(highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });
 
 test("clearing one document preserves pending selection for another document", async () => {
-  const unrelatedSelection: PendingSelection = {
-    ...existingPendingSelection,
-    document_id: "other-backend-doc",
+  const unrelatedSelection: PendingSelection = createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId: "other-backend-doc",
+      viewerDocumentId: "other-viewer-doc",
+    },
     document_title: "Other Paper.pdf",
-  };
+    pages: existingPendingSelection.pages,
+    text: existingPendingSelection.text,
+  });
   const harness = createSelectionHarness({
-    idMap: new Map([
-      ["viewer-doc", "backend-doc"],
-      ["other-viewer-doc", "other-backend-doc"],
-    ]),
     initialPendingSelection: unrelatedSelection,
+    viewerDocuments: {
+      "other-viewer-doc": syncedLocalDocument({
+        backendDocumentId: "other-backend-doc",
+        name: "Other Paper.pdf",
+        viewerId: "other-viewer-doc",
+      }),
+      "viewer-doc": syncedLocalDocument({
+        backendDocumentId: "backend-doc",
+        name: "Active Paper.pdf",
+        viewerId: "viewer-doc",
+      }),
+    },
   });
 
   await harness.controls.syncPendingSelection(
@@ -548,33 +635,46 @@ test("clearing one document preserves pending selection for another document", a
 
   assert.deepEqual(harness.getPendingSelection(), unrelatedSelection);
   assert.deepEqual(harness.highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });
 
 test("clearPendingSelectionForDocument preserves unrelated pending selection", () => {
-  const unrelatedSelection: PendingSelection = {
-    ...existingPendingSelection,
-    document_id: "other-backend-doc",
+  const unrelatedSelection: PendingSelection = createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId: "other-backend-doc",
+      viewerDocumentId: "other-viewer-doc",
+    },
     document_title: "Other Paper.pdf",
-  };
+    pages: existingPendingSelection.pages,
+    text: existingPendingSelection.text,
+  });
   const harness = createSelectionHarness({
-    idMap: new Map([
-      ["viewer-doc", "backend-doc"],
-      ["other-viewer-doc", "other-backend-doc"],
-    ]),
     initialPendingSelection: unrelatedSelection,
+    viewerDocuments: {
+      "other-viewer-doc": syncedLocalDocument({
+        backendDocumentId: "other-backend-doc",
+        name: "Other Paper.pdf",
+        viewerId: "other-viewer-doc",
+      }),
+      "viewer-doc": syncedLocalDocument({
+        backendDocumentId: "backend-doc",
+        name: "Active Paper.pdf",
+        viewerId: "viewer-doc",
+      }),
+    },
   });
 
   harness.controls.clearPendingSelectionForDocument("viewer-doc");
 
   assert.deepEqual(harness.getPendingSelection(), unrelatedSelection);
   assert.deepEqual(harness.highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });
 
-test("clearPendingSelectionForDocument matches viewer and backend document ids", () => {
+test("clearPendingSelectionForDocument accepts viewer ids and clears matching backend pending selection", () => {
   const backendPending = createSelectionHarness({
     initialPendingSelection: existingPendingSelection,
   });
@@ -582,19 +682,24 @@ test("clearPendingSelectionForDocument matches viewer and backend document ids",
 
   assert.equal(backendPending.getPendingSelection(), null);
   assert.deepEqual(backendPending.highlightEvents, [
-    { documentId: "viewer-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 
   const viewerPending = createSelectionHarness({
-    initialPendingSelection: {
-      ...existingPendingSelection,
-      document_id: "viewer-doc",
-    },
+    initialPendingSelection: createPendingSelection({
+      identity: {
+        type: "viewer",
+        viewerDocumentId: "viewer-doc",
+      },
+      document_title: existingPendingSelection.document_title,
+      pages: existingPendingSelection.pages,
+      text: existingPendingSelection.text,
+    }),
   });
-  viewerPending.controls.clearPendingSelectionForDocument("backend-doc");
+  viewerPending.controls.clearPendingSelectionForDocument("viewer-doc");
 
   assert.equal(viewerPending.getPendingSelection(), null);
   assert.deepEqual(viewerPending.highlightEvents, [
-    { documentId: "backend-doc", type: "clear" },
+    { target: { type: "viewer", viewerDocumentId: "viewer-doc" }, type: "clear" },
   ]);
 });

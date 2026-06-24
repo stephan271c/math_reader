@@ -1,7 +1,10 @@
 import { useEffect, type RefObject } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import {
+  backendDocumentIdForViewerId,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import {
   isValidWorkspacePageNumber,
   useWorkspaceStateStore,
@@ -13,7 +16,6 @@ interface UseWorkspacePersistenceOptions {
   hydratedProjectRef: RefObject<string | null>;
   projectDocuments: DocumentRead[];
   projectId: string;
-  resolveDocumentId: (viewerId: string) => string;
   viewerState: ViewerState;
 }
 
@@ -31,7 +33,6 @@ function appendUniqueValidDocumentId(
 export function createWorkspaceSnapshotFromViewerState({
   currentPageByDocument,
   projectDocuments,
-  resolveDocumentId,
   viewerState,
 }: Omit<
   UseWorkspacePersistenceOptions,
@@ -43,16 +44,24 @@ export function createWorkspaceSnapshotFromViewerState({
   const openDocumentIds: string[] = [];
 
   for (const viewerDocumentId of viewerState.openDocumentIds) {
+    const documentId = backendDocumentIdForViewerId(
+      viewerState,
+      viewerDocumentId,
+    );
+    if (!documentId) continue;
     appendUniqueValidDocumentId(
       openDocumentIds,
-      resolveDocumentId(viewerDocumentId),
+      documentId,
       validDocumentIds,
     );
   }
 
   const openDocumentIdSet = new Set(openDocumentIds);
   const resolvedActiveDocumentId = viewerState.activeDocumentId
-    ? resolveDocumentId(viewerState.activeDocumentId)
+    ? backendDocumentIdForViewerId(
+        viewerState,
+        viewerState.activeDocumentId,
+      )
     : null;
   const activeDocumentId =
     resolvedActiveDocumentId && openDocumentIdSet.has(resolvedActiveDocumentId)
@@ -63,8 +72,12 @@ export function createWorkspaceSnapshotFromViewerState({
   for (const [viewerDocumentId, pageNumber] of Object.entries(
     currentPageByDocument,
   )) {
-    const documentId = resolveDocumentId(viewerDocumentId);
+    const documentId = backendDocumentIdForViewerId(
+      viewerState,
+      viewerDocumentId,
+    );
     if (
+      documentId &&
       openDocumentIdSet.has(documentId) &&
       isValidWorkspacePageNumber(pageNumber)
     ) {
@@ -85,7 +98,6 @@ export function useWorkspacePersistence({
   hydratedProjectRef,
   projectDocuments,
   projectId,
-  resolveDocumentId,
   viewerState,
 }: UseWorkspacePersistenceOptions) {
   const setProjectWorkspace = useWorkspaceStateStore(
@@ -102,7 +114,6 @@ export function useWorkspacePersistence({
       createWorkspaceSnapshotFromViewerState({
         currentPageByDocument,
         projectDocuments,
-        resolveDocumentId,
         viewerState,
       }),
     );
@@ -111,7 +122,6 @@ export function useWorkspacePersistence({
     hydratedProjectRef,
     projectDocuments,
     projectId,
-    resolveDocumentId,
     setProjectWorkspace,
     viewerState,
   ]);

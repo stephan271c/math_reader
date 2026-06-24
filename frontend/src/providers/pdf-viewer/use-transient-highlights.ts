@@ -7,18 +7,24 @@ import {
   type HighlightRect,
   type RegionGeometry,
 } from "@/lib/pdf-highlights";
-import { matchingViewerDocumentIds } from "@/lib/pdf-viewer-state";
+import {
+  viewerDocumentIdsForBackendId,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import type { AnnotationCapability } from "./embedpdf-capabilities";
-import type { ViewerHighlightAnnotationRef } from "./types";
+import type {
+  ClearDocumentHighlightsTarget,
+  ViewerHighlightAnnotationRef,
+} from "./types";
 
 interface UseTransientHighlightsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
-  idMapRef: RefObject<Map<string, string>>;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
 export function useTransientHighlights({
   annotationRef,
-  idMapRef,
+  viewerDocumentsRef,
 }: UseTransientHighlightsOptions) {
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
     {},
@@ -32,14 +38,16 @@ export function useTransientHighlights({
   );
 
   const clearDocumentHighlights = useCallback(
-    (documentId?: string) => {
-      const documentIds = documentId
-        ? matchingViewerDocumentIds(
-            documentId,
-            [...Object.keys(highlightRefs.current), documentId],
-            idMapRef.current,
-          )
-        : Object.keys(highlightRefs.current);
+    (target: ClearDocumentHighlightsTarget) => {
+      const documentIds =
+        target.type === "all"
+          ? Object.keys(highlightRefs.current)
+          : target.type === "viewer"
+            ? [target.viewerDocumentId]
+            : viewerDocumentIdsForBackendId(
+                { documents: viewerDocumentsRef.current },
+                target.backendDocumentId,
+              );
       const annotation = annotationRef.current;
       if (!annotation) {
         documentIds.forEach((id) => {
@@ -66,7 +74,7 @@ export function useTransientHighlights({
         delete highlightRefs.current[id];
       });
     },
-    [annotationRef, idMapRef],
+    [annotationRef, viewerDocumentsRef],
   );
 
   const restoreDocumentHighlights = useCallback(
@@ -103,7 +111,10 @@ export function useTransientHighlights({
 
   const highlightOpenDocumentRegions = useCallback(
     (documentId: string, regions: RegionGeometry[]) => {
-      clearDocumentHighlights(documentId);
+      clearDocumentHighlights({
+        type: "viewer",
+        viewerDocumentId: documentId,
+      });
 
       const annotation = annotationRef.current;
       if (!annotation || !regions.length) {

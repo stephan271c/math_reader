@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { DocumentRead } from "./backend-api";
+import {
+  createLocalUploadViewerDocumentSnapshot,
+  createProjectViewerDocumentSnapshot,
+} from "@/lib/pdf-viewer-state";
 import { createWorkspaceSnapshotFromViewerState } from "@/providers/pdf-viewer/use-workspace-persistence";
 
 function documentFixture(id: string, title: string): DocumentRead {
@@ -29,12 +33,28 @@ test("workspace snapshot persists only backend project documents", () => {
       documentFixture("doc-1", "One.pdf"),
       documentFixture("doc-2", "Two.pdf"),
     ],
-    resolveDocumentId: (viewerId) =>
-      viewerId === "temp-1" ? "doc-1" : viewerId,
     viewerState: {
       openDocumentIds: ["temp-1", "failed-local", "doc-2"],
       activeDocumentId: "temp-1",
-      documents: {},
+      documents: {
+        "doc-2": createProjectViewerDocumentSnapshot({
+          id: "doc-2",
+          status: "loaded",
+          error: null,
+        }),
+        "failed-local": createLocalUploadViewerDocumentSnapshot({
+          viewerId: "failed-local",
+          status: "loaded",
+          error: null,
+          upload: { status: "error" },
+        }),
+        "temp-1": createLocalUploadViewerDocumentSnapshot({
+          viewerId: "temp-1",
+          status: "loaded",
+          error: null,
+          upload: { status: "synced", backendDocumentId: "doc-1" },
+        }),
+      },
     },
   });
 
@@ -50,11 +70,16 @@ test("workspace snapshot falls back active document when resolved active is inva
   const snapshot = createWorkspaceSnapshotFromViewerState({
     currentPageByDocument: {},
     projectDocuments: [documentFixture("doc-1", "One.pdf")],
-    resolveDocumentId: (viewerId) => viewerId,
     viewerState: {
       openDocumentIds: ["doc-1"],
       activeDocumentId: "local-only",
-      documents: {},
+      documents: {
+        "doc-1": createProjectViewerDocumentSnapshot({
+          id: "doc-1",
+          status: "loaded",
+          error: null,
+        }),
+      },
     },
   });
 

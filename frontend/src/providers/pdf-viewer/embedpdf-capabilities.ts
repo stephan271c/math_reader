@@ -120,16 +120,6 @@ export function requireAnnotationAutosaveCapabilities(
   return { exportApi, annotation };
 }
 
-export function resolveAnnotationAutosaveCapabilities(options: {
-  exportApi: ExportCapability | null;
-  annotation: AnnotationCapability | null;
-}): { exportApi: ExportCapability; annotation: AnnotationCapability } {
-  return requireAnnotationAutosaveCapabilities(
-    options.exportApi,
-    options.annotation,
-  );
-}
-
 export interface EmbedPdfRect {
   origin?: {
     x: number;

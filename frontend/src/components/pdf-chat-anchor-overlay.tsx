@@ -26,7 +26,7 @@ export function ChatAnchorOverlay() {
     viewerRef,
     viewerState,
     chatAnchorsByDocument,
-    resolveDocumentId,
+    backendDocumentIdForViewerId,
     getPageRectContentPosition,
     getPageContentBounds,
     subscribeToPdfViewportChanges,
@@ -38,7 +38,7 @@ export function ChatAnchorOverlay() {
 
   const activeDocumentId = viewerState.activeDocumentId;
   const backendDocumentId = activeDocumentId
-    ? resolveDocumentId(activeDocumentId)
+    ? backendDocumentIdForViewerId(activeDocumentId)
     : null;
   const anchors = useMemo(
     () =>

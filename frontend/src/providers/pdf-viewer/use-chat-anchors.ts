@@ -6,36 +6,86 @@ import {
 } from "@/lib/backend-api";
 import { removeChatAnchorsForThreadFromCache } from "@/lib/chat-anchor-cache";
 import { logApiError } from "@/lib/frontend-logger";
+import {
+  backendDocumentIdForViewerId,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
+import type { ChatAnchorRefreshOptions } from "./types";
 
 interface UseChatAnchorsOptions {
   apiUrl: string;
-  idMapRef: RefObject<Map<string, string>>;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
-export function useChatAnchors({ apiUrl, idMapRef }: UseChatAnchorsOptions) {
+interface RefreshChatAnchorsWhenCurrentOptions {
+  applyAnchors: (
+    backendDocumentId: string,
+    anchors: DocumentChatAnchorRead[],
+  ) => void;
+  backendDocumentId: string;
+  isCurrent?: () => boolean;
+  listAnchors: () => Promise<DocumentChatAnchorRead[]>;
+  onError: (error: unknown) => void;
+}
+
+function refreshIsCurrent(isCurrent: (() => boolean) | undefined): boolean {
+  return isCurrent ? isCurrent() : true;
+}
+
+export async function refreshChatAnchorsWhenCurrent({
+  applyAnchors,
+  backendDocumentId,
+  isCurrent,
+  listAnchors,
+  onError,
+}: RefreshChatAnchorsWhenCurrentOptions): Promise<void> {
+  if (!backendDocumentId || !refreshIsCurrent(isCurrent)) {
+    return;
+  }
+  try {
+    const anchors = await listAnchors();
+    if (!refreshIsCurrent(isCurrent)) {
+      return;
+    }
+    applyAnchors(backendDocumentId, anchors);
+  } catch (error) {
+    if (!refreshIsCurrent(isCurrent)) {
+      return;
+    }
+    onError(error);
+  }
+}
+
+export function useChatAnchors({
+  apiUrl,
+  viewerDocumentsRef,
+}: UseChatAnchorsOptions) {
   const [chatAnchorsByDocument, setChatAnchorsByDocument] = useState<
     Record<string, DocumentChatAnchorRead[]>
   >({});
 
-  const refreshDocumentChatAnchors = useCallback(
-    async (documentId: string) => {
-      const backendDocumentId = idMapRef.current.get(documentId) ?? documentId;
-      if (!apiUrl || !backendDocumentId) return;
-      try {
-        const anchors = await listDocumentChatAnchors(
-          apiUrl,
-          backendDocumentId,
-        );
-        setChatAnchorsByDocument((current) => ({
-          ...current,
-          [backendDocumentId]: anchors,
-          [documentId]: anchors,
-        }));
-      } catch (error) {
-        logApiError("Failed to refresh document chat anchors", error);
-      }
+  const refreshBackendDocumentChatAnchors = useCallback(
+    async (
+      backendDocumentId: string,
+      options: ChatAnchorRefreshOptions = {},
+    ) => {
+      if (!apiUrl) return;
+      await refreshChatAnchorsWhenCurrent({
+        applyAnchors: (targetDocumentId, anchors) => {
+          setChatAnchorsByDocument((current) => ({
+            ...current,
+            [targetDocumentId]: anchors,
+          }));
+        },
+        backendDocumentId,
+        isCurrent: options.isCurrent,
+        listAnchors: () => listDocumentChatAnchors(apiUrl, backendDocumentId),
+        onError: (error) => {
+          logApiError("Failed to refresh document chat anchors", error);
+        },
+      });
     },
-    [apiUrl, idMapRef],
+    [apiUrl],
   );
 
   const removeChatAnchorsForThread = useCallback((threadId: string) => {
@@ -48,24 +98,26 @@ export function useChatAnchors({ apiUrl, idMapRef }: UseChatAnchorsOptions) {
     setChatAnchorsByDocument({});
   }, []);
 
-  const clearChatAnchorsForDocument = useCallback(
-    (documentId: string) => {
+  const clearChatAnchorsForViewerDocument = useCallback(
+    (viewerDocumentId: string) => {
       setChatAnchorsByDocument((current) => {
         const next = { ...current };
-        delete next[documentId];
-        const backendDocumentId = idMapRef.current.get(documentId);
+        const backendDocumentId = backendDocumentIdForViewerId(
+          { documents: viewerDocumentsRef.current },
+          viewerDocumentId,
+        );
         if (backendDocumentId) delete next[backendDocumentId];
         return next;
       });
     },
-    [idMapRef],
+    [viewerDocumentsRef],
   );
 
   return {
     chatAnchorsByDocument,
     clearChatAnchors,
-    clearChatAnchorsForDocument,
-    refreshDocumentChatAnchors,
+    clearChatAnchorsForViewerDocument,
+    refreshBackendDocumentChatAnchors,
     removeChatAnchorsForThread,
   };
 }

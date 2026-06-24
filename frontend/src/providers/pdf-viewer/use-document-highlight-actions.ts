@@ -20,18 +20,23 @@ import {
   applyViewerActiveDocument,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import {
+  ensureBackendDocumentOpen,
+  type EnsureBackendDocumentOpenFailure,
+} from "./backend-document-open";
 import type {
   AnnotationCapability,
   DocumentManagerCapability,
 } from "./embedpdf-capabilities";
 import type {
+  ClearDocumentHighlightsTarget,
   ScrollPageTargetOptions,
   ViewerHighlightAnnotationRef,
 } from "./types";
 
 interface UseDocumentHighlightActionsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
-  clearDocumentHighlights: (documentId?: string) => void;
+  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   openDocument: (document: DocumentRead) => Promise<void>;
   projectDocuments: DocumentRead[];
@@ -41,6 +46,7 @@ interface UseDocumentHighlightActionsOptions {
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
 export function useDocumentHighlightActions({
@@ -52,7 +58,25 @@ export function useDocumentHighlightActions({
   scrollRef,
   setDocumentHighlightRefs,
   setViewerState,
+  viewerDocumentsRef,
 }: UseDocumentHighlightActionsOptions) {
+  const toastBackendOpenFailure = useCallback(
+    (reason: EnsureBackendDocumentOpenFailure) => {
+      switch (reason) {
+        case "viewer-unavailable":
+          toast.error("PDF viewer is still initializing.");
+          return;
+        case "project-document-missing":
+          toast.error("Document is not available in the current project.");
+          return;
+        case "viewer-document-missing":
+          toast.error("Document is not available in the PDF viewer.");
+          return;
+      }
+    },
+    [],
+  );
+
   const scrollDocumentToPage = useCallback(
     (
       documentId: string,
@@ -78,18 +102,14 @@ export function useDocumentHighlightActions({
     [scrollRef],
   );
 
-  const highlightDocumentRegions = useCallback(
+  const highlightBackendDocumentRegions = useCallback(
     async (
-      documentId: string,
+      backendDocumentId: string,
       regions: RegionGeometry[],
       options?: { pageIndices?: number[] },
     ) => {
       const docManager = docManagerRef.current;
       const annotation = annotationRef.current;
-      if (!docManager) {
-        toast.error("PDF viewer is still initializing.");
-        return;
-      }
 
       const normalized = regions
         .map((region) => ({
@@ -120,26 +140,43 @@ export function useDocumentHighlightActions({
           }
         : undefined;
 
-      if (!docManager.isDocumentOpen(documentId)) {
-        const document = projectDocuments.find(
-          (item) => item.id === documentId,
-        );
-        if (!document) {
-          toast.error("Document is not available in the current project.");
-          return;
-        }
-        await openDocument(document);
+      const openResult = await ensureBackendDocumentOpen({
+        backendDocumentId,
+        docManager,
+        getViewerDocuments: () => viewerDocumentsRef.current,
+        openDocument,
+        projectDocuments,
+      });
+      if (!openResult.ok) {
+        toastBackendOpenFailure(openResult.reason);
+        return;
+      }
+      if (!docManager) {
+        toastBackendOpenFailure("viewer-unavailable");
+        return;
+      }
+      const { viewerDocumentId } = openResult;
+      if (!docManager.isDocumentOpen(viewerDocumentId)) {
+        toast.error("Document is not available in the PDF viewer.");
+        return;
       }
 
-      docManager.setActiveDocument(documentId);
-      clearDocumentHighlights(documentId);
+      docManager.setActiveDocument(viewerDocumentId);
+      clearDocumentHighlights({
+        type: "viewer",
+        viewerDocumentId,
+      });
       setViewerState((current) =>
-        applyViewerActiveDocument(current, documentId),
+        applyViewerActiveDocument(current, viewerDocumentId),
       );
 
       if (!normalized.length) {
         if (firstPageIndex !== undefined) {
-          scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
+          scrollDocumentToPage(
+            viewerDocumentId,
+            firstPageIndex,
+            scrollTargetOptions,
+          );
           toast.warning("No usable highlight geometry was available.");
           return;
         }
@@ -149,13 +186,17 @@ export function useDocumentHighlightActions({
 
       if (!annotation) {
         if (firstPageIndex !== undefined) {
-          scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
+          scrollDocumentToPage(
+            viewerDocumentId,
+            firstPageIndex,
+            scrollTargetOptions,
+          );
         }
         toast.error("PDF annotations are still initializing.");
         return;
       }
 
-      const scope = annotation.forDocument(documentId);
+      const scope = annotation.forDocument(viewerDocumentId);
       const refs: ViewerHighlightAnnotationRef[] = [];
       const grouped = new Map<number, HighlightRect[]>();
       normalized.forEach(({ pageIndex, rect }) => {
@@ -189,7 +230,7 @@ export function useDocumentHighlightActions({
         refs.push({ id, pageIndex, rect, segmentRects });
       });
 
-      setDocumentHighlightRefs(documentId, refs);
+      setDocumentHighlightRefs(viewerDocumentId, refs);
       if (process.env.NODE_ENV !== "production") {
         (
           window as typeof window & {
@@ -199,12 +240,16 @@ export function useDocumentHighlightActions({
             };
           }
         ).__mathReaderLastHighlight = {
-          documentId,
+          documentId: viewerDocumentId,
           refCount: refs.length,
         };
       }
       if (firstPageIndex !== undefined) {
-        scrollDocumentToPage(documentId, firstPageIndex, scrollTargetOptions);
+        scrollDocumentToPage(
+          viewerDocumentId,
+          firstPageIndex,
+          scrollTargetOptions,
+        );
       }
     },
     [
@@ -216,10 +261,12 @@ export function useDocumentHighlightActions({
       scrollDocumentToPage,
       setDocumentHighlightRefs,
       setViewerState,
+      toastBackendOpenFailure,
+      viewerDocumentsRef,
     ],
   );
 
   return {
-    highlightDocumentRegions,
+    highlightBackendDocumentRegions,
   };
 }

@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { Message } from "./chat-types";
 
 import {
+  applyResolvedPendingSelectionData,
   buildHumanMessage,
   buildRunContext,
-  buildSubmitPayload,
+  createPendingSelection,
   parseDocumentIds,
+  pendingSelectionDocumentTitle,
+  reidentifyPendingSelection,
   selectionDocumentTitle,
   serializeDocumentIds,
 } from "./chat-scope";
@@ -32,12 +34,16 @@ test("run context includes transient selection and model settings", () => {
   assert.deepEqual(
     buildRunContext(
       "project-1",
-      {
-        document_id: "doc-1",
+      createPendingSelection({
+        identity: {
+          type: "backend",
+          backendDocumentId: "doc-1",
+          viewerDocumentId: "viewer-doc-1",
+        },
         document_title: "Active Paper.pdf",
         pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
         text: "Selected text",
-      },
+      }),
       " Active Paper.pdf ",
       " doc-1 ",
       {
@@ -69,7 +75,404 @@ test("run context includes transient selection and model settings", () => {
   );
 });
 
-test("selectionDocumentTitle prefers selection title, project title, then id", () => {
+test("pending selection keeps local identity separate from API document id", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  assert.equal("document_id" in selection, false);
+  assert.equal(buildRunContext("project-1", selection).selection, null);
+});
+
+test("pending selection rejects nested viewer identity document id", () => {
+  const identity = {
+    type: "viewer" as const,
+    viewerDocumentId: "viewer-doc-1",
+    document_id: "legacy-doc-1",
+  };
+
+  assert.throws(
+    () =>
+      createPendingSelection({
+        identity,
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+        text: "Selected text",
+      }),
+    /Unexpected pending selection identity field: document_id/,
+  );
+});
+
+test("pending selection rejects nested backend identity document id", () => {
+  const identity = {
+    type: "backend" as const,
+    backendDocumentId: "backend-doc-1",
+    viewerDocumentId: "viewer-doc-1",
+    document_id: "legacy-doc-1",
+  };
+
+  assert.throws(
+    () =>
+      createPendingSelection({
+        identity,
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+        text: "Selected text",
+      }),
+    /Unexpected pending selection identity field: document_id/,
+  );
+});
+
+test("pending selection rejects unknown identity discriminants supplied through a variable", () => {
+  const identity = {
+    type: "legacy",
+    viewerDocumentId: "viewer-doc-1",
+  } as unknown as Parameters<typeof createPendingSelection>[0]["identity"];
+
+  assert.throws(
+    () =>
+      createPendingSelection({
+        identity,
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+        text: "Selected text",
+      }),
+    /Unexpected pending selection identity type: legacy/,
+  );
+});
+
+test("pending selection re-owns source viewer identity", () => {
+  const identity = {
+    type: "viewer" as const,
+    viewerDocumentId: "viewer-doc-1",
+  };
+  const selection = createPendingSelection({
+    identity,
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  Object.assign(identity as typeof identity & { document_id?: string }, {
+    document_id: "legacy-doc-1",
+  });
+
+  assert.notEqual(selection.identity, identity);
+  assert.deepEqual(selection.identity, {
+    type: "viewer",
+    viewerDocumentId: "viewer-doc-1",
+  });
+  assert.equal("document_id" in selection.identity, false);
+});
+
+test("pending selection re-owns source backend identity", () => {
+  const identity = {
+    type: "backend" as const,
+    backendDocumentId: "backend-doc-1",
+    viewerDocumentId: "viewer-doc-1",
+  };
+  const selection = createPendingSelection({
+    identity,
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  Object.assign(identity as typeof identity & { document_id?: string }, {
+    document_id: "legacy-doc-1",
+  });
+
+  assert.notEqual(selection.identity, identity);
+  assert.deepEqual(selection.identity, {
+    type: "backend",
+    backendDocumentId: "backend-doc-1",
+    viewerDocumentId: "viewer-doc-1",
+  });
+  assert.equal("document_id" in selection.identity, false);
+});
+
+test("pending selection reidentification preserves selection data with backend identity", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    document_title: null,
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    raw_pdf_text: "Raw PDF text",
+    selection_expansion: {
+      original_offsets: { start: 1, end: 3 },
+      expanded_offsets: { start: 0, end: 5 },
+      threshold: 0.5,
+      expanded_statement_indices: [1],
+      expanded_statement_names: ["Lemma 1"],
+    },
+    text: "Selected text",
+    sentence_indices: [1],
+    source_offsets: { start: 0, end: 13 },
+    statements: [
+      {
+        statement_index: 1,
+        name: "Lemma 1",
+        references: [],
+        used_by: [2],
+        reference_names: [],
+        used_by_names: ["Theorem 2"],
+        matched_parts: ["statement"],
+        coverage: 1,
+      },
+    ],
+    debug_metrics: {
+      resolution_method: "alignment",
+      text_match_score: 0.9,
+    },
+  });
+
+  assert.deepEqual(
+    reidentifyPendingSelection(selection, {
+      type: "backend",
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    }),
+    {
+      identity: {
+        type: "backend",
+        backendDocumentId: "backend-doc-1",
+        viewerDocumentId: "viewer-doc-1",
+      },
+      document_title: null,
+      pages: selection.pages,
+      raw_pdf_text: "Raw PDF text",
+      selection_expansion: selection.selection_expansion,
+      text: "Selected text",
+      sentence_indices: [1],
+      source_offsets: { start: 0, end: 13 },
+      statements: selection.statements,
+      debug_metrics: selection.debug_metrics,
+    },
+  );
+});
+
+test("pending selection reidentification uses explicit viewer identity", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  const reidentified = reidentifyPendingSelection(selection, {
+    type: "viewer",
+    viewerDocumentId: "viewer-doc-2",
+  });
+
+  assert.deepEqual(reidentified, {
+    identity: {
+      type: "viewer",
+      viewerDocumentId: "viewer-doc-2",
+    },
+    pages: selection.pages,
+    text: "Selected text",
+  });
+  assert.equal("document_id" in reidentified, false);
+});
+
+test("pending selection reidentification rejects legacy identity fields supplied through a variable", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+  const identity = {
+    type: "backend" as const,
+    backendDocumentId: "backend-doc-1",
+    viewerDocumentId: "viewer-doc-1",
+    document_id: "legacy-doc-1",
+  };
+
+  assert.throws(
+    () => reidentifyPendingSelection(selection, identity),
+    /Unexpected pending selection identity field: document_id/,
+  );
+});
+
+test("pending selection reidentification rejects unknown identity discriminants supplied through a variable", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+  const identity = {
+    type: "legacy",
+    viewerDocumentId: "viewer-doc-1",
+  } as unknown as Parameters<typeof reidentifyPendingSelection>[1];
+
+  assert.throws(
+    () => reidentifyPendingSelection(selection, identity),
+    /Unexpected pending selection identity type: legacy/,
+  );
+});
+
+test("pending selection reidentification re-owns replacement identity", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+  const identity = {
+    type: "backend" as const,
+    backendDocumentId: "backend-doc-1",
+    viewerDocumentId: "viewer-doc-1",
+  };
+  const reidentified = reidentifyPendingSelection(selection, identity);
+
+  Object.assign(identity as typeof identity & { document_id?: string }, {
+    document_id: "legacy-doc-1",
+  });
+
+  assert.notEqual(reidentified.identity, identity);
+  assert.deepEqual(reidentified.identity, {
+    type: "backend",
+    backendDocumentId: "backend-doc-1",
+    viewerDocumentId: "viewer-doc-1",
+  });
+  assert.equal("document_id" in reidentified.identity, false);
+});
+
+test("resolved pending selection data preserves fields that are not overridden", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+    document_title: "Active Paper.pdf",
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    raw_pdf_text: "Raw PDF text",
+    selection_expansion: {
+      original_offsets: { start: 1, end: 3 },
+      expanded_offsets: { start: 0, end: 5 },
+      threshold: 0.5,
+      expanded_statement_indices: [1],
+      expanded_statement_names: ["Lemma 1"],
+    },
+    text: "Selected text",
+    sentence_indices: [1],
+    source_offsets: { start: 0, end: 13 },
+    statements: [
+      {
+        statement_index: 1,
+        name: "Lemma 1",
+        references: [],
+        used_by: [2],
+        reference_names: [],
+        used_by_names: ["Theorem 2"],
+        matched_parts: ["statement"],
+        coverage: 1,
+      },
+    ],
+    debug_metrics: {
+      resolution_method: "alignment",
+      text_match_score: 0.9,
+    },
+  });
+
+  assert.deepEqual(
+    applyResolvedPendingSelectionData(selection, {
+      pages: null,
+      text: "Resolved text",
+    }),
+    {
+      identity: selection.identity,
+      document_title: "Active Paper.pdf",
+      pages: selection.pages,
+      raw_pdf_text: "Raw PDF text",
+      selection_expansion: selection.selection_expansion,
+      text: "Resolved text",
+      sentence_indices: [1],
+      source_offsets: { start: 0, end: 13 },
+      statements: selection.statements,
+      debug_metrics: selection.debug_metrics,
+    },
+  );
+});
+
+test("resolved pending selection data applies explicit empty and null fields", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+    document_title: "Active Paper.pdf",
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    raw_pdf_text: "Raw PDF text",
+    selection_expansion: {
+      original_offsets: { start: 1, end: 3 },
+      expanded_offsets: { start: 0, end: 5 },
+      threshold: 0.5,
+      expanded_statement_indices: [1],
+    },
+    text: "Selected text",
+    sentence_indices: [1],
+    source_offsets: { start: 0, end: 13 },
+    statements: [
+      {
+        statement_index: 1,
+        name: "Lemma 1",
+        references: [],
+        used_by: [],
+        reference_names: [],
+        used_by_names: [],
+        matched_parts: ["statement"],
+        coverage: 1,
+      },
+    ],
+    debug_metrics: {
+      resolution_method: "alignment",
+      text_match_score: 0.9,
+    },
+  });
+
+  assert.deepEqual(
+    applyResolvedPendingSelectionData(selection, {
+      pages: [{ page_index: 1, rects: [{ x0: 2, y0: 3, x1: 4, y1: 5 }] }],
+      text: "Resolved text",
+      raw_pdf_text: null,
+      sentence_indices: [],
+      source_offsets: { start: null, end: null },
+      statements: [],
+      selection_expansion: null,
+      debug_metrics: null,
+    }),
+    {
+      identity: selection.identity,
+      document_title: "Active Paper.pdf",
+      pages: [{ page_index: 1, rects: [{ x0: 2, y0: 3, x1: 4, y1: 5 }] }],
+      raw_pdf_text: null,
+      selection_expansion: null,
+      text: "Resolved text",
+      sentence_indices: [],
+      source_offsets: { start: null, end: null },
+      statements: [],
+      debug_metrics: null,
+    },
+  );
+});
+
+test("selectionDocumentTitle resolves API selection title from backend document id", () => {
   assert.equal(
     selectionDocumentTitle(
       { document_id: "doc-1", document_title: "  Selection Title  " },
@@ -86,16 +489,44 @@ test("selectionDocumentTitle prefers selection title, project title, then id", (
   assert.equal(selectionDocumentTitle({ document_id: "doc-1" }), "doc-1");
 });
 
-test("submit payload contains only graph input", () => {
-  const message: Message = {
-    id: "m1",
-    role: "user",
-    parts: [{ type: "text", text: "Hello" }],
-  };
+test("pendingSelectionDocumentTitle resolves explicit viewer identity", () => {
+  assert.equal(
+    pendingSelectionDocumentTitle(
+      createPendingSelection({
+        identity: {
+          type: "viewer",
+          viewerDocumentId: "viewer-doc",
+        },
+        document_title: "",
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+        text: "Selected text",
+      }),
+      [{ id: "viewer-doc", title: "Viewer Title" }],
+    ),
+    "Viewer Title",
+  );
+});
 
-  assert.deepEqual(buildSubmitPayload([message]), {
-    messages: [message],
-  });
+test("pendingSelectionDocumentTitle resolves explicit backend identity", () => {
+  assert.equal(
+    pendingSelectionDocumentTitle(
+      createPendingSelection({
+        identity: {
+          type: "backend",
+          backendDocumentId: "backend-doc",
+          viewerDocumentId: "viewer-doc",
+        },
+        document_title: "",
+        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+        text: "Selected text",
+      }),
+      [
+        { id: "backend-doc", title: "Backend Title" },
+        { id: "viewer-doc", title: "Viewer Title" },
+      ],
+    ),
+    "Backend Title",
+  );
 });
 
 test("human message includes sent selection metadata", () => {

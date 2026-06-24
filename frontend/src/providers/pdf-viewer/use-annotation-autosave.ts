@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   type Dispatch,
   type RefObject,
@@ -9,30 +10,45 @@ import { toast } from "sonner";
 
 import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
-import { upsertViewerDocument, type ViewerState } from "@/lib/pdf-viewer-state";
+import {
+  applyAnnotationChanged,
+  applyAnnotationSaveDeferredByUpload,
+  applyAnnotationSaveFailed,
+  applyAnnotationSaveQueued,
+  applyAnnotationSaveStartFailed,
+  applyAnnotationSaveStarted,
+  applyAnnotationSaveSucceeded,
+  backendDocumentIdForViewerDocument,
+  canAutosaveViewerDocumentAnnotations,
+  hasPendingAnnotationSave as selectHasPendingAnnotationSave,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import {
   ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
-  resolveAnnotationAutosaveCapabilities,
+  requireAnnotationAutosaveCapabilities,
   taskToPromise,
   type AnnotationCapability,
   type ExportCapability,
 } from "./embedpdf-capabilities";
-import type { ViewerHighlightAnnotationRef } from "./types";
+import type {
+  ClearDocumentHighlightsTarget,
+  ViewerHighlightAnnotationRef,
+} from "./types";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 
 interface UseAnnotationAutosaveOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   apiUrl: string;
-  clearDocumentHighlights: (documentId?: string) => void;
+  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   exportRef: RefObject<ExportCapability | null>;
   highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
-  idMapRef: RefObject<Map<string, string>>;
   restoreDocumentHighlights: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
+  viewerState: ViewerState;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
@@ -50,69 +66,34 @@ export function reportAnnotationSaveFailure(
   const message =
     error instanceof Error ? error.message : "Annotation save failed.";
   setViewerState((current) =>
-    upsertViewerDocument(current, {
-      ...current.documents[viewerDocumentId],
-      id: viewerDocumentId,
-      status: current.documents[viewerDocumentId]?.status ?? "loaded",
-      error: current.documents[viewerDocumentId]?.error ?? null,
-      annotationSaveStatus: "error",
-    }),
+    applyAnnotationSaveFailed(current, viewerDocumentId),
   );
   toast.error("Annotation save failed", { description: message });
 }
 
 interface AnnotationAutosaveInvariantFailureOptions {
-  dirtyAnnotations: Set<string>;
-  saveRequestedDuringInFlight: Set<string>;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   viewerDocumentId: string;
 }
 
 export function reportAnnotationAutosaveInvariantFailure({
-  dirtyAnnotations,
-  saveRequestedDuringInFlight,
   setViewerState,
   viewerDocumentId,
 }: AnnotationAutosaveInvariantFailureOptions): void {
-  dirtyAnnotations.delete(viewerDocumentId);
-  saveRequestedDuringInFlight.delete(viewerDocumentId);
   const error = new Error(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
   logApiError(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR, error);
   setViewerState((current) =>
-    upsertViewerDocument(current, {
-      ...current.documents[viewerDocumentId],
-      id: viewerDocumentId,
-      status: current.documents[viewerDocumentId]?.status ?? "loaded",
-      error: current.documents[viewerDocumentId]?.error ?? null,
-      annotationSaveStatus: "error",
-    }),
+    applyAnnotationSaveStartFailed(current, viewerDocumentId),
   );
   toast.error("Annotation autosave unavailable", {
     description: ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
   });
 }
 
-interface PendingAnnotationSaveRequestOptions {
-  dirtyAnnotations: Set<string>;
-  saveRequestedDuringInFlight: Set<string>;
-  viewerDocumentId: string;
-}
-
-export function hasPendingAnnotationSaveRequest({
-  dirtyAnnotations,
-  saveRequestedDuringInFlight,
-  viewerDocumentId,
-}: PendingAnnotationSaveRequestOptions): boolean {
-  return (
-    dirtyAnnotations.has(viewerDocumentId) ||
-    saveRequestedDuringInFlight.has(viewerDocumentId)
-  );
-}
-
-export function shouldDeferAnnotationAutosaveForUpload(
-  uploadStatus: ViewerState["documents"][string]["uploadStatus"],
+function shouldDeferAnnotationAutosaveForDocument(
+  document: ViewerState["documents"][string] | undefined,
 ): boolean {
-  return uploadStatus === "uploading" || uploadStatus === "error";
+  return !canAutosaveViewerDocumentAnnotations(document);
 }
 
 async function saveDocumentAnnotationsForAutosave({
@@ -148,14 +129,11 @@ async function saveDocumentAnnotationsForAutosave({
   );
 
   setViewerState((current) =>
-    upsertViewerDocument(current, {
-      ...current.documents[viewerDocumentId],
-      id: viewerDocumentId,
-      status: current.documents[viewerDocumentId]?.status ?? "loaded",
-      error: current.documents[viewerDocumentId]?.error ?? null,
-      annotationSaveStatus: "saved",
-      annotationRevision: metadata.annotation_revision,
-    }),
+    applyAnnotationSaveSucceeded(
+      current,
+      viewerDocumentId,
+      metadata.annotation_revision,
+    ),
   );
 }
 
@@ -165,24 +143,18 @@ export function useAnnotationAutosave({
   clearDocumentHighlights,
   exportRef,
   highlightRefs,
-  idMapRef,
   restoreDocumentHighlights,
   setViewerState,
+  viewerState,
   viewerDocumentsRef,
 }: UseAnnotationAutosaveOptions) {
   const autosaveTimersRef = useRef<Record<string, number>>({});
-  const savingRef = useRef<Set<string>>(new Set());
-  const dirtyAnnotationsRef = useRef<Set<string>>(new Set());
-  const saveRequestedDuringInFlightRef = useRef<Set<string>>(new Set());
 
   const clearAutosaveTimers = useCallback(() => {
     Object.values(autosaveTimersRef.current).forEach((timerId) =>
       window.clearTimeout(timerId),
     );
     autosaveTimersRef.current = {};
-    savingRef.current.clear();
-    dirtyAnnotationsRef.current.clear();
-    saveRequestedDuringInFlightRef.current.clear();
   }, []);
 
   const clearAnnotationAutosaveState = useCallback((documentId: string) => {
@@ -191,30 +163,31 @@ export function useAnnotationAutosave({
       window.clearTimeout(autosaveTimer);
       delete autosaveTimersRef.current[documentId];
     }
-    dirtyAnnotationsRef.current.delete(documentId);
-    saveRequestedDuringInFlightRef.current.delete(documentId);
   }, []);
 
   const hasPendingAnnotationSave = useCallback(
     (documentId: string): boolean =>
-      hasPendingAnnotationSaveRequest({
-        dirtyAnnotations: dirtyAnnotationsRef.current,
-        saveRequestedDuringInFlight: saveRequestedDuringInFlightRef.current,
-        viewerDocumentId: documentId,
-      }),
-    [],
+      selectHasPendingAnnotationSave(
+        { documents: viewerDocumentsRef.current },
+        documentId,
+      ),
+    [viewerDocumentsRef],
   );
 
   const saveDocumentAnnotations = useCallback(
     async (viewerDocumentId: string) => {
-      if (savingRef.current.has(viewerDocumentId)) {
-        saveRequestedDuringInFlightRef.current.add(viewerDocumentId);
+      const viewerDocument = viewerDocumentsRef.current[viewerDocumentId];
+      if (viewerDocument?.annotationSave.status === "saving") {
+        setViewerState((current) =>
+          applyAnnotationSaveQueued(current, viewerDocumentId),
+        );
         return;
       }
 
-      const uploadStatus =
-        viewerDocumentsRef.current[viewerDocumentId]?.uploadStatus;
-      if (shouldDeferAnnotationAutosaveForUpload(uploadStatus)) {
+      if (shouldDeferAnnotationAutosaveForDocument(viewerDocument)) {
+        setViewerState((current) =>
+          applyAnnotationSaveDeferredByUpload(current, viewerDocumentId),
+        );
         return;
       }
 
@@ -223,18 +196,16 @@ export function useAnnotationAutosave({
         exportApi: ExportCapability;
       };
       try {
-        capabilities = resolveAnnotationAutosaveCapabilities({
-          annotation: annotationRef.current,
-          exportApi: exportRef.current,
-        });
+        capabilities = requireAnnotationAutosaveCapabilities(
+          exportRef.current,
+          annotationRef.current,
+        );
       } catch (error) {
         if (
           error instanceof Error &&
           error.message === ANNOTATION_AUTOSAVE_CAPABILITY_ERROR
         ) {
           reportAnnotationAutosaveInvariantFailure({
-            dirtyAnnotations: dirtyAnnotationsRef.current,
-            saveRequestedDuringInFlight: saveRequestedDuringInFlightRef.current,
             setViewerState,
             viewerDocumentId,
           });
@@ -246,28 +217,27 @@ export function useAnnotationAutosave({
 
       const { annotation, exportApi } = capabilities;
       const backendDocumentId =
-        idMapRef.current.get(viewerDocumentId) ?? viewerDocumentId;
+        backendDocumentIdForViewerDocument(viewerDocument);
+      if (!backendDocumentId) {
+        setViewerState((current) =>
+          applyAnnotationSaveDeferredByUpload(current, viewerDocumentId),
+        );
+        return;
+      }
 
-      savingRef.current.add(viewerDocumentId);
       setViewerState((current) =>
-        upsertViewerDocument(current, {
-          ...current.documents[viewerDocumentId],
-          id: viewerDocumentId,
-          status: current.documents[viewerDocumentId]?.status ?? "loaded",
-          error: current.documents[viewerDocumentId]?.error ?? null,
-          annotationSaveStatus: "saving",
-        }),
+        applyAnnotationSaveStarted(current, viewerDocumentId),
       );
 
       const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
       if (transientRefs.length) {
-        clearDocumentHighlights(viewerDocumentId);
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId,
+        });
       }
 
       try {
-        dirtyAnnotationsRef.current.delete(viewerDocumentId);
-        saveRequestedDuringInFlightRef.current.delete(viewerDocumentId);
-
         await saveDocumentAnnotationsForAutosave({
           annotation,
           apiUrl,
@@ -286,20 +256,6 @@ export function useAnnotationAutosave({
         if (transientRefs.length) {
           restoreDocumentHighlights(viewerDocumentId, transientRefs);
         }
-        savingRef.current.delete(viewerDocumentId);
-        const currentUploadStatus =
-          viewerDocumentsRef.current[viewerDocumentId]?.uploadStatus;
-        if (
-          hasPendingAnnotationSave(viewerDocumentId) &&
-          !shouldDeferAnnotationAutosaveForUpload(currentUploadStatus)
-        ) {
-          const autosaveTimer = autosaveTimersRef.current[viewerDocumentId];
-          if (autosaveTimer) {
-            window.clearTimeout(autosaveTimer);
-            delete autosaveTimersRef.current[viewerDocumentId];
-          }
-          void saveDocumentAnnotations(viewerDocumentId);
-        }
       }
     },
     [
@@ -307,18 +263,35 @@ export function useAnnotationAutosave({
       apiUrl,
       clearDocumentHighlights,
       exportRef,
-      hasPendingAnnotationSave,
       highlightRefs,
-      idMapRef,
       restoreDocumentHighlights,
       setViewerState,
       viewerDocumentsRef,
     ],
   );
 
+  useEffect(() => {
+    for (const [viewerDocumentId, document] of Object.entries(
+      viewerState.documents,
+    )) {
+      if (
+        document.annotationSave.status !== "queued" ||
+        !canAutosaveViewerDocumentAnnotations(document)
+      ) {
+        continue;
+      }
+      const autosaveTimer = autosaveTimersRef.current[viewerDocumentId];
+      if (autosaveTimer) {
+        window.clearTimeout(autosaveTimer);
+        delete autosaveTimersRef.current[viewerDocumentId];
+      }
+      void saveDocumentAnnotations(viewerDocumentId);
+    }
+  }, [saveDocumentAnnotations, viewerState.documents]);
+
   const scheduleAnnotationAutosave = useCallback(
     (documentId: string) => {
-      dirtyAnnotationsRef.current.add(documentId);
+      setViewerState((current) => applyAnnotationChanged(current, documentId));
       const existing = autosaveTimersRef.current[documentId];
       if (existing) {
         window.clearTimeout(existing);
@@ -328,7 +301,7 @@ export function useAnnotationAutosave({
         void saveDocumentAnnotations(documentId);
       }, ANNOTATION_AUTOSAVE_DELAY_MS);
     },
-    [saveDocumentAnnotations],
+    [saveDocumentAnnotations, setViewerState],
   );
 
   return {

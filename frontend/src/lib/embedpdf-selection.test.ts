@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { createPendingSelection } from "./chat-scope";
 import {
   buildPendingSelectionFromEmbedPdf,
   pendingSelectionFromResolutionFailure,
@@ -34,7 +35,10 @@ test("maps EmbedPDF selection geometry and selected text into chat payload", () 
       "Active Paper.pdf",
     ),
     {
-      document_id: "doc-1",
+      identity: {
+        type: "viewer",
+        viewerDocumentId: "doc-1",
+      },
       document_title: "Active Paper.pdf",
       pages: [
         {
@@ -70,11 +74,35 @@ test("omits blank EmbedPDF document titles", () => {
       " \n\t ",
     ),
     {
-      document_id: "doc-blank-title",
+      identity: {
+        type: "viewer",
+        viewerDocumentId: "doc-blank-title",
+      },
       pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 4, y1: 6 }] }],
       text: "Selected text",
     },
   );
+});
+
+test("pending selections do not expose ambiguous API document_id", () => {
+  const selection = buildPendingSelectionFromEmbedPdf(
+    "viewer-doc",
+    [
+      {
+        pageIndex: 0,
+        rect: { x: 1, y: 2, width: 3, height: 4 },
+        segmentRects: [],
+      },
+    ],
+    ["Selected text"],
+  );
+
+  assert.ok(selection);
+  assert.equal("document_id" in selection, false);
+  assert.deepEqual(selection.identity, {
+    type: "viewer",
+    viewerDocumentId: "viewer-doc",
+  });
 });
 
 test("falls back to the selection bounding rect when segment rects are unavailable", () => {
@@ -96,7 +124,10 @@ test("falls back to the selection bounding rect when segment rects are unavailab
       ["  A selected theorem statement.  "],
     ),
     {
-      document_id: "doc-2",
+      identity: {
+        type: "viewer",
+        viewerDocumentId: "doc-2",
+      },
       pages: [{ page_index: 0, rects: [{ x0: 10, y0: 20, x1: 40, y1: 32 }] }],
       text: "A selected theorem statement.",
     },
@@ -150,7 +181,10 @@ test("preserves geometry across multiple selected pages", () => {
       ["Across", "pages"],
     ),
     {
-      document_id: "doc-4",
+      identity: {
+        type: "viewer",
+        viewerDocumentId: "doc-4",
+      },
       pages: [
         { page_index: 1, rects: [{ x0: 2, y0: 4, x1: 12, y1: 10 }] },
         { page_index: 3, rects: [{ x0: 1, y0: 2, x1: 9, y1: 7 }] },
@@ -284,12 +318,15 @@ test("returns null when EmbedPDF selection data is incomplete", () => {
 });
 
 test("builds pending selection from resolved OCR markdown", () => {
-  const rawSelection = {
-    document_id: "viewer-doc",
+  const rawSelection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc",
+    },
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
     text: "raw pdf text",
-  };
+  });
 
   assert.deepEqual(
     pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
@@ -324,14 +361,18 @@ test("builds pending selection from resolved OCR markdown", () => {
       line_regions: [],
       matched_blocks_by_page: [],
       text_match_score: 0.95,
-      resolution_method: "selection_alignment",
+      resolution_method: "alignment",
       debug_metrics: {
-        resolution_method: "selection_alignment",
+        resolution_method: "alignment",
         text_match_score: 0.95,
       },
     }),
     {
-      document_id: "doc-1",
+      identity: {
+        type: "backend",
+        backendDocumentId: "doc-1",
+        viewerDocumentId: "viewer-doc",
+      },
       document_title: "Active Paper.pdf",
       pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] }],
       text: "resolved markdown",
@@ -358,41 +399,136 @@ test("builds pending selection from resolved OCR markdown", () => {
         expanded_statement_names: ["Theorem 2"],
       },
       debug_metrics: {
-        resolution_method: "selection_alignment",
+        resolution_method: "alignment",
         text_match_score: 0.95,
       },
     },
   );
 });
 
-test("falls back to raw pending selection when resolution fails", () => {
-  const rawSelection = {
-    document_id: "doc-1",
+test("applies explicit empty and null resolved OCR metadata", () => {
+  const rawSelection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc",
+    },
+    document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    raw_pdf_text: "raw pdf text",
+    selection_expansion: {
+      original_offsets: { start: 1, end: 3 },
+      expanded_offsets: { start: 0, end: 5 },
+      threshold: 0.5,
+      expanded_statement_indices: [1],
+    },
     text: "raw pdf text",
-  };
+    sentence_indices: [1],
+    source_offsets: { start: 0, end: 12 },
+    statements: [
+      {
+        statement_index: 1,
+        name: "Lemma 1",
+        references: [],
+        used_by: [],
+        reference_names: [],
+        used_by_names: [],
+        matched_parts: ["statement"],
+        coverage: 1,
+      },
+    ],
+    debug_metrics: {
+      resolution_method: "alignment",
+      text_match_score: 0.8,
+    },
+  });
 
   assert.deepEqual(
-    pendingSelectionFromResolutionFailure(rawSelection),
+    pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
+      document_id: "doc-1",
+      text: "resolved markdown",
+      raw_pdf_text: "raw pdf text",
+      sentence_indices: [],
+      source_offsets: { start: null, end: null },
+      resolved_pages: null,
+      statements: [],
+      selection_expansion: null,
+      matched_page_indices: [0],
+      line_regions: [],
+      matched_blocks_by_page: [],
+      text_match_score: 0.95,
+      resolution_method: "alignment",
+      debug_metrics: null,
+    }),
+    {
+      identity: {
+        type: "backend",
+        backendDocumentId: "doc-1",
+        viewerDocumentId: "viewer-doc",
+      },
+      document_title: "Active Paper.pdf",
+      pages: rawSelection.pages,
+      text: "resolved markdown",
+      raw_pdf_text: "raw pdf text",
+      sentence_indices: [],
+      source_offsets: { start: null, end: null },
+      statements: [],
+      selection_expansion: null,
+      debug_metrics: null,
+    },
+  );
+});
+
+test("falls back to raw pending selection when resolution fails", () => {
+  const rawSelection = createPendingSelection({
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "doc-1",
+      viewerDocumentId: "viewer-doc",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "raw pdf text",
+  });
+
+  assert.deepEqual(
+    pendingSelectionFromResolutionFailure(rawSelection, "doc-1"),
     rawSelection,
   );
 });
 
 test("falls back to raw pending selection with a resolved backend document id", () => {
-  const rawSelection = {
-    document_id: "viewer-doc",
+  const rawSelection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc",
+    },
     document_title: "Active Paper.pdf",
     pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    raw_pdf_text: "raw pdf text",
+    selection_expansion: null,
     text: "raw pdf text",
-  };
+    sentence_indices: [],
+    source_offsets: { start: null, end: 12 },
+    statements: [],
+    debug_metrics: null,
+  });
 
   assert.deepEqual(
     pendingSelectionFromResolutionFailure(rawSelection, "doc-1"),
     {
-      document_id: "doc-1",
+      identity: {
+        type: "backend",
+        backendDocumentId: "doc-1",
+        viewerDocumentId: "viewer-doc",
+      },
       document_title: "Active Paper.pdf",
       pages: rawSelection.pages,
+      raw_pdf_text: "raw pdf text",
+      selection_expansion: null,
       text: "raw pdf text",
+      sentence_indices: [],
+      source_offsets: { start: null, end: 12 },
+      statements: [],
+      debug_metrics: null,
     },
   );
 });

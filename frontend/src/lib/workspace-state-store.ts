@@ -190,8 +190,31 @@ export function pruneWorkspaceProjectsState(
   };
 }
 
-export function migrateWorkspaceState(persistedState: unknown): unknown {
-  return normalizeWorkspaceState(persistedState);
+function stringArraysEqual(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((value, index) => value === right[index]);
+}
+
+function pageMapsEqual(
+  left: Record<string, number>,
+  right: Record<string, number>,
+): boolean {
+  const leftEntries = Object.entries(left);
+  if (leftEntries.length !== Object.keys(right).length) return false;
+  return leftEntries.every(([documentId, pageNumber]) => {
+    return right[documentId] === pageNumber;
+  });
+}
+
+export function projectWorkspaceContentEquals(
+  left: PersistedProjectWorkspaceState,
+  right: PersistedProjectWorkspaceState,
+): boolean {
+  return (
+    left.activeDocumentId === right.activeDocumentId &&
+    stringArraysEqual(left.openDocumentIds, right.openDocumentIds) &&
+    pageMapsEqual(left.pageByDocumentId, right.pageByDocumentId)
+  );
 }
 
 export const useWorkspaceStateStore = create<WorkspaceState>()(
@@ -205,10 +228,19 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
       setProjectWorkspace: (projectId, workspace) =>
         set((state) => {
           if (!hasText(projectId)) return state;
+          const trimmedProjectId = projectId.trim();
+          const nextWorkspace = normalizeProjectWorkspaceState(workspace);
+          const currentWorkspace = state.projects[trimmedProjectId];
+          if (
+            currentWorkspace &&
+            projectWorkspaceContentEquals(currentWorkspace, nextWorkspace)
+          ) {
+            return state;
+          }
           return {
             projects: {
               ...state.projects,
-              [projectId.trim()]: normalizeProjectWorkspaceState(workspace),
+              [trimmedProjectId]: nextWorkspace,
             },
           };
         }),
@@ -218,13 +250,17 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           const trimmedProjectId = projectId.trim();
           const current =
             state.projects[trimmedProjectId] ?? EMPTY_PROJECT_WORKSPACE;
+          const nextWorkspace = normalizeProjectWorkspaceState({
+            ...current,
+            ...patch,
+          });
+          if (projectWorkspaceContentEquals(current, nextWorkspace)) {
+            return state;
+          }
           return {
             projects: {
               ...state.projects,
-              [trimmedProjectId]: normalizeProjectWorkspaceState({
-                ...current,
-                ...patch,
-              }),
+              [trimmedProjectId]: nextWorkspace,
             },
           };
         }),
@@ -248,7 +284,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
     {
       name: "math-reader:workspace-state",
       version: 1,
-      migrate: migrateWorkspaceState,
+      migrate: (state) => normalizeWorkspaceState(state),
     },
   ),
 );

@@ -1,7 +1,10 @@
-import type {
-  PendingSelection,
-  SelectionPage,
-  SelectionRect,
+import {
+  applyResolvedPendingSelectionData,
+  createPendingSelection,
+  reidentifyPendingSelection,
+  type PendingSelection,
+  type SelectionPage,
+  type SelectionRect,
 } from "@/lib/chat-scope";
 import type { ResolvedSelection } from "@/lib/backend-api";
 
@@ -113,12 +116,15 @@ export function buildPendingSelectionFromEmbedPdf(
     return null;
   }
 
-  return {
-    document_id: documentId,
+  return createPendingSelection({
+    identity: {
+      type: "viewer",
+      viewerDocumentId: documentId,
+    },
     ...(documentTitle?.trim() ? { document_title: documentTitle.trim() } : {}),
     pages,
     text,
-  };
+  });
 }
 
 export function pendingSelectionFromResolvedSelection(
@@ -126,32 +132,31 @@ export function pendingSelectionFromResolvedSelection(
   resolvedDocId: string,
   resolved: ResolvedSelection,
 ): PendingSelection {
-  return {
-    document_id: resolvedDocId,
-    ...(rawSelection.document_title
-      ? { document_title: rawSelection.document_title }
-      : {}),
+  const identifiedSelection = reidentifyPendingSelection(rawSelection, {
+    type: "backend",
+    backendDocumentId: resolvedDocId,
+    viewerDocumentId: rawSelection.identity.viewerDocumentId,
+  });
+
+  return applyResolvedPendingSelectionData(identifiedSelection, {
     pages: resolved.resolved_pages ?? rawSelection.pages,
     text: resolved.text,
     raw_pdf_text: resolved.raw_pdf_text,
     sentence_indices: resolved.sentence_indices,
     source_offsets: resolved.source_offsets,
-    ...(resolved.statements?.length ? { statements: resolved.statements } : {}),
-    ...(resolved.selection_expansion
-      ? { selection_expansion: resolved.selection_expansion }
-      : {}),
-    ...(resolved.debug_metrics
-      ? { debug_metrics: resolved.debug_metrics }
-      : {}),
-  };
+    statements: resolved.statements,
+    selection_expansion: resolved.selection_expansion,
+    debug_metrics: resolved.debug_metrics,
+  });
 }
 
 export function pendingSelectionFromResolutionFailure(
   rawSelection: PendingSelection,
-  resolvedDocId = rawSelection.document_id,
+  resolvedDocId: string,
 ): PendingSelection {
-  return {
-    ...rawSelection,
-    document_id: resolvedDocId,
-  };
+  return reidentifyPendingSelection(rawSelection, {
+    type: "backend",
+    backendDocumentId: resolvedDocId,
+    viewerDocumentId: rawSelection.identity.viewerDocumentId,
+  });
 }
