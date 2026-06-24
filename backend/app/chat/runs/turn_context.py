@@ -13,7 +13,6 @@ from app.chat.context.events.registry import (
 )
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
-    generated_context_records_from_messages,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.project_document_context_types import ProjectDocumentsContext
@@ -27,7 +26,7 @@ from app.chat.context.types import (
     PdfChatContext,
     PdfChatContextBaseline,
 )
-from app.chat.models import ChatMessage, ChatThread
+from app.chat.models import ChatThread
 from app.chat.runs.baseline import (
     ensure_context_baseline,
     selection_with_trusted_document_title,
@@ -52,12 +51,12 @@ class NewContextRepository(Protocol):
         thread_id: UUID,
     ) -> CurrentPdfContext | None: ...
 
-    async def list_prior_generated_document_context_messages(
+    async def list_prior_generated_document_context_records(
         self,
         *,
         thread_id: UUID,
         exclude_human_id: UUID,
-    ) -> list[ChatMessage]: ...
+    ) -> list[GeneratedContextRecord]: ...
 
 
 class ReplayContextRepository(Protocol):
@@ -136,14 +135,11 @@ async def resolve_new_turn_context(
     )
     selection = selection_with_trusted_document_title(selection, baseline)
     project_documents = baseline.get("projectDocuments")
-    prior_document_context_messages = (
-        await repository.list_prior_generated_document_context_messages(
+    prior_document_context_records = (
+        await repository.list_prior_generated_document_context_records(
             thread_id=thread_id,
             exclude_human_id=human_message_id,
         )
-    )
-    prior_document_context_records = generated_context_records_from_messages(
-        prior_document_context_messages
     )
     document_context_diff = await project_document_context_diff(
         baseline=baseline,

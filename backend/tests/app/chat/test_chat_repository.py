@@ -320,7 +320,7 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
     assert list(all_context_contents) == ["legacy context", "new context"]
 
 
-async def test_list_prior_generated_document_context_messages_excludes_null_human_id(
+async def test_list_prior_generated_document_context_records_rejects_null_human_id(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, thread_id = await _seed_thread(session_factory)
@@ -388,14 +388,114 @@ async def test_list_prior_generated_document_context_messages_excludes_null_huma
         await session.commit()
 
     async with session_factory() as session:
-        messages = await ChatRepository(
+        with pytest.raises(
+            GeneratedContextInvariantError,
+            match="invalid generated context human message id None",
+        ):
+            await ChatRepository(session).list_prior_generated_document_context_records(
+                thread_id=thread_id,
+                exclude_human_id=current_human_id,
+            )
+
+
+async def test_list_prior_generated_document_context_records_filters_after_parsing(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    current_human_id = uuid4()
+    prior_human_id = uuid4()
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ChatMessage(
+                    id=prior_human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="prior human",
+                    created_at=base_time,
+                    updated_at=base_time,
+                ),
+                ChatMessage(
+                    id=current_human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="current human",
+                    created_at=base_time,
+                    updated_at=base_time,
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="legacy metadata-only context",
+                    metadata_json={
+                        "generated_context": True,
+                        "context_event": "project_document_added",
+                        "human_message_id": str(prior_human_id),
+                    },
+                    is_generated_context=False,
+                    context_event="project_document_added",
+                    context_human_message_id=None,
+                    created_at=base_time + timedelta(seconds=1),
+                    updated_at=base_time + timedelta(seconds=1),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="unrelated malformed active selection",
+                    metadata_json={"selection": "bad"},
+                    is_generated_context=True,
+                    context_event="active_selection",
+                    context_human_message_id=None,
+                    created_at=base_time + timedelta(seconds=2),
+                    updated_at=base_time + timedelta(seconds=2),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="prior human context",
+                    metadata_json=_project_document_events_metadata("doc-prior"),
+                    is_generated_context=True,
+                    context_event="project_document_added",
+                    context_human_message_id=prior_human_id,
+                    created_at=base_time + timedelta(seconds=3),
+                    updated_at=base_time + timedelta(seconds=3),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="current human context",
+                    metadata_json=_project_document_events_metadata("doc-current"),
+                    is_generated_context=True,
+                    context_event="project_document_added",
+                    context_human_message_id=current_human_id,
+                    created_at=base_time + timedelta(seconds=4),
+                    updated_at=base_time + timedelta(seconds=4),
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        records = await ChatRepository(
             session
-        ).list_prior_generated_document_context_messages(
+        ).list_prior_generated_document_context_records(
             thread_id=thread_id,
             exclude_human_id=current_human_id,
         )
 
-    assert [message.content for message in messages] == ["prior human context"]
+    assert [record.event for record in records] == ["project_document_added"]
+    assert [record.human_message_id for record in records] == [prior_human_id]
+    assert [
+        event["item"]["id"]
+        for record in records
+        for event in record.metadata_json["project_document_events"]
+    ] == ["doc-prior"]
 
 
 async def test_get_latest_reading_position_context_rejects_malformed_latest_context(

@@ -291,12 +291,12 @@ class ChatRepository:
             page=current_pdf.page,
         )
 
-    async def list_prior_generated_document_context_messages(
+    async def list_prior_generated_document_context_records(
         self,
         *,
         thread_id: UUID,
         exclude_human_id: UUID,
-    ) -> list[ChatMessage]:
+    ) -> list[GeneratedContextRecord]:
         result = await self.session.scalars(
             _generated_context_messages_select(thread_id)
             .where(
@@ -304,10 +304,17 @@ class ChatRepository:
                     ("project_document_added", "project_document_changed")
                 )
             )
-            .where(ChatMessage.context_human_message_id != exclude_human_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
-        return list(result.all())
+        records: list[GeneratedContextRecord] = []
+        for message in result.all():
+            record = cast(
+                GeneratedContextRecord,
+                GeneratedContextRecord.from_message(message),
+            )
+            if record.human_message_id != exclude_human_id:
+                records.append(record)
+        return records
 
     async def create_message(
         self,

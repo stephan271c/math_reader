@@ -102,6 +102,70 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
             )
 
 
+async def test_prepare_new_run_rejects_prior_project_document_context_without_human_id(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    async with session_factory() as session:
+        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="First",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    async with session_factory() as session:
+        session.add(
+            ChatMessage(
+                thread_id=thread_id,
+                role=ChatMessageRole.context,
+                content="<project_document_added>bad</project_document_added>",
+                metadata_json={
+                    "project_document_events": [
+                        {
+                            "item": {
+                                "id": str(document_id),
+                                "title": "paper.pdf",
+                                "status": "uploaded",
+                                "is_current": False,
+                            },
+                            "snapshot": {
+                                "id": str(document_id),
+                                "title": "paper.pdf",
+                                "status": "uploaded",
+                                "checksum_sha256": None,
+                                "source_pdf_sha256": None,
+                                "ocr_markdown_sha256": None,
+                                "ocr_blocks_sha256": None,
+                            },
+                        }
+                    ]
+                },
+                is_generated_context=True,
+                context_event="project_document_added",
+                context_human_message_id=None,
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            GeneratedContextInvariantError,
+            match="invalid generated context human message id None",
+        ):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(message="What changed?"),
+            )
+
+
 async def test_prepare_new_run_omits_project_document_context_for_add_then_remove(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
