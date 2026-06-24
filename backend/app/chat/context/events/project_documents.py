@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from uuid import UUID
 
+from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import (
     ProjectDocumentEventsContextMetadata,
     project_document_events_context_metadata,
@@ -58,50 +60,84 @@ def project_document_changed_draft(
     )
 
 
-def coerce_project_document_events_context_metadata(
-    payload: object,
-) -> ProjectDocumentEventsContextMetadata | None:
-    parsed = parse_project_document_events_context_payload(payload)
-    return parsed.metadata if parsed is not None else None
-
-
 def parse_project_document_events_context_metadata(
     payload: object,
 ) -> ProjectDocumentEventsContextMetadata:
     return parse_project_document_events_context_payload_strict(payload).metadata
 
 
-def parse_project_document_events_context_payload(
+def parse_project_document_events_context_payload_strict(
     payload: object,
-) -> ProjectDocumentEventsContextParseResult | None:
-    if not isinstance(payload, dict) or frozenset(payload) != frozenset(
-        ("project_document_events",)
-    ):
-        return None
+) -> ProjectDocumentEventsContextParseResult:
+    if not isinstance(payload, Mapping):
+        raise GeneratedContextMetadataParseError(
+            "project-document generated context metadata must be an object"
+        )
+    if "project_document_events" not in payload:
+        raise GeneratedContextMetadataParseError(
+            "project-document generated context metadata is missing "
+            "project_document_events"
+        )
+    if frozenset(payload) != frozenset(("project_document_events",)):
+        raise GeneratedContextMetadataParseError(
+            "project-document generated context metadata has invalid keys"
+        )
+
     events = parse_project_document_context_events_payload(payload)
     if events is None:
-        return None
+        raise GeneratedContextMetadataParseError(
+            "project-document generated context metadata has malformed "
+            "project_document_events"
+        )
     return ProjectDocumentEventsContextParseResult(
         metadata=project_document_events_context_metadata(events),
         events=events,
     )
 
 
-def parse_project_document_events_context_payload_strict(
+def parse_project_document_added_generated_context_record(
+    human_message_id: UUID,
     payload: object,
-) -> ProjectDocumentEventsContextParseResult:
-    parsed = parse_project_document_events_context_payload(payload)
-    if parsed is None:
-        raise GeneratedContextMetadataParseError(
-            "project-document generated context metadata is malformed"
-        )
-    return parsed
+) -> "GeneratedContextRecord":
+    return _parse_project_document_generated_context_record(
+        event="project_document_added",
+        human_message_id=human_message_id,
+        payload=payload,
+    )
+
+
+def parse_project_document_changed_generated_context_record(
+    human_message_id: UUID,
+    payload: object,
+) -> "GeneratedContextRecord":
+    return _parse_project_document_generated_context_record(
+        event="project_document_changed",
+        human_message_id=human_message_id,
+        payload=payload,
+    )
+
+
+def _parse_project_document_generated_context_record(
+    *,
+    event: ContextEvent,
+    human_message_id: UUID,
+    payload: object,
+) -> "GeneratedContextRecord":
+    from app.chat.context.generated_records import ProjectDocumentGeneratedContext
+
+    parsed = parse_project_document_events_context_payload_strict(payload)
+    return ProjectDocumentGeneratedContext(
+        event=event,
+        human_message_id=human_message_id,
+        metadata_json=parsed.metadata,
+        project_document_events=parsed.events,
+    )
 
 
 def parse_project_document_context_events_payload(
     payload: object,
 ) -> tuple[ProjectDocumentContextEvent, ...] | None:
-    if not isinstance(payload, dict):
+    if not isinstance(payload, Mapping):
         return None
     raw_events = payload.get("project_document_events")
     if not isinstance(raw_events, list) or not raw_events:

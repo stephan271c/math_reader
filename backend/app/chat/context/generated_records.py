@@ -2,22 +2,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.events.registry import (
     context_event_order,
     is_context_event,
-    parse_generated_context_metadata,
+    parse_generated_context_record,
 )
 from app.chat.context.generated_context_event_types import ContextEvent
-from app.chat.context.generated_metadata import (
-    ActiveSelectionContextMetadata,
-    GeneratedContextMetadata,
-    MentionedStatementsContextMetadata,
-    ReadingPositionContextMetadata,
-)
+from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.parse_errors import GeneratedContextMetadataParseError
 from app.chat.context.selection_types import SelectionInput
@@ -51,25 +46,13 @@ class GeneratedContextRecord:
         event = _projected_event(message)
         human_message_id = _projected_human_message_id(message)
         payload = _message_metadata(message)
-        if event in {"project_document_added", "project_document_changed"}:
-            return _project_document_generated_context_record(
-                message=message,
-                event=event,
-                human_message_id=human_message_id,
-                payload=payload,
-            )
         try:
-            metadata = parse_generated_context_metadata(event, payload)
+            return parse_generated_context_record(event, human_message_id, payload)
         except GeneratedContextMetadataParseError as exc:
             raise _invariant_error(
                 message,
                 f"generated context metadata is malformed for event {event!r}",
             ) from exc
-        return _typed_generated_context_record(
-            event=event,
-            human_message_id=human_message_id,
-            metadata_json=metadata,
-        )
 
     def to_generated_context_metadata(self) -> GeneratedContextMetadata:
         return self.metadata_json
@@ -177,76 +160,6 @@ def _parse_uuid(value: object) -> UUID | None:
         return UUID(str(value))
     except (TypeError, ValueError):
         return None
-
-
-def _typed_generated_context_record(
-    *,
-    event: ContextEvent,
-    human_message_id: UUID,
-    metadata_json: GeneratedContextMetadata,
-) -> GeneratedContextRecord:
-    if event == "active_selection":
-        metadata = cast(ActiveSelectionContextMetadata, metadata_json)
-        return ActiveSelectionGeneratedContext(
-            event=event,
-            human_message_id=human_message_id,
-            metadata_json=metadata,
-            selection=metadata["selection"],
-        )
-    if event == "reading_position":
-        metadata = cast(ReadingPositionContextMetadata, metadata_json)
-        reading_position = metadata["reading_position"]
-        return ReadingPositionGeneratedContext(
-            event=event,
-            human_message_id=human_message_id,
-            metadata_json=metadata,
-            current_pdf=CurrentPdfContext(
-                name=reading_position["current_pdf_name"],
-                document_id=reading_position["document_id"],
-                page=metadata["current_pdf_page"],
-            ),
-        )
-    if event in {"project_document_added", "project_document_changed"}:
-        raise GeneratedContextInvariantError(
-            "Project-document generated context must be parsed from raw payload."
-        )
-    if event == "mentioned_statements":
-        metadata = cast(MentionedStatementsContextMetadata, metadata_json)
-        return MentionedStatementsGeneratedContext(
-            event=event,
-            human_message_id=human_message_id,
-            metadata_json=metadata,
-            mentioned_statements=tuple(metadata["mentioned_statements"]),
-        )
-    raise GeneratedContextInvariantError(
-        f"Unhandled generated context event {event!r}."
-    )
-
-
-def _project_document_generated_context_record(
-    *,
-    message: "ChatMessage",
-    event: ContextEvent,
-    human_message_id: UUID,
-    payload: object,
-) -> ProjectDocumentGeneratedContext:
-    from app.chat.context.events.project_documents import (
-        parse_project_document_events_context_payload_strict,
-    )
-
-    try:
-        parsed = parse_project_document_events_context_payload_strict(payload)
-    except GeneratedContextMetadataParseError as exc:
-        raise _invariant_error(
-            message,
-            f"generated context metadata is malformed for event {event!r}",
-        ) from exc
-    return ProjectDocumentGeneratedContext(
-        event=event,
-        human_message_id=human_message_id,
-        metadata_json=parsed.metadata,
-        project_document_events=parsed.events,
-    )
 
 
 def _invariant_error(

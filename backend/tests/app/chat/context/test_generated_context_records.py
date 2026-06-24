@@ -10,7 +10,6 @@ from app.chat.enums import ChatMessageRole
 from app.chat.context.events.registry import (
     GeneratedContextBuildInputs,
     build_generated_context_drafts,
-    coerce_generated_context_metadata,
     context_event_order,
     generated_context_event_definition,
     generated_context_event_definitions,
@@ -28,9 +27,14 @@ from app.chat.context.generated_metadata import (
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.events.active_selection import (
     active_selection_from_generated_context_record,
+    parse_active_selection_context_metadata,
+)
+from app.chat.context.events.mentioned_statements import (
+    parse_mentioned_statements_context_metadata,
 )
 from app.chat.context.events.project_documents import (
     parse_project_document_context_events_payload,
+    parse_project_document_events_context_metadata,
     project_document_event_from_generated_context_record,
     project_document_events_from_generated_context_record,
     project_document_snapshot_from_generated_context_record,
@@ -48,6 +52,8 @@ from app.chat.context.generated_records import (
     ActiveSelectionGeneratedContext,
     GeneratedContextInvariantError,
     GeneratedContextRecord,
+    MentionedStatementsGeneratedContext,
+    ProjectDocumentGeneratedContext,
     ReadingPositionGeneratedContext,
     context_event,
     generated_context_record_sort_key,
@@ -158,23 +164,160 @@ def test_generated_context_events_legacy_module_was_removed() -> None:
 def test_generated_records_has_no_direct_event_specific_imports() -> None:
     source = (BACKEND_ROOT / "app/chat/context/generated_records.py").read_text()
     tree = ast.parse(source)
-    imported_modules = {
+    direct_event_imports = {
         node.module
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom) and node.module is not None
+        if node.module.startswith("app.chat.context.events.")
+        and node.module != "app.chat.context.events.registry"
     }
 
-    assert "app.chat.context.events.reading_position" not in imported_modules
+    assert direct_event_imports == set()
+    assert "_typed_generated_context_record" not in source
+    assert "_project_document_generated_context_record" not in source
 
 
-def test_generated_context_event_definition_coerces_persisted_metadata() -> None:
+def test_generated_context_event_definition_parses_persisted_metadata() -> None:
     selection = _valid_selection()
     definition = generated_context_event_definition("active_selection")
 
     assert definition is not None
-    assert definition.coerce_metadata({"selection": selection}) == {
+    assert definition.parse_metadata({"selection": selection}) == {
         "selection": selection
     }
+
+
+@pytest.mark.parametrize(
+    ("event", "metadata", "expected_type"),
+    [
+        (
+            "project_document_added",
+            lambda document_id: {
+                "project_document_events": [
+                    _project_document_event_metadata(document_id)
+                ]
+            },
+            ProjectDocumentGeneratedContext,
+        ),
+        (
+            "project_document_changed",
+            lambda document_id: {
+                "project_document_events": [
+                    _project_document_event_metadata(document_id)
+                ]
+            },
+            ProjectDocumentGeneratedContext,
+        ),
+        (
+            "reading_position",
+            lambda document_id: {
+                "reading_position": {
+                    "current_pdf_name": "Paper.pdf",
+                    "document_id": document_id,
+                },
+                "current_pdf_page": {
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            },
+            ReadingPositionGeneratedContext,
+        ),
+        (
+            "mentioned_statements",
+            lambda document_id: {
+                "mentioned_statements": [_valid_mentioned_statement(document_id)]
+            },
+            MentionedStatementsGeneratedContext,
+        ),
+        (
+            "active_selection",
+            lambda document_id: {"selection": _valid_selection(document_id)},
+            ActiveSelectionGeneratedContext,
+        ),
+    ],
+)
+def test_generated_context_event_definition_parses_typed_record(
+    event: str,
+    metadata,
+    expected_type: type[GeneratedContextRecord],
+) -> None:
+    document_id = str(uuid4())
+    human_id = uuid4()
+    definition = generated_context_event_definition(event)
+
+    assert definition is not None
+    record = definition.parse_record(
+        human_id,
+        metadata(document_id),
+    )
+
+    assert isinstance(record, expected_type)
+    assert record.event == event
+    assert record.human_message_id == human_id
+
+
+@pytest.mark.parametrize(
+    ("parser", "metadata"),
+    [
+        pytest.param(
+            parse_project_document_events_context_metadata,
+            lambda document_id: {
+                "project_document_events": [
+                    _project_document_event_metadata(document_id)
+                ]
+            },
+            id="project_document_added",
+        ),
+        pytest.param(
+            parse_project_document_events_context_metadata,
+            lambda document_id: {
+                "project_document_events": [
+                    _project_document_event_metadata(document_id)
+                ]
+            },
+            id="project_document_changed",
+        ),
+        pytest.param(
+            parse_reading_position_context_metadata,
+            lambda document_id: {
+                "reading_position": {
+                    "current_pdf_name": "Paper.pdf",
+                    "document_id": document_id,
+                },
+                "current_pdf_page": {
+                    "document_id": document_id,
+                    "page_index": 0,
+                    "page_number": 1,
+                },
+            },
+            id="reading_position",
+        ),
+        pytest.param(
+            parse_mentioned_statements_context_metadata,
+            lambda document_id: {
+                "mentioned_statements": [_valid_mentioned_statement(document_id)]
+            },
+            id="mentioned_statements",
+        ),
+        pytest.param(
+            parse_active_selection_context_metadata,
+            lambda document_id: {"selection": _valid_selection(document_id)},
+            id="active_selection",
+        ),
+    ],
+)
+def test_event_specific_strict_parser_rejects_extra_top_level_keys(
+    parser,
+    metadata,
+) -> None:
+    document_id = str(uuid4())
+
+    with pytest.raises(
+        GeneratedContextMetadataParseError,
+        match="invalid keys",
+    ):
+        parser({**metadata(document_id), "extra": "value"})
 
 
 def test_generated_context_delegates_event_dispatch_to_registry() -> None:
@@ -634,7 +777,7 @@ def test_generated_context_record_rejects_missing_reading_position_page_key() ->
         context_human_message_id=uuid4(),
     )
 
-    with pytest.raises(GeneratedContextMetadataParseError, match="invalid keys"):
+    with pytest.raises(GeneratedContextMetadataParseError, match="current_pdf_page"):
         parse_generated_context_metadata("reading_position", metadata)
     with pytest.raises(GeneratedContextInvariantError, match="metadata is malformed"):
         GeneratedContextRecord.from_message(message)
@@ -903,7 +1046,7 @@ def test_generated_context_record_active_selection_rejects_malformed_selection()
         GeneratedContextRecord.from_message(message)
 
 
-def test_generated_context_metadata_coerces_active_selection() -> None:
+def test_generated_context_metadata_parses_active_selection() -> None:
     metadata = {
         "selection": {
             **_valid_selection(),
@@ -927,7 +1070,7 @@ def test_generated_context_metadata_coerces_active_selection() -> None:
         },
     }
 
-    parsed = coerce_generated_context_metadata("active_selection", metadata)
+    parsed = parse_generated_context_metadata("active_selection", metadata)
 
     assert parsed == {
         "selection": {
@@ -960,7 +1103,6 @@ def test_generated_context_metadata_coerces_active_selection() -> None:
         }
     }
     assert parsed is not metadata
-    assert parsed is not None
     assert parsed["selection"] is not metadata["selection"]
 
 
@@ -1219,7 +1361,7 @@ def test_non_empty_project_document_events_parse_and_reconstruct(
         context_human_message_id=uuid4(),
     )
 
-    parsed = coerce_generated_context_metadata(event, metadata)
+    parsed = parse_generated_context_metadata(event, metadata)
     draft = draft_from_persisted_context_message(message)
 
     assert parsed == metadata

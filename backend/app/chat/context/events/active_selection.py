@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from app.chat.context.generated_metadata import (
     ActiveSelectionContextMetadata,
@@ -30,24 +32,43 @@ def active_selection_draft(
     )
 
 
-def coerce_active_selection_context_metadata(
-    payload: object,
-) -> ActiveSelectionContextMetadata | None:
-    if not isinstance(payload, dict):
-        return None
-    selection = selection_input_from_metadata(payload.get("selection"))
-    return {"selection": selection} if selection is not None else None
-
-
 def parse_active_selection_context_metadata(
     payload: object,
 ) -> ActiveSelectionContextMetadata:
-    metadata = coerce_active_selection_context_metadata(payload)
-    if metadata is None:
+    if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
-            "active_selection generated context metadata is malformed"
+            "active_selection generated context metadata must be an object"
         )
-    return metadata
+    if "selection" not in payload:
+        raise GeneratedContextMetadataParseError(
+            "active_selection generated context metadata is missing selection"
+        )
+    if frozenset(payload) != frozenset(("selection",)):
+        raise GeneratedContextMetadataParseError(
+            "active_selection generated context metadata has invalid keys"
+        )
+
+    selection = selection_input_from_metadata(payload["selection"])
+    if selection is None:
+        raise GeneratedContextMetadataParseError(
+            "active_selection generated context metadata has malformed selection"
+        )
+    return {"selection": selection}
+
+
+def parse_active_selection_generated_context_record(
+    human_message_id: UUID,
+    payload: object,
+) -> "GeneratedContextRecord":
+    from app.chat.context.generated_records import ActiveSelectionGeneratedContext
+
+    metadata = parse_active_selection_context_metadata(payload)
+    return ActiveSelectionGeneratedContext(
+        event="active_selection",
+        human_message_id=human_message_id,
+        metadata_json=metadata,
+        selection=metadata["selection"],
+    )
 
 
 def active_selection_from_generated_context_record(

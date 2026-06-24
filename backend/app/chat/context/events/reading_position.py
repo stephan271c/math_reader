@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_metadata import (
@@ -58,35 +60,10 @@ def reading_position_draft(
     )
 
 
-def coerce_reading_position_context_metadata(
-    payload: object,
-) -> ReadingPositionContextMetadata | None:
-    if (
-        not isinstance(payload, dict)
-        or "reading_position" not in payload
-        or "current_pdf_page" not in payload
-    ):
-        return None
-    reading_position = coerce_reading_position_metadata(payload.get("reading_position"))
-    if reading_position is None:
-        return None
-    raw_page = payload["current_pdf_page"]
-    if raw_page is None:
-        current_pdf_page = None
-    else:
-        current_pdf_page = coerce_current_pdf_page_context(raw_page)
-        if current_pdf_page is None:
-            return None
-    return {
-        "reading_position": reading_position,
-        "current_pdf_page": current_pdf_page,
-    }
-
-
 def parse_reading_position_context_metadata(
     payload: object,
 ) -> ReadingPositionContextMetadata:
-    if not isinstance(payload, dict):
+    if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
             "reading_position generated context metadata must be an object"
         )
@@ -124,6 +101,26 @@ def parse_reading_position_context_metadata(
         "reading_position": reading_position,
         "current_pdf_page": current_pdf_page,
     }
+
+
+def parse_reading_position_generated_context_record(
+    human_message_id: UUID,
+    payload: object,
+) -> "GeneratedContextRecord":
+    from app.chat.context.generated_records import ReadingPositionGeneratedContext
+
+    metadata = parse_reading_position_context_metadata(payload)
+    reading_position = metadata["reading_position"]
+    return ReadingPositionGeneratedContext(
+        event="reading_position",
+        human_message_id=human_message_id,
+        metadata_json=metadata,
+        current_pdf=CurrentPdfContext(
+            name=reading_position["current_pdf_name"],
+            document_id=reading_position["document_id"],
+            page=metadata["current_pdf_page"],
+        ),
+    )
 
 
 def current_pdf_from_generated_context_record(

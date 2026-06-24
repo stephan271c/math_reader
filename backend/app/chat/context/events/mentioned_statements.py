@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from app.chat.context.generated_metadata import (
     MentionedStatementsContextMetadata,
@@ -32,30 +33,47 @@ def mentioned_statements_draft(
     )
 
 
-def coerce_mentioned_statements_context_metadata(
-    payload: object,
-) -> MentionedStatementsContextMetadata | None:
-    if not isinstance(payload, dict) or frozenset(payload) != frozenset(
-        ("mentioned_statements",)
-    ):
-        return None
-    statements = mentioned_statement_contexts_from_metadata(
-        payload.get("mentioned_statements")
-    )
-    if statements is None:
-        return None
-    return mentioned_statements_context_metadata(statements)
-
-
 def parse_mentioned_statements_context_metadata(
     payload: object,
 ) -> MentionedStatementsContextMetadata:
-    metadata = coerce_mentioned_statements_context_metadata(payload)
-    if metadata is None:
+    if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
-            "mentioned_statements generated context metadata is malformed"
+            "mentioned_statements generated context metadata must be an object"
         )
-    return metadata
+    if "mentioned_statements" not in payload:
+        raise GeneratedContextMetadataParseError(
+            "mentioned_statements generated context metadata is missing "
+            "mentioned_statements"
+        )
+    if frozenset(payload) != frozenset(("mentioned_statements",)):
+        raise GeneratedContextMetadataParseError(
+            "mentioned_statements generated context metadata has invalid keys"
+        )
+
+    statements = mentioned_statement_contexts_from_metadata(
+        payload["mentioned_statements"]
+    )
+    if statements is None:
+        raise GeneratedContextMetadataParseError(
+            "mentioned_statements generated context metadata has malformed "
+            "mentioned_statements"
+        )
+    return mentioned_statements_context_metadata(statements)
+
+
+def parse_mentioned_statements_generated_context_record(
+    human_message_id: UUID,
+    payload: object,
+) -> "GeneratedContextRecord":
+    from app.chat.context.generated_records import MentionedStatementsGeneratedContext
+
+    metadata = parse_mentioned_statements_context_metadata(payload)
+    return MentionedStatementsGeneratedContext(
+        event="mentioned_statements",
+        human_message_id=human_message_id,
+        metadata_json=metadata,
+        mentioned_statements=tuple(metadata["mentioned_statements"]),
+    )
 
 
 def mentioned_statements_from_generated_context_record(
