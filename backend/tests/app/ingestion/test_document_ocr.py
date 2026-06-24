@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,7 +17,11 @@ from app.documents.alignment.service import (
 )
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.models import Document, DocumentArtifact
-from app.ingestion.ocr import DocumentOcrService, OcrSourcePdfMissingError
+from app.ingestion.ocr import (
+    DocumentOcrService,
+    OcrSourcePdfMissingError,
+    _OcrParseResult,
+)
 from app.observability.models import ObservabilityEvent
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.models import DocumentChunk
@@ -108,6 +113,53 @@ def _parser_returning_json_result(json_result: object) -> type[_SuccessfulParser
     return _Parser
 
 
+def test_ocr_parse_result_rejects_empty_markdown() -> None:
+    with pytest.raises(ValueError, match="OCR markdown output was empty."):
+        _OcrParseResult(
+            markdown=" \n\t",
+            blocks=canonical_ocr_payload("Parsed OCR", index=1),
+        )
+
+
+def test_ocr_parse_result_exposes_summary_payload() -> None:
+    parse_result = _OcrParseResult(
+        markdown="# Parsed OCR",
+        blocks=canonical_ocr_payload("Parsed OCR", index=1),
+    )
+
+    assert parse_result.summary_payload() == {
+        "markdown_char_count": len("# Parsed OCR"),
+        "page_count": 1,
+        "block_count": 1,
+    }
+
+
+def test_run_ocr_returns_parse_result_after_sanitizing_outputs(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    class _Parser(_SuccessfulParser):
+        def parse(self, path: str, save_layout_visualization: bool = False):
+            assert Path(path).exists()
+            assert Path(path).read_bytes() == b"%PDF-1.4 fake"
+            assert save_layout_visualization is False
+            return _FakeParseResult(
+                markdown_result="# Parsed \x00OCR",
+                json_result=canonical_ocr_payload("Parsed \x00OCR", index=1),
+            )
+
+    input_pdf_path = tmp_path / "source.pdf"
+    input_pdf_path.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _Parser)
+    service = DocumentOcrService(object(), runtime_manager=_FakeRuntimeManager())
+
+    result = service._run_ocr(input_pdf_path)
+
+    assert isinstance(result, _OcrParseResult)
+    assert result.markdown == "# Parsed OCR"
+    assert result.blocks == canonical_ocr_payload("Parsed OCR", index=1)
+
+
 async def _events_for_document(session_factory, document_id: UUID):
     async with session_factory() as session:
         return (
@@ -117,6 +169,13 @@ async def _events_for_document(session_factory, document_id: UUID):
                 )
             )
         ).all()
+
+
+def _payload_subset(
+    payload_json: dict[str, Any],
+    expected_payload: dict[str, Any],
+) -> bool:
+    return {key: payload_json[key] for key in expected_payload} == expected_payload
 
 
 async def test_document_ocr_service_persists_results(
@@ -240,14 +299,21 @@ async def test_document_ocr_service_records_success_stage_events(
     assert runtime_ready.payload_json["ocr_manage_container"] is True
     assert runtime_ready.payload_json["verify_generation"] is True
 
+    expected_summary_payload = {
+        "markdown_char_count": len("# Parsed OCR"),
+        "page_count": 1,
+        "block_count": 1,
+    }
     parse_succeeded = by_type["document_pipeline.ocr.parse.succeeded"]
     assert parse_succeeded.duration_ms is not None
-    assert parse_succeeded.payload_json["markdown_char_count"] == len("# Parsed OCR")
-    assert parse_succeeded.payload_json["page_count"] == 1
-    assert parse_succeeded.payload_json["block_count"] == 1
+    assert _payload_subset(parse_succeeded.payload_json, expected_summary_payload)
+
+    storage_started = by_type["document_pipeline.ocr.storage.started"]
+    assert _payload_subset(storage_started.payload_json, expected_summary_payload)
 
     storage_completed = by_type["document_pipeline.ocr.storage.completed"]
     assert storage_completed.duration_ms is not None
+    assert _payload_subset(storage_completed.payload_json, expected_summary_payload)
     assert storage_completed.payload_json["alignment_pages_built_or_replaced"] is True
 
     alignment_completed = by_type[

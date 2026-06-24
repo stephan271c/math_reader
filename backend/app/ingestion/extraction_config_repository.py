@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -8,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
 from app.ingestion.models import ExtractionPipelineConfigRecord
-from app.ingestion.schemas import ResolvedExtractionPipelineConfig
+
+if TYPE_CHECKING:
+    from app.ingestion.extraction_config_handoff import ExtractionConfigHandoffPlan
 
 
 class ExtractionPipelineConfigRepository:
@@ -19,17 +22,15 @@ class ExtractionPipelineConfigRepository:
         self,
         *,
         document_id: UUID,
-        config: ResolvedExtractionPipelineConfig,
+        plan: ExtractionConfigHandoffPlan,
         expires_at: datetime,
     ) -> ExtractionPipelineConfigRecord:
         expires_at = _require_aware_utc(expires_at)
+        config = plan.resolved_config
         record = ExtractionPipelineConfigRecord(
             document_id=document_id,
-            source=config.source,
-            # Plaintext is a temporary DB handoff because there is no encryption
-            # helper here yet. Request keys must expire at expires_at and are stored
-            # only to keep secrets out of Celery/Redis task transport.
-            api_key=config.api_key if config.source == "request" else None,
+            source=plan.credential_source,
+            api_key=plan.api_key_for_record(),
             model=config.model,
             provider=config.provider,
             base_url=config.base_url,
@@ -94,9 +95,6 @@ class ExtractionPipelineConfigRepository:
             )
         )
         return dml_rowcount(result)
-
-    async def delete_expired(self, *, now: datetime) -> int:
-        return await self.prune_expired(now=now)
 
 
 def _require_aware_utc(value: datetime) -> datetime:

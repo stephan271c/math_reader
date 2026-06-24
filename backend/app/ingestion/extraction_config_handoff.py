@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypeAlias
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -12,7 +12,6 @@ from app.core.config import Settings
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
-from app.ingestion.maintenance import best_effort_prune_expired_extraction_configs
 from app.ingestion.schemas import (
     ExtractionConfigSource,
     ResolvedExtractionPipelineConfig,
@@ -21,63 +20,167 @@ from app.ingestion.schemas import (
 
 ExtractionConfigReferenceKind = Literal["database", "environment"]
 ExtractionConfigReferencePayload = dict[str, str]
+ExtractionConfigHandoffMode = Literal[
+    "request_database",
+    "environment_database",
+    "environment_task",
+]
+
+_HANDOFF_MODE_BY_STATE: dict[
+    tuple[ExtractionConfigSource, ExtractionConfigReferenceKind],
+    ExtractionConfigHandoffMode,
+] = {
+    ("request", "database"): "request_database",
+    ("environment", "database"): "environment_database",
+    ("environment", "environment"): "environment_task",
+}
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class ExtractionConfigHandoffPlan:
+    resolved_config: ResolvedExtractionPipelineConfig
+    _mode: ExtractionConfigHandoffMode
+
+    def __init__(self, resolved_config: ResolvedExtractionPipelineConfig) -> None:
+        handoff = resolved_config.handoff
+        mode = (
+            None
+            if handoff == "none"
+            else _HANDOFF_MODE_BY_STATE.get((resolved_config.source, handoff))
+        )
+        if mode is None:
+            raise ValueError(
+                "Unsupported extraction config handoff combination: "
+                f"source={resolved_config.source!r}, "
+                f"handoff={resolved_config.handoff!r}."
+            )
+        object.__setattr__(self, "resolved_config", resolved_config)
+        object.__setattr__(self, "_mode", mode)
+
+    @classmethod
+    def from_resolved_config(
+        cls,
+        config: ResolvedExtractionPipelineConfig,
+    ) -> "ExtractionConfigHandoffPlan":
+        return cls(config)
+
+    @property
+    def credential_source(self) -> ExtractionConfigSource:
+        return self.resolved_config.source
+
+    @property
+    def task_handoff(self) -> ExtractionConfigReferenceKind:
+        if self._mode == "environment_task":
+            return "environment"
+        return "database"
+
+    @property
+    def requires_database_handoff(self) -> bool:
+        return self._mode != "environment_task"
+
+    @property
+    def resolves_credentials_from_settings(self) -> bool:
+        return self._mode in {"environment_database", "environment_task"}
+
+    def api_key_for_record(self) -> str | None:
+        if self._mode == "request_database":
+            return self.resolved_config.api_key
+        return None
+
+    def environment_reference(self) -> "EnvironmentExtractionConfigReference":
+        if self._mode != "environment_task":
+            raise ValueError("Extraction config plan does not use environment handoff.")
+        return EnvironmentExtractionConfigReference()
 
 
 @dataclass(frozen=True, slots=True)
-class ExtractionConfigReference:
-    kind: ExtractionConfigReferenceKind
-    config_id: UUID | None = None
-
-    @classmethod
-    def database(cls, config_id: UUID) -> "ExtractionConfigReference":
-        return cls(kind="database", config_id=config_id)
-
-    @classmethod
-    def environment(cls) -> "ExtractionConfigReference":
-        return cls(kind="environment")
-
-    def to_task_arg(self) -> ExtractionConfigReferencePayload:
-        if self.kind == "environment":
-            return {"kind": "environment"}
-        if self.config_id is None:
-            raise ValueError("Database extraction config reference requires config_id.")
-        return {"kind": "database", "config_id": str(self.config_id)}
+class DatabaseExtractionConfigReference:
+    config_id: UUID
 
     @classmethod
     def from_task_arg(
         cls,
         value: Mapping[str, Any] | None,
-    ) -> "ExtractionConfigReference":
-        if value is None:
+    ) -> "DatabaseExtractionConfigReference":
+        reference = parse_extraction_config_reference(value)
+        if not isinstance(reference, cls):
             raise ValueError(
-                "Statement extraction requires an extraction config reference."
+                "Database extraction config reference requires database kind."
             )
-        if not isinstance(value, Mapping):
-            raise ValueError("Extraction config reference must be an object.")
+        return reference
 
-        kind = value.get("kind")
-        if kind == "environment":
-            if "config_id" in value and value.get("config_id") not in (None, ""):
-                raise ValueError(
-                    "Environment extraction config reference must not include config_id."
-                )
-            return cls.environment()
-        if kind == "database":
-            raw_config_id = value.get("config_id")
-            if not isinstance(raw_config_id, str) or raw_config_id == "":
-                raise ValueError(
-                    "Database extraction config reference requires config_id."
-                )
-            try:
-                config_id = UUID(raw_config_id)
-            except ValueError as exc:
-                raise ValueError(
-                    "Invalid extraction config reference config_id."
-                ) from exc
-            return cls.database(config_id)
+    def to_task_arg(self) -> ExtractionConfigReferencePayload:
+        return {"kind": "database", "config_id": str(self.config_id)}
+
+
+@dataclass(frozen=True, slots=True)
+class EnvironmentExtractionConfigReference:
+    @classmethod
+    def from_task_arg(
+        cls,
+        value: Mapping[str, Any] | None,
+    ) -> "EnvironmentExtractionConfigReference":
+        reference = parse_extraction_config_reference(value)
+        if not isinstance(reference, cls):
+            raise ValueError(
+                "Environment extraction config reference requires environment kind."
+            )
+        return reference
+
+    def to_task_arg(self) -> ExtractionConfigReferencePayload:
+        return {"kind": "environment"}
+
+
+ExtractionTaskReference: TypeAlias = (
+    DatabaseExtractionConfigReference | EnvironmentExtractionConfigReference
+)
+
+
+class ExtractionConfigReference:
+    @staticmethod
+    def database(config_id: UUID) -> DatabaseExtractionConfigReference:
+        return DatabaseExtractionConfigReference(config_id=config_id)
+
+    @staticmethod
+    def environment() -> EnvironmentExtractionConfigReference:
+        return EnvironmentExtractionConfigReference()
+
+    @staticmethod
+    def from_task_arg(
+        value: Mapping[str, Any] | None,
+    ) -> ExtractionTaskReference:
+        return parse_extraction_config_reference(value)
+
+
+def parse_extraction_config_reference(
+    value: Mapping[str, Any] | None,
+) -> ExtractionTaskReference:
+    if value is None:
         raise ValueError(
-            "Extraction config reference kind must be database or environment."
+            "Statement extraction requires an extraction config reference."
         )
+    if not isinstance(value, Mapping):
+        raise ValueError("Extraction config reference must be an object.")
+
+    kind = value.get("kind")
+    if kind == "environment":
+        if "config_id" in value and value.get("config_id") not in (None, ""):
+            raise ValueError(
+                "Environment extraction config reference must not include config_id."
+            )
+        return EnvironmentExtractionConfigReference()
+    if kind == "database":
+        raw_config_id = value.get("config_id")
+        if not isinstance(raw_config_id, str) or raw_config_id == "":
+            raise ValueError("Database extraction config reference requires config_id.")
+        try:
+            config_id = UUID(raw_config_id)
+        except ValueError as exc:
+            raise ValueError("Invalid extraction config reference config_id.") from exc
+        return DatabaseExtractionConfigReference(config_id=config_id)
+    raise ValueError(
+        "Extraction config reference kind must be database or environment."
+    )
 
 
 class ExtractionConfigResolver:
@@ -96,23 +199,13 @@ class ExtractionConfigResolver:
         *,
         document_id: UUID,
     ) -> ResolvedExtractionPipelineConfig:
-        try:
-            reference = ExtractionConfigReference.from_task_arg(reference_arg)
-            if reference.kind == "environment":
-                return self._environment_extraction_config()
-            if reference.config_id is None:
-                raise ValueError(
-                    "Database extraction config reference requires config_id."
-                )
-            return await self._database_extraction_config(
-                reference.config_id,
-                document_id=document_id,
-            )
-        finally:
-            await best_effort_prune_expired_extraction_configs(
-                self.session_factory,
-                now=datetime.now(UTC),
-            )
+        reference = parse_extraction_config_reference(reference_arg)
+        if isinstance(reference, EnvironmentExtractionConfigReference):
+            return self._environment_extraction_config()
+        return await self._database_extraction_config(
+            reference.config_id,
+            document_id=document_id,
+        )
 
     async def _database_extraction_config(
         self,

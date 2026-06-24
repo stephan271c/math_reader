@@ -81,12 +81,6 @@ class StatementPipelineTelemetryAdapter:
         )
 
 
-def statement_pipeline_observer(
-    recorder: PipelineStageRecorder,
-) -> StatementPipelineTelemetryAdapter:
-    return StatementPipelineTelemetryAdapter(recorder)
-
-
 class StatementLlmUsageRecorder:
     def __init__(
         self,
@@ -119,10 +113,7 @@ class StatementLlmUsageRecorder:
         return self._operation
 
     async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
-        correlation = _statement_correlation(
-            base_correlation=self.correlation,
-            llm_call_id=telemetry.llm_call_id,
-        )
+        correlation = self.correlation.merge(llm_call_id=telemetry.llm_call_id)
         self.logger.info(
             "Statement extraction LiteLLM call recorded.",
             extra={
@@ -167,14 +158,6 @@ class StatementLlmUsageRecorder:
                 "Failed to record statement extraction LLM usage event.",
                 exc_info=True,
             )
-
-
-def _statement_correlation(
-    *,
-    base_correlation: CorrelationSnapshot,
-    llm_call_id: str,
-) -> CorrelationSnapshot:
-    return base_correlation.merge(llm_call_id=llm_call_id)
 
 
 def _statement_telemetry_message(*, stage: str, status: str) -> str:

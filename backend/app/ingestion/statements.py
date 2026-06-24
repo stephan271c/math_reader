@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import logging
-from typing import Any
+from typing import Any, Mapping
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -19,7 +20,7 @@ from app.documents.ocr_source import (
 from app.ingestion.extraction_cache import DocumentStatementExtractionCache
 from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
-    statement_pipeline_observer,
+    StatementPipelineTelemetryAdapter,
     statement_stage_recorder,
 )
 from app.observability.contracts import CorrelationSnapshot
@@ -33,9 +34,37 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
-class _ResolvedStatementStoreResult:
-    result: dict[str, Any]
-    statement_count: int
+class StoredStatementExtractionResult:
+    app_resolved_statements: AppResolvedStatements
+    _response_payload: Mapping[str, Any]
+
+    @classmethod
+    def from_pipeline_payload(
+        cls,
+        result: Mapping[str, Any],
+    ) -> StoredStatementExtractionResult:
+        if "resolved_statements" not in result:
+            raise ValueError("Statement pipeline result requires resolved_statements.")
+        app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
+            result["resolved_statements"]
+        )
+        response_payload = {
+            key: deepcopy(value)
+            for key, value in result.items()
+            if key != "resolved_statements"
+        }
+        response_payload["resolved_statements"] = app_resolved_statements.as_dict()
+        return cls(
+            app_resolved_statements=app_resolved_statements,
+            _response_payload=response_payload,
+        )
+
+    @property
+    def statement_count(self) -> int:
+        return len(self.app_resolved_statements.statement_rows())
+
+    def as_response_payload(self) -> dict[str, Any]:
+        return deepcopy(dict(self._response_payload))
 
 
 class StatementExtractionService:
@@ -118,7 +147,7 @@ class StatementExtractionService:
             ),
             force_refresh=force_refresh,
             progress_callback=report_progress,
-            observer=statement_pipeline_observer(stage_recorder),
+            observer=StatementPipelineTelemetryAdapter(stage_recorder),
             usage_observer=usage_recorder,
         )
         stored = await run_observed_stage(
@@ -135,7 +164,7 @@ class StatementExtractionService:
             completed_payload=lambda value: {"statement_count": value.statement_count},
             failed_message="Statement extraction resolved statement storage failed.",
         )
-        return stored.result
+        return stored.as_response_payload()
 
     async def _store_resolved_statements(
         self,
@@ -143,26 +172,18 @@ class StatementExtractionService:
         document_id: UUID,
         result: dict[str, Any],
         ocr_markdown: str,
-    ) -> _ResolvedStatementStoreResult:
+    ) -> StoredStatementExtractionResult:
         async with self.session_factory() as session:
-            updated_result = dict(result)
-            app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
-                updated_result["resolved_statements"]
+            stored_result = StoredStatementExtractionResult.from_pipeline_payload(
+                result
             )
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
-                app_resolved_statements=app_resolved_statements,
+                app_resolved_statements=stored_result.app_resolved_statements,
                 ocr_markdown=ocr_markdown,
             )
-            updated_result["resolved_statements"] = app_resolved_statements.as_dict()
             await session.commit()
-            statement_count = len(
-                updated_result["resolved_statements"].get("statements", [])
-            )
-            return _ResolvedStatementStoreResult(
-                result=updated_result,
-                statement_count=statement_count,
-            )
+            return stored_result
 
 
 def _source_ocr_loaded_payload(

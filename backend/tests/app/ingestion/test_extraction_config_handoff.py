@@ -7,26 +7,21 @@ from sqlalchemy import select
 
 from app.core.config import Settings
 from app.ingestion.extraction_config_handoff import (
+    DatabaseExtractionConfigReference,
+    EnvironmentExtractionConfigReference,
+    ExtractionConfigHandoffPlan,
     ExtractionConfigReference,
     ExtractionConfigResolver,
+    parse_extraction_config_reference,
 )
 from app.ingestion.models import ExtractionPipelineConfigRecord
+from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 
 
-async def test_resolver_resolves_environment_reference_and_prunes(
+async def test_resolver_resolves_environment_reference_without_pruning(
     session_factory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = uuid4()
-    calls: list[object] = []
-
-    async def fake_prune(session_factory_arg, *, now=None):
-        calls.append((session_factory_arg, now))
-
-    monkeypatch.setattr(
-        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
-        fake_prune,
-    )
 
     config = await ExtractionConfigResolver(
         session_factory,
@@ -50,7 +45,6 @@ async def test_resolver_resolves_environment_reference_and_prunes(
     assert config.chunk_limit == 23456
     assert config.source == "environment"
     assert config.handoff == "environment"
-    assert calls and calls[0][0] is session_factory
     async with session_factory() as session:
         record = await session.scalar(
             select(ExtractionPipelineConfigRecord).where(
@@ -79,7 +73,6 @@ async def test_resolver_rejects_incomplete_environment_reference_config(
 async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     session_factory,
     app_factory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document()
     extraction_config_id = await app_factory.env_backed_extraction_config_record(
@@ -91,16 +84,6 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
         chunk_limit=12345,
         reasoning_effort="medium",
     )
-    calls: list[object] = []
-
-    async def fake_prune(session_factory_arg, *, now=None):
-        calls.append((session_factory_arg, now))
-
-    monkeypatch.setattr(
-        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
-        fake_prune,
-    )
-
     config = await ExtractionConfigResolver(
         session_factory,
         settings=Settings(
@@ -120,7 +103,6 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     assert config.reasoning_effort == "medium"
     assert config.source == "environment"
     assert config.handoff == "database"
-    assert len(calls) == 1
     async with session_factory() as session:
         record = await session.get(
             ExtractionPipelineConfigRecord,
@@ -131,7 +113,7 @@ async def test_resolver_replaces_env_sourced_record_secret_and_marks_consumed(
     assert record.consumed_at is not None
 
 
-async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
+async def test_resolver_does_not_prune_expired_handoff_rows_after_database_resolution(
     session_factory,
     app_factory,
 ) -> None:
@@ -175,7 +157,7 @@ async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
 
     assert consumed_record is not None
     assert consumed_record.consumed_at is not None
-    assert expired_record is None
+    assert expired_record is not None
 
 
 @pytest.mark.parametrize(
@@ -191,22 +173,11 @@ async def test_resolver_prunes_expired_handoff_rows_after_database_resolution(
         ),
     ),
 )
-async def test_resolver_prunes_after_database_reference_failures(
+async def test_resolver_does_not_prune_after_database_reference_failures(
     session_factory,
-    monkeypatch: pytest.MonkeyPatch,
     reference_arg,
     match: str,
 ) -> None:
-    calls: list[object] = []
-
-    async def fake_prune(session_factory_arg, *, now=None):
-        calls.append((session_factory_arg, now))
-
-    monkeypatch.setattr(
-        "app.ingestion.extraction_config_handoff.best_effort_prune_expired_extraction_configs",
-        fake_prune,
-    )
-
     with pytest.raises(ValueError, match=match):
         await ExtractionConfigResolver(
             session_factory,
@@ -216,5 +187,82 @@ async def test_resolver_prunes_after_database_reference_failures(
             document_id=uuid4(),
         )
 
-    assert len(calls) == 1
-    assert calls[0][0] is session_factory
+
+def test_database_reference_requires_uuid_at_construction() -> None:
+    with pytest.raises(TypeError):
+        DatabaseExtractionConfigReference()  # type: ignore[call-arg]
+
+
+def test_environment_reference_payload_rejects_config_id() -> None:
+    with pytest.raises(ValueError, match="must not include config_id"):
+        parse_extraction_config_reference(
+            {"kind": "environment", "config_id": str(uuid4())}
+        )
+
+
+def test_reference_payload_round_trips_database_and_environment() -> None:
+    config_id = uuid4()
+
+    database = DatabaseExtractionConfigReference(config_id)
+    environment = EnvironmentExtractionConfigReference()
+
+    assert parse_extraction_config_reference(database.to_task_arg()) == database
+    assert parse_extraction_config_reference(environment.to_task_arg()) == environment
+
+
+def test_handoff_plan_accepts_supported_combinations() -> None:
+    request_plan = ExtractionConfigHandoffPlan.from_resolved_config(
+        _resolved_config(source="request", handoff="database")
+    )
+    env_task_plan = ExtractionConfigHandoffPlan.from_resolved_config(
+        _resolved_config(source="environment", handoff="environment")
+    )
+    env_database_plan = ExtractionConfigHandoffPlan.from_resolved_config(
+        _resolved_config(source="environment", handoff="database")
+    )
+
+    assert request_plan.requires_database_handoff is True
+    assert request_plan.credential_source == "request"
+    assert request_plan.task_handoff == "database"
+    assert request_plan.api_key_for_record() == "key"
+    assert env_task_plan.requires_database_handoff is False
+    assert env_task_plan.credential_source == "environment"
+    assert env_task_plan.task_handoff == "environment"
+    assert env_task_plan.api_key_for_record() is None
+    assert env_database_plan.requires_database_handoff is True
+    assert env_database_plan.resolves_credentials_from_settings is True
+    assert env_database_plan.api_key_for_record() is None
+
+
+@pytest.mark.parametrize(
+    ("source", "handoff"),
+    (
+        ("request", "environment"),
+        ("request", "none"),
+        ("environment", "none"),
+    ),
+)
+def test_handoff_plan_rejects_unsupported_combinations(source, handoff) -> None:
+    with pytest.raises(ValueError, match="Unsupported extraction config handoff"):
+        ExtractionConfigHandoffPlan.from_resolved_config(
+            _resolved_config(source=source, handoff=handoff)
+        )
+
+    with pytest.raises(ValueError, match="Unsupported extraction config handoff"):
+        ExtractionConfigHandoffPlan(_resolved_config(source=source, handoff=handoff))
+
+
+def _resolved_config(
+    *,
+    source: str,
+    handoff: str,
+) -> ResolvedExtractionPipelineConfig:
+    return ResolvedExtractionPipelineConfig(
+        api_key="key",
+        model="model",
+        provider="openrouter",
+        base_url="https://example.test/v1",
+        chunk_limit=10000,
+        source=source,
+        handoff=handoff,
+    )

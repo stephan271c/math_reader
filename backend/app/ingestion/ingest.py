@@ -25,13 +25,8 @@ from app.documents.repositories.artifacts import (
     require_ocr_source_artifact,
 )
 from app.documents.repositories.documents import DocumentsRepository
-from app.document_pipeline.dispatch import (
-    enqueue_document_ocr,
-    enqueue_document_statements,
-)
 from app.ingestion.extraction_config_dispatcher import (
     ExtractionConfigHandoffDispatcher,
-    ExtractionConfigReferencePayload,
 )
 from app.ingestion.schemas import (
     ResolvedExtractionPipelineConfig,
@@ -68,8 +63,6 @@ class DocumentIngestService:
             or ExtractionConfigHandoffDispatcher(
                 self.session_factory,
                 settings=self.settings,
-                ocr_dispatch=_dispatch_ocr,
-                statement_dispatch=_dispatch_statements,
             )
         )
 
@@ -245,32 +238,6 @@ class DocumentIngestService:
 
         await self.projects.add_documents(project_id, document_ids)
         return documents
-
-
-def _dispatch_ocr(
-    document_id: UUID,
-    extraction_config_reference: ExtractionConfigReferencePayload | None,
-    parent_request_id: str | None,
-):
-    return enqueue_document_ocr(
-        document_id,
-        extraction_config_reference,
-        parent_request_id=parent_request_id,
-    )
-
-
-def _dispatch_statements(
-    document_id: UUID,
-    extraction_config_reference: ExtractionConfigReferencePayload,
-    force_refresh: bool,
-    parent_request_id: str | None,
-):
-    return enqueue_document_statements(
-        document_id,
-        extraction_config_reference,
-        force_refresh,
-        parent_request_id=parent_request_id,
-    )
 
 
 def _uuid_from_orm_value(value: object) -> UUID:

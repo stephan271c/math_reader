@@ -25,6 +25,19 @@ def _patch_task_session_factory_context(monkeypatch, session_factory) -> None:
     )
 
 
+def _run_process_document_ocr_task(
+    document_id: str,
+    extraction_config_reference: dict[str, str] | None,
+    *,
+    task_id: str = "ocr-test-task-id",
+) -> None:
+    process_document_ocr_task.push_request(id=task_id, retries=0, headers={})
+    try:
+        process_document_ocr_task.run(document_id, extraction_config_reference)
+    finally:
+        process_document_ocr_task.pop_request()
+
+
 def test_process_document_ocr_task_invokes_service_and_continues_flow(
     monkeypatch,
 ) -> None:
@@ -65,11 +78,17 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
 
     document_id = uuid4()
     extraction_config_reference = ExtractionConfigReference.environment().to_task_arg()
-    process_document_ocr_task.run(str(document_id), extraction_config_reference)
+    task_id = "ocr-service-flow-task-id"
+    _run_process_document_ocr_task(
+        str(document_id),
+        extraction_config_reference,
+        task_id=task_id,
+    )
 
     expected_correlation = CorrelationSnapshot(
         document_id=document_id,
         pipeline_phase="ocr",
+        celery_task_id=task_id,
     )
     assert captured["session_factory"] is session_factory
     assert captured["flow_session_factory"] is session_factory
@@ -114,7 +133,8 @@ def test_process_document_ocr_task_continues_flow_without_config(monkeypatch) ->
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
 
     document_id = uuid4()
-    process_document_ocr_task.run(str(document_id), None)
+    task_id = "ocr-no-config-task-id"
+    _run_process_document_ocr_task(str(document_id), None, task_id=task_id)
 
     assert captured["document_id"] == document_id
     assert captured["flow_phase"] == PipelinePhase.OCR
@@ -123,6 +143,7 @@ def test_process_document_ocr_task_continues_flow_without_config(monkeypatch) ->
     assert captured["flow_correlation"] == CorrelationSnapshot(
         document_id=document_id,
         pipeline_phase="ocr",
+        celery_task_id=task_id,
     )
 
 
@@ -153,7 +174,11 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
     )
 
     try:
-        process_document_ocr_task.run(str(uuid4()), None)
+        _run_process_document_ocr_task(
+            str(uuid4()),
+            None,
+            task_id="ocr-failing-service-task-id",
+        )
     except RuntimeError as exc:
         assert str(exc) == "ocr failed"
     else:
@@ -209,9 +234,10 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
     ).to_task_arg()
 
     try:
-        process_document_ocr_task.run(
+        _run_process_document_ocr_task(
             str(document_id),
             extraction_config_reference,
+            task_id="ocr-flow-enqueue-failure-task-id",
         )
     except ConnectionError as exc:
         assert str(exc) == "Redis is unavailable."

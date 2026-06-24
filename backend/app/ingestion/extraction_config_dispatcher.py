@@ -11,8 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.ingestion.extraction_config_handoff import (
-    ExtractionConfigReference,
-    ExtractionConfigReferencePayload,
+    DatabaseExtractionConfigReference,
+    ExtractionConfigHandoffPlan,
+    ExtractionTaskReference,
 )
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
@@ -26,18 +27,18 @@ logger = logging.getLogger(__name__)
 
 
 OcrDispatch = Callable[
-    [UUID, ExtractionConfigReferencePayload | None, str | None],
+    [UUID, ExtractionTaskReference | None, str | None],
     EnqueuedPipelineTask,
 ]
 StatementDispatch = Callable[
-    [UUID, ExtractionConfigReferencePayload, bool, str | None],
+    [UUID, ExtractionTaskReference, bool, str | None],
     EnqueuedPipelineTask,
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class PreparedExtractionConfigReference:
-    task_arg: ExtractionConfigReferencePayload | None
+    task_arg: ExtractionTaskReference | None
     newly_created_config_id: UUID | None = None
 
 
@@ -117,9 +118,10 @@ class ExtractionConfigHandoffDispatcher:
     ) -> PreparedExtractionConfigReference:
         if extraction_config is None:
             return PreparedExtractionConfigReference(task_arg=None)
-        if extraction_config.handoff == "environment":
+        plan = ExtractionConfigHandoffPlan.from_resolved_config(extraction_config)
+        if not plan.requires_database_handoff:
             return PreparedExtractionConfigReference(
-                task_arg=ExtractionConfigReference.environment().to_task_arg()
+                task_arg=plan.environment_reference()
             )
 
         expires_at = datetime.now(UTC) + timedelta(
@@ -127,7 +129,7 @@ class ExtractionConfigHandoffDispatcher:
         )
         record_id = await self._create_extraction_config_handoff(
             document_id=document_id,
-            config=extraction_config,
+            plan=plan,
             expires_at=expires_at,
         )
         await best_effort_prune_expired_extraction_configs(
@@ -135,7 +137,7 @@ class ExtractionConfigHandoffDispatcher:
             now=datetime.now(UTC),
         )
         return PreparedExtractionConfigReference(
-            task_arg=ExtractionConfigReference.database(record_id).to_task_arg(),
+            task_arg=DatabaseExtractionConfigReference(record_id),
             newly_created_config_id=record_id,
         )
 
@@ -162,14 +164,14 @@ class ExtractionConfigHandoffDispatcher:
         self,
         *,
         document_id: UUID,
-        config: ResolvedExtractionPipelineConfig,
+        plan: ExtractionConfigHandoffPlan,
         expires_at: datetime,
     ) -> UUID:
         async with self.session_factory() as session:
             async with session.begin():
                 record = await ExtractionPipelineConfigRepository(session).create(
                     document_id=document_id,
-                    config=config,
+                    plan=plan,
                     expires_at=expires_at,
                 )
                 return _uuid_from_orm_value(record.id)
@@ -177,7 +179,7 @@ class ExtractionConfigHandoffDispatcher:
 
 def _enqueue_document_ocr(
     document_id: UUID,
-    extraction_config_reference: ExtractionConfigReferencePayload | None,
+    extraction_config_reference: ExtractionTaskReference | None,
     parent_request_id: str | None,
 ) -> EnqueuedPipelineTask:
     from app.document_pipeline.dispatch import enqueue_document_ocr
@@ -191,7 +193,7 @@ def _enqueue_document_ocr(
 
 def _enqueue_document_statements(
     document_id: UUID,
-    extraction_config_reference: ExtractionConfigReferencePayload,
+    extraction_config_reference: ExtractionTaskReference,
     force_refresh: bool,
     parent_request_id: str | None,
 ) -> EnqueuedPipelineTask:

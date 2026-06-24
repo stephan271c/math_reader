@@ -53,6 +53,17 @@ class _OcrParseResult:
     markdown: str
     blocks: OcrBlocksPayload
 
+    def __post_init__(self) -> None:
+        if not self.markdown.strip():
+            raise ValueError("OCR markdown output was empty.")
+
+    def summary_payload(self) -> dict[str, int]:
+        return {
+            "markdown_char_count": len(self.markdown),
+            "page_count": len(self.blocks),
+            "block_count": sum(len(page) for page in self.blocks),
+        }
+
 
 class DocumentOcrService:
     def __init__(
@@ -174,10 +185,7 @@ class DocumentOcrService:
                 self._run_ocr_with_tempfile,
                 source_pdf,
             ),
-            completed_payload=lambda result: _parse_summary_payload(
-                result.markdown,
-                result.blocks,
-            ),
+            completed_payload=lambda result: result.summary_payload(),
             failed_message=f"OCR {stage} failed.",
             failed_payload={"stage": stage},
         )
@@ -191,10 +199,7 @@ class DocumentOcrService:
         recorder: PipelineStageRecorder,
     ) -> None:
         stage = "storage"
-        parse_payload = _parse_summary_payload(
-            parse_result.markdown,
-            parse_result.blocks,
-        )
+        parse_payload = parse_result.summary_payload()
         await run_observed_stage(
             recorder=recorder,
             stage=stage,
@@ -244,13 +249,9 @@ class DocumentOcrService:
         with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
             input_pdf_path = Path(temp_dir) / "source.pdf"
             input_pdf_path.write_bytes(source_pdf)
-            markdown, blocks = self._run_ocr(input_pdf_path)
-            return _OcrParseResult(
-                markdown=markdown,
-                blocks=blocks,
-            )
+            return self._run_ocr(input_pdf_path)
 
-    def _run_ocr(self, input_pdf_path: Path) -> tuple[str, OcrBlocksPayload]:
+    def _run_ocr(self, input_pdf_path: Path) -> _OcrParseResult:
         with GlmOcr(
             mode="selfhosted",
             model="glm-ocr",
@@ -263,13 +264,11 @@ class DocumentOcrService:
 
         markdown = result.markdown_result or ""
         markdown = strip_nul_chars(markdown)
-        if not markdown.strip():
-            raise ValueError("OCR markdown output was empty.")
 
         raw_blocks = strip_nul_chars(result.json_result)
         blocks = parse_glm_ocr_blocks_payload(raw_blocks)
 
-        return markdown, blocks
+        return _OcrParseResult(markdown=markdown, blocks=blocks)
 
     async def _store_ocr_success_and_build_or_replace_alignment_pages(
         self,
@@ -362,17 +361,6 @@ class DocumentOcrService:
             "ocr_manage_container": self.settings.ocr_manage_container,
             "verify_generation": verify_generation,
         }
-
-
-def _parse_summary_payload(
-    markdown: str,
-    blocks: OcrBlocksPayload,
-) -> dict[str, int]:
-    return {
-        "markdown_char_count": len(markdown),
-        "page_count": len(blocks),
-        "block_count": sum(len(page) for page in blocks),
-    }
 
 
 def _duration_ms(start: float) -> int:

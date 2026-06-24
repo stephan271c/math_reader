@@ -126,6 +126,44 @@ def test_enqueue_document_statements_uses_named_queue(monkeypatch) -> None:
     assert dispatch.pipeline_phase == "statement_extraction"
 
 
+def test_enqueue_helpers_serialize_typed_extraction_config_references(
+    monkeypatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def capture_ocr_task(*, args, queue, headers):
+        del queue, headers
+        captured["ocr_args"] = args
+        return SimpleNamespace(id="ocr-task-id")
+
+    def capture_statement_task(*, args, queue, headers):
+        del queue, headers
+        captured["statement_args"] = args
+        return SimpleNamespace(id="statement-task-id")
+
+    monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
+    monkeypatch.setattr(
+        process_document_statements_task,
+        "apply_async",
+        capture_statement_task,
+    )
+    monkeypatch.setattr(
+        pipeline, "record_pipeline_enqueue_event", lambda *args, **kwargs: None
+    )
+
+    document_id = uuid4()
+    reference = ExtractionConfigReference.database(uuid4())
+    expected_task_arg = reference.to_task_arg()
+
+    enqueue_document_ocr(document_id, reference)
+    enqueue_document_statements(document_id, reference)
+
+    assert captured == {
+        "ocr_args": [str(document_id), expected_task_arg],
+        "statement_args": [str(document_id), expected_task_arg],
+    }
+
+
 def test_enqueue_helpers_strip_unknown_extraction_config_fields(monkeypatch) -> None:
     captured: dict[str, object] = {}
 

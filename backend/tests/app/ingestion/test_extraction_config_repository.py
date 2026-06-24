@@ -12,6 +12,11 @@ from app.documents.models import Document
 from app.ingestion.extraction_config_dispatcher import (
     ExtractionConfigHandoffDispatcher,
 )
+from app.ingestion.extraction_config_handoff import (
+    DatabaseExtractionConfigReference,
+    ExtractionConfigHandoffPlan,
+    ExtractionTaskReference,
+)
 from app.ingestion.extraction_config_repository import (
     ExtractionPipelineConfigRepository,
 )
@@ -34,16 +39,19 @@ async def test_extraction_config_repository_stores_request_secret_with_expiry(
     async with session_factory() as session:
         session.add(_document(document_id, title="Doc"))
         repository = ExtractionPipelineConfigRepository(session)
-        record = await repository.create(
-            document_id=document_id,
-            config=ResolvedExtractionPipelineConfig(
+        plan = ExtractionConfigHandoffPlan(
+            ResolvedExtractionPipelineConfig(
                 api_key="request-key",
                 model="request-model",
                 provider="openrouter",
                 base_url="https://request.test/v1",
                 chunk_limit=10000,
                 source="request",
-            ),
+            )
+        )
+        record = await repository.create(
+            document_id=document_id,
+            plan=plan,
             expires_at=now + timedelta(hours=1),
         )
         await session.commit()
@@ -68,16 +76,19 @@ async def test_extraction_config_repository_scopes_valid_lookup_to_document(
     async with session_factory() as session:
         session.add(_document(document_id, title="Doc"))
         repository = ExtractionPipelineConfigRepository(session)
-        record = await repository.create(
-            document_id=document_id,
-            config=ResolvedExtractionPipelineConfig(
+        plan = ExtractionConfigHandoffPlan(
+            ResolvedExtractionPipelineConfig(
                 api_key="request-key",
                 model="request-model",
                 provider="openrouter",
                 base_url="https://request.test/v1",
                 chunk_limit=10000,
                 source="request",
-            ),
+            )
+        )
+        record = await repository.create(
+            document_id=document_id,
+            plan=plan,
             expires_at=now + timedelta(hours=1),
         )
         await session.commit()
@@ -170,14 +181,13 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
         await session.commit()
 
     def fail_enqueue(
-        document_id, extraction_config_reference=None, *, parent_request_id
+        document_id, extraction_config_reference=None, parent_request_id=None
     ) -> None:
         raise KombuOperationalError("Redis is unavailable.")
 
     async def fail_delete(self, *, config_id) -> int:
         raise RuntimeError("cleanup failed")
 
-    monkeypatch.setattr("app.ingestion.ingest.enqueue_document_ocr", fail_enqueue)
     monkeypatch.setattr(
         ExtractionPipelineConfigRepository,
         "delete_config",
@@ -185,7 +195,13 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
     )
 
     async with session_factory() as session:
-        service = DocumentIngestService(session)
+        service = DocumentIngestService(
+            session,
+            handoff_dispatcher=ExtractionConfigHandoffDispatcher(
+                session_factory,
+                ocr_dispatch=fail_enqueue,
+            ),
+        )
         with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
             await service.enqueue_ocr_task(
                 document_id,
@@ -274,13 +290,62 @@ async def test_statement_dispatch_failure_deletes_new_handoff_row_and_reraises(
     assert rows == []
 
 
+async def test_environment_override_database_handoff_does_not_store_api_key(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    queued_references: list[ExtractionTaskReference] = []
+    async with session_factory() as session:
+        session.add(_document(document_id, title="Doc"))
+        await session.commit()
+
+    def enqueue_statements(
+        document_id, extraction_config_reference, force_refresh, parent_request_id
+    ) -> None:
+        queued_references.append(extraction_config_reference)
+
+    dispatcher = ExtractionConfigHandoffDispatcher(
+        session_factory,
+        statement_dispatch=enqueue_statements,
+    )
+
+    await dispatcher.dispatch_statements(
+        document_id,
+        extraction_config=ResolvedExtractionPipelineConfig(
+            api_key="env-key",
+            model="env-model",
+            provider="openrouter",
+            base_url="https://env.test/v1",
+            chunk_limit=12000,
+            source="environment",
+            handoff="database",
+        ),
+        force_refresh=False,
+        parent_request_id=None,
+    )
+
+    assert queued_references
+    queued_reference = queued_references[0]
+    assert isinstance(queued_reference, DatabaseExtractionConfigReference)
+    async with session_factory() as session:
+        record = await session.get(
+            ExtractionPipelineConfigRecord,
+            queued_reference.config_id,
+        )
+
+    assert record is not None
+    assert record.source == "environment"
+    assert record.api_key is None
+    assert record.model == "env-model"
+    assert record.chunk_limit == 12000
+
+
 async def test_enqueue_config_handoff_does_not_commit_caller_session(
     session_factory,
-    monkeypatch,
 ) -> None:
     document_id = uuid4()
     pending_document_id = uuid4()
-    queued_references: list[dict[str, str] | None] = []
+    queued_references: list[ExtractionTaskReference | None] = []
 
     async with session_factory() as session:
         session.add(
@@ -296,11 +361,9 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
         await session.commit()
 
     def enqueue_ocr(
-        document_id, extraction_config_reference=None, *, parent_request_id
+        document_id, extraction_config_reference=None, parent_request_id=None
     ) -> None:
         queued_references.append(extraction_config_reference)
-
-    monkeypatch.setattr("app.ingestion.ingest.enqueue_document_ocr", enqueue_ocr)
 
     async with session_factory() as session:
         session.add(
@@ -313,7 +376,14 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
                 status=DocumentStatus.uploaded,
             )
         )
-        service = DocumentIngestService(session, session_factory=session_factory)
+        service = DocumentIngestService(
+            session,
+            session_factory=session_factory,
+            handoff_dispatcher=ExtractionConfigHandoffDispatcher(
+                session_factory,
+                ocr_dispatch=enqueue_ocr,
+            ),
+        )
 
         await service.enqueue_ocr_task(
             document_id,
@@ -332,11 +402,10 @@ async def test_enqueue_config_handoff_does_not_commit_caller_session(
     async with session_factory() as session:
         pending_document = await session.get(Document, pending_document_id)
         queued_reference = queued_references[0]
-        assert queued_reference is not None
-        assert queued_reference["kind"] == "database"
+        assert isinstance(queued_reference, DatabaseExtractionConfigReference)
         handoff_record = await session.get(
             ExtractionPipelineConfigRecord,
-            UUID(queued_reference["config_id"]),
+            queued_reference.config_id,
         )
 
     assert pending_document is None

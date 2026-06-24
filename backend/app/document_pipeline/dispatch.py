@@ -8,8 +8,10 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.document_pipeline.flow import PipelinePhase
 from app.ingestion.extraction_config_handoff import (
-    ExtractionConfigReference,
+    DatabaseExtractionConfigReference,
+    EnvironmentExtractionConfigReference,
     ExtractionConfigReferencePayload,
+    parse_extraction_config_reference,
 )
 from app.observability.pipeline import (
     EnqueuedPipelineTask,
@@ -54,7 +56,10 @@ RAG_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
 def enqueue_document_ocr(
     document_id: UUID | str,
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionConfigReference | None
+        ExtractionConfigReferencePayload
+        | DatabaseExtractionConfigReference
+        | EnvironmentExtractionConfigReference
+        | None
     ) = None,
     *,
     parent_request_id: str | None = None,
@@ -78,7 +83,10 @@ def enqueue_document_ocr(
 async def async_enqueue_document_ocr(
     document_id: UUID | str,
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionConfigReference | None
+        ExtractionConfigReferencePayload
+        | DatabaseExtractionConfigReference
+        | EnvironmentExtractionConfigReference
+        | None
     ) = None,
     *,
     parent_request_id: str | None = None,
@@ -101,7 +109,9 @@ async def async_enqueue_document_ocr(
 def enqueue_document_statements(
     document_id: UUID | str,
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionConfigReference
+        ExtractionConfigReferencePayload
+        | DatabaseExtractionConfigReference
+        | EnvironmentExtractionConfigReference
     ),
     force_refresh: bool = False,
     *,
@@ -130,7 +140,9 @@ def enqueue_document_statements(
 async def async_enqueue_document_statements(
     document_id: UUID | str,
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionConfigReference
+        ExtractionConfigReferencePayload
+        | DatabaseExtractionConfigReference
+        | EnvironmentExtractionConfigReference
     ),
     force_refresh: bool = False,
     *,
@@ -199,7 +211,10 @@ async def async_enqueue_pipeline_phase(
     *,
     document_id: UUID | str,
     extraction_config_reference: (
-        ExtractionConfigReferencePayload | ExtractionConfigReference | None
+        ExtractionConfigReferencePayload
+        | DatabaseExtractionConfigReference
+        | EnvironmentExtractionConfigReference
+        | None
     ) = None,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
@@ -240,10 +255,18 @@ def _document_statements_args(
 
 
 def _extraction_config_reference_arg(
-    reference: ExtractionConfigReferencePayload | ExtractionConfigReference | None,
+    reference: (
+        ExtractionConfigReferencePayload
+        | DatabaseExtractionConfigReference
+        | EnvironmentExtractionConfigReference
+        | None
+    ),
 ) -> ExtractionConfigReferencePayload | None:
     if reference is None:
         return None
-    if isinstance(reference, ExtractionConfigReference):
+    if isinstance(
+        reference,
+        (DatabaseExtractionConfigReference, EnvironmentExtractionConfigReference),
+    ):
         return reference.to_task_arg()
-    return ExtractionConfigReference.from_task_arg(reference).to_task_arg()
+    return parse_extraction_config_reference(reference).to_task_arg()
