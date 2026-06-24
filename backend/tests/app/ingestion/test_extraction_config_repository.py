@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
 from app.documents.enums import DocumentStatus
@@ -171,7 +172,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
     def fail_enqueue(
         document_id, extraction_config_reference=None, *, parent_request_id
     ) -> None:
-        raise ConnectionError("Redis is unavailable.")
+        raise KombuOperationalError("Redis is unavailable.")
 
     async def fail_delete(self, *, config_id) -> int:
         raise RuntimeError("cleanup failed")
@@ -185,7 +186,7 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
 
     async with session_factory() as session:
         service = DocumentIngestService(session)
-        with pytest.raises(ConnectionError, match="Redis is unavailable"):
+        with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
             await service.enqueue_ocr_task(
                 document_id,
                 extraction_config=ResolvedExtractionPipelineConfig(
@@ -211,14 +212,14 @@ async def test_ocr_dispatch_failure_deletes_new_handoff_row_and_reraises(
     def fail_ocr_dispatch(
         document_id, extraction_config_reference, parent_request_id
     ) -> None:
-        raise ConnectionError("Redis is unavailable.")
+        raise KombuOperationalError("Redis is unavailable.")
 
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
         ocr_dispatch=fail_ocr_dispatch,
     )
 
-    with pytest.raises(ConnectionError, match="Redis is unavailable"):
+    with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
         await dispatcher.dispatch_ocr(
             document_id,
             extraction_config=_request_config(),
@@ -247,14 +248,14 @@ async def test_statement_dispatch_failure_deletes_new_handoff_row_and_reraises(
     def fail_statement_dispatch(
         document_id, extraction_config_reference, force_refresh, parent_request_id
     ) -> None:
-        raise ConnectionError("Redis is unavailable.")
+        raise KombuOperationalError("Redis is unavailable.")
 
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
         statement_dispatch=fail_statement_dispatch,
     )
 
-    with pytest.raises(ConnectionError, match="Redis is unavailable"):
+    with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
         await dispatcher.dispatch_statements(
             document_id,
             extraction_config=_request_config(),

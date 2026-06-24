@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import pytest
+
 from app.core.request_id import REQUEST_ID_HEADER
+from app.document_pipeline.dispatch import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from tests.app.factories import AppTestFactory
 from tests.ocr_fixtures import canonical_ocr_payload
 
@@ -55,6 +59,13 @@ async def _statement_failed_document_for_resume(
     return project_id, document_id
 
 
+async def _document_status(session_factory, document_id: UUID) -> DocumentStatus:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    return document.status
+
+
 async def test_retry_document_ocr_requeues_failed_document(
     client,
     app_factory: AppTestFactory,
@@ -88,9 +99,12 @@ async def test_retry_document_ocr_returns_503_when_enqueue_fails(
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
     captured_document_tasks,
+    session_factory,
 ) -> None:
     _, document_id = await _failed_ocr_document_for_retry(app_factory, pdf_bytes)
-    captured_document_tasks.fail_ocr_with(ConnectionError("redis secret unavailable"))
+    captured_document_tasks.fail_ocr_with(
+        DocumentPipelineDispatchError("redis secret unavailable")
+    )
 
     response = await client.post(
         f"/api/v1/documents/{document_id}/ocr/retry",
@@ -108,6 +122,30 @@ async def test_retry_document_ocr_returns_503_when_enqueue_fails(
         }
     }
     assert captured_document_tasks.ocr_calls == []
+    assert await _document_status(session_factory, document_id) == DocumentStatus.failed
+
+
+async def test_retry_document_ocr_does_not_record_programmer_enqueue_errors(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+    session_factory,
+) -> None:
+    _, document_id = await _failed_ocr_document_for_retry(app_factory, pdf_bytes)
+    captured_document_tasks.fail_ocr_with(ValueError("bad task arg"))
+
+    with pytest.raises(ValueError, match="bad task arg"):
+        await client.post(
+            f"/api/v1/documents/{document_id}/ocr/retry",
+            headers={REQUEST_ID_HEADER: "req_retry_programmer_error"},
+            json=_request_extraction_config("retry-key"),
+        )
+
+    assert captured_document_tasks.ocr_calls == []
+    assert await _document_status(session_factory, document_id) == (
+        DocumentStatus.ocr_pending
+    )
 
 
 async def test_retry_document_ocr_returns_422_for_partial_extraction_config(
@@ -170,10 +208,11 @@ async def test_resume_document_statements_returns_503_when_enqueue_fails(
     app_factory: AppTestFactory,
     pdf_bytes: bytes,
     captured_document_tasks,
+    session_factory,
 ) -> None:
     _, document_id = await _statement_failed_document_for_resume(app_factory, pdf_bytes)
     captured_document_tasks.fail_statements_with(
-        ConnectionError("provider secret unavailable")
+        DocumentPipelineDispatchError("provider secret unavailable")
     )
 
     response = await client.post(
@@ -193,6 +232,36 @@ async def test_resume_document_statements_returns_503_when_enqueue_fails(
     }
     assert captured_document_tasks.ocr_calls == []
     assert captured_document_tasks.statement_calls == []
+    assert await _document_status(session_factory, document_id) == (
+        DocumentStatus.statement_failed
+    )
+
+
+async def test_resume_document_statements_does_not_record_programmer_enqueue_errors(
+    client,
+    app_factory: AppTestFactory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+    session_factory,
+) -> None:
+    _, document_id = await _statement_failed_document_for_resume(
+        app_factory,
+        pdf_bytes,
+    )
+    captured_document_tasks.fail_statements_with(TypeError("bad task arg"))
+
+    with pytest.raises(TypeError, match="bad task arg"):
+        await client.post(
+            f"/api/v1/documents/{document_id}/statements/resume",
+            headers={REQUEST_ID_HEADER: "req_statement_programmer_error"},
+            json=_request_extraction_config("resume-key"),
+        )
+
+    assert captured_document_tasks.ocr_calls == []
+    assert captured_document_tasks.statement_calls == []
+    assert await _document_status(session_factory, document_id) == (
+        DocumentStatus.statements_pending
+    )
 
 
 async def test_resume_document_statements_returns_422_without_extraction_settings(

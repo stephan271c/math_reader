@@ -12,6 +12,7 @@ from app.api.extraction_config import (
 )
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
+from app.document_pipeline.dispatch import DocumentPipelineDispatchError
 from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_basic_document
@@ -67,7 +68,7 @@ async def resume_document_statements(
                 force_refresh=force_refresh,
                 parent_request_id=get_request_id(request),
             )
-        except Exception as exc:
+        except DocumentPipelineDispatchError as exc:
             document = await ingest.record_statement_extraction_enqueue_failure(
                 document_id
             )

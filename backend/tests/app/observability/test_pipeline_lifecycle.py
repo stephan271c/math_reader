@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import select
 
 import app.document_pipeline.dispatch as pipeline_dispatch
@@ -203,7 +204,7 @@ def test_enqueue_records_after_success_with_parent_request_header(monkeypatch) -
 
 def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
     calls: list[str] = []
-    apply_async = ApplyAsyncCapture(error=ConnectionError("redis unavailable"))
+    apply_async = ApplyAsyncCapture(error=KombuOperationalError("redis unavailable"))
 
     def record_enqueue(**_kwargs):
         calls.append("record_enqueue")
@@ -215,13 +216,17 @@ def test_enqueue_failure_does_not_record_enqueued_event(monkeypatch) -> None:
     )
     monkeypatch.setattr(pipeline, "record_pipeline_enqueue_event", record_enqueue)
 
-    with pytest.raises(ConnectionError, match="redis unavailable"):
+    with pytest.raises(
+        pipeline_dispatch.DocumentPipelineDispatchError,
+        match="Document OCR task could not be dispatched.",
+    ) as exc_info:
         pipeline_dispatch.enqueue_document_ocr(
             uuid4(),
             None,
             parent_request_id=None,
         )
 
+    assert isinstance(exc_info.value.__cause__, KombuOperationalError)
     assert apply_async.calls + calls == ["apply_async"]
 
 

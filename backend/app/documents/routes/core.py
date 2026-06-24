@@ -9,6 +9,7 @@ from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_request_extraction_config
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
+from app.document_pipeline.dispatch import DocumentPipelineDispatchError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_read_document
 from app.documents.schemas import DocumentRead
@@ -71,7 +72,7 @@ async def retry_document_ocr(
             extraction_config=resolved_extraction_config,
             parent_request_id=get_request_id(request),
         )
-    except Exception as exc:
+    except DocumentPipelineDispatchError as exc:
         document = await ingest.record_ocr_enqueue_failure(document_id)
         await session.commit()
         raise DocumentOcrEnqueueError(document_id) from exc
