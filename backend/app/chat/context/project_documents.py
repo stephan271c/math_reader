@@ -108,10 +108,14 @@ async def project_document_context_diff(
     human_message_id: UUID,
     document_loader: _ProjectDocumentLoader,
 ) -> ProjectDocumentContextDiff:
+    prior_generated_context_records = tuple(
+        record
+        for record in generated_context_records
+        if record.human_message_id != human_message_id
+    )
     known_snapshots = _latest_project_document_snapshots(
         baseline=baseline,
-        generated_context_records=generated_context_records,
-        exclude_human_id=human_message_id,
+        generated_context_records=prior_generated_context_records,
     )
     documents = await document_loader.list()
     added: list[ProjectDocumentContextEvent] = []
@@ -152,7 +156,6 @@ def _latest_project_document_snapshots(
     *,
     baseline: PdfChatContextBaseline,
     generated_context_records: Sequence[GeneratedContextRecord],
-    exclude_human_id: UUID,
 ) -> dict[str, ProjectDocumentSnapshot]:
     snapshots = dict(_baseline_project_document_snapshots(baseline))
     for record in generated_context_records:
@@ -160,8 +163,6 @@ def _latest_project_document_snapshots(
             "project_document_added",
             "project_document_changed",
         }:
-            continue
-        if record.human_message_id == exclude_human_id:
             continue
         record_snapshots = project_document_snapshots_from_generated_context_record(
             record

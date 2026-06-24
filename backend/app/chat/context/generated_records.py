@@ -99,6 +99,15 @@ def generated_context_records_from_messages(
     return tuple(records)
 
 
+def required_generated_context_record_from_message(
+    message: "ChatMessage",
+) -> GeneratedContextRecord:
+    record = GeneratedContextRecord.from_message(message)
+    if record is None:
+        raise _invariant_error(message, "expected generated context row")
+    return record
+
+
 def generated_context_record_order_key(
     record: GeneratedContextRecord,
     *,

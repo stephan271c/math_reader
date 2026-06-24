@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from app.chat.context.generated_context_event_types import ContextEvent
 from app.chat.context.generated_metadata import (
     ProjectDocumentEventsContextMetadata,
     project_document_events_context_metadata,
@@ -83,12 +82,9 @@ def parse_project_document_events_context_payload_strict(
             "project-document generated context metadata has invalid keys"
         )
 
-    events = parse_project_document_context_events_payload(payload)
-    if events is None:
-        raise GeneratedContextMetadataParseError(
-            "project-document generated context metadata has malformed "
-            "project_document_events"
-        )
+    events = _parse_project_document_context_events_payload_strict(
+        payload["project_document_events"]
+    )
     return ProjectDocumentEventsContextParseResult(
         metadata=project_document_events_context_metadata(events),
         events=events,
@@ -99,10 +95,14 @@ def parse_project_document_added_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
-    return _parse_project_document_generated_context_record(
+    from app.chat.context.generated_records import ProjectDocumentGeneratedContext
+
+    parsed = parse_project_document_events_context_payload_strict(payload)
+    return ProjectDocumentGeneratedContext(
         event="project_document_added",
         human_message_id=human_message_id,
-        payload=payload,
+        metadata_json=parsed.metadata,
+        project_document_events=parsed.events,
     )
 
 
@@ -110,43 +110,33 @@ def parse_project_document_changed_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
-    return _parse_project_document_generated_context_record(
-        event="project_document_changed",
-        human_message_id=human_message_id,
-        payload=payload,
-    )
-
-
-def _parse_project_document_generated_context_record(
-    *,
-    event: ContextEvent,
-    human_message_id: UUID,
-    payload: object,
-) -> "GeneratedContextRecord":
     from app.chat.context.generated_records import ProjectDocumentGeneratedContext
 
     parsed = parse_project_document_events_context_payload_strict(payload)
     return ProjectDocumentGeneratedContext(
-        event=event,
+        event="project_document_changed",
         human_message_id=human_message_id,
         metadata_json=parsed.metadata,
         project_document_events=parsed.events,
     )
 
 
-def parse_project_document_context_events_payload(
-    payload: object,
-) -> tuple[ProjectDocumentContextEvent, ...] | None:
-    if not isinstance(payload, Mapping):
-        return None
-    raw_events = payload.get("project_document_events")
+def _parse_project_document_context_events_payload_strict(
+    raw_events: object,
+) -> tuple[ProjectDocumentContextEvent, ...]:
     if not isinstance(raw_events, list) or not raw_events:
-        return None
+        raise GeneratedContextMetadataParseError(
+            "project-document generated context metadata has malformed "
+            "project_document_events"
+        )
     events: list[ProjectDocumentContextEvent] = []
     for raw_event in raw_events:
         context_event = project_document_context_event_from_metadata(raw_event)
         if context_event is None:
-            return None
+            raise GeneratedContextMetadataParseError(
+                "project-document generated context metadata has malformed "
+                "project_document_events"
+            )
         events.append(context_event)
     return tuple(events)
 

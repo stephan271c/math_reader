@@ -33,8 +33,8 @@ from app.chat.context.events.mentioned_statements import (
     parse_mentioned_statements_context_metadata,
 )
 from app.chat.context.events.project_documents import (
-    parse_project_document_context_events_payload,
     parse_project_document_events_context_metadata,
+    parse_project_document_events_context_payload_strict,
     project_document_event_from_generated_context_record,
     project_document_events_from_generated_context_record,
     project_document_snapshot_from_generated_context_record,
@@ -58,6 +58,7 @@ from app.chat.context.generated_records import (
     context_event,
     generated_context_record_sort_key,
     is_generated_context_message,
+    required_generated_context_record_from_message,
 )
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.models import ChatMessage
@@ -606,6 +607,29 @@ def test_generated_context_record_ignores_metadata_only_identity() -> None:
     assert record is None
 
 
+def test_required_generated_context_record_rejects_non_generated_row() -> None:
+    human_id = uuid4()
+    message = ChatMessage(
+        id=uuid4(),
+        thread_id=uuid4(),
+        role=ChatMessageRole.context,
+        content="<active_selection>text</active_selection>",
+        metadata_json={
+            "generated_context": True,
+            "context_event": "active_selection",
+            "human_message_id": str(human_id),
+            "selection": _valid_selection(),
+        },
+        is_generated_context=False,
+    )
+
+    with pytest.raises(
+        GeneratedContextInvariantError,
+        match="expected generated context row",
+    ):
+        required_generated_context_record_from_message(message)
+
+
 def test_generated_context_record_reads_valid_reading_position() -> None:
     human_id = uuid4()
     page = {
@@ -635,6 +659,7 @@ def test_generated_context_record_reads_valid_reading_position() -> None:
     record = GeneratedContextRecord.from_message(message)
 
     assert record is not None
+    assert required_generated_context_record_from_message(message) == record
     assert isinstance(record, ReadingPositionGeneratedContext)
     assert record.event == "reading_position"
     assert record.human_message_id == human_id
@@ -1335,24 +1360,49 @@ def test_empty_project_document_events_fail_persisted_draft_reconstruction() -> 
         GeneratedContextRecord.from_message(message)
 
 
-def test_project_document_payload_parser_parses_raw_payload_once() -> None:
+def test_project_document_strict_payload_parser_parses_raw_payload_once() -> None:
     document_id = str(uuid4())
     event_metadata = _project_document_event_metadata(document_id)
 
-    events = parse_project_document_context_events_payload(
+    parsed = parse_project_document_events_context_payload_strict(
         {"project_document_events": [event_metadata]}
     )
 
-    assert events is not None
-    assert [event.item["id"] for event in events] == [document_id]
-    assert events[0].to_metadata() == event_metadata
+    assert [event.item["id"] for event in parsed.events] == [document_id]
+    assert parsed.events[0].to_metadata() == event_metadata
+    assert parsed.metadata == {"project_document_events": [event_metadata]}
 
 
-def test_project_document_payload_parser_rejects_empty_events() -> None:
-    assert (
-        parse_project_document_context_events_payload({"project_document_events": []})
-        is None
-    )
+@pytest.mark.parametrize(
+    ("metadata", "match"),
+    [
+        ("bad", "must be an object"),
+        ({}, "missing project_document_events"),
+        (
+            {
+                "project_document_events": [_project_document_event_metadata("doc-1")],
+                "extra": True,
+            },
+            "invalid keys",
+        ),
+        ({"project_document_events": "bad"}, "malformed project_document_events"),
+        ({"project_document_events": []}, "malformed project_document_events"),
+        (
+            {
+                "project_document_events": [
+                    {"item": {"id": "doc-1", "title": "Paper.pdf"}}
+                ]
+            },
+            "malformed project_document_events",
+        ),
+    ],
+)
+def test_project_document_strict_payload_parser_rejects_malformed_payloads(
+    metadata: object,
+    match: str,
+) -> None:
+    with pytest.raises(GeneratedContextMetadataParseError, match=match):
+        parse_project_document_events_context_payload_strict(metadata)
 
 
 @pytest.mark.parametrize(

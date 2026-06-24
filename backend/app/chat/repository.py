@@ -27,6 +27,7 @@ from app.chat.context.events.reading_position import (
 from app.chat.context.generated_records import (
     GeneratedContextRecord,
     generated_context_record_order_key,
+    required_generated_context_record_from_message,
 )
 from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
@@ -247,9 +248,8 @@ class ChatRepository:
         )
         entries: list[tuple[ChatMessage, GeneratedContextRecord]] = []
         for message in result.all():
-            record = GeneratedContextRecord.from_message(message)
-            if record is not None:
-                entries.append((message, record))
+            record = required_generated_context_record_from_message(message)
+            entries.append((message, record))
         return [
             record
             for message, record in sorted(
@@ -281,9 +281,7 @@ class ChatRepository:
         message = result.first()
         if message is None:
             return None
-        record = GeneratedContextRecord.from_message(message)
-        if record is None:
-            return None
+        record = required_generated_context_record_from_message(message)
         current_pdf = current_pdf_from_generated_context_record(record)
         return CurrentPdfContext(
             name=current_pdf.name,
@@ -291,11 +289,10 @@ class ChatRepository:
             page=current_pdf.page,
         )
 
-    async def list_prior_generated_document_context_records(
+    async def list_project_document_generated_context_records(
         self,
         *,
         thread_id: UUID,
-        exclude_human_id: UUID,
     ) -> list[GeneratedContextRecord]:
         result = await self.session.scalars(
             _generated_context_messages_select(thread_id)
@@ -308,12 +305,7 @@ class ChatRepository:
         )
         records: list[GeneratedContextRecord] = []
         for message in result.all():
-            record = cast(
-                GeneratedContextRecord,
-                GeneratedContextRecord.from_message(message),
-            )
-            if record.human_message_id != exclude_human_id:
-                records.append(record)
+            records.append(required_generated_context_record_from_message(message))
         return records
 
     async def create_message(

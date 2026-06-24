@@ -51,11 +51,10 @@ class NewContextRepository(Protocol):
         thread_id: UUID,
     ) -> CurrentPdfContext | None: ...
 
-    async def list_prior_generated_document_context_records(
+    async def list_project_document_generated_context_records(
         self,
         *,
         thread_id: UUID,
-        exclude_human_id: UUID,
     ) -> list[GeneratedContextRecord]: ...
 
 
@@ -135,15 +134,14 @@ async def resolve_new_turn_context(
     )
     selection = selection_with_trusted_document_title(selection, baseline)
     project_documents = baseline.get("projectDocuments")
-    prior_document_context_records = (
-        await repository.list_prior_generated_document_context_records(
+    project_document_context_records = (
+        await repository.list_project_document_generated_context_records(
             thread_id=thread_id,
-            exclude_human_id=human_message_id,
         )
     )
     document_context_diff = await project_document_context_diff(
         baseline=baseline,
-        generated_context_records=prior_document_context_records,
+        generated_context_records=project_document_context_records,
         human_message_id=human_message_id,
         document_loader=document_loader,
     )

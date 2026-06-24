@@ -320,7 +320,7 @@ async def test_replace_context_messages_for_human_deletes_projected_rows_only(
     assert list(all_context_contents) == ["legacy context", "new context"]
 
 
-async def test_list_prior_generated_document_context_records_rejects_null_human_id(
+async def test_list_project_document_generated_context_records_rejects_null_human_id(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, thread_id = await _seed_thread(session_factory)
@@ -392,13 +392,14 @@ async def test_list_prior_generated_document_context_records_rejects_null_human_
             GeneratedContextInvariantError,
             match="invalid generated context human message id None",
         ):
-            await ChatRepository(session).list_prior_generated_document_context_records(
+            await ChatRepository(
+                session
+            ).list_project_document_generated_context_records(
                 thread_id=thread_id,
-                exclude_human_id=current_human_id,
             )
 
 
-async def test_list_prior_generated_document_context_records_filters_after_parsing(
+async def test_list_project_document_generated_context_records_returns_parsed_candidates(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, thread_id = await _seed_thread(session_factory)
@@ -484,18 +485,23 @@ async def test_list_prior_generated_document_context_records_filters_after_parsi
     async with session_factory() as session:
         records = await ChatRepository(
             session
-        ).list_prior_generated_document_context_records(
+        ).list_project_document_generated_context_records(
             thread_id=thread_id,
-            exclude_human_id=current_human_id,
         )
 
-    assert [record.event for record in records] == ["project_document_added"]
-    assert [record.human_message_id for record in records] == [prior_human_id]
+    assert [record.event for record in records] == [
+        "project_document_added",
+        "project_document_added",
+    ]
+    assert [record.human_message_id for record in records] == [
+        prior_human_id,
+        current_human_id,
+    ]
     assert [
         event["item"]["id"]
         for record in records
         for event in record.metadata_json["project_document_events"]
-    ] == ["doc-prior"]
+    ] == ["doc-prior", "doc-current"]
 
 
 async def test_get_latest_reading_position_context_rejects_malformed_latest_context(
