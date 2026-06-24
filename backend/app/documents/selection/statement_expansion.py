@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from typing import Literal, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,15 +14,64 @@ from app.documents.selection.response_drafts import (
     SelectionResolvedPage,
     SelectionResolvedRect,
     SelectionStatementDraft,
+    statement_expanded_resolution_method,
 )
 from app.region_geometry import AppLineRegion
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
-from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
+from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.service import StatementIndexService
 from doc_processing.selection.resolution import MatchedBlocksByPage, SelectionOffsets
 
 _STATEMENT_EXPANSION_THRESHOLD = 0.5
+StatementPart = Literal["statement", "proof"]
+_STATEMENT_PARTS: tuple[StatementPart, ...] = ("statement", "proof")
+
+
+@dataclass(frozen=True, slots=True)
+class StatementPartSpan:
+    part: StatementPart
+    offsets: SelectionOffsets
+
+    def __post_init__(self) -> None:
+        if self.part not in _STATEMENT_PARTS:
+            raise DocumentSelectionInvariantError(
+                "Statement part span part must be 'statement' or 'proof'; "
+                f"got {self.part!r}."
+            )
+        if not isinstance(self.offsets, SelectionOffsets):
+            raise DocumentSelectionInvariantError(
+                "Statement part span offsets must be SelectionOffsets."
+            )
+        if not self.offsets.has_valid_span:
+            raise DocumentSelectionInvariantError(
+                f"Statement part span for {self.part!r} must have a positive "
+                "markdown offset span."
+            )
+
+    @property
+    def start(self) -> int:
+        return cast(int, self.offsets.start)
+
+    @property
+    def end(self) -> int:
+        return cast(int, self.offsets.end)
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start
+
+    def overlap_with(self, selected: SelectionOffsets) -> int:
+        if not selected.has_valid_span:
+            raise DocumentSelectionInvariantError(
+                "Cannot score statement part span against missing selection offsets."
+            )
+        return _span_overlap(
+            self.start,
+            self.end,
+            cast(int, selected.start),
+            cast(int, selected.end),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +121,12 @@ async def add_statement_context_to_selection(
     if not scored:
         return result.with_updated_debug_metrics()
 
-    statement_names_by_index = _catalog_names_by_index(
-        await service.list_catalog_by_document(document_id=document_id)
-    )
+    catalog = await service.list_catalog_by_document(document_id=document_id)
+    statement_names_by_index = {
+        statement.statement_index: statement.name
+        for statement in catalog
+        if statement.name
+    }
 
     expanded = [
         item
@@ -119,24 +172,40 @@ def _apply_statement_expansion(
     markdown_text: str,
     expanded: list[_ScoredStatement],
 ) -> ResolvedSelectionDraft:
+    if not expanded:
+        return result
+
     ranges = [
-        (start, end)
+        (cast(int, item.expanded_offsets.start), cast(int, item.expanded_offsets.end))
         for item in expanded
-        if isinstance((start := item.expanded_offsets.start), int)
-        and isinstance((end := item.expanded_offsets.end), int)
+        if item.expanded_offsets.has_valid_span
     ]
     if not ranges:
-        return result
+        raise DocumentSelectionInvariantError(
+            "Statement expansion received accepted statements without valid "
+            "expanded offsets."
+        )
+    if len(ranges) != len(expanded):
+        invalid_indices = [
+            item.statement.statement_index
+            for item in expanded
+            if not item.expanded_offsets.has_valid_span
+        ]
+        raise DocumentSelectionInvariantError(
+            "Statement expansion received accepted statements without valid "
+            f"expanded offsets: {invalid_indices}."
+        )
 
     expand_start = min(start for start, _end in ranges)
     expand_end = max(end for _start, end in ranges)
     expanded_text = markdown_text[expand_start:expand_end].strip()
     expanded_offsets = SelectionOffsets(start=expand_start, end=expand_end)
     line_regions = _merge_line_regions(item.statement for item in expanded)
+    matched_page_indices, matched_blocks_by_page, resolved_pages = (
+        _statement_expansion_geometry_projection(line_regions)
+    )
     expanded_statement_indices = [item.statement.statement_index for item in expanded]
-    resolution_method = result.resolution_method
-    if not resolution_method.endswith("_statement_expanded"):
-        resolution_method = f"{resolution_method}_statement_expanded"
+    resolution_method = statement_expanded_resolution_method(result.resolution_method)
     debug_metrics = (
         result.debug_metrics.with_selection_state(
             text=expanded_text,
@@ -154,9 +223,9 @@ def _apply_statement_expansion(
         text=expanded_text,
         source_offsets=expanded_offsets,
         line_regions=line_regions,
-        matched_page_indices=_page_indices_from_line_regions(line_regions),
-        matched_blocks_by_page=_blocks_by_page_from_line_regions(line_regions),
-        resolved_pages=_selection_pages_from_line_regions(line_regions),
+        matched_page_indices=matched_page_indices,
+        matched_blocks_by_page=matched_blocks_by_page,
+        resolved_pages=resolved_pages,
         selection_expansion=SelectionExpansionDraft(
             original_offsets=result.source_offsets,
             expanded_offsets=expanded_offsets,
@@ -181,16 +250,6 @@ def _statement_names(statements: Iterable[StatementIndexRecord]) -> list[str]:
         seen.add(name)
         output.append(name)
     return output
-
-
-def _catalog_names_by_index(
-    catalog: Iterable[StatementCatalogRecord],
-) -> dict[int, str]:
-    return {
-        statement.statement_index: statement.name
-        for statement in catalog
-        if statement.name
-    }
 
 
 def _relationship_names(
@@ -224,8 +283,8 @@ def _span_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
 
 def _statement_part_spans(
     statement: StatementIndexRecord,
-) -> list[tuple[str, int, int]]:
-    spans: list[tuple[str, int, int]] = []
+) -> list[StatementPartSpan]:
+    spans: list[StatementPartSpan] = []
     statement_span = normalize_statement_part_span(
         statement_index=statement.statement_index,
         part_name="statement",
@@ -251,7 +310,8 @@ def normalize_statement_part_span(
     part_name: str,
     start: object,
     end: object,
-) -> tuple[str, int, int] | None:
+) -> StatementPartSpan | None:
+    part = _statement_part(part_name)
     if start is None and end is None:
         return None
     field_prefix = f"statement_index={statement_index} {part_name} markdown span"
@@ -275,15 +335,27 @@ def normalize_statement_part_span(
         raise DocumentSelectionInvariantError(
             f"Malformed {field_prefix}: end must be greater than start."
         )
-    return part_name, start, end
+    return StatementPartSpan(
+        part=part,
+        offsets=SelectionOffsets(start=start, end=end),
+    )
 
 
-def _expanded_offsets(spans: list[tuple[str, int, int]]) -> SelectionOffsets:
+def _statement_part(part_name: str) -> StatementPart:
+    if part_name not in _STATEMENT_PARTS:
+        raise DocumentSelectionInvariantError(
+            "Statement part span part_name must be 'statement' or 'proof'; "
+            f"got {part_name!r}."
+        )
+    return cast(StatementPart, part_name)
+
+
+def _expanded_offsets(spans: list[StatementPartSpan]) -> SelectionOffsets:
     if not spans:
         return SelectionOffsets(start=None, end=None)
     return SelectionOffsets(
-        start=min(start for _part, start, _end in spans),
-        end=max(end for _part, _start, end in spans),
+        start=min(span.start for span in spans),
+        end=max(span.end for span in spans),
     )
 
 
@@ -295,18 +367,24 @@ def _score_statement_by_offsets(
 ) -> _ScoredStatement | None:
     spans = _statement_part_spans(statement)
     if not spans:
-        return None
+        raise DocumentSelectionInvariantError(
+            "Statement index overlap candidate has no usable statement/proof "
+            f"markdown span for statement_index={statement.statement_index}."
+        )
     covered = 0
-    total = 0
+    selected_offsets = SelectionOffsets(start=start, end=end)
     matched_parts: list[str] = []
-    for part, part_start, part_end in spans:
-        overlap = _span_overlap(start, end, part_start, part_end)
+    for span in spans:
+        overlap = span.overlap_with(selected_offsets)
         covered += overlap
-        total += part_end - part_start
         if overlap > 0:
-            matched_parts.append(part)
+            matched_parts.append(span.part)
+    total = sum(span.length for span in spans)
     if total <= 0:
-        return None
+        raise DocumentSelectionInvariantError(
+            "Statement index overlap candidate has no positive statement/proof "
+            f"markdown span length for statement_index={statement.statement_index}."
+        )
     return _ScoredStatement(
         statement=statement,
         coverage=covered / total,
@@ -412,28 +490,22 @@ def _merge_line_regions(
     return merged
 
 
-def _page_indices_from_line_regions(line_regions: Iterable[AppLineRegion]) -> list[int]:
-    return sorted({region.page_index for region in line_regions})
-
-
-def _blocks_by_page_from_line_regions(
+def _statement_expansion_geometry_projection(
     line_regions: Iterable[AppLineRegion],
-) -> list[MatchedBlocksByPage]:
+) -> tuple[
+    list[int],
+    list[MatchedBlocksByPage],
+    list[SelectionResolvedPage] | None,
+]:
+    page_indices: set[int] = set()
     by_page: dict[int, set[int]] = {}
+    pages: dict[int, list[SelectionResolvedRect]] = {}
+
     for region in line_regions:
+        page_indices.add(region.page_index)
         if region.block_index is not None:
             by_page.setdefault(region.page_index, set()).add(region.block_index)
-    return [
-        MatchedBlocksByPage(page_index=page_index, block_indices=tuple(sorted(blocks)))
-        for page_index, blocks in sorted(by_page.items())
-    ]
 
-
-def _selection_pages_from_line_regions(
-    line_regions: Iterable[AppLineRegion],
-) -> list[SelectionResolvedPage] | None:
-    pages: dict[int, list[SelectionResolvedRect]] = {}
-    for region in line_regions:
         rect = region.bbox_2d
         if rect is None:
             continue
@@ -441,9 +513,17 @@ def _selection_pages_from_line_regions(
         pages.setdefault(region.page_index, []).append(
             SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)
         )
-    if not pages:
-        return None
-    return [
-        SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
-        for page_index, rects in sorted(pages.items())
+
+    matched_blocks_by_page = [
+        MatchedBlocksByPage(page_index=page_index, block_indices=tuple(sorted(blocks)))
+        for page_index, blocks in sorted(by_page.items())
     ]
+    resolved_pages = (
+        [
+            SelectionResolvedPage(page_index=page_index, rects=tuple(rects))
+            for page_index, rects in sorted(pages.items())
+        ]
+        if pages
+        else None
+    )
+    return sorted(page_indices), matched_blocks_by_page, resolved_pages

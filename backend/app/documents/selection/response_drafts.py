@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from app.documents.exceptions import DocumentSelectionInvariantError
@@ -13,12 +13,49 @@ from app.statement_index.types import (
     statement_markdown_location,
 )
 from doc_processing.selection.resolution import (
+    BaseSelectionResolutionMethod,
     MatchedBlocksByPage,
+    SELECTION_RESOLUTION_METHODS,
     SelectionLineRegion,
     SelectionOffsets,
     SelectionResolutionDebugMetrics,
+    SelectionResolutionMethod,
     SelectionResolutionResult,
 )
+
+
+def selection_resolution_method(
+    value: object,
+    *,
+    field_name: str,
+) -> SelectionResolutionMethod:
+    if value in SELECTION_RESOLUTION_METHODS:
+        return cast(SelectionResolutionMethod, value)
+    raise DocumentSelectionInvariantError(
+        f"{field_name} must be a known selection resolution method; got {value!r}."
+    )
+
+
+_STATEMENT_EXPANDED_METHOD_BY_BASE: dict[
+    BaseSelectionResolutionMethod, SelectionResolutionMethod
+] = {
+    "alignment": "alignment_statement_expanded",
+    "alignment_mixed": "alignment_mixed_statement_expanded",
+    "raw_pdf_text": "raw_pdf_text_statement_expanded",
+}
+
+
+def statement_expanded_resolution_method(
+    method: SelectionResolutionMethod,
+) -> SelectionResolutionMethod:
+    if method in _STATEMENT_EXPANDED_METHOD_BY_BASE:
+        return _STATEMENT_EXPANDED_METHOD_BY_BASE[
+            cast(BaseSelectionResolutionMethod, method)
+        ]
+    raise DocumentSelectionInvariantError(
+        "Statement expansion requires an unexpanded base resolution method; "
+        f"got {method!r}."
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,8 +78,8 @@ class SelectionExpansionDraft:
 
 @dataclass(frozen=True, slots=True)
 class SelectionDebugMetricsDraft:
-    resolution_method: str
-    final_resolution_method: str
+    resolution_method: SelectionResolutionMethod
+    final_resolution_method: SelectionResolutionMethod
     text_match_score: float
     raw_text_length: int
     resolved_text_length: int
@@ -57,6 +94,35 @@ class SelectionDebugMetricsDraft:
     has_source_offsets: bool
     statement_expanded: bool
     expanded_statement_indices: list[int] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "resolution_method",
+            selection_resolution_method(
+                self.resolution_method,
+                field_name="SelectionDebugMetricsDraft.resolution_method",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "final_resolution_method",
+            selection_resolution_method(
+                self.final_resolution_method,
+                field_name="SelectionDebugMetricsDraft.final_resolution_method",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "selected_page_indices",
+            list(self.selected_page_indices),
+        )
+        if self.expanded_statement_indices is not None:
+            object.__setattr__(
+                self,
+                "expanded_statement_indices",
+                list(self.expanded_statement_indices),
+            )
 
     @classmethod
     def from_resolution_metrics(
@@ -86,7 +152,7 @@ class SelectionDebugMetricsDraft:
         *,
         text: str,
         offsets: SelectionOffsets,
-        final_resolution_method: str,
+        final_resolution_method: SelectionResolutionMethod,
         statement_expanded: bool,
         expanded_statement_indices: list[int] | None = None,
     ) -> SelectionDebugMetricsDraft:
@@ -253,11 +319,21 @@ class ResolvedSelectionDraft:
     line_regions: list[AppLineRegion]
     matched_blocks_by_page: list[MatchedBlocksByPage]
     text_match_score: float
-    resolution_method: str
+    resolution_method: SelectionResolutionMethod
     statements: list[SelectionStatementDraft] = field(default_factory=list)
     selection_expansion: SelectionExpansionDraft | None = None
     resolved_pages: list[SelectionResolvedPage] | None = None
     debug_metrics: SelectionDebugMetricsDraft | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "resolution_method",
+            selection_resolution_method(
+                self.resolution_method,
+                field_name="ResolvedSelectionDraft.resolution_method",
+            ),
+        )
 
     @classmethod
     def from_resolution_result(

@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
 
+from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import SelectionStatementContext
 from app.documents.selection.response_drafts import (
     ResolvedSelectionDraft,
     SelectionDebugMetricsDraft,
     SelectionStatementDraft,
+    statement_expanded_resolution_method,
 )
 from app.region_geometry import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.types import statement_markdown_location
 from doc_processing.selection.resolution import (
+    BASE_SELECTION_RESOLUTION_METHODS,
     MatchedBlocksByPage,
     SelectionAlignmentInvariantError,
     SelectionLineRegion,
@@ -269,6 +273,98 @@ def test_selection_debug_metrics_draft_updates_selection_state() -> None:
     assert unchanged_indices.expanded_statement_indices == [7, 9]
     assert unchanged_indices.resolved_text_length == 1
     assert unchanged_indices.has_source_offsets is False
+
+
+def test_statement_expanded_resolution_method_maps_each_base_method() -> None:
+    assert {
+        method: statement_expanded_resolution_method(method)
+        for method in BASE_SELECTION_RESOLUTION_METHODS
+    } == {
+        "alignment": "alignment_statement_expanded",
+        "alignment_mixed": "alignment_mixed_statement_expanded",
+        "raw_pdf_text": "raw_pdf_text_statement_expanded",
+    }
+
+
+def test_statement_expanded_resolution_method_rejects_already_expanded_method() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="unexpanded base"):
+        statement_expanded_resolution_method("alignment_statement_expanded")
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["resolution_method", "final_resolution_method"],
+)
+def test_selection_debug_metrics_draft_rejects_invalid_resolution_methods(
+    field_name: str,
+) -> None:
+    values: dict[str, Any] = {
+        "resolution_method": "alignment",
+        "final_resolution_method": "alignment",
+        "text_match_score": 0.75,
+        "raw_text_length": 20,
+        "resolved_text_length": 5,
+        "selected_line_count": 1,
+        "mapped_line_count": 1,
+        "raw_line_count": 0,
+        "selected_page_indices": [0],
+        "preserved_raw_edges": False,
+        "fell_back_to_raw": False,
+        "partial_line_expanded": False,
+        "partial_line_expansion_count": 0,
+        "has_source_offsets": False,
+        "statement_expanded": False,
+    }
+    values[field_name] = "alignment_unknown"
+
+    with pytest.raises(DocumentSelectionInvariantError, match=field_name):
+        SelectionDebugMetricsDraft(**values)
+
+
+def test_selection_debug_metrics_update_rejects_invalid_final_method() -> None:
+    metrics = SelectionDebugMetricsDraft(
+        resolution_method="alignment",
+        final_resolution_method="alignment",
+        text_match_score=0.75,
+        raw_text_length=20,
+        resolved_text_length=5,
+        selected_line_count=1,
+        mapped_line_count=1,
+        raw_line_count=0,
+        selected_page_indices=[0],
+        preserved_raw_edges=False,
+        fell_back_to_raw=False,
+        partial_line_expanded=False,
+        partial_line_expansion_count=0,
+        has_source_offsets=False,
+        statement_expanded=False,
+    )
+
+    with pytest.raises(
+        DocumentSelectionInvariantError, match="final_resolution_method"
+    ):
+        metrics.with_selection_state(
+            text="expanded",
+            offsets=SelectionOffsets(start=0, end=8),
+            final_resolution_method=cast(Any, "alignment_unknown"),
+            statement_expanded=True,
+        )
+
+
+def test_resolved_selection_draft_rejects_invalid_resolution_method() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="resolution_method"):
+        ResolvedSelectionDraft(
+            document_id=uuid4(),
+            text="text",
+            raw_pdf_text="text",
+            sentence_indices=[],
+            source_offsets=SelectionOffsets(start=None, end=None),
+            matched_page_indices=[],
+            line_regions=[],
+            matched_blocks_by_page=[],
+            text_match_score=0.0,
+            resolution_method=cast(Any, "alignment_unknown"),
+        )
 
 
 def test_selection_statement_draft_serializes_selection_response_fields_only() -> None:

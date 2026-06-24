@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import cast
 from uuid import UUID
 from uuid import uuid4
 
@@ -12,6 +13,11 @@ from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
+    StatementPart,
+    StatementPartSpan,
+    _ScoredStatement,
+    _apply_statement_expansion,
+    _score_statement_by_offsets,
     add_statement_context_to_selection,
     normalize_statement_part_span,
 )
@@ -19,6 +25,7 @@ from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.models import DocumentStatement
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.selection.resolution import (
     SelectionLineRegion,
     SelectionOffsets,
@@ -32,6 +39,48 @@ def _selection_payload(result):
     if hasattr(result, "model_dump"):
         return result.model_dump(mode="python")
     return result
+
+
+def _statement_record(
+    *,
+    statement_index: int = 3,
+    markdown_start_offset: object = 0,
+    markdown_end_offset: object = 20,
+    proof_markdown_start_offset: object = None,
+    proof_markdown_end_offset: object = None,
+) -> StatementIndexRecord:
+    return StatementIndexRecord(
+        id=object(),
+        document_id=uuid4(),
+        statement_index=statement_index,
+        statement_type="Lemma",
+        author_label=str(statement_index),
+        system_number=None,
+        statement_text="Lemma. A statement.",
+        proof_text="Proof. Argument.",
+        labels=[],
+        markdown_start_offset=cast(int | None, markdown_start_offset),
+        markdown_end_offset=cast(int | None, markdown_end_offset),
+        markdown_start_line=1,
+        markdown_end_line=1,
+        page_start_index=0,
+        page_end_index=0,
+        page_indices=[],
+        pdf_regions=[],
+        line_regions=[],
+        proof_markdown_start_offset=cast(int | None, proof_markdown_start_offset),
+        proof_markdown_end_offset=cast(int | None, proof_markdown_end_offset),
+        proof_markdown_start_line=2,
+        proof_markdown_end_line=2,
+        proof_page_start_index=0,
+        proof_page_end_index=0,
+        proof_page_indices=[],
+        proof_pdf_regions=[],
+        proof_line_regions=[],
+        equations=[],
+        references=[],
+        used_by=[],
+    )
 
 
 async def _seed_statement_row(
@@ -292,6 +341,125 @@ def test_statement_part_span_rejects_malformed_types(
             part_name=part_name,
             start=fields[start_key],
             end=fields[end_key],
+        )
+
+
+def test_statement_part_span_rejects_invalid_part_names() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="part_name"):
+        normalize_statement_part_span(
+            statement_index=3,
+            part_name="body",
+            start=0,
+            end=10,
+        )
+
+    with pytest.raises(DocumentSelectionInvariantError, match="part"):
+        StatementPartSpan(
+            part=cast(StatementPart, "body"),
+            offsets=SelectionOffsets(start=0, end=10),
+        )
+
+
+def test_statement_part_span_owns_length_and_overlap_behavior() -> None:
+    span = normalize_statement_part_span(
+        statement_index=3,
+        part_name="proof",
+        start=10,
+        end=30,
+    )
+
+    assert span == StatementPartSpan(
+        part="proof",
+        offsets=SelectionOffsets(start=10, end=30),
+    )
+    assert span is not None
+    assert span.length == 20
+    assert span.overlap_with(SelectionOffsets(start=15, end=40)) == 15
+
+
+def test_offset_scoring_rejects_candidate_without_usable_spans() -> None:
+    statement = _statement_record(
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        proof_markdown_start_offset=None,
+        proof_markdown_end_offset=None,
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError, match="no usable"):
+        _score_statement_by_offsets(statement, start=0, end=10)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(10, 10), (12, 10)],
+)
+def test_offset_scoring_rejects_zero_length_or_reversed_spans(
+    start: int,
+    end: int,
+) -> None:
+    statement = _statement_record(
+        markdown_start_offset=start,
+        markdown_end_offset=end,
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError, match="end must be greater"):
+        _score_statement_by_offsets(statement, start=0, end=20)
+
+
+def test_offset_scoring_handles_proof_only_span() -> None:
+    statement = _statement_record(
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        proof_markdown_start_offset=10,
+        proof_markdown_end_offset=30,
+    )
+
+    scored = _score_statement_by_offsets(statement, start=20, end=30)
+
+    assert scored is not None
+    assert scored.coverage == 0.5
+    assert scored.matched_parts == ["proof"]
+    assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
+
+
+def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
+    statement = _statement_record(
+        markdown_start_offset=0,
+        markdown_end_offset=20,
+        proof_markdown_start_offset=30,
+        proof_markdown_end_offset=50,
+    )
+
+    scored = _score_statement_by_offsets(statement, start=10, end=40)
+
+    assert scored is not None
+    assert scored.coverage == 0.5
+    assert scored.matched_parts == ["statement", "proof"]
+    assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
+
+
+def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() -> None:
+    document_id = uuid4()
+    original = ResolvedSelectionDraft.from_resolution_result(
+        document_id=document_id,
+        result=selection_resolution_result(
+            text="selected",
+            source_offsets=SelectionOffsets(start=0, end=8),
+        ),
+    )
+    statement = _statement_record()
+    accepted_without_offsets = _ScoredStatement(
+        statement=statement,
+        coverage=1.0,
+        matched_parts=["statement"],
+        expanded_offsets=SelectionOffsets(start=None, end=None),
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError, match="expanded offsets"):
+        _apply_statement_expansion(
+            result=original,
+            markdown_text="Lemma. A statement.",
+            expanded=[accepted_without_offsets],
         )
 
 
