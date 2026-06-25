@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
@@ -542,7 +543,7 @@ def _metadata_json_to_dict(
     if unknown_keys:
         formatted_keys = ", ".join(sorted(unknown_keys))
         raise ValueError(f"Unknown chat message metadata keys: {formatted_keys}.")
-    return {key: value for key, value in metadata_json.items()}
+    return deepcopy({key: value for key, value in metadata_json.items()})
 
 
 def _sql_bool(expression: object) -> ColumnElement[bool]:

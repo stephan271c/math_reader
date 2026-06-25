@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from app.chat.context.generated_types import GeneratedContextMessageDraft
@@ -9,12 +10,30 @@ from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ChatMessageUpdatePlan:
     message_id: UUID
     content: str
-    metadata_json: ChatMessageMetadata | None
     turn_id: UUID
+    _metadata_json: ChatMessageMetadata | None = field(repr=False, compare=True)
+
+    def __init__(
+        self,
+        message_id: UUID,
+        content: str,
+        metadata_json: ChatMessageMetadata | None,
+        turn_id: UUID,
+    ) -> None:
+        object.__setattr__(self, "message_id", message_id)
+        object.__setattr__(self, "content", content)
+        object.__setattr__(
+            self, "_metadata_json", _copy_chat_message_metadata(metadata_json)
+        )
+        object.__setattr__(self, "turn_id", turn_id)
+
+    @property
+    def metadata_json(self) -> ChatMessageMetadata | None:
+        return _copy_chat_message_metadata(self._metadata_json)
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,3 +253,11 @@ def _ensure_replacement_tail(
             "Cannot apply chat replacement; thread messages changed while the "
             "replacement response was streaming."
         )
+
+
+def _copy_chat_message_metadata(
+    metadata_json: ChatMessageMetadata | None,
+) -> ChatMessageMetadata | None:
+    if metadata_json is None:
+        return None
+    return deepcopy(metadata_json)
