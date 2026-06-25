@@ -121,10 +121,20 @@ async def project_document_context_diff(
     for document in documents:
         known_snapshot = known_snapshots.get(document.id)
         if known_snapshot is None:
-            added.append(_project_document_context_event(document))
+            events = added
+        elif document.changed_from(known_snapshot):
+            events = changed
+        else:
             continue
-        if document.changed_from(known_snapshot):
-            changed.append(_project_document_context_event(document))
+        events.append(
+            ProjectDocumentContextEvent(
+                item=build_project_document_context_item(
+                    document,
+                    current_document_id=None,
+                ),
+                snapshot=document,
+            )
+        )
     return ProjectDocumentContextDiff(added=tuple(added), changed=tuple(changed))
 
 
@@ -149,7 +159,9 @@ def _latest_project_document_snapshots(
     baseline: PdfChatContextBaseline,
     generated_context_records: Sequence[GeneratedContextRecord],
 ) -> dict[str, ProjectDocumentSnapshot]:
-    snapshots = dict(_baseline_project_document_snapshots(baseline))
+    snapshots = {
+        snapshot.id: snapshot for snapshot in baseline.project_document_snapshots
+    }
     for record in generated_context_records:
         if record.event not in {
             "project_document_added",
@@ -159,24 +171,6 @@ def _latest_project_document_snapshots(
         for event in project_document_events_from_generated_context_record(record):
             snapshots[event.snapshot.id] = event.snapshot
     return snapshots
-
-
-def _project_document_context_event(
-    document: ProjectDocumentSnapshot,
-) -> ProjectDocumentContextEvent:
-    return ProjectDocumentContextEvent(
-        item=build_project_document_context_item(
-            document,
-            current_document_id=None,
-        ),
-        snapshot=document,
-    )
-
-
-def _baseline_project_document_snapshots(
-    baseline: PdfChatContextBaseline,
-) -> dict[str, ProjectDocumentSnapshot]:
-    return {snapshot.id: snapshot for snapshot in baseline.project_document_snapshots}
 
 
 def _ordered_documents(
