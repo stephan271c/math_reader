@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.runs.service as chat_run_service_module
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import InvalidChatEditError
 from app.chat.models import ChatMessage
@@ -205,6 +206,52 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
     ]
+
+
+async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id, _assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+    checkpoint_history = _FakeCheckpointHistory()
+    commit_events: list[str] = []
+
+    async def record_commit(self: AsyncSession) -> None:
+        del self
+        commit_events.append("commit")
+
+    def fail_for_edit(**kwargs: object) -> None:
+        del kwargs
+        raise RuntimeError("edit replacement plan failed")
+
+    monkeypatch.setattr(AsyncSession, "commit", record_commit)
+    monkeypatch.setattr(
+        chat_run_service_module.ChatReplacementPlan,
+        "for_edit",
+        fail_for_edit,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError, match="edit replacement plan failed"):
+            await ChatRunService(
+                session,
+                _service_request(checkpoint_history),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=ChatEditRequest(message="new question"),
+            )
+
+    assert checkpoint_history.before_turn_calls
+    assert commit_events == []
 
 
 async def test_prepare_edit_preserves_omitted_selection_in_human_update(

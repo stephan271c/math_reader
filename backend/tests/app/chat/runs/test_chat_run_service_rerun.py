@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import app.chat.runs.service as chat_run_service_module
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
@@ -426,6 +427,52 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
         (human_id, ChatMessageRole.human, "question"),
         (assistant_id, ChatMessageRole.ai, "answer"),
     ]
+
+
+async def test_prepare_rerun_does_not_commit_when_prepared_run_construction_fails(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    _human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+    )
+    checkpoint_history = _FakeCheckpointHistory()
+    commit_events: list[str] = []
+
+    async def record_commit(self: AsyncSession) -> None:
+        del self
+        commit_events.append("commit")
+
+    def fail_for_rerun(**kwargs: object) -> None:
+        del kwargs
+        raise RuntimeError("rerun replacement plan failed")
+
+    monkeypatch.setattr(AsyncSession, "commit", record_commit)
+    monkeypatch.setattr(
+        chat_run_service_module.ChatReplacementPlan,
+        "for_rerun",
+        fail_for_rerun,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError, match="rerun replacement plan failed"):
+            await ChatRunService(
+                session,
+                _service_request(checkpoint_history),
+            ).prepare_rerun_for_streaming(
+                thread_id=thread_id,
+                assistant_message_id=assistant_id,
+                payload=ChatRerunRequest(),
+            )
+
+    assert checkpoint_history.before_turn_calls
+    assert commit_events == []
 
 
 async def test_prepare_rerun_replays_projected_project_document_context(
