@@ -136,6 +136,51 @@ def alignment_read_source_from_document(
     )
 
 
+def alignment_page_build_source_from_document(
+    document: Document,
+) -> AlignmentPageBuildSource:
+    context = "alignment page build source"
+    artifact = _loaded_artifact(
+        document,
+        context=context,
+    )
+    _require_loaded_fields(
+        artifact,
+        ("ocr_markdown", "ocr_blocks_json", "source_pdf"),
+        context=context,
+    )
+    document_id = _document_id(document, context=context)
+    if not isinstance(artifact.ocr_markdown, str) or not artifact.ocr_markdown.strip():
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires non-empty OCR markdown for document {document_id}"
+        )
+    if not isinstance(artifact.ocr_blocks_json, list) or not artifact.ocr_blocks_json:
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires OCR page blocks for document {document_id}"
+        )
+    if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
+        raise AlignmentSourceOcrNotReadyError(
+            f"{context} requires source PDF bytes for document {document_id}"
+        )
+
+    assert isinstance(artifact.ocr_markdown, str)
+    assert isinstance(artifact.ocr_blocks_json, list)
+    assert isinstance(artifact.source_pdf, bytes)
+    try:
+        return AlignmentPageBuildSource(
+            document_id=document_id,
+            source=AlignmentSourceSnapshot(
+                markdown_text=artifact.ocr_markdown,
+                ocr_blocks=artifact.ocr_blocks_json,
+                source_pdf=artifact.source_pdf,
+            ),
+        )
+    except TypeError as exc:
+        raise AlignmentSourceInvariantError(str(exc)) from exc
+    except ValueError as exc:
+        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
+
+
 def page_alignment_summary_read_source_from_document(
     document: Document,
 ) -> PageAlignmentSummaryReadSource:

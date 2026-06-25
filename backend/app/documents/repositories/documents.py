@@ -4,18 +4,17 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, inspect, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 
 from app.documents.alignment.sources import (
-    AlignmentSourceInvariantError,
-    AlignmentSourceOcrNotReadyError,
     AlignmentPageBuildSource,
     PageAlignmentSummaryReadSource,
     AlignmentReadSource,
-    page_alignment_summary_read_source_from_document,
+    alignment_page_build_source_from_document,
     alignment_read_source_from_document,
+    page_alignment_summary_read_source_from_document,
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
@@ -28,7 +27,6 @@ from app.documents.models import (
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
-from doc_processing.selection.source_hashes import AlignmentSourceSnapshot
 
 
 class DocumentsRepository:
@@ -134,7 +132,7 @@ class DocumentsRepository:
         )
         if document is None:
             return None
-        return _alignment_page_build_source_from_loaded_document(document)
+        return alignment_page_build_source_from_document(document)
 
     async def get_page_alignment_summary_read_source(
         self,
@@ -253,76 +251,3 @@ class DocumentsRepository:
         )
         await self.session.flush()
         return orphaned_document_ids
-
-
-def _alignment_page_build_source_from_loaded_document(
-    document: Document,
-) -> AlignmentPageBuildSource:
-    context = "alignment page build source"
-    state = inspect(document)
-    if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
-        raise AlignmentSourceInvariantError(
-            f"{context} requires the artifact relationship to be loaded"
-        )
-    artifact = state.attrs.artifact.value
-    if artifact is None:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires a loaded document artifact"
-        )
-
-    artifact_state = inspect(artifact)
-    unloaded = artifact_state.unloaded | artifact_state.expired_attributes
-    fields = ("ocr_markdown", "ocr_blocks_json", "source_pdf")
-    missing = [field for field in fields if field in unloaded]
-    if missing:
-        joined = ", ".join(f"artifact.{field}" for field in missing)
-        raise AlignmentSourceInvariantError(
-            f"{context} requires loaded fields: {joined}"
-        )
-
-    if document.id is None:
-        raise AlignmentSourceInvariantError(f"{context} requires a document id")
-    document_id = UUID(str(document.id))
-
-    _require_alignment_source_artifact(
-        artifact,
-        document_id=document_id,
-        context=context,
-    )
-
-    assert isinstance(artifact.ocr_markdown, str)
-    assert isinstance(artifact.ocr_blocks_json, list)
-    assert isinstance(artifact.source_pdf, bytes)
-    try:
-        return AlignmentPageBuildSource(
-            document_id=document_id,
-            source=AlignmentSourceSnapshot(
-                markdown_text=artifact.ocr_markdown,
-                ocr_blocks=artifact.ocr_blocks_json,
-                source_pdf=artifact.source_pdf,
-            ),
-        )
-    except TypeError as exc:
-        raise AlignmentSourceInvariantError(str(exc)) from exc
-    except ValueError as exc:
-        raise AlignmentSourceOcrNotReadyError(str(exc)) from exc
-
-
-def _require_alignment_source_artifact(
-    artifact: DocumentArtifact,
-    *,
-    document_id: UUID,
-    context: str,
-) -> None:
-    if not isinstance(artifact.ocr_markdown, str) or not artifact.ocr_markdown.strip():
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires non-empty OCR markdown for document {document_id}"
-        )
-    if not isinstance(artifact.ocr_blocks_json, list) or not artifact.ocr_blocks_json:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires OCR page blocks for document {document_id}"
-        )
-    if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
-        raise AlignmentSourceOcrNotReadyError(
-            f"{context} requires source PDF bytes for document {document_id}"
-        )
