@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 import queue
 import threading
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,6 +90,49 @@ class AlignmentUnavailableError(Exception):
 
 class AlignmentInvariantError(ValueError):
     """Current app-owned alignment cache data is malformed."""
+
+
+class _AlignmentCurrentnessRow(Protocol):
+    @property
+    def alignment_version(self) -> int: ...
+
+    @property
+    def source_ocr_markdown_sha256(self) -> str | None: ...
+
+    @property
+    def source_ocr_blocks_sha256(self) -> str | None: ...
+
+    @property
+    def source_pdf_sha256(self) -> str | None: ...
+
+
+class _StoredAlignmentPageRow(_AlignmentCurrentnessRow, Protocol):
+    @property
+    def page_index(self) -> int: ...
+
+    @property
+    def pdf_line_count(self) -> int: ...
+
+    @property
+    def mapped_line_count(self) -> int: ...
+
+    @property
+    def markdown_start_offset(self) -> int | None: ...
+
+    @property
+    def markdown_end_offset(self) -> int | None: ...
+
+    @property
+    def markdown_start_line(self) -> int | None: ...
+
+    @property
+    def markdown_end_line(self) -> int | None: ...
+
+    @property
+    def confidence(self) -> str | None: ...
+
+    @property
+    def alignment_json(self) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,9 +372,15 @@ class AlignmentIndexService:
         current_pages = [
             page
             for page in stored_pages
-            if self._page_is_current(page, source.source_hashes)
+            if self._page_is_current(
+                cast(_AlignmentCurrentnessRow, page),
+                source.source_hashes,
+            )
         ]
-        current_shards = [_shard_from_page(page) for page in current_pages]
+        current_shards = [
+            _shard_from_page(cast(_StoredAlignmentPageRow, page))
+            for page in current_pages
+        ]
         stored_pages_by_index = {page.page_index: page for page in stored_pages}
         missing_page_indices = [
             page_index
@@ -341,7 +390,10 @@ class AlignmentIndexService:
         stale_page_indices = [
             page.page_index
             for page in stored_pages
-            if not self._page_is_current(page, source.source_hashes)
+            if not self._page_is_current(
+                cast(_AlignmentCurrentnessRow, page),
+                source.source_hashes,
+            )
         ]
         return _CurrentPageShardCoverage(
             requested_page_indices=requested_page_indices,
@@ -372,7 +424,7 @@ class AlignmentIndexService:
 
     def _page_is_current(
         self,
-        page: Any,
+        page: _AlignmentCurrentnessRow,
         source_hashes: AlignmentSourceHashes,
     ) -> bool:
         return (
@@ -383,7 +435,7 @@ class AlignmentIndexService:
         )
 
 
-def _shard_from_page(page: Any) -> AlignmentPageShard:
+def _shard_from_page(page: _StoredAlignmentPageRow) -> AlignmentPageShard:
     try:
         return AlignmentPageShard.from_stored_fields(
             page_index=page.page_index,
