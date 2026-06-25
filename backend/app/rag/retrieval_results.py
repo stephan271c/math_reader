@@ -43,11 +43,8 @@ def required_search_text_for_retrieval(chunk: DocumentChunk) -> str:
     )
 
 
-def retrieval_result_from_persisted_chunk(
-    chunk: DocumentChunk,
-    *,
-    score: float,
-) -> RetrievalResult:
+def validate_persisted_chunk_contract(chunk: DocumentChunk) -> str:
+    search_text = required_search_text_for_retrieval(chunk)
     validate_chunk_location_spans(
         chunk_id=chunk.chunk_id,
         owner="DocumentChunk",
@@ -58,6 +55,15 @@ def retrieval_result_from_persisted_chunk(
         page_start_index=chunk.page_start_index,
         page_end_index=chunk.page_end_index,
     )
+    return search_text
+
+
+def retrieval_result_from_persisted_chunk(
+    chunk: DocumentChunk,
+    *,
+    score: float,
+) -> RetrievalResult:
+    validate_persisted_chunk_contract(chunk)
     return RetrievalResult(
         document_id=chunk.document_uuid,
         chunk_id=chunk.chunk_id,

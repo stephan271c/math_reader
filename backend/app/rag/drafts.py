@@ -22,8 +22,8 @@ from app.rag.chunk_contracts import (
     strict_optional_nonnegative_int as _contract_strict_optional_nonnegative_int,
     strict_optional_nonnegative_int_list as _contract_strict_optional_nonnegative_int_list,
     strict_optional_positive_int as _contract_strict_optional_positive_int,
-    validate_closed_range as _contract_validate_closed_range,
     validate_half_open_range as _contract_validate_half_open_range,
+    validate_chunk_location_spans,
 )
 from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
@@ -41,7 +41,7 @@ class RagSourceOffsets(BaseModel):
 
     @model_validator(mode="after")
     def _validate_offset_ordering(self) -> Self:
-        _validate_half_open_range(
+        _contract_validate_half_open_range(
             self.start,
             self.end,
             start_field="start",
@@ -186,23 +186,15 @@ class RagChunkDraft(BaseModel):
 
     @model_validator(mode="after")
     def _validate_chunk_span_ordering(self) -> Self:
-        _validate_half_open_range(
-            self.markdown_start_offset,
-            self.markdown_end_offset,
-            start_field="markdown_start_offset",
-            end_field="markdown_end_offset",
-        )
-        _validate_closed_range(
-            self.page_start_index,
-            self.page_end_index,
-            start_field="page_start_index",
-            end_field="page_end_index",
-        )
-        _validate_closed_range(
-            self.markdown_start_line,
-            self.markdown_end_line,
-            start_field="markdown_start_line",
-            end_field="markdown_end_line",
+        validate_chunk_location_spans(
+            chunk_id=self.chunk_id,
+            owner="RagChunkDraft",
+            markdown_start_offset=self.markdown_start_offset,
+            markdown_end_offset=self.markdown_end_offset,
+            markdown_start_line=self.markdown_start_line,
+            markdown_end_line=self.markdown_end_line,
+            page_start_index=self.page_start_index,
+            page_end_index=self.page_end_index,
         )
         return self
 
@@ -460,36 +452,6 @@ def _strict_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     raise ValueError("Value must be a strict boolean.")
-
-
-def _validate_half_open_range(
-    start: int | None,
-    end: int | None,
-    *,
-    start_field: str,
-    end_field: str,
-) -> None:
-    _contract_validate_half_open_range(
-        start,
-        end,
-        start_field=start_field,
-        end_field=end_field,
-    )
-
-
-def _validate_closed_range(
-    start: int | None,
-    end: int | None,
-    *,
-    start_field: str,
-    end_field: str,
-) -> None:
-    _contract_validate_closed_range(
-        start,
-        end,
-        start_field=start_field,
-        end_field=end_field,
-    )
 
 
 def _bbox_2d(value: object) -> object:

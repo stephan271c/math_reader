@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
+from app.rag.chunk_contracts import RAGChunkContractError
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalDatabaseBoundaryError, RetrievalService
 from doc_processing.retrieval.search_normalization import normalize_search_text
@@ -97,6 +98,40 @@ async def test_retrieval_returns_no_results_for_blank_query(
         )
 
     assert results == []
+
+
+async def test_retrieval_fallback_rejects_blank_persisted_search_text(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    document_id = uuid4()
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Retrieval Project"))
+        session.add(_document(document_id, checksum_char="a"))
+        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            _chunk(
+                document_id,
+                "chunk-blank-search",
+                [1.0, 0.0],
+                search_text=" \n\t",
+            )
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(RAGChunkContractError, match="search_text"):
+            await RetrievalService(
+                session,
+                allow_non_postgres_fallback=True,
+            ).retrieve(
+                query="ranking query",
+                project_id=project_id,
+                limit=3,
+            )
 
 
 async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(
@@ -202,16 +237,41 @@ async def test_retrieval_pg_empty_normalized_keyword_query_uses_typed_null_rank(
     assert "CAST(NULL AS INTEGER)" in compiled
 
 
+async def test_retrieval_pg_rejects_blank_persisted_search_text(
+    monkeypatch,
+) -> None:
+    document_id = uuid4()
+    chunk = _chunk(
+        document_id,
+        "chunk-blank-pg-search",
+        [0.1, 0.2],
+        search_text=" \n\t",
+    )
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [0.1, 0.2])
+    session = _CapturedPostgresSession(rows=[(chunk, 0.25)])
+
+    with pytest.raises(RAGChunkContractError, match="search_text"):
+        await RetrievalService(session).retrieve(
+            query="semantic query",
+            project_id=uuid4(),
+            limit=3,
+        )
+
+
 class _Rows:
+    def __init__(self, rows=None) -> None:
+        self._rows = rows or []
+
     def all(self):
-        return []
+        return self._rows
 
 
 class _CapturedPostgresSession(AsyncSession):
-    def __init__(self) -> None:
+    def __init__(self, rows=None) -> None:
         super().__init__()
         self.statements: list[object] = []
         self._bind = create_engine("postgresql+psycopg://example/test")
+        self._rows = rows or []
 
     def get_bind(self, *args, **kwargs) -> Engine:
         del args, kwargs
@@ -221,7 +281,7 @@ class _CapturedPostgresSession(AsyncSession):
         del args, kwargs
         self.statements.append(stmt)
         if "SELECT" in str(stmt):
-            return _Rows()
+            return _Rows(self._rows)
         return None
 
 

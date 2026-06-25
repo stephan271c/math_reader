@@ -17,8 +17,8 @@ from app.rag.embeddings import embed_query
 from app.rag.models import DocumentChunk
 from app.rag.retrieval_config import normalize_hnsw_iterative_scan
 from app.rag.retrieval_results import (
-    required_search_text_for_retrieval,
     retrieval_result_from_persisted_chunk,
+    validate_persisted_chunk_contract,
 )
 from doc_processing.retrieval.search_normalization import (
     normalize_search_query,
@@ -240,7 +240,7 @@ class RetrievalService:
         }
         query_tokens = _token_counts(normalize_search_query(query))
         chunk_search_text = {
-            chunk.id: required_search_text_for_retrieval(chunk) for chunk in chunks
+            chunk.id: validate_persisted_chunk_contract(chunk) for chunk in chunks
         }
         keyword_ranked = [
             (score, chunk)

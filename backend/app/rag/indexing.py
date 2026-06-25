@@ -78,7 +78,7 @@ class RAGIndexingService:
             result=result,
             recorder=recorder,
         )
-        await self._store_rag_result_observed(
+        await self._persist_chunks_mark_indexed_and_commit_observed(
             document_id=document_id,
             result=embedded_result,
             recorder=recorder,
@@ -132,23 +132,26 @@ class RAGIndexingService:
     ) -> RagIndexingDraft:
         stage = "chunking"
         ocr_source = ocr_layout_source.ocr_source
+
+        def build_rag_result() -> RagIndexingDraft:
+            chunking_result = run_rag_chunking(
+                document_id=str(ocr_source.document_id),
+                markdown_text=ocr_source.ocr_markdown,
+                statement_records=statement_records,
+                layout_context=ocr_layout_source.layout_context,
+                source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
+                source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
+                source_pdf_sha256=ocr_source.source_pdf_sha256,
+                config=config,
+            )
+            return rag_indexing_draft_from_chunking_result(chunking_result)
+
         return await run_observed_stage(
             recorder=recorder,
             stage=stage,
             started_message="RAG chunking started.",
             completed_message="RAG chunking completed.",
-            operation=lambda: rag_indexing_draft_from_chunking_result(
-                run_rag_chunking(
-                    document_id=str(ocr_source.document_id),
-                    markdown_text=ocr_source.ocr_markdown,
-                    statement_records=statement_records,
-                    layout_context=ocr_layout_source.layout_context,
-                    source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
-                    source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
-                    source_pdf_sha256=ocr_source.source_pdf_sha256,
-                    config=config,
-                )
-            ),
+            operation=build_rag_result,
             completed_payload=_chunk_payload,
             failed_message="RAG chunking failed.",
         )
@@ -185,7 +188,7 @@ class RAGIndexingService:
             failed_payload=started_payload,
         )
 
-    async def _store_rag_result_observed(
+    async def _persist_chunks_mark_indexed_and_commit_observed(
         self,
         *,
         document_id: UUID,

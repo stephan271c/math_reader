@@ -129,6 +129,27 @@ def test_required_search_text_rejects_blank_persisted_search_text(
     assert chunk_id in message
 
 
+@pytest.mark.parametrize("search_text", ["", " \n\t"])
+def test_retrieval_result_from_chunk_rejects_blank_persisted_search_text(
+    search_text: str,
+) -> None:
+    chunk_id = "chunk-blank-persisted-search-text"
+    chunk = _chunk(
+        uuid4(),
+        chunk_id,
+        [1.0, 0.0],
+        text="PostgreSQL retrieval must not return this invalid chunk.",
+        search_text=search_text,
+    )
+
+    with pytest.raises(RAGChunkContractError) as exc_info:
+        retrieval_result_from_persisted_chunk(chunk, score=1.0)
+
+    message = str(exc_info.value)
+    assert "search_text" in message
+    assert chunk_id in message
+
+
 @pytest.mark.parametrize(
     ("field_kwargs", "message_fragment"),
     [

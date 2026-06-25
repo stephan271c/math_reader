@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 
 class RAGChunkContractError(ValueError):
     """Raised when RAG chunk data violates the chunk contract."""
@@ -19,6 +21,108 @@ def require_non_blank_search_text(
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class RagChunkLocationSpans:
+    markdown_start_offset: int | None
+    markdown_end_offset: int | None
+    markdown_start_line: int | None
+    markdown_end_line: int | None
+    page_start_index: int | None
+    page_end_index: int | None
+
+    @classmethod
+    def validate(
+        cls,
+        *,
+        chunk_id: str,
+        owner: str,
+        markdown_start_offset: object,
+        markdown_end_offset: object,
+        markdown_start_line: object,
+        markdown_end_line: object,
+        page_start_index: object,
+        page_end_index: object,
+    ) -> RagChunkLocationSpans:
+        start_offset = _validated_field(
+            markdown_start_offset,
+            field_name="markdown_start_offset",
+            chunk_id=chunk_id,
+            owner=owner,
+            validator=strict_optional_nonnegative_int,
+        )
+        end_offset = _validated_field(
+            markdown_end_offset,
+            field_name="markdown_end_offset",
+            chunk_id=chunk_id,
+            owner=owner,
+            validator=strict_optional_nonnegative_int,
+        )
+        start_line = _validated_field(
+            markdown_start_line,
+            field_name="markdown_start_line",
+            chunk_id=chunk_id,
+            owner=owner,
+            validator=strict_optional_positive_int,
+        )
+        end_line = _validated_field(
+            markdown_end_line,
+            field_name="markdown_end_line",
+            chunk_id=chunk_id,
+            owner=owner,
+            validator=strict_optional_positive_int,
+        )
+        start_page = _validated_field(
+            page_start_index,
+            field_name="page_start_index",
+            chunk_id=chunk_id,
+            owner=owner,
+            validator=strict_optional_nonnegative_int,
+        )
+        end_page = _validated_field(
+            page_end_index,
+            field_name="page_end_index",
+            chunk_id=chunk_id,
+            owner=owner,
+            validator=strict_optional_nonnegative_int,
+        )
+
+        _validate_ordering(
+            validate_half_open_range,
+            start_offset,
+            end_offset,
+            start_field="markdown_start_offset",
+            end_field="markdown_end_offset",
+            chunk_id=chunk_id,
+            owner=owner,
+        )
+        _validate_ordering(
+            validate_closed_range,
+            start_line,
+            end_line,
+            start_field="markdown_start_line",
+            end_field="markdown_end_line",
+            chunk_id=chunk_id,
+            owner=owner,
+        )
+        _validate_ordering(
+            validate_closed_range,
+            start_page,
+            end_page,
+            start_field="page_start_index",
+            end_field="page_end_index",
+            chunk_id=chunk_id,
+            owner=owner,
+        )
+        return cls(
+            markdown_start_offset=start_offset,
+            markdown_end_offset=end_offset,
+            markdown_start_line=start_line,
+            markdown_end_line=end_line,
+            page_start_index=start_page,
+            page_end_index=end_page,
+        )
+
+
 def validate_chunk_location_spans(
     *,
     chunk_id: str,
@@ -29,76 +133,16 @@ def validate_chunk_location_spans(
     markdown_end_line: object,
     page_start_index: object,
     page_end_index: object,
-) -> None:
-    start_offset = _validated_field(
-        markdown_start_offset,
-        field_name="markdown_start_offset",
+) -> RagChunkLocationSpans:
+    return RagChunkLocationSpans.validate(
         chunk_id=chunk_id,
         owner=owner,
-        validator=strict_optional_nonnegative_int,
-    )
-    end_offset = _validated_field(
-        markdown_end_offset,
-        field_name="markdown_end_offset",
-        chunk_id=chunk_id,
-        owner=owner,
-        validator=strict_optional_nonnegative_int,
-    )
-    start_line = _validated_field(
-        markdown_start_line,
-        field_name="markdown_start_line",
-        chunk_id=chunk_id,
-        owner=owner,
-        validator=strict_optional_positive_int,
-    )
-    end_line = _validated_field(
-        markdown_end_line,
-        field_name="markdown_end_line",
-        chunk_id=chunk_id,
-        owner=owner,
-        validator=strict_optional_positive_int,
-    )
-    start_page = _validated_field(
-        page_start_index,
-        field_name="page_start_index",
-        chunk_id=chunk_id,
-        owner=owner,
-        validator=strict_optional_nonnegative_int,
-    )
-    end_page = _validated_field(
-        page_end_index,
-        field_name="page_end_index",
-        chunk_id=chunk_id,
-        owner=owner,
-        validator=strict_optional_nonnegative_int,
-    )
-
-    _validate_ordering(
-        validate_half_open_range,
-        start_offset,
-        end_offset,
-        start_field="markdown_start_offset",
-        end_field="markdown_end_offset",
-        chunk_id=chunk_id,
-        owner=owner,
-    )
-    _validate_ordering(
-        validate_closed_range,
-        start_line,
-        end_line,
-        start_field="markdown_start_line",
-        end_field="markdown_end_line",
-        chunk_id=chunk_id,
-        owner=owner,
-    )
-    _validate_ordering(
-        validate_closed_range,
-        start_page,
-        end_page,
-        start_field="page_start_index",
-        end_field="page_end_index",
-        chunk_id=chunk_id,
-        owner=owner,
+        markdown_start_offset=markdown_start_offset,
+        markdown_end_offset=markdown_end_offset,
+        markdown_start_line=markdown_start_line,
+        markdown_end_line=markdown_end_line,
+        page_start_index=page_start_index,
+        page_end_index=page_end_index,
     )
 
 

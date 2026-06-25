@@ -263,6 +263,59 @@ async def test_store_rag_result_rejects_missing_search_text_before_writes(
     assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
 
 
+async def test_replace_document_chunks_rejects_invalid_chunk_spans_before_writes(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    valid_chunk = _embedded_chunk(
+        RagChunkDraft(
+            chunk_id="chunk_001",
+            text="A persisted chunk.",
+            search_text="a persisted chunk",
+            pdf_regions=[],
+            line_regions=[],
+        )
+    )
+    invalid_chunk = valid_chunk.model_copy(
+        update={"page_start_index": 2, "page_end_index": 1}
+    )
+
+    async with session_factory() as session:
+        session.add(
+            Document(
+                id=document_id,
+                title="Doc",
+                original_filename="doc.pdf",
+                file_size=10,
+                checksum_sha256="a" * 64,
+                status=DocumentStatus.indexed,
+            )
+        )
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="stale_chunk",
+                text="Stale chunk.",
+                search_text="stale chunk",
+            )
+        )
+        await session.flush()
+
+        with pytest.raises(RAGChunkContractError, match="page_start_index"):
+            await RAGRepository(session).replace_document_chunks(
+                document_id=document_id,
+                embedded_chunks=[invalid_chunk],
+            )
+
+        chunks = (
+            await session.scalars(
+                select(DocumentChunk).where(DocumentChunk.document_id == document_id)
+            )
+        ).all()
+
+    assert [chunk.chunk_id for chunk in chunks] == ["stale_chunk"]
+
+
 async def test_store_rag_result_persists_manifest_and_chunks_from_same_draft(
     session_factory,
 ) -> None:

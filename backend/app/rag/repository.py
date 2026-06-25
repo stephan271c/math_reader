@@ -15,7 +15,10 @@ from app.rag.drafts import (
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
 )
-from app.rag.chunk_contracts import require_non_blank_search_text
+from app.rag.chunk_contracts import (
+    require_non_blank_search_text,
+    validate_chunk_location_spans,
+)
 from app.rag.models import DocumentChunk
 
 
@@ -102,4 +105,14 @@ def _validate_persistable_chunks(embedded_chunks: Sequence[RagEmbeddedChunk]) ->
             chunk.search_text,
             chunk_id=chunk.chunk_id,
             owner="RagEmbeddedChunk",
+        )
+        validate_chunk_location_spans(
+            chunk_id=chunk.chunk_id,
+            owner="RagEmbeddedChunk",
+            markdown_start_offset=chunk.markdown_start_offset,
+            markdown_end_offset=chunk.markdown_end_offset,
+            markdown_start_line=chunk.markdown_start_line,
+            markdown_end_line=chunk.markdown_end_line,
+            page_start_index=chunk.page_start_index,
+            page_end_index=chunk.page_end_index,
         )
