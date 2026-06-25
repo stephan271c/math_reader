@@ -161,8 +161,6 @@ def _is_valid_project_document_baseline(
         return False
     if rendered_count > total_count:
         return False
-    if len(snapshots) != total_count:
-        return False
     if not truncated and rendered_count != total_count:
         return False
     if truncated and rendered_count >= total_count:

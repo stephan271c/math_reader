@@ -162,8 +162,6 @@ def _incoherent_context_baseline_metadata(
         ]
     elif mutation == "truncated_all_documents_rendered":
         project_documents["truncated"] = True
-    elif mutation == "snapshot_count_mismatch":
-        metadata["projectDocumentSnapshots"] = []
     elif mutation == "duplicate_snapshot_ids":
         metadata["projectDocumentSnapshots"] = [
             _snapshot_metadata("doc-1", title="Paper.pdf"),
@@ -419,6 +417,30 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_valid_truncated_baselin
     )
 
 
+def test_pdf_chat_context_baseline_from_metadata_accepts_historical_snapshot_count_mismatch() -> (
+    None
+):
+    metadata = _copied_valid_context_baseline_metadata()
+    project_documents = metadata["projectDocuments"]
+    project_documents["total_count"] = 2
+    project_documents["truncated"] = True
+
+    baseline = pdf_chat_context_baseline_from_metadata(metadata)
+
+    assert baseline is not None
+    assert baseline.project_documents["total_count"] == 2
+    assert baseline.project_documents["rendered_count"] == 1
+    assert baseline.project_document_snapshots == (_baseline_snapshot(),)
+    assert baseline.initial_current_pdf_document_id == "doc-1"
+    assert baseline.initial_current_pdf_page == {
+        "document_id": "doc-1",
+        "page_index": 0,
+        "page_number": 1,
+        "markdown_start_line": None,
+        "mapping_method": None,
+    }
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -580,7 +602,6 @@ def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
         "negative_rendered_count",
         "untruncated_fewer_rendered_than_total",
         "truncated_all_documents_rendered",
-        "snapshot_count_mismatch",
         "duplicate_snapshot_ids",
         "duplicate_manifest_item_ids",
         "manifest_item_missing_from_snapshots",
@@ -708,7 +729,7 @@ async def test_incoherent_existing_context_baseline_raises_without_rebuild() -> 
     original_metadata = {
         "retained": "thread metadata",
         "context_baseline": _incoherent_context_baseline_metadata(
-            "snapshot_count_mismatch"
+            "duplicate_snapshot_ids"
         ),
     }
     thread = ChatThread(
