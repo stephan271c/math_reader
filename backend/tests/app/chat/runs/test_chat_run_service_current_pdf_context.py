@@ -4,9 +4,15 @@ import pytest
 from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.repository import ChatRepository
+from app.chat.runs.current_pdf import (
+    ChatCurrentPdfStateInvalidError,
+    baseline_current_pdf_context_key,
+    current_pdf_context_key,
+)
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
 from tests.app.factories import AppTestFactory
@@ -145,6 +151,42 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
         if message.role == ChatMessageRole.context
         and message.context_event == "reading_position"
     ] == []
+
+
+async def test_prepare_new_run_rejects_malformed_persisted_current_pdf_state_without_mutation(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, _document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    original_metadata = {
+        "retained": "metadata",
+        "current_pdf_state": None,
+    }
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        assert thread is not None
+        thread.metadata_json = original_metadata.copy()
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(
+            ChatCurrentPdfStateInvalidError,
+            match="Persisted current PDF state metadata is invalid",
+        ):
+            await ChatRunService(
+                session,
+                _service_request(),
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(message="Still here"),
+            )
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+    assert thread is not None
+    assert thread.metadata_json == original_metadata
 
 
 async def test_prepare_new_run_document_only_delta_updates_state_and_context(
@@ -312,3 +354,21 @@ async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
         "document_id": None,
         "page": None,
     }
+
+
+def test_current_pdf_context_key_derives_document_id_from_page_when_omitted() -> None:
+    page = {
+        "document_id": "doc-1",
+        "page_index": 0,
+        "page_number": 1,
+    }
+
+    assert current_pdf_context_key(CurrentPdfContext(page=page)) == (
+        baseline_current_pdf_context_key(
+            {
+                "initialCurrentPdfName": None,
+                "initialCurrentPdfDocumentId": None,
+                "initialCurrentPdfPage": page,
+            }
+        )
+    )

@@ -33,7 +33,7 @@ from app.chat.runs.baseline import (
 )
 from app.chat.runs.current_pdf import (
     current_pdf_from_existing_context,
-    effective_current_pdf_for_payload,
+    resolve_and_persist_current_pdf_for_payload,
     should_add_new_reading_position,
     should_preserve_or_add_replay_reading_position,
 )
@@ -118,7 +118,7 @@ async def resolve_new_turn_context(
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
     thread_id = UUID(str(thread.id))
-    current_pdf = await effective_current_pdf_for_payload(
+    current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
         project_id=project_id,
         thread=thread,
@@ -204,7 +204,7 @@ async def resolve_replay_turn_context(
             human_message_id=human_message_id,
         )
     )
-    current_pdf = await effective_current_pdf_for_payload(
+    current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
         project_id=project_id,
         thread=thread,

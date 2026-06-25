@@ -13,7 +13,10 @@ from app.chat.runs.baseline import (
     pdf_chat_context_baseline_from_metadata,
     selection_with_trusted_document_title,
 )
-from app.chat.runs.current_pdf import current_pdf_state_from_thread
+from app.chat.runs.current_pdf import (
+    ChatCurrentPdfStateInvalidError,
+    current_pdf_state_from_thread,
+)
 from app.projects.snapshots import ProjectDocumentSnapshot
 
 
@@ -157,29 +160,31 @@ def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot()
 
 
 def test_current_pdf_state_from_thread_rejects_invalid_optional_page_fields() -> None:
+    original_metadata = {
+        "current_pdf_state": {
+            "name": "paper.pdf",
+            "document_id": "doc-1",
+            "page": {
+                "document_id": "doc-1",
+                "page_index": 1,
+                "page_number": 2,
+                "markdown_start_line": False,
+            },
+        }
+    }
     thread = ChatThread(
         project_id=uuid4(),
         title="Thread",
-        metadata_json={
-            "current_pdf_state": {
-                "name": "paper.pdf",
-                "document_id": "doc-1",
-                "page": {
-                    "document_id": "doc-1",
-                    "page_index": 1,
-                    "page_number": 2,
-                    "markdown_start_line": False,
-                },
-            }
-        },
+        metadata_json=original_metadata.copy(),
     )
 
-    current_pdf = current_pdf_state_from_thread(thread)
+    with pytest.raises(
+        ChatCurrentPdfStateInvalidError,
+        match="Persisted current PDF state metadata is invalid",
+    ):
+        current_pdf_state_from_thread(thread)
 
-    assert current_pdf is not None
-    assert current_pdf.name == "paper.pdf"
-    assert current_pdf.document_id == "doc-1"
-    assert current_pdf.page is None
+    assert thread.metadata_json == original_metadata
 
 
 def test_pdf_chat_context_baseline_from_metadata_accepts_valid_full_baseline() -> None:
