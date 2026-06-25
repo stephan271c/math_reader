@@ -420,6 +420,24 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_valid_truncated_baselin
 
 
 @pytest.mark.parametrize(
+    "mutation",
+    [
+        "title_mismatch",
+        "status_mismatch",
+        "truncated_manifest_omits_current_document",
+    ],
+)
+def test_pdf_chat_context_baseline_from_metadata_accepts_historical_rendered_values(
+    mutation: str,
+) -> None:
+    baseline = pdf_chat_context_baseline_from_metadata(
+        _incoherent_context_baseline_metadata(mutation)
+    )
+
+    assert baseline is not None
+
+
+@pytest.mark.parametrize(
     "metadata",
     [
         {
@@ -566,12 +584,9 @@ def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
         "duplicate_snapshot_ids",
         "duplicate_manifest_item_ids",
         "manifest_item_missing_from_snapshots",
-        "title_mismatch",
-        "status_mismatch",
         "rendered_initial_current_not_marked_current",
         "multiple_current_items",
         "current_item_mismatches_initial_current_id",
-        "truncated_manifest_omits_current_document",
         "initial_current_id_missing_from_snapshots",
         "page_document_id_mismatch",
         "page_without_initial_current_id",

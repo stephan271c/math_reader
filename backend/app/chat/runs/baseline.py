@@ -12,10 +12,7 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentsContext,
     project_documents_context_from_metadata,
 )
-from app.chat.context.project_documents import (
-    build_project_document_context_item,
-    build_project_documents_context,
-)
+from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.models import ChatThread
@@ -185,19 +182,7 @@ def _is_valid_project_document_baseline(
             return False
         manifest_item_ids.add(item_id)
 
-        snapshot = snapshot_by_id.get(item_id)
-        if snapshot is None:
-            return False
-
-        expected_item = build_project_document_context_item(
-            snapshot,
-            current_document_id=current_pdf_document_id,
-        )
-        if item["id"] != expected_item["id"]:
-            return False
-        if item["title"] != expected_item["title"]:
-            return False
-        if item["status"] != expected_item["status"]:
+        if item_id not in snapshot_by_id:
             return False
 
         if item["is_current"]:
@@ -221,8 +206,6 @@ def _is_valid_project_document_baseline(
     if current_pdf_document_id is None:
         return not current_item_ids
     if current_item_ids and current_item_ids[0] != current_pdf_document_id:
-        return False
-    if rendered_count > 0 and current_pdf_document_id not in manifest_item_ids:
         return False
     if (
         current_pdf_document_id in manifest_item_ids
