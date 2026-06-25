@@ -11,7 +11,6 @@ from app.chat.context.page_context import (
 from app.chat.context.current_pdf import (
     CurrentPdfContext,
     CurrentPdfContextKey,
-    empty_current_pdf_context_key,
 )
 from app.chat.context.events.reading_position import (
     current_pdf_from_generated_context_record,
@@ -137,12 +136,14 @@ def should_add_new_reading_position(
     baseline: PdfChatContextBaseline,
     latest_reading_position: CurrentPdfContext | None,
 ) -> bool:
-    current_key = current_pdf_context_key(current_pdf)
-    if current_key == empty_current_pdf_context_key():
+    current_key = current_pdf.key()
+    if current_pdf.is_empty():
         return False
     if current_key == baseline_current_pdf_context_key(baseline):
         return False
-    return current_key != current_pdf_context_key(latest_reading_position)
+    if latest_reading_position is None:
+        return True
+    return current_key != latest_reading_position.key()
 
 
 def should_preserve_or_add_replay_reading_position(
@@ -150,8 +151,8 @@ def should_preserve_or_add_replay_reading_position(
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
 ) -> bool:
-    current_key = current_pdf_context_key(current_pdf)
-    if current_key == empty_current_pdf_context_key():
+    current_key = current_pdf.key()
+    if current_pdf.is_empty():
         return False
     return current_key != baseline_current_pdf_context_key(baseline)
 
@@ -164,14 +165,6 @@ def baseline_current_pdf_context_key(
         document_id=baseline.initial_current_pdf_document_id,
         page=baseline.initial_current_pdf_page,
     ).key()
-
-
-def current_pdf_context_key(
-    current_pdf: CurrentPdfContext | None,
-) -> CurrentPdfContextKey:
-    if current_pdf is None:
-        return empty_current_pdf_context_key()
-    return current_pdf.key()
 
 
 def current_pdf_from_existing_context(
