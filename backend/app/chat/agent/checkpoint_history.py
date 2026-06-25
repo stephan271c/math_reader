@@ -25,7 +25,7 @@ class PdfChatCheckpointHistory:
         turn_id: UUID,
     ) -> str | None:
         for checkpoint in await self._checkpoints_oldest_first(thread_id):
-            if not _is_turn_checkpoint(checkpoint, turn_id):
+            if _checkpoint_turn_id(checkpoint) != str(turn_id):
                 continue
 
             messages = _messages_from_checkpoint_tuple(checkpoint)
@@ -92,10 +92,6 @@ def _checkpoint_turn_id(checkpoint: CheckpointTuple) -> str | None:
     metadata = checkpoint.metadata or {}
     value = metadata.get(CHAT_TURN_ID_METADATA_KEY)
     return str(value) if value else None
-
-
-def _is_turn_checkpoint(checkpoint: CheckpointTuple, turn_id: UUID) -> bool:
-    return _checkpoint_turn_id(checkpoint) == str(turn_id)
 
 
 __all__ = ["PdfChatCheckpointHistory"]

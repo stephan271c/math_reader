@@ -182,7 +182,12 @@ def create_pdf_chat_agent(
     safety_middleware = build_tool_call_safety_middleware(
         registered_tool_names=registered_tool_names,
     )
-    explicit_model = _resolve_explicit_model(model)
+    if model is None:
+        explicit_model = None
+    elif isinstance(model, BaseChatModel):
+        explicit_model = model
+    else:
+        explicit_model = create_chat_model(model_name=model)
 
     agent = create_agent(
         model=explicit_model or EchoChatModel(),
@@ -271,14 +276,6 @@ class RecordPdfChatModelCallMiddleware(
         return response
 
 
-def _resolve_explicit_model(model: str | BaseChatModel | None) -> BaseChatModel | None:
-    if model is None:
-        return None
-    if isinstance(model, BaseChatModel):
-        return model
-    return create_chat_model(model_name=model)
-
-
 def _require_model_call_context(
     context: PdfChatModelCallContext | None,
 ) -> PdfChatModelCallContext:
@@ -304,11 +301,10 @@ def _model_call_correlation(
         raise RuntimeError(
             f"PDF chat model-call context is missing {field_label}."
         ) from exc
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise RuntimeError("PDF chat model-call context is missing request id.")
     return CorrelationSnapshot(
-        request_id=_required_context_str(
-            request_id,
-            "request id",
-        ),
+        request_id=request_id,
         project_id=parse_optional_uuid_boundary(
             context.get("project_id"),
             "project_id",
@@ -334,15 +330,6 @@ _OBSERVABILITY_CONTEXT_FIELD_LABELS = {
     "observabilityChatMessageId": "chat_message_id",
     "observabilityChatTurnId": "chat_turn_id",
 }
-
-
-def _required_context_str(
-    value: object,
-    label: str,
-) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise RuntimeError(f"PDF chat model-call context is missing {label}.")
-    return value
 
 
 def _required_context_uuid(

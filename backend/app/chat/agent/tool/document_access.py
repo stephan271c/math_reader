@@ -11,17 +11,13 @@ PROJECT_DOCUMENT_ACCESS_ERROR = (
 )
 
 
-def parse_tool_document_id(document_id: str) -> UUID:
-    return UUID(document_id)
-
-
 async def require_project_document(
     session: AsyncSession,
     *,
     project_id: UUID,
     document_id: str,
 ) -> UUID:
-    requested_document_id = parse_tool_document_id(document_id)
+    requested_document_id = UUID(document_id)
     if not await ProjectsRepository(session).has_document(
         project_id,
         requested_document_id,
