@@ -21,8 +21,6 @@ class ServableDocumentPdf:
     filename: str
     content: bytes
     variant: DocumentPdfVariant
-    annotation_revision: int | None = None
-    sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not self.content or not self.content.startswith(b"%PDF"):
@@ -61,8 +59,6 @@ def current_pdf(document) -> ServableDocumentPdf | None:
             filename=document.original_filename,
             content=annotated_pdf,
             variant=DocumentPdfVariant.annotated,
-            annotation_revision=document.artifact.annotation_revision,
-            sha256=document.artifact.annotated_pdf_sha256,
         )
     return source_pdf(document)
 
@@ -75,5 +71,4 @@ def source_pdf(document) -> ServableDocumentPdf | None:
         filename=document.original_filename,
         content=document.artifact.source_pdf,
         variant=DocumentPdfVariant.source,
-        sha256=document.artifact.source_pdf_sha256,
     )

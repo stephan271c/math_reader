@@ -14,7 +14,6 @@ from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import (
     require_current_pdf,
     require_source_pdf,
-    require_source_pdf_available,
 )
 from app.documents.schemas import DocumentAnnotationMetadata
 
@@ -81,7 +80,7 @@ async def save_annotated_document_pdf(
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
     artifacts = DocumentArtifactRepository(session)
-    await require_source_pdf_available(repository, document_id)
+    await require_source_pdf(repository, document_id)
 
     validated_upload = await ValidatedAnnotatedPdfUpload.from_upload(
         file,
@@ -107,7 +106,7 @@ async def reset_annotated_document_pdf(
 ) -> DocumentAnnotationMetadata:
     repository = DocumentsRepository(session)
     artifacts = DocumentArtifactRepository(session)
-    await require_source_pdf_available(repository, document_id)
+    await require_source_pdf(repository, document_id)
 
     artifact = await artifacts.clear_annotated_pdf(document_id=document_id)
     await session.commit()

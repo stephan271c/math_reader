@@ -1132,6 +1132,50 @@ async def test_annotated_pdf_save_rejects_non_pdf(
     assert accepted.status_code == 200
 
 
+@pytest.mark.parametrize("source_pdf", [b"", b"not a pdf"])
+@pytest.mark.parametrize("method", ["put", "delete"])
+async def test_annotated_pdf_mutations_reject_malformed_persisted_source_pdf(
+    client,
+    session_factory,
+    pdf_bytes: bytes,
+    source_pdf: bytes,
+    method: str,
+) -> None:
+    project = (await client.post("/api/v1/projects", json={"name": "Project A"})).json()
+    upload = await client.post(
+        f"/api/v1/projects/{project['id']}/documents/upload",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"title": "paper.pdf"},
+    )
+    document = upload.json()
+    document_id = UUID(document["id"])
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.source_pdf = source_pdf
+        await session.commit()
+
+    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
+        if method == "put":
+            await client.put(
+                f"/api/v1/documents/{document['id']}/pdf/annotated",
+                files={
+                    "file": (
+                        "paper-annotated.pdf",
+                        one_page_pdf_with_text("Annotated display copy."),
+                        "application/pdf",
+                    )
+                },
+            )
+        else:
+            await client.delete(f"/api/v1/documents/{document['id']}/pdf/annotated")
+
+    message = str(exc_info.value)
+    assert f"document_id={document_id}" in message
+    assert "source_pdf" in message
+
+
 async def test_get_document_pdf_returns_404_when_artifact_is_missing(
     client,
     app_factory,

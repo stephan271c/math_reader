@@ -54,17 +54,6 @@ async def require_source_pdf(
     return pdf
 
 
-async def require_source_pdf_available(
-    repository: DocumentsRepository,
-    document_id: UUID,
-):
-    document = await require_pdf_read_document(repository, document_id)
-    content = None if document.artifact is None else document.artifact.source_pdf
-    if content is None:
-        raise DocumentPdfNotFoundError()
-    return document
-
-
 async def require_alignment_read_source(
     repository: DocumentsRepository,
     document_id: UUID,
