@@ -30,9 +30,18 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    await _seed_document(
+        session_factory,
+        document_id=document_id,
+        ocr_markdown_sha256="a" * 64,
+        ocr_blocks_sha256="b" * 64,
+        source_pdf_sha256="c" * 64,
+    )
+    config = RAGChunkingConfig(max_chars=120)
+    captured_chunker_kwargs: dict[str, object] = {}
 
     def fake_run_rag_chunking(**kwargs):
+        captured_chunker_kwargs.update(kwargs)
         assert kwargs["document_id"] == str(document_id)
         statement_records = kwargs["statement_records"]
         assert [record.statement_index for record in statement_records] == [0]
@@ -53,10 +62,30 @@ async def test_rag_indexing_records_stage_events_with_counts_and_model(
     )
     result = await service.run_rag_chunking(
         document_id=document_id,
-        config=RAGChunkingConfig(max_chars=120),
+        config=config,
     )
 
     assert result.chunk_count == 2
+    assert set(captured_chunker_kwargs) == {
+        "document_id",
+        "markdown_text",
+        "statement_records",
+        "layout_context",
+        "source_ocr_markdown_sha256",
+        "source_ocr_blocks_sha256",
+        "source_pdf_sha256",
+        "config",
+    }
+    assert captured_chunker_kwargs["markdown_text"] == (
+        "Theorem 1. A compact statement."
+    )
+    assert captured_chunker_kwargs["config"] is config
+    assert captured_chunker_kwargs["source_ocr_markdown_sha256"] == "a" * 64
+    assert captured_chunker_kwargs["source_ocr_blocks_sha256"] == "b" * 64
+    assert captured_chunker_kwargs["source_pdf_sha256"] == "c" * 64
+    layout_context = captured_chunker_kwargs["layout_context"]
+    assert getattr(layout_context, "bbox_index", None) is not None
+
     events = await _events_for_document(session_factory, document_id)
     event_by_type = {event.event_type: event for event in events}
 
@@ -478,6 +507,9 @@ async def _seed_document(
     blocks: object = _DEFAULT_BLOCKS,
     index_statements: bool = True,
     source_pdf: bytes | None = None,
+    ocr_markdown_sha256: str | None = None,
+    ocr_blocks_sha256: str | None = None,
+    source_pdf_sha256: str | None = None,
 ) -> None:
     if blocks is _DEFAULT_BLOCKS:
         blocks = canonical_ocr_payload(markdown or "Theorem 1.")
@@ -498,7 +530,10 @@ async def _seed_document(
                 document_id=document_id,
                 source_pdf=source_pdf,
                 ocr_markdown=markdown,
+                ocr_markdown_sha256=ocr_markdown_sha256,
                 ocr_blocks_json=blocks,
+                ocr_blocks_sha256=ocr_blocks_sha256,
+                source_pdf_sha256=source_pdf_sha256,
             )
         )
         await session.flush()
@@ -539,12 +574,14 @@ def _rag_chunking_result(*, document_id: UUID) -> dict[str, object]:
             {
                 "chunk_id": "chunk_001",
                 "text": "First persisted chunk.",
+                "search_text": "first persisted chunk",
                 "pdf_regions": [],
                 "line_regions": [],
             },
             {
                 "chunk_id": "chunk_002",
                 "text": "Second persisted chunk.",
+                "search_text": "second persisted chunk",
                 "pdf_regions": [],
                 "line_regions": [],
                 "oversized": True,

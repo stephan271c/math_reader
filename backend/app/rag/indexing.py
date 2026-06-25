@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 import logging
 from uuid import UUID
 
@@ -41,12 +40,6 @@ from doc_processing.retrieval.rag_chunking import run_rag_chunking
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True, slots=True)
-class RAGIndexingInput:
-    ocr_layout_source: PdfBackedOcrLayoutSource
-    statement_records: list[StatementIndexRecord]
-
-
 class RAGIndexingService:
     def __init__(
         self,
@@ -71,12 +64,13 @@ class RAGIndexingService:
             logger=logger,
             logger_name=__name__,
         )
-        indexing_input = await self._load_indexing_input_observed(
+        ocr_layout_source, statement_records = await self._load_indexing_input_observed(
             document_id=document_id,
             recorder=recorder,
         )
         result = await self._build_rag_result_observed(
-            indexing_input=indexing_input,
+            ocr_layout_source=ocr_layout_source,
+            statement_records=statement_records,
             config=config,
             recorder=recorder,
         )
@@ -96,13 +90,27 @@ class RAGIndexingService:
         *,
         document_id: UUID,
         recorder: PipelineStageRecorder,
-    ) -> RAGIndexingInput:
+    ) -> tuple[PdfBackedOcrLayoutSource, list[StatementIndexRecord]]:
+        async def load_indexing_input() -> tuple[
+            PdfBackedOcrLayoutSource, list[StatementIndexRecord]
+        ]:
+            async with self.session_factory() as session:
+                ocr_source = await load_document_ocr_source(
+                    session,
+                    document_id=document_id,
+                )
+                statement_records = await StatementIndexService(
+                    session
+                ).list_by_document(document_id=document_id)
+
+            return build_pdf_backed_ocr_layout_source(ocr_source), statement_records
+
         return await run_observed_stage(
             recorder=recorder,
             stage="input_load",
             started_message="RAG input load started.",
             completed_message="RAG input load completed.",
-            operation=lambda: self._load_indexing_input(document_id),
+            operation=load_indexing_input,
             failed_message="RAG input load failed.",
             exception_statuses=(
                 ObservedStageExceptionStatus(
@@ -117,17 +125,30 @@ class RAGIndexingService:
     async def _build_rag_result_observed(
         self,
         *,
-        indexing_input: RAGIndexingInput,
+        ocr_layout_source: PdfBackedOcrLayoutSource,
+        statement_records: list[StatementIndexRecord],
         config: RAGChunkingConfig,
         recorder: PipelineStageRecorder,
     ) -> RagIndexingDraft:
         stage = "chunking"
+        ocr_source = ocr_layout_source.ocr_source
         return await run_observed_stage(
             recorder=recorder,
             stage=stage,
             started_message="RAG chunking started.",
             completed_message="RAG chunking completed.",
-            operation=lambda: self._build_rag_result(indexing_input, config),
+            operation=lambda: rag_indexing_draft_from_chunking_result(
+                run_rag_chunking(
+                    document_id=str(ocr_source.document_id),
+                    markdown_text=ocr_source.ocr_markdown,
+                    statement_records=statement_records,
+                    layout_context=ocr_layout_source.layout_context,
+                    source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
+                    source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
+                    source_pdf_sha256=ocr_source.source_pdf_sha256,
+                    config=config,
+                )
+            ),
             completed_payload=_chunk_payload,
             failed_message="RAG chunking failed.",
         )
@@ -183,7 +204,7 @@ class RAGIndexingService:
             stage=stage,
             started_message="RAG vector write started.",
             completed_message="RAG vector write completed.",
-            operation=lambda: self._store_rag_result(
+            operation=lambda: self._persist_chunks_mark_indexed_and_commit(
                 document_id=document_id,
                 result=result,
             ),
@@ -201,40 +222,6 @@ class RAGIndexingService:
             ),
         )
 
-    async def _load_indexing_input(self, document_id: UUID) -> RAGIndexingInput:
-        async with self.session_factory() as session:
-            ocr_source = await load_document_ocr_source(
-                session,
-                document_id=document_id,
-            )
-            statement_records = await StatementIndexService(session).list_by_document(
-                document_id=document_id
-            )
-
-        return RAGIndexingInput(
-            ocr_layout_source=build_pdf_backed_ocr_layout_source(ocr_source),
-            statement_records=statement_records,
-        )
-
-    def _build_rag_result(
-        self,
-        indexing_input: RAGIndexingInput,
-        config: RAGChunkingConfig,
-    ) -> RagIndexingDraft:
-        ocr_source = indexing_input.ocr_layout_source.ocr_source
-        return rag_indexing_draft_from_chunking_result(
-            run_rag_chunking(
-                document_id=str(ocr_source.document_id),
-                markdown_text=ocr_source.ocr_markdown,
-                statement_records=indexing_input.statement_records,
-                layout_context=indexing_input.ocr_layout_source.layout_context,
-                source_ocr_markdown_sha256=ocr_source.ocr_markdown_sha256,
-                source_ocr_blocks_sha256=ocr_source.ocr_blocks_sha256,
-                source_pdf_sha256=ocr_source.source_pdf_sha256,
-                config=config,
-            )
-        )
-
     async def _embed_chunks(
         self,
         result: RagIndexingDraft,
@@ -249,7 +236,7 @@ class RAGIndexingService:
         )
         return result.with_embeddings(embeddings)
 
-    async def _store_rag_result(
+    async def _persist_chunks_mark_indexed_and_commit(
         self,
         *,
         document_id: UUID,

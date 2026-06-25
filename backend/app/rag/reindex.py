@@ -61,27 +61,6 @@ async def list_indexable_document_ids(
         return [UUID(str(document_id)) for document_id in rows.scalars().all()]
 
 
-async def reindex_documents(
-    *,
-    document_ids: Sequence[UUID],
-    session_factory: async_sessionmaker[AsyncSession],
-    enqueue: bool,
-) -> int:
-    if enqueue:
-        for document_id in document_ids:
-            await async_enqueue_document_rag(document_id, parent_request_id=None)
-        return len(document_ids)
-
-    service = RAGIndexingService(session_factory)
-    config = app_rag_chunking_config(get_settings())
-    for document_id in document_ids:
-        await service.run_rag_chunking(
-            document_id=document_id,
-            config=config,
-        )
-    return len(document_ids)
-
-
 async def run(
     args: argparse.Namespace,
     *,
@@ -93,11 +72,20 @@ async def run(
     else:
         document_ids = await list_indexable_document_ids(resolved_session_factory)
 
-    count = await reindex_documents(
-        document_ids=document_ids,
-        session_factory=resolved_session_factory,
-        enqueue=args.enqueue,
-    )
+    if args.enqueue:
+        for document_id in document_ids:
+            await async_enqueue_document_rag(document_id, parent_request_id=None)
+        count = len(document_ids)
+    else:
+        service = RAGIndexingService(resolved_session_factory)
+        config = app_rag_chunking_config(get_settings())
+        for document_id in document_ids:
+            await service.run_rag_chunking(
+                document_id=document_id,
+                config=config,
+            )
+        count = len(document_ids)
+
     message = (
         f"Queued {count} document(s)."
         if args.enqueue
