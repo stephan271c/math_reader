@@ -77,8 +77,10 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
     assert "inspect_active_selection" not in prompt
 
 
-def test_pdf_chat_prompt_handles_absent_turn_context() -> None:
-    prompt = build_pdf_chat_system_prompt(None)
+def test_pdf_chat_prompt_handles_empty_baseline_context() -> None:
+    prompt = build_pdf_chat_system_prompt(
+        _pdf_chat_context(project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
+    )
 
     assert "Turn context:" not in prompt
     assert "Current open PDF: none" not in prompt
@@ -87,10 +89,9 @@ def test_pdf_chat_prompt_handles_absent_turn_context() -> None:
 
 def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     prompt = build_pdf_chat_system_prompt(
-        {
-            "project_id": "9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
-            "selection": None,
-            "contextBaseline": {
+        _pdf_chat_context(
+            project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
+            context_baseline={
                 "projectDocuments": {
                     "total_count": 1,
                     "rendered_count": 1,
@@ -104,7 +105,9 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                         }
                     ],
                 },
+                "projectDocumentSnapshots": [],
                 "initialCurrentPdfName": "Paper.pdf",
+                "initialCurrentPdfDocumentId": "doc-1",
                 "initialCurrentPdfPage": {
                     "document_id": "doc-1",
                     "page_index": 6,
@@ -115,10 +118,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                     "confidence": "high",
                 },
             },
-            "agentModel": None,
-            "agentApiKey": None,
-            "agentBaseUrl": None,
-        }
+        )
     )
 
     assert '<project_documents count="1" rendered="1" truncated="false">' in prompt

@@ -9,7 +9,12 @@ from sqlalchemy.orm import selectinload
 
 from app.chat.agent.project_scope import ProjectScope
 from app.chat.context.selection_types import SelectionInput
-from app.chat.context.types import PdfChatContext, PdfChatModelCallContext
+from app.chat.context.types import (
+    CurrentPdfPageContext,
+    PdfChatContext,
+    PdfChatContextBaseline,
+    PdfChatModelCallContext,
+)
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.rag.embeddings import embed_query
@@ -34,18 +39,49 @@ def _pdf_chat_context(
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
     agent_base_url: str | None = None,
+    agent_reasoning_effort: str | None = None,
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
+    current_pdf_page: CurrentPdfPageContext | None = None,
+    context_baseline: PdfChatContextBaseline | None = None,
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
         "selection": selection,
         "currentPdfName": current_pdf_name,
         "currentPdfDocumentId": current_pdf_document_id,
+        "currentPdfPage": current_pdf_page,
+        "contextBaseline": context_baseline
+        or _pdf_chat_context_baseline(
+            current_pdf_name=current_pdf_name,
+            current_pdf_document_id=current_pdf_document_id,
+            current_pdf_page=current_pdf_page,
+        ),
         "agentModel": agent_model,
         "agentApiKey": agent_api_key,
         "agentProvider": agent_provider,
         "agentBaseUrl": agent_base_url,
+        "agentReasoningEffort": agent_reasoning_effort,
+    }
+
+
+def _pdf_chat_context_baseline(
+    *,
+    current_pdf_name: str | None = None,
+    current_pdf_document_id: str | None = None,
+    current_pdf_page: CurrentPdfPageContext | None = None,
+) -> PdfChatContextBaseline:
+    return {
+        "projectDocuments": {
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
+        "projectDocumentSnapshots": [],
+        "initialCurrentPdfName": current_pdf_name,
+        "initialCurrentPdfDocumentId": current_pdf_document_id,
+        "initialCurrentPdfPage": current_pdf_page,
     }
 
 
@@ -57,8 +93,11 @@ def _pdf_chat_model_call_context(
     agent_api_key: str | None = None,
     agent_provider: str | None = None,
     agent_base_url: str | None = None,
+    agent_reasoning_effort: str | None = None,
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
+    current_pdf_page: CurrentPdfPageContext | None = None,
+    context_baseline: PdfChatContextBaseline | None = None,
     observability_request_id: str = "req_pdf_chat_test",
     observability_thread_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
     observability_chat_message_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
@@ -72,8 +111,11 @@ def _pdf_chat_model_call_context(
             agent_api_key=agent_api_key,
             agent_provider=agent_provider,
             agent_base_url=agent_base_url,
+            agent_reasoning_effort=agent_reasoning_effort,
             current_pdf_name=current_pdf_name,
             current_pdf_document_id=current_pdf_document_id,
+            current_pdf_page=current_pdf_page,
+            context_baseline=context_baseline,
         ),
         "observabilityRequestId": observability_request_id,
         "observabilityThreadId": _observability_uuid_or_default(

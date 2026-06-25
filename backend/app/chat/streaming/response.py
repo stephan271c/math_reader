@@ -158,7 +158,7 @@ def _stream_correlation(
     return CorrelationSnapshot(
         request_id=request_id,
         project_id=parse_optional_uuid_boundary(
-            prepared.context.get("project_id"),
+            prepared.context["project_id"],
             "project_id",
         ),
         thread_id=prepared.thread_id,

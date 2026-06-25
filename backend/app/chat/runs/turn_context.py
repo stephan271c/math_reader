@@ -15,7 +15,6 @@ from app.chat.context.generated_records import (
     GeneratedContextRecord,
 )
 from app.chat.context.generated_types import GeneratedContextMessageDraft
-from app.chat.context.project_document_context_types import ProjectDocumentsContext
 from app.chat.context.project_documents import (
     project_document_context_diff,
     project_documents_from_turn,
@@ -74,7 +73,6 @@ class ResolvedTurnContext:
     current_pdf: CurrentPdfContext
     current_page: CurrentPdfPageContext | None
     baseline: PdfChatContextBaseline
-    project_documents: ProjectDocumentsContext | None
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...]
     chat_context: PdfChatContext
 
@@ -85,11 +83,10 @@ def chat_context(
     selection: SelectionInput | None,
     current_pdf: CurrentPdfContext,
     current_page: CurrentPdfPageContext | None,
-    project_documents: ProjectDocumentsContext | None,
     baseline: PdfChatContextBaseline,
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
 ) -> PdfChatContext:
-    context: PdfChatContext = {
+    return {
         "project_id": str(project_id),
         "selection": selection,
         "currentPdfName": current_pdf.name,
@@ -98,9 +95,6 @@ def chat_context(
         "contextBaseline": baseline,
         **AgentRuntimeOverride.from_payload(payload).to_chat_context_fields(),
     }
-    if project_documents is not None:
-        context["projectDocuments"] = project_documents
-    return context
 
 
 async def resolve_new_turn_context(
@@ -130,7 +124,6 @@ async def resolve_new_turn_context(
         document_loader=document_loader,
     )
     selection = selection_with_trusted_document_title(selection, baseline)
-    project_documents = baseline.get("projectDocuments")
     project_document_context_records = (
         await repository.list_project_document_generated_context_records(
             thread_id=thread_id,
@@ -169,14 +162,12 @@ async def resolve_new_turn_context(
         current_pdf=current_pdf,
         current_page=current_page,
         baseline=baseline,
-        project_documents=project_documents,
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
             selection=selection,
             current_pdf=current_pdf,
             current_page=current_page,
-            project_documents=project_documents,
             baseline=baseline,
             payload=payload,
         ),
@@ -220,7 +211,6 @@ async def resolve_replay_turn_context(
         document_loader=document_loader,
     )
     selection = selection_with_trusted_document_title(selection, baseline)
-    project_documents = baseline.get("projectDocuments")
     if isinstance(payload, ChatEditRequest):
         mentioned_statements = await mentioned_statements_for_current_pdf(
             session=session,
@@ -259,14 +249,12 @@ async def resolve_replay_turn_context(
         current_pdf=current_pdf,
         current_page=current_page,
         baseline=baseline,
-        project_documents=project_documents,
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
             selection=selection,
             current_pdf=current_pdf,
             current_page=current_page,
-            project_documents=project_documents,
             baseline=baseline,
             payload=payload,
         ),

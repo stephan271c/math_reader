@@ -86,6 +86,8 @@ class PageContextKey(NamedTuple):
 def current_page_context_key(page: CurrentPdfPageContext | None) -> PageContextKey:
     if page is None:
         return PageContextKey(None, None, None, None, None)
+    # Alignment fields may be absent or None; both mean "no mapped line window"
+    # for reading-position change detection.
     return PageContextKey(
         document_id=page["document_id"],
         page_index=page["page_index"],

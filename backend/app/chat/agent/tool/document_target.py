@@ -8,7 +8,7 @@ RetrievalTarget = Literal["project", "current_pdf", "document"]
 
 
 def resolve_retrieval_document_id(
-    context: PdfChatContext | None,
+    context: PdfChatContext,
     target: RetrievalTarget | None,
     document_id: str | None,
 ) -> str | None:
@@ -44,7 +44,7 @@ def resolve_retrieval_document_id(
 
 
 def resolve_statement_search_document_id(
-    context: PdfChatContext | None,
+    context: PdfChatContext,
     document_id: str | None,
 ) -> str:
     normalized_document_id = _normalize_document_id(document_id)
@@ -60,7 +60,7 @@ def resolve_statement_search_document_id(
 
 
 def resolve_read_file_document_id(
-    context: PdfChatContext | None,
+    context: PdfChatContext,
     document_id: str | None,
 ) -> str:
     normalized_document_id = _normalize_document_id(document_id)
@@ -75,12 +75,8 @@ def resolve_read_file_document_id(
         ) from exc
 
 
-def _resolve_current_pdf_document_id(context: PdfChatContext | None) -> str:
-    current_document_id = None
-    if context is not None:
-        current_document_id = _normalize_document_id(
-            context.get("currentPdfDocumentId")
-        )
+def _resolve_current_pdf_document_id(context: PdfChatContext) -> str:
+    current_document_id = _normalize_document_id(context["currentPdfDocumentId"])
     if current_document_id is not None:
         return current_document_id
     raise ValueError(

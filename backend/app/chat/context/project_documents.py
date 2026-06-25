@@ -177,12 +177,10 @@ def _baseline_project_document_snapshots(
     baseline: PdfChatContextBaseline,
 ) -> dict[str, ProjectDocumentSnapshot]:
     snapshots: dict[str, ProjectDocumentSnapshot] = {}
-    raw_snapshots = baseline.get("projectDocumentSnapshots")
-    if isinstance(raw_snapshots, list):
-        for raw_snapshot in raw_snapshots:
-            snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
-            if snapshot is not None:
-                snapshots[snapshot.id] = snapshot
+    for raw_snapshot in baseline["projectDocumentSnapshots"]:
+        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
+        if snapshot is not None:
+            snapshots[snapshot.id] = snapshot
     return snapshots
 
 

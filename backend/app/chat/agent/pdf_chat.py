@@ -306,7 +306,7 @@ def _model_call_correlation(
     return CorrelationSnapshot(
         request_id=request_id,
         project_id=parse_optional_uuid_boundary(
-            context.get("project_id"),
+            context["project_id"],
             "project_id",
         ),
         thread_id=_required_context_uuid(

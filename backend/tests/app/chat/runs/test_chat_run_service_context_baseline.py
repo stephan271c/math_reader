@@ -104,30 +104,6 @@ def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys(
     assert snapshot is None
 
 
-def test_selection_with_trusted_document_title_ignores_partial_baseline_snapshot() -> (
-    None
-):
-    selection = {
-        "document_id": "doc-1",
-        "text": "selected text",
-        "pages": [],
-    }
-    baseline = {
-        "projectDocumentSnapshots": [
-            {
-                "id": "doc-1",
-                "title": "Legacy partial title.pdf",
-                "status": "uploaded",
-            }
-        ]
-    }
-
-    enriched = selection_with_trusted_document_title(selection, baseline)
-
-    assert enriched == selection
-    assert "document_title" not in enriched
-
-
 def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot() -> (
     None
 ):
@@ -138,6 +114,12 @@ def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot()
         "pages": [],
     }
     baseline = {
+        "projectDocuments": {
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
         "projectDocumentSnapshots": [
             {
                 "id": "doc-1",
@@ -148,7 +130,10 @@ def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot()
                 "ocr_markdown_sha256": None,
                 "ocr_blocks_sha256": None,
             }
-        ]
+        ],
+        "initialCurrentPdfName": None,
+        "initialCurrentPdfDocumentId": None,
+        "initialCurrentPdfPage": None,
     }
 
     enriched = selection_with_trusted_document_title(selection, baseline)
@@ -267,6 +252,25 @@ def test_pdf_chat_context_baseline_from_metadata_drops_unknown_legacy_key() -> N
 def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
     metadata: object,
 ) -> None:
+    assert pdf_chat_context_baseline_from_metadata(metadata) is None
+
+
+@pytest.mark.parametrize(
+    "missing_key",
+    [
+        "projectDocuments",
+        "projectDocumentSnapshots",
+        "initialCurrentPdfName",
+        "initialCurrentPdfDocumentId",
+        "initialCurrentPdfPage",
+    ],
+)
+def test_pdf_chat_context_baseline_from_metadata_rejects_missing_required_fields(
+    missing_key: str,
+) -> None:
+    metadata = _valid_context_baseline_metadata()
+    metadata.pop(missing_key)
+
     assert pdf_chat_context_baseline_from_metadata(metadata) is None
 
 

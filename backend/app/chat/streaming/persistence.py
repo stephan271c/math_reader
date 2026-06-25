@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
 from uuid import UUID
 
 from app.chat.context.message_metadata_types import (
@@ -9,6 +8,7 @@ from app.chat.context.message_metadata_types import (
     PersistedUiPart,
     StreamMessageMetadata,
 )
+from app.chat.context.types import PdfChatContext
 from app.chat.enums import ChatMessageRole
 from app.chat.runs.replacement import ChatReplacementPlan, apply_replacement_plan
 from app.chat.repository import ChatRepository
@@ -71,9 +71,9 @@ def _assistant_metadata(
 
 
 def citation_context_from_chat_context(
-    context: Mapping[str, object],
+    context: PdfChatContext,
 ) -> CitationContextMetadata | None:
-    document_id = context.get("currentPdfDocumentId")
+    document_id = context["currentPdfDocumentId"]
     if not isinstance(document_id, str) or not document_id.strip():
         return None
     return {"current_pdf_document_id": document_id.strip()}

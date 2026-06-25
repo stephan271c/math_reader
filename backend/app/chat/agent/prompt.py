@@ -40,29 +40,19 @@ PDF_CHAT_SYSTEM_PROMPT = (
 )
 
 
-def build_pdf_chat_system_prompt(context: PdfChatContext | None) -> str:
+def build_pdf_chat_system_prompt(context: PdfChatContext) -> str:
     lines = [PDF_CHAT_SYSTEM_PROMPT]
-    baseline = context.get("contextBaseline") if context is not None else None
-    if baseline is None and context is not None:
-        baseline = {
-            "projectDocuments": context.get("projectDocuments"),
-            "initialCurrentPdfName": context.get("currentPdfName"),
-            "initialCurrentPdfDocumentId": context.get("currentPdfDocumentId"),
-            "initialCurrentPdfPage": context.get("currentPdfPage"),
-        }
-    if baseline is not None:
-        project_documents = render_project_documents_context(
-            baseline.get("projectDocuments")
-        )
-        if project_documents:
-            lines.extend(["", project_documents])
-        initial_position = render_initial_reading_position_context(
-            current_pdf_name=baseline.get("initialCurrentPdfName"),
-            current_pdf_document_id=baseline.get("initialCurrentPdfDocumentId"),
-            page=baseline.get("initialCurrentPdfPage"),
-        )
-        if initial_position:
-            lines.extend(["", initial_position])
+    baseline = context["contextBaseline"]
+    project_documents = render_project_documents_context(baseline["projectDocuments"])
+    if project_documents:
+        lines.extend(["", project_documents])
+    initial_position = render_initial_reading_position_context(
+        current_pdf_name=baseline["initialCurrentPdfName"],
+        current_pdf_document_id=baseline["initialCurrentPdfDocumentId"],
+        page=baseline["initialCurrentPdfPage"],
+    )
+    if initial_position:
+        lines.extend(["", initial_position])
     return "\n".join(lines)
 
 

@@ -14,23 +14,14 @@ from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
 from app.chat.context.types import PdfChatModelCallContext
+from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 
 
 def _chat_context() -> PdfChatModelCallContext:
-    return {
-        "project_id": str(uuid4()),
-        "selection": None,
-        "currentPdfName": None,
-        "currentPdfDocumentId": None,
-        "agentModel": None,
-        "agentApiKey": None,
-        "agentProvider": None,
-        "agentBaseUrl": None,
-        "observabilityRequestId": "req_checkpoint_history_test",
-        "observabilityThreadId": str(uuid4()),
-        "observabilityChatMessageId": str(uuid4()),
-        "observabilityChatTurnId": str(uuid4()),
-    }
+    return _pdf_chat_model_call_context(
+        project_id=str(uuid4()),
+        observability_request_id="req_checkpoint_history_test",
+    )
 
 
 async def _run_turn(

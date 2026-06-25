@@ -689,8 +689,15 @@ async def _seed_thread_with_replay_reading_position(
         assert thread is not None
         thread.metadata_json = {
             "context_baseline": {
-                "projectDocumentIds": [],
+                "projectDocuments": {
+                    "total_count": 0,
+                    "rendered_count": 0,
+                    "truncated": False,
+                    "items": [],
+                },
+                "projectDocumentSnapshots": [],
                 "initialCurrentPdfName": None,
+                "initialCurrentPdfDocumentId": None,
                 "initialCurrentPdfPage": None,
             }
         }

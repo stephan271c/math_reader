@@ -55,10 +55,19 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
     added = _snapshot("added", title="Added.pdf")
     loader = CountingProjectDocumentLoader([added, changed_after, unchanged])
     baseline: PdfChatContextBaseline = {
+        "projectDocuments": {
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
         "projectDocumentSnapshots": [
             changed_before.to_metadata(),
             unchanged.to_metadata(),
-        ]
+        ],
+        "initialCurrentPdfName": None,
+        "initialCurrentPdfDocumentId": None,
+        "initialCurrentPdfPage": None,
     }
 
     diff = await project_document_context_diff(
@@ -92,7 +101,18 @@ async def test_project_document_context_diff_excludes_current_human_records() ->
         project_document_events=(event,),
     )
     loader = CountingProjectDocumentLoader([document])
-    baseline: PdfChatContextBaseline = {}
+    baseline: PdfChatContextBaseline = {
+        "projectDocuments": {
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
+        "projectDocumentSnapshots": [],
+        "initialCurrentPdfName": None,
+        "initialCurrentPdfDocumentId": None,
+        "initialCurrentPdfPage": None,
+    }
 
     diff = await project_document_context_diff(
         baseline=baseline,

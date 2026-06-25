@@ -14,6 +14,7 @@ from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.chat.streaming import response as streaming_response
 from app.chat.streaming.tool_parts import ChatStreamArtifactContractError
 from app.observability.service import ObservabilityService
+from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.chat_streaming_helpers import _ui_chunks
 
 
@@ -47,13 +48,7 @@ def _prepared_stream_test_run(
         turn_id=uuid4(),
         agent_input={"messages": []},
         title_text=title_text,
-        context={
-            "project_id": str(uuid4()),
-            "selection": None,
-            "agentModel": None,
-            "agentApiKey": None,
-            "agentBaseUrl": None,
-        },
+        context=_pdf_chat_context(project_id=str(uuid4())),
     )
 
 

@@ -10,6 +10,7 @@ from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.baseline import ChatContextBaselineInvalidError
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentStatus
@@ -516,7 +517,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
     assert "has_ocr" not in context_message.content
 
 
-async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_added(
+async def test_prepare_new_run_rejects_old_baseline_without_snapshots(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -546,37 +547,14 @@ async def test_prepare_new_run_treats_old_baseline_without_snapshots_as_all_adde
         thread.metadata_json = {"context_baseline": old_baseline}
         await session.commit()
 
-    added_id = await app_factory.add_project_document(
-        project_id,
-        title="New Paper",
-    )
-
     async with session_factory() as session:
-        prepared = await ChatRunService(
-            session, _service_request()
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=ChatRunRequest(message="What changed?"),
-        )
-
-    assert len(prepared.agent_input["messages"]) == 2
-    context_message = prepared.agent_input["messages"][0]
-    assert isinstance(context_message, SystemMessage)
-    assert context_message.content.count("<project_document_added>") == 1
-    contents = context_message.content
-    assert str(document_id) in contents
-    assert str(added_id) in contents
-
-    async with session_factory() as session:
-        messages = await ChatRepository(session).list_messages(thread_id)
-    added_events = [
-        message
-        for message in messages
-        if message.role == ChatMessageRole.context
-        and message.context_event == "project_document_added"
-    ]
-    assert len(added_events) == 1
-    assert {
-        event["snapshot"]["id"]
-        for event in added_events[0].metadata_json["project_document_events"]
-    } == {str(document_id), str(added_id)}
+        with pytest.raises(
+            ChatContextBaselineInvalidError,
+            match="Persisted chat context baseline metadata is invalid",
+        ):
+            await ChatRunService(
+                session, _service_request()
+            ).prepare_new_run_for_streaming(
+                thread_id=thread_id,
+                payload=ChatRunRequest(message="What changed?"),
+            )

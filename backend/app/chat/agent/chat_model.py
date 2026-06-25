@@ -83,9 +83,9 @@ def create_chat_model(
     else:
         frontend_model = context["agentModel"]
         frontend_api_key = context["agentApiKey"]
-        frontend_provider = context.get("agentProvider")
+        frontend_provider = context["agentProvider"]
         frontend_base_url = context["agentBaseUrl"]
-        frontend_reasoning_effort = context.get("agentReasoningEffort")
+        frontend_reasoning_effort = context["agentReasoningEffort"]
     reasoning_effort = frontend_reasoning_effort or settings.llm_reasoning_effort
 
     resolved_model_name, base_url, custom_llm_provider = _resolve_llm_route(

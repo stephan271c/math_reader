@@ -160,9 +160,9 @@ def baseline_current_pdf_context_key(
     baseline: PdfChatContextBaseline,
 ) -> CurrentPdfContextKey:
     return CurrentPdfContext(
-        name=baseline.get("initialCurrentPdfName"),
-        document_id=baseline.get("initialCurrentPdfDocumentId"),
-        page=baseline.get("initialCurrentPdfPage"),
+        name=baseline["initialCurrentPdfName"],
+        document_id=baseline["initialCurrentPdfDocumentId"],
+        page=baseline["initialCurrentPdfPage"],
     ).key()
 
 

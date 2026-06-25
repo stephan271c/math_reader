@@ -17,7 +17,7 @@ class CurrentPdfPageContext(TypedDict):
     confidence: NotRequired[str | None]
 
 
-class PdfChatContextBaseline(TypedDict, total=False):
+class PdfChatContextBaseline(TypedDict):
     projectDocuments: ProjectDocumentsContext
     projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
     initialCurrentPdfName: str | None
@@ -28,16 +28,15 @@ class PdfChatContextBaseline(TypedDict, total=False):
 class PdfChatContext(TypedDict):
     project_id: str
     selection: SelectionInput | None
-    currentPdfName: NotRequired[str | None]
-    currentPdfDocumentId: NotRequired[str | None]
-    currentPdfPage: NotRequired[CurrentPdfPageContext | None]
-    projectDocuments: NotRequired[ProjectDocumentsContext]
-    contextBaseline: NotRequired[PdfChatContextBaseline]
+    currentPdfName: str | None
+    currentPdfDocumentId: str | None
+    currentPdfPage: CurrentPdfPageContext | None
+    contextBaseline: PdfChatContextBaseline
     agentModel: str | None
     agentApiKey: str | None
-    agentProvider: NotRequired[str | None]
+    agentProvider: str | None
     agentBaseUrl: str | None
-    agentReasoningEffort: NotRequired[str | None]
+    agentReasoningEffort: str | None
 
 
 class PdfChatObservabilityContext(TypedDict):

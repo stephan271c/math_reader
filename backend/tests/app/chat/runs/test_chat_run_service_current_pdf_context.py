@@ -366,6 +366,13 @@ def test_current_pdf_context_key_derives_document_id_from_page_when_omitted() ->
     assert current_pdf_context_key(CurrentPdfContext(page=page)) == (
         baseline_current_pdf_context_key(
             {
+                "projectDocuments": {
+                    "total_count": 0,
+                    "rendered_count": 0,
+                    "truncated": False,
+                    "items": [],
+                },
+                "projectDocumentSnapshots": [],
                 "initialCurrentPdfName": None,
                 "initialCurrentPdfDocumentId": None,
                 "initialCurrentPdfPage": page,

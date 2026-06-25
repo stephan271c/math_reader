@@ -16,7 +16,7 @@ from app.chat.streaming.persistence import (
     persist_assistant_message,
     stream_message_metadata,
 )
-
+from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _create_chat_thread,
@@ -49,11 +49,24 @@ def test_assistant_metadata_includes_ui_parts_citations_and_empty_marker() -> No
 
 def test_citation_context_from_chat_context_uses_current_pdf_document_id() -> None:
     assert citation_context_from_chat_context(
-        {"currentPdfDocumentId": "  doc-active  "}
+        _pdf_chat_context(
+            project_id=str(uuid4()),
+            current_pdf_document_id="  doc-active  ",
+        )
     ) == {"current_pdf_document_id": "doc-active"}
-    assert citation_context_from_chat_context({"currentPdfDocumentId": "   "}) is None
-    assert citation_context_from_chat_context({"currentPdfDocumentId": None}) is None
-    assert citation_context_from_chat_context({}) is None
+    assert (
+        citation_context_from_chat_context(
+            _pdf_chat_context(
+                project_id=str(uuid4()),
+                current_pdf_document_id="   ",
+            )
+        )
+        is None
+    )
+    assert (
+        citation_context_from_chat_context(_pdf_chat_context(project_id=str(uuid4())))
+        is None
+    )
 
 
 def test_stream_message_metadata_includes_backend_id_and_optional_citation() -> None:
