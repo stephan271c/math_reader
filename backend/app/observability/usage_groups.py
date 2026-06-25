@@ -36,9 +36,6 @@ class UsageGroupSpec:
     name: UsageGroupBy
     columns: Callable[[AsyncSession], UsageGroupColumns]
     response_mapper: Callable[[Any], dict[str, Any]]
-    selected_extra_columns: tuple[str, ...] = ()
-    excludes_null_identity_values: bool = False
-    key_disambiguation: str | None = None
 
 
 async def query_usage_group(
@@ -203,52 +200,40 @@ USAGE_GROUPS: dict[UsageGroupBy, UsageGroupSpec] = {
         name=UsageGroupBy.DAY,
         columns=_day_columns,
         response_mapper=_map_day,
-        selected_extra_columns=("date",),
     ),
     UsageGroupBy.MODEL: UsageGroupSpec(
         name=UsageGroupBy.MODEL,
         columns=_model_columns,
         response_mapper=_map_model,
-        selected_extra_columns=("provider", "model"),
-        key_disambiguation="provider:model",
     ),
     UsageGroupBy.PROVIDER: UsageGroupSpec(
         name=UsageGroupBy.PROVIDER,
         columns=_dimension_columns("provider"),
         response_mapper=_map_dimension(UsageGroupBy.PROVIDER, "provider"),
-        selected_extra_columns=("provider",),
     ),
     UsageGroupBy.OPERATION: UsageGroupSpec(
         name=UsageGroupBy.OPERATION,
         columns=_dimension_columns("operation"),
         response_mapper=_map_dimension(UsageGroupBy.OPERATION, "operation"),
-        selected_extra_columns=("operation",),
     ),
     UsageGroupBy.PIPELINE_PHASE: UsageGroupSpec(
         name=UsageGroupBy.PIPELINE_PHASE,
         columns=_dimension_columns("pipeline_phase"),
         response_mapper=_map_dimension(UsageGroupBy.PIPELINE_PHASE, "pipeline_phase"),
-        selected_extra_columns=("pipeline_phase",),
     ),
     UsageGroupBy.DOCUMENT: UsageGroupSpec(
         name=UsageGroupBy.DOCUMENT,
         columns=_context_columns("document_id"),
         response_mapper=_map_context(UsageGroupBy.DOCUMENT, "document_id"),
-        selected_extra_columns=("kind", "document_id"),
-        excludes_null_identity_values=True,
     ),
     UsageGroupBy.THREAD: UsageGroupSpec(
         name=UsageGroupBy.THREAD,
         columns=_context_columns("thread_id"),
         response_mapper=_map_context(UsageGroupBy.THREAD, "thread_id"),
-        selected_extra_columns=("kind", "thread_id"),
-        excludes_null_identity_values=True,
     ),
     UsageGroupBy.CHAT_TURN: UsageGroupSpec(
         name=UsageGroupBy.CHAT_TURN,
         columns=_context_columns("chat_turn_id"),
         response_mapper=_map_context(UsageGroupBy.CHAT_TURN, "chat_turn_id"),
-        selected_extra_columns=("kind", "chat_turn_id"),
-        excludes_null_identity_values=True,
     ),
 }

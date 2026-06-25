@@ -238,6 +238,99 @@ async def test_usage_summary_query_applies_filters_and_parent_request_id(
     }
 
 
+async def test_usage_summary_query_emits_group_identity_fields_for_each_group(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    thread_id = uuid4()
+    chat_turn_id = uuid4()
+
+    async with session_factory() as session:
+        session.add(
+            usage_event(
+                created_at=datetime(2026, 6, 1, 10, 0, tzinfo=UTC),
+                document_id=document_id,
+                thread_id=thread_id,
+                chat_turn_id=chat_turn_id,
+                provider="openrouter",
+                model="glm-4.5",
+                operation="statement_extraction",
+                pipeline_phase="statement_extraction",
+                success=True,
+                input_tokens=10,
+                cached_input_tokens=1,
+                output_tokens=5,
+                reasoning_tokens=2,
+                total_tokens=18,
+                cost_usd=Decimal("0.01000001"),
+                duration_ms=100,
+            )
+        )
+        await session.commit()
+
+        expected_fields_by_group = {
+            usage_groups.UsageGroupBy.DAY: {
+                "group_by": "day",
+                "key": "2026-06-01",
+                "date": "2026-06-01",
+            },
+            usage_groups.UsageGroupBy.MODEL: {
+                "group_by": "model",
+                "key": "openrouter:glm-4.5",
+                "provider": "openrouter",
+                "model": "glm-4.5",
+            },
+            usage_groups.UsageGroupBy.PROVIDER: {
+                "group_by": "provider",
+                "key": "openrouter",
+                "provider": "openrouter",
+            },
+            usage_groups.UsageGroupBy.OPERATION: {
+                "group_by": "operation",
+                "key": "statement_extraction",
+                "operation": "statement_extraction",
+            },
+            usage_groups.UsageGroupBy.PIPELINE_PHASE: {
+                "group_by": "pipeline_phase",
+                "key": "statement_extraction",
+                "pipeline_phase": "statement_extraction",
+            },
+            usage_groups.UsageGroupBy.DOCUMENT: {
+                "group_by": "document",
+                "key": document_id,
+                "kind": "document",
+                "document_id": document_id,
+            },
+            usage_groups.UsageGroupBy.THREAD: {
+                "group_by": "thread",
+                "key": thread_id,
+                "kind": "thread",
+                "thread_id": thread_id,
+            },
+            usage_groups.UsageGroupBy.CHAT_TURN: {
+                "group_by": "chat_turn",
+                "key": chat_turn_id,
+                "kind": "chat_turn",
+                "chat_turn_id": chat_turn_id,
+            },
+        }
+
+        for group_by, expected_fields in expected_fields_by_group.items():
+            summary = await ObservabilityQueryService(session).usage_summary(
+                ObservabilityUsageFilters(),
+                group_by=group_by,
+            )
+
+            assert len(summary["groups"]) == 1
+            row = summary["groups"][0]
+            assert {
+                field_name: row[field_name] for field_name in expected_fields
+            } == expected_fields
+            assert all(label in row for label in usage_metrics.USAGE_AGGREGATE_LABELS)
+            assert row["llm_call_count"] == 1
+            assert row["total_tokens"] == 18
+
+
 async def test_usage_summary_query_model_group_key_disambiguates_provider(
     session_factory,
 ) -> None:
@@ -280,6 +373,24 @@ async def test_usage_summary_query_model_group_key_disambiguates_provider(
                     cost_usd=Decimal("0.00000020"),
                     duration_ms=20,
                 ),
+                usage_event(
+                    created_at=datetime(2026, 6, 1, 10, 2, tzinfo=UTC),
+                    document_id=None,
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider=None,
+                    model=None,
+                    operation="chat",
+                    pipeline_phase=None,
+                    success=True,
+                    input_tokens=1,
+                    cached_input_tokens=0,
+                    output_tokens=1,
+                    reasoning_tokens=0,
+                    total_tokens=30,
+                    cost_usd=Decimal("0.00000030"),
+                    duration_ms=30,
+                ),
             ]
         )
         await session.commit()
@@ -289,10 +400,14 @@ async def test_usage_summary_query_model_group_key_disambiguates_provider(
             group_by=usage_groups.UsageGroupBy.MODEL,
         )
 
-    assert {row["key"] for row in summary["groups"]} == {
+    rows_by_key = {row["key"]: row for row in summary["groups"]}
+    assert set(rows_by_key) == {
         "openrouter:shared",
+        "unknown_provider:unknown_model",
         "zai:shared",
     }
+    assert rows_by_key["unknown_provider:unknown_model"]["provider"] is None
+    assert rows_by_key["unknown_provider:unknown_model"]["model"] is None
 
 
 @pytest.mark.parametrize(
@@ -363,4 +478,10 @@ async def test_usage_summary_query_context_groups_exclude_null_identity_values(
     assert len(summary["groups"]) == 1
     assert summary["groups"][0]["group_by"] == group_by.value
     assert summary["groups"][0]["kind"] == group_by.value
-    assert summary["groups"][0][field_name] is not None
+    expected_value = {
+        "document_id": document_id,
+        "thread_id": thread_id,
+        "chat_turn_id": chat_turn_id,
+    }[field_name]
+    assert summary["groups"][0]["key"] == expected_value
+    assert summary["groups"][0][field_name] == expected_value

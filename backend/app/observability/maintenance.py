@@ -118,17 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _run_cli(args: argparse.Namespace) -> ObservabilityPruneResult:
-    return await prune_observability_logs(
-        get_session_factory(),
-        get_settings(),
-        now=args.now,
-    )
-
-
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    result = asyncio.run(_run_cli(args))
+
+    result = asyncio.run(
+        prune_observability_logs(get_session_factory(), get_settings(), now=args.now)
+    )
     payload = asdict(result)
     if result.cutoff is not None:
         payload["cutoff"] = result.cutoff.isoformat()
