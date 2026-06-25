@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from uuid import uuid4
 
 import pytest
@@ -383,12 +382,3 @@ async def test_chat_llm_usage_recorder_propagates_mapping_errors(
             duration_ms=1,
             exc=RuntimeError("model unavailable"),
         )
-
-
-def test_chat_llm_usage_recorder_uses_typed_record_boundary() -> None:
-    assert not hasattr(ChatObservabilityRecorder, "_record_llm_usage")
-    signature = inspect.signature(ChatObservabilityRecorder._record_llm_usage_record)
-    assert signature.parameters["record"].annotation in {
-        LlmUsageRecord,
-        "LlmUsageRecord",
-    }

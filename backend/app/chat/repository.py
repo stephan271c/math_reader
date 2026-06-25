@@ -21,7 +21,6 @@ from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
-from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.events.reading_position import (
     current_pdf_from_generated_context_record,
 )
@@ -279,13 +278,6 @@ class ChatRepository:
                 ),
             )
         ]
-
-    async def get_latest_reading_position_context_page(
-        self,
-        thread_id: UUID,
-    ) -> CurrentPdfPageContext | None:
-        current_pdf = await self.get_latest_reading_position_context(thread_id)
-        return current_pdf.page if current_pdf is not None else None
 
     async def get_latest_reading_position_context(
         self,
