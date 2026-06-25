@@ -31,6 +31,7 @@ async def retrieve_project_context_impl(
     document_id: str | None = None,
     limit: int = 5,
     tool_call_id: str | None = None,
+    allow_non_postgres_fallback: bool = False,
 ) -> tuple[list[RetrievalModelResult], RetrievalSourceArtifact]:
     scoped_document_id = None
     async with session_factory() as session:
@@ -40,7 +41,10 @@ async def retrieve_project_context_impl(
                 project_id=scope.project_id,
                 document_id=document_id,
             )
-        retrieval_results = await RetrievalService(session).retrieve(
+        retrieval_results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=allow_non_postgres_fallback,
+        ).retrieve(
             query=query,
             project_id=scope.project_id,
             document_id=scoped_document_id,

@@ -39,7 +39,12 @@ class RetrievalDatabaseBoundaryError(RuntimeError):
 class RetrievalService:
     """Hybrid retrieval backed by pgvector and PostgreSQL full-text search."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        allow_non_postgres_fallback: bool = False,
+    ) -> None:
         if not isinstance(session, AsyncSession):
             raise TypeError(
                 "RetrievalService requires sqlalchemy.ext.asyncio.AsyncSession; "
@@ -47,6 +52,7 @@ class RetrievalService:
             )
         self.session = session
         self._is_pg = _is_postgresql_session(session)
+        self._allow_non_postgres_fallback = allow_non_postgres_fallback
 
     async def retrieve(
         self,
@@ -56,6 +62,12 @@ class RetrievalService:
         document_id: UUID | None = None,
         limit: int = 5,
     ) -> list[retrieval_results.RetrievalResult]:
+        if not self._is_pg and not self._allow_non_postgres_fallback:
+            raise RetrievalDatabaseBoundaryError(
+                "RetrievalService requires PostgreSQL/pgvector unless "
+                "non-Postgres fallback is explicitly enabled."
+            )
+
         if not query.strip():
             return []
 

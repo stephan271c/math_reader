@@ -34,6 +34,7 @@ def build_pdf_chat_tools(
     session_factory_provider: Callable[
         [], async_sessionmaker[AsyncSession]
     ] = get_session_factory,
+    allow_non_postgres_retrieval_fallback: bool = False,
 ) -> list[BaseTool]:
     @tool
     async def list_project_documents(
@@ -89,6 +90,7 @@ def build_pdf_chat_tools(
             document_id=resolved_document_id,
             limit=limit,
             tool_call_id=tool_runtime.tool_call_id,
+            allow_non_postgres_fallback=allow_non_postgres_retrieval_fallback,
         )
         return json.dumps(model_result), artifact
 

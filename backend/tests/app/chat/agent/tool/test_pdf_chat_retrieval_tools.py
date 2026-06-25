@@ -221,6 +221,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         query="context",
         limit=2,
         tool_call_id="call-rag",
+        allow_non_postgres_fallback=True,
     )
     document_results, document_artifact = await retrieve_project_context_impl(
         session_factory=session_factory,
@@ -228,6 +229,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         query="context",
         document_id=second_document["id"],
         limit=2,
+        allow_non_postgres_fallback=True,
     )
 
     assert [item["chunk_id"] for item in project_results] == [
@@ -424,6 +426,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         scope=_project_scope(project["id"]),
         query="lemma",
         limit=1,
+        allow_non_postgres_fallback=True,
     )
 
     statement = results[0]["statements"][0]

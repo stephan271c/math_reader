@@ -355,6 +355,7 @@ async def test_agent_uses_retrieval_tool_for_one_turn(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
+        allow_non_postgres_retrieval_fallback=True,
     )
     config = {
         "configurable": {
@@ -565,6 +566,7 @@ async def test_agent_retrieval_scope_current_pdf_uses_runtime_context(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
+        allow_non_postgres_retrieval_fallback=True,
     )
 
     result = await agent.ainvoke(
@@ -750,6 +752,7 @@ async def test_agent_can_make_multiple_tool_calls_before_answering(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
+        allow_non_postgres_retrieval_fallback=True,
     )
     context = _pdf_chat_model_call_context(project_id=project["id"])
 
@@ -853,6 +856,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
         model=fake_model,
         checkpointer=create_memory_checkpointer(),
         session_factory_provider=lambda: session_factory,
+        allow_non_postgres_retrieval_fallback=True,
     )
     config = {
         "configurable": {

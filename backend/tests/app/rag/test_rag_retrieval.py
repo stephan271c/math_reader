@@ -53,7 +53,10 @@ async def test_retrieval_fallback_searches_project_documents_only(
         await session.commit()
 
     async with session_factory() as session:
-        results = await RetrievalService(session).retrieve(
+        results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(
             query="ranking query",
             project_id=project_id,
             limit=3,
@@ -66,7 +69,10 @@ async def test_retrieval_fallback_searches_project_documents_only(
     ]
 
     async with session_factory() as session:
-        results = await RetrievalService(session).retrieve(
+        results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(
             query="ranking query",
             project_id=project_id,
             document_id=lower_document_id,
@@ -81,13 +87,43 @@ async def test_retrieval_returns_no_results_for_blank_query(
     session_factory,
 ) -> None:
     async with session_factory() as session:
-        results = await RetrievalService(session).retrieve(
+        results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(
             query="   ",
             project_id=uuid4(),
             limit=3,
         )
 
     assert results == []
+
+
+async def test_retrieval_rejects_non_postgres_before_blank_query_or_embedding(
+    session_factory,
+    monkeypatch,
+) -> None:
+    embed_calls = 0
+
+    def embed_query_forbidden(query: str) -> list[float]:
+        nonlocal embed_calls
+        embed_calls += 1
+        raise AssertionError(f"embed_query should not be called for {query!r}")
+
+    monkeypatch.setattr("app.rag.retrieval.embed_query", embed_query_forbidden)
+
+    async with session_factory() as session:
+        with pytest.raises(
+            RetrievalDatabaseBoundaryError,
+            match="requires PostgreSQL/pgvector",
+        ):
+            await RetrievalService(session).retrieve(
+                query="   ",
+                project_id=uuid4(),
+                limit=3,
+            )
+
+    assert embed_calls == 0
 
 
 def test_retrieval_service_rejects_non_async_session() -> None:

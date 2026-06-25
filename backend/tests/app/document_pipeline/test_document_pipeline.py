@@ -702,7 +702,10 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         ]
         assert chunks == []
 
-        retrieval_results = await RetrievalService(session).retrieve(
+        retrieval_results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(
             query="old chunk",
             project_id=project_id,
             document_id=document_id,
@@ -850,6 +853,7 @@ async def test_rag_chunking_allows_empty_statement_rows(
                 {
                     "chunk_id": "chunk_001",
                     "text": "Chunk without statement attachments.",
+                    "search_text": "chunk without statement attachments",
                     "pdf_regions": [],
                     "line_regions": [],
                     "statement_indices": [],
@@ -950,6 +954,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
                 {
                     "chunk_id": "chunk_001",
                     "text": "Persisted chunk text.",
+                    "search_text": "persisted chunk text",
                     "pdf_regions": [],
                     "line_regions": [],
                 }
