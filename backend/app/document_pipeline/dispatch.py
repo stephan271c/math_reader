@@ -3,8 +3,6 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from kombu.exceptions import OperationalError as KombuOperationalError
-
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.document_pipeline.flow import PipelinePhase
 from app.ingestion.extraction_config_handoff import (
@@ -30,26 +28,27 @@ settings = get_settings()
 pipeline_task_dispatcher = PipelineTaskDispatcher()
 
 
-class DocumentPipelineDispatchError(RuntimeError):
-    """Raised when the task broker rejects or cannot accept dispatch."""
-
-
 OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
     pipeline_phase=PipelinePhase.OCR.value,
     task=process_document_ocr_task,
     queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+    dispatch_error_message="Document OCR task could not be dispatched.",
 )
 
 STATEMENT_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
     pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION.value,
     task=process_document_statements_task,
     queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+    dispatch_error_message=(
+        "Document statement extraction task could not be dispatched."
+    ),
 )
 
 RAG_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
     pipeline_phase=PipelinePhase.RAG.value,
     task=process_document_rag_task,
     queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+    dispatch_error_message="Document RAG task could not be dispatched.",
 )
 
 
@@ -65,19 +64,14 @@ def enqueue_document_ocr(
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
     task_arg = _extraction_config_reference_arg(extraction_config_reference)
-    try:
-        return pipeline_task_dispatcher.dispatch_and_record_sync(
-            spec=OCR_PIPELINE_DISPATCH,
-            document_id=document_id,
-            args=[str(document_id), task_arg],
-            parent_request_id=parent_request_id,
-            function_name="enqueue_document_ocr",
-            settings=settings,
-        )
-    except KombuOperationalError as exc:
-        raise DocumentPipelineDispatchError(
-            "Document OCR task could not be dispatched."
-        ) from exc
+    return pipeline_task_dispatcher.dispatch_and_record_sync(
+        spec=OCR_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=[str(document_id), task_arg],
+        parent_request_id=parent_request_id,
+        function_name="enqueue_document_ocr",
+        settings=settings,
+    )
 
 
 async def async_enqueue_document_ocr(
@@ -92,18 +86,13 @@ async def async_enqueue_document_ocr(
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
     task_arg = _extraction_config_reference_arg(extraction_config_reference)
-    try:
-        return await pipeline_task_dispatcher.dispatch_and_record(
-            spec=OCR_PIPELINE_DISPATCH,
-            document_id=document_id,
-            args=[str(document_id), task_arg],
-            parent_request_id=parent_request_id,
-            settings=settings,
-        )
-    except KombuOperationalError as exc:
-        raise DocumentPipelineDispatchError(
-            "Document OCR task could not be dispatched."
-        ) from exc
+    return await pipeline_task_dispatcher.dispatch_and_record(
+        spec=OCR_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=[str(document_id), task_arg],
+        parent_request_id=parent_request_id,
+        settings=settings,
+    )
 
 
 def enqueue_document_statements(
@@ -122,19 +111,14 @@ def enqueue_document_statements(
         raise ValueError(
             "Statement extraction requires an extraction config reference."
         )
-    try:
-        return pipeline_task_dispatcher.dispatch_and_record_sync(
-            spec=STATEMENT_PIPELINE_DISPATCH,
-            document_id=document_id,
-            args=_document_statements_args(document_id, task_arg, force_refresh),
-            parent_request_id=parent_request_id,
-            function_name="enqueue_document_statements",
-            settings=settings,
-        )
-    except KombuOperationalError as exc:
-        raise DocumentPipelineDispatchError(
-            "Document statement extraction task could not be dispatched."
-        ) from exc
+    return pipeline_task_dispatcher.dispatch_and_record_sync(
+        spec=STATEMENT_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=_document_statements_args(document_id, task_arg, force_refresh),
+        parent_request_id=parent_request_id,
+        function_name="enqueue_document_statements",
+        settings=settings,
+    )
 
 
 async def async_enqueue_document_statements(
@@ -153,18 +137,13 @@ async def async_enqueue_document_statements(
         raise ValueError(
             "Statement extraction requires an extraction config reference."
         )
-    try:
-        return await pipeline_task_dispatcher.dispatch_and_record(
-            spec=STATEMENT_PIPELINE_DISPATCH,
-            document_id=document_id,
-            args=_document_statements_args(document_id, task_arg, force_refresh),
-            parent_request_id=parent_request_id,
-            settings=settings,
-        )
-    except KombuOperationalError as exc:
-        raise DocumentPipelineDispatchError(
-            "Document statement extraction task could not be dispatched."
-        ) from exc
+    return await pipeline_task_dispatcher.dispatch_and_record(
+        spec=STATEMENT_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=_document_statements_args(document_id, task_arg, force_refresh),
+        parent_request_id=parent_request_id,
+        settings=settings,
+    )
 
 
 def enqueue_document_rag(
@@ -172,19 +151,14 @@ def enqueue_document_rag(
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
-    try:
-        return pipeline_task_dispatcher.dispatch_and_record_sync(
-            spec=RAG_PIPELINE_DISPATCH,
-            document_id=document_id,
-            args=[str(document_id)],
-            parent_request_id=parent_request_id,
-            function_name="enqueue_document_rag",
-            settings=settings,
-        )
-    except KombuOperationalError as exc:
-        raise DocumentPipelineDispatchError(
-            "Document RAG task could not be dispatched."
-        ) from exc
+    return pipeline_task_dispatcher.dispatch_and_record_sync(
+        spec=RAG_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=[str(document_id)],
+        parent_request_id=parent_request_id,
+        function_name="enqueue_document_rag",
+        settings=settings,
+    )
 
 
 async def async_enqueue_document_rag(
@@ -192,18 +166,13 @@ async def async_enqueue_document_rag(
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
-    try:
-        return await pipeline_task_dispatcher.dispatch_and_record(
-            spec=RAG_PIPELINE_DISPATCH,
-            document_id=document_id,
-            args=[str(document_id)],
-            parent_request_id=parent_request_id,
-            settings=settings,
-        )
-    except KombuOperationalError as exc:
-        raise DocumentPipelineDispatchError(
-            "Document RAG task could not be dispatched."
-        ) from exc
+    return await pipeline_task_dispatcher.dispatch_and_record(
+        spec=RAG_PIPELINE_DISPATCH,
+        document_id=document_id,
+        args=[str(document_id)],
+        parent_request_id=parent_request_id,
+        settings=settings,
+    )
 
 
 async def async_enqueue_pipeline_phase(

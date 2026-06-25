@@ -5,7 +5,7 @@ from uuid import UUID
 import pytest
 
 from app.core.request_id import REQUEST_ID_HEADER
-from app.document_pipeline.dispatch import DocumentPipelineDispatchError
+from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from tests.app.factories import AppTestFactory

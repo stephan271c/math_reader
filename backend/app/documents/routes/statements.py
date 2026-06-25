@@ -12,7 +12,7 @@ from app.api.extraction_config import (
 )
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
-from app.document_pipeline.dispatch import DocumentPipelineDispatchError
+from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.exceptions import DocumentStatementNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.routes.helpers import require_basic_document

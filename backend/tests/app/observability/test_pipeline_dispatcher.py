@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from kombu.exceptions import OperationalError as KombuOperationalError
+
+from app.document_pipeline.exceptions import DocumentPipelineDispatchError
+import app.observability.pipeline as pipeline
+from app.observability.pipeline import EnqueuedPipelineTask
+
+
+def _dispatch_result(celery_result: object) -> EnqueuedPipelineTask:
+    def apply_async(*, args, queue, headers):
+        return celery_result
+
+    return pipeline.PipelineTaskDispatcher().dispatch(
+        spec=pipeline.PipelineTaskDispatchSpec(
+            pipeline_phase="ocr",
+            task=SimpleNamespace(apply_async=apply_async),
+            queue="document-pipeline",
+        ),
+        document_id=uuid4(),
+        args=["document-id"],
+        parent_request_id=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("celery_result", "error_type"),
+    [
+        (SimpleNamespace(), ValueError),
+        (SimpleNamespace(id=None), ValueError),
+        (SimpleNamespace(id=""), ValueError),
+        (SimpleNamespace(id="   "), ValueError),
+        (SimpleNamespace(id=123), TypeError),
+    ],
+)
+def test_dispatch_rejects_malformed_apply_async_result_id(
+    celery_result,
+    error_type,
+) -> None:
+    with pytest.raises(error_type, match="dispatch result id"):
+        _dispatch_result(celery_result)
+
+
+@pytest.mark.parametrize("task_id", ["celery-result-id", " celery-result-id "])
+def test_dispatch_returns_apply_async_result_id(task_id) -> None:
+    dispatch = _dispatch_result(SimpleNamespace(id=task_id))
+
+    assert dispatch.celery_task_id == task_id
+
+
+def test_dispatch_translates_apply_async_transport_errors() -> None:
+    def apply_async(*, args, queue, headers):
+        raise KombuOperationalError("redis unavailable")
+
+    with pytest.raises(
+        DocumentPipelineDispatchError,
+        match="custom dispatch failure",
+    ) as exc_info:
+        pipeline.PipelineTaskDispatcher().dispatch(
+            spec=pipeline.PipelineTaskDispatchSpec(
+                pipeline_phase="ocr",
+                task=SimpleNamespace(apply_async=apply_async),
+                queue="document-pipeline",
+                dispatch_error_message="custom dispatch failure",
+            ),
+            document_id=uuid4(),
+            args=["document-id"],
+            parent_request_id=None,
+        )
+
+    assert isinstance(exc_info.value.__cause__, KombuOperationalError)
+
+
+def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
+    def apply_async(*, args, queue, headers):
+        raise TypeError("bad task payload")
+
+    with pytest.raises(TypeError, match="bad task payload"):
+        pipeline.PipelineTaskDispatcher().dispatch(
+            spec=pipeline.PipelineTaskDispatchSpec(
+                pipeline_phase="ocr",
+                task=SimpleNamespace(apply_async=apply_async),
+                queue="document-pipeline",
+            ),
+            document_id=uuid4(),
+            args=["document-id"],
+            parent_request_id=None,
+        )

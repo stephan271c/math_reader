@@ -9,7 +9,7 @@ from app.api.dependencies import get_session
 from app.api.extraction_config import resolve_request_extraction_config
 from app.core.config import get_settings
 from app.core.request_id import get_request_id
-from app.document_pipeline.dispatch import DocumentPipelineDispatchError
+from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.documents.exceptions import DocumentNotFoundError
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.schemas import DocumentRead

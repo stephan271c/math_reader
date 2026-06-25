@@ -16,8 +16,11 @@ from time import perf_counter
 from typing import Any
 from uuid import UUID
 
+from kombu.exceptions import OperationalError as KombuOperationalError
+
 from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
+from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.event_factories import PipelineEventFactory
 from app.observability.service import ObservabilityService
@@ -43,6 +46,7 @@ class PipelineTaskDispatchSpec:
     pipeline_phase: str
     task: Any
     queue: str
+    dispatch_error_message: str = "Pipeline task could not be dispatched."
 
 
 class PipelineTaskOutcome(StrEnum):
@@ -124,11 +128,15 @@ class PipelineTaskDispatcher:
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         parsed_document_id = parse_document_uuid(document_id)
-        result = spec.task.apply_async(
-            args=args,
-            queue=spec.queue,
-            headers=pipeline_task_headers(parent_request_id),
-        )
+        headers = pipeline_task_headers(parent_request_id)
+        try:
+            result = spec.task.apply_async(
+                args=args,
+                queue=spec.queue,
+                headers=headers,
+            )
+        except KombuOperationalError as exc:
+            raise DocumentPipelineDispatchError(spec.dispatch_error_message) from exc
         return EnqueuedPipelineTask(
             pipeline_phase=spec.pipeline_phase,
             document_id=parsed_document_id,
