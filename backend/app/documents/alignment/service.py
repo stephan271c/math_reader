@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from enum import Enum
 import queue
 import threading
 from typing import Any, Protocol
@@ -115,11 +114,6 @@ class _PageShardProducerHandle(Protocol):
     async def join(self) -> None: ...
 
 
-class _ArtifactHashPolicy(Enum):
-    PRESERVE_EXISTING = "preserve_existing"
-    REFRESH_FROM_BUILD_SOURCE = "refresh_from_build_source"
-
-
 class AlignmentIndexService:
     """Build and serve current page-sharded alignment indexes.
 
@@ -140,7 +134,6 @@ class AlignmentIndexService:
             source=source,
             session=session,
             commit_on_success=commit_on_success,
-            artifact_hash_policy=_ArtifactHashPolicy.PRESERVE_EXISTING,
         )
 
     async def _replace_alignment_pages(
@@ -149,7 +142,6 @@ class AlignmentIndexService:
         source: AlignmentPageBuildSource,
         session: AsyncSession,
         commit_on_success: bool,
-        artifact_hash_policy: _ArtifactHashPolicy,
     ) -> AlignmentBuildOrReplaceResult:
         alignment_pages = DocumentAlignmentRepository(session)
 
@@ -162,22 +154,6 @@ class AlignmentIndexService:
             try:
                 page_count = 0
                 async with session.begin_nested():
-                    if (
-                        artifact_hash_policy
-                        is _ArtifactHashPolicy.REFRESH_FROM_BUILD_SOURCE
-                    ):
-                        artifact = await DocumentArtifactRepository(
-                            session
-                        ).update_artifact_source_hashes(
-                            document_id=source.document_id,
-                            source_hashes=source.source_hashes,
-                        )
-                        if artifact is None:
-                            raise AlignmentSourceOcrNotReadyError(
-                                "alignment page build source requires a document "
-                                f"artifact for {source.document_id}"
-                            )
-
                     await alignment_pages.delete_alignment_pages(
                         document_id=source.document_id
                     )
@@ -233,12 +209,33 @@ class AlignmentIndexService:
         if source is None:
             return AlignmentBuildOrReplaceResult(cache_replaced=False, page_count=0)
 
-        return await self._replace_alignment_pages(
-            source=source,
-            session=session,
-            commit_on_success=commit_on_success,
-            artifact_hash_policy=_ArtifactHashPolicy.REFRESH_FROM_BUILD_SOURCE,
-        )
+        try:
+            async with session.begin_nested():
+                artifact = await DocumentArtifactRepository(
+                    session
+                ).update_artifact_source_hashes(
+                    document_id=source.document_id,
+                    source_hashes=source.source_hashes,
+                )
+                if artifact is None:
+                    raise AlignmentSourceOcrNotReadyError(
+                        "alignment page build source requires a document "
+                        f"artifact for {source.document_id}"
+                    )
+
+                result = await self._replace_alignment_pages(
+                    source=source,
+                    session=session,
+                    commit_on_success=False,
+                )
+
+            if commit_on_success:
+                await session.commit()
+            return result
+        except Exception:
+            if commit_on_success:
+                await session.rollback()
+            raise
 
     async def get_current_page_shards(
         self,
