@@ -15,8 +15,8 @@ from app.rag.drafts import (
     rag_line_regions_to_payload,
     rag_pdf_regions_to_payload,
 )
+from app.rag.chunk_contracts import require_non_blank_search_text
 from app.rag.models import DocumentChunk
-from doc_processing.retrieval.search_normalization import normalize_search_text
 
 
 class RAGRepository:
@@ -29,6 +29,7 @@ class RAGRepository:
         document_id: UUID,
         embedded_chunks: Sequence[RagEmbeddedChunk],
     ) -> None:
+        _validate_persistable_chunks(embedded_chunks)
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
@@ -40,7 +41,7 @@ class RAGRepository:
                     document_id=document_id,
                     chunk_id=chunk.chunk_id,
                     text=chunk_text,
-                    search_text=chunk.search_text or normalize_search_text(chunk_text),
+                    search_text=chunk.search_text,
                     source_offsets=(
                         chunk.source_offsets.model_dump(mode="json")
                         if chunk.source_offsets is not None
@@ -81,6 +82,7 @@ class RAGRepository:
             )
 
         result = RagEmbeddedIndexingDraft.model_validate(result.model_dump(mode="json"))
+        _validate_persistable_chunks(result.chunks)
         artifact = await DocumentArtifactRepository(
             self.session
         ).get_required_ocr_source_artifact(document_id)
@@ -92,3 +94,12 @@ class RAGRepository:
         await self.session.flush()
         await self.session.refresh(artifact)
         return artifact
+
+
+def _validate_persistable_chunks(embedded_chunks: Sequence[RagEmbeddedChunk]) -> None:
+    for chunk in embedded_chunks:
+        require_non_blank_search_text(
+            chunk.search_text,
+            chunk_id=chunk.chunk_id,
+            owner="RagEmbeddedChunk",
+        )

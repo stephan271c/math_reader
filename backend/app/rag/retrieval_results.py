@@ -3,6 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.rag.chunk_contracts import (
+    RAGChunkContractError,
+    require_non_blank_search_text,
+    validate_chunk_location_spans,
+)
 from app.rag.models import DocumentChunk
 from app.region_geometry import (
     AppLineRegion,
@@ -30,17 +35,12 @@ class RetrievalResult:
     math_spans: list[str]
 
 
-class RAGChunkContractError(ValueError):
-    """Raised when persisted chunk data violates the retrieval contract."""
-
-
 def required_search_text_for_retrieval(chunk: DocumentChunk) -> str:
-    if not chunk.search_text:
-        raise RAGChunkContractError(
-            "DocumentChunk search_text must be a non-empty persisted value "
-            f"for chunk_id={chunk.chunk_id!r}."
-        )
-    return chunk.search_text
+    return require_non_blank_search_text(
+        chunk.search_text,
+        chunk_id=chunk.chunk_id,
+        owner="DocumentChunk",
+    )
 
 
 def retrieval_result_from_persisted_chunk(
@@ -48,6 +48,16 @@ def retrieval_result_from_persisted_chunk(
     *,
     score: float,
 ) -> RetrievalResult:
+    validate_chunk_location_spans(
+        chunk_id=chunk.chunk_id,
+        owner="DocumentChunk",
+        markdown_start_offset=chunk.markdown_start_offset,
+        markdown_end_offset=chunk.markdown_end_offset,
+        markdown_start_line=chunk.markdown_start_line,
+        markdown_end_line=chunk.markdown_end_line,
+        page_start_index=chunk.page_start_index,
+        page_end_index=chunk.page_end_index,
+    )
     return RetrievalResult(
         document_id=chunk.document_uuid,
         chunk_id=chunk.chunk_id,

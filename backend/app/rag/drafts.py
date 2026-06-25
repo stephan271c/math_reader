@@ -16,6 +16,15 @@ from pydantic import (
     model_validator,
 )
 
+from app.rag.chunk_contracts import (
+    strict_int as _contract_strict_int,
+    strict_nonnegative_int as _contract_strict_nonnegative_int,
+    strict_optional_nonnegative_int as _contract_strict_optional_nonnegative_int,
+    strict_optional_nonnegative_int_list as _contract_strict_optional_nonnegative_int_list,
+    strict_optional_positive_int as _contract_strict_optional_positive_int,
+    validate_closed_range as _contract_validate_closed_range,
+    validate_half_open_range as _contract_validate_half_open_range,
+)
 from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
 
 
@@ -183,22 +192,18 @@ class RagChunkDraft(BaseModel):
             start_field="markdown_start_offset",
             end_field="markdown_end_offset",
         )
-        if (
-            self.page_start_index is not None
-            and self.page_end_index is not None
-            and self.page_start_index > self.page_end_index
-        ):
-            raise ValueError(
-                "page_start_index must be less than or equal to page_end_index."
-            )
-        if (
-            self.markdown_start_line is not None
-            and self.markdown_end_line is not None
-            and self.markdown_start_line > self.markdown_end_line
-        ):
-            raise ValueError(
-                "markdown_start_line must be less than or equal to markdown_end_line."
-            )
+        _validate_closed_range(
+            self.page_start_index,
+            self.page_end_index,
+            start_field="page_start_index",
+            end_field="page_end_index",
+        )
+        _validate_closed_range(
+            self.markdown_start_line,
+            self.markdown_end_line,
+            start_field="markdown_start_line",
+            end_field="markdown_end_line",
+        )
         return self
 
 
@@ -432,39 +437,23 @@ def _region_payloads(value: object, *, keys: tuple[str, ...]) -> object:
 
 
 def _strict_int(value: object) -> int:
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    raise ValueError("Value must be a strict integer.")
+    return _contract_strict_int(value)
 
 
 def _strict_nonnegative_int(value: object) -> int:
-    value = _strict_int(value)
-    if value < 0:
-        raise ValueError("Value must be a nonnegative integer.")
-    return value
+    return _contract_strict_nonnegative_int(value)
 
 
 def _strict_optional_nonnegative_int(value: object) -> int | None:
-    if value is None:
-        return value
-    return _strict_nonnegative_int(value)
+    return _contract_strict_optional_nonnegative_int(value)
 
 
 def _strict_optional_positive_int(value: object) -> int | None:
-    if value is None:
-        return value
-    value = _strict_int(value)
-    if value <= 0:
-        raise ValueError("Value must be a positive integer.")
-    return value
+    return _contract_strict_optional_positive_int(value)
 
 
 def _strict_optional_nonnegative_int_list(value: object) -> tuple[int, ...] | None:
-    if value is None:
-        return value
-    if not isinstance(value, list):
-        raise ValueError("Value must be a list of nonnegative integers.")
-    return tuple(_strict_nonnegative_int(item) for item in value)
+    return _contract_strict_optional_nonnegative_int_list(value)
 
 
 def _strict_bool(value: object) -> bool:
@@ -480,8 +469,27 @@ def _validate_half_open_range(
     start_field: str,
     end_field: str,
 ) -> None:
-    if start is not None and end is not None and start >= end:
-        raise ValueError(f"{start_field} must be less than {end_field}.")
+    _contract_validate_half_open_range(
+        start,
+        end,
+        start_field=start_field,
+        end_field=end_field,
+    )
+
+
+def _validate_closed_range(
+    start: int | None,
+    end: int | None,
+    *,
+    start_field: str,
+    end_field: str,
+) -> None:
+    _contract_validate_closed_range(
+        start,
+        end,
+        start_field=start_field,
+        end_field=end_field,
+    )
 
 
 def _bbox_2d(value: object) -> object:

@@ -108,14 +108,17 @@ def test_retrieval_result_from_chunk_raises_for_malformed_persisted_payloads(
     assert message_fragment in message
 
 
-def test_required_search_text_rejects_empty_persisted_search_text() -> None:
-    chunk_id = "chunk-empty-search-text"
+@pytest.mark.parametrize("search_text", ["", " \n\t"])
+def test_required_search_text_rejects_blank_persisted_search_text(
+    search_text: str,
+) -> None:
+    chunk_id = "chunk-blank-search-text"
     chunk = _chunk(
         uuid4(),
         chunk_id,
         [1.0, 0.0],
         text="Fallback retrieval must not rebuild this rescue token.",
-        search_text="",
+        search_text=search_text,
     )
 
     with pytest.raises(RAGChunkContractError) as exc_info:
@@ -123,6 +126,48 @@ def test_required_search_text_rejects_empty_persisted_search_text() -> None:
 
     message = str(exc_info.value)
     assert "search_text" in message
+    assert chunk_id in message
+
+
+@pytest.mark.parametrize(
+    ("field_kwargs", "message_fragment"),
+    [
+        (
+            {"markdown_start_offset": 40, "markdown_end_offset": 10},
+            "markdown_start_offset/markdown_end_offset",
+        ),
+        (
+            {"markdown_start_line": 5, "markdown_end_line": 3},
+            "markdown_start_line/markdown_end_line",
+        ),
+        (
+            {"page_start_index": 4, "page_end_index": 2},
+            "page_start_index/page_end_index",
+        ),
+        ({"markdown_start_offset": True}, "markdown_start_offset"),
+        ({"markdown_end_offset": "10"}, "markdown_end_offset"),
+        ({"markdown_start_line": 0}, "markdown_start_line"),
+        ({"page_end_index": 2.0}, "page_end_index"),
+    ],
+)
+def test_retrieval_result_from_chunk_rejects_invalid_persisted_spans(
+    field_kwargs: dict[str, object],
+    message_fragment: str,
+) -> None:
+    document_id = uuid4()
+    chunk_id = "chunk-bad-span"
+    chunk = _chunk(
+        document_id,
+        chunk_id,
+        [1.0, 0.0],
+        **field_kwargs,
+    )
+
+    with pytest.raises(RAGChunkContractError) as exc_info:
+        retrieval_result_from_persisted_chunk(chunk, score=1.0)
+
+    message = str(exc_info.value)
+    assert message_fragment in message
     assert chunk_id in message
 
 

@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+
+class RAGChunkContractError(ValueError):
+    """Raised when RAG chunk data violates the chunk contract."""
+
+
+def require_non_blank_search_text(
+    value: object,
+    *,
+    chunk_id: str,
+    owner: str,
+) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RAGChunkContractError(
+            f"{owner} search_text must be a non-empty persisted value "
+            f"for chunk_id={chunk_id!r}."
+        )
+    return value
+
+
+def validate_chunk_location_spans(
+    *,
+    chunk_id: str,
+    owner: str,
+    markdown_start_offset: object,
+    markdown_end_offset: object,
+    markdown_start_line: object,
+    markdown_end_line: object,
+    page_start_index: object,
+    page_end_index: object,
+) -> None:
+    start_offset = _validated_field(
+        markdown_start_offset,
+        field_name="markdown_start_offset",
+        chunk_id=chunk_id,
+        owner=owner,
+        validator=strict_optional_nonnegative_int,
+    )
+    end_offset = _validated_field(
+        markdown_end_offset,
+        field_name="markdown_end_offset",
+        chunk_id=chunk_id,
+        owner=owner,
+        validator=strict_optional_nonnegative_int,
+    )
+    start_line = _validated_field(
+        markdown_start_line,
+        field_name="markdown_start_line",
+        chunk_id=chunk_id,
+        owner=owner,
+        validator=strict_optional_positive_int,
+    )
+    end_line = _validated_field(
+        markdown_end_line,
+        field_name="markdown_end_line",
+        chunk_id=chunk_id,
+        owner=owner,
+        validator=strict_optional_positive_int,
+    )
+    start_page = _validated_field(
+        page_start_index,
+        field_name="page_start_index",
+        chunk_id=chunk_id,
+        owner=owner,
+        validator=strict_optional_nonnegative_int,
+    )
+    end_page = _validated_field(
+        page_end_index,
+        field_name="page_end_index",
+        chunk_id=chunk_id,
+        owner=owner,
+        validator=strict_optional_nonnegative_int,
+    )
+
+    _validate_ordering(
+        validate_half_open_range,
+        start_offset,
+        end_offset,
+        start_field="markdown_start_offset",
+        end_field="markdown_end_offset",
+        chunk_id=chunk_id,
+        owner=owner,
+    )
+    _validate_ordering(
+        validate_closed_range,
+        start_line,
+        end_line,
+        start_field="markdown_start_line",
+        end_field="markdown_end_line",
+        chunk_id=chunk_id,
+        owner=owner,
+    )
+    _validate_ordering(
+        validate_closed_range,
+        start_page,
+        end_page,
+        start_field="page_start_index",
+        end_field="page_end_index",
+        chunk_id=chunk_id,
+        owner=owner,
+    )
+
+
+def strict_int(value: object) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise ValueError("Value must be a strict integer.")
+
+
+def strict_nonnegative_int(value: object) -> int:
+    value = strict_int(value)
+    if value < 0:
+        raise ValueError("Value must be a nonnegative integer.")
+    return value
+
+
+def strict_optional_nonnegative_int(value: object) -> int | None:
+    if value is None:
+        return value
+    return strict_nonnegative_int(value)
+
+
+def strict_optional_positive_int(value: object) -> int | None:
+    if value is None:
+        return value
+    value = strict_int(value)
+    if value <= 0:
+        raise ValueError("Value must be a positive integer.")
+    return value
+
+
+def strict_optional_nonnegative_int_list(value: object) -> tuple[int, ...] | None:
+    if value is None:
+        return value
+    if not isinstance(value, list):
+        raise ValueError("Value must be a list of nonnegative integers.")
+    return tuple(strict_nonnegative_int(item) for item in value)
+
+
+def validate_half_open_range(
+    start: int | None,
+    end: int | None,
+    *,
+    start_field: str,
+    end_field: str,
+) -> None:
+    if start is not None and end is not None and start >= end:
+        raise ValueError(f"{start_field} must be less than {end_field}.")
+
+
+def validate_closed_range(
+    start: int | None,
+    end: int | None,
+    *,
+    start_field: str,
+    end_field: str,
+) -> None:
+    if start is not None and end is not None and start > end:
+        raise ValueError(f"{start_field} must be less than or equal to {end_field}.")
+
+
+def _validated_field(
+    value: object,
+    *,
+    field_name: str,
+    chunk_id: str,
+    owner: str,
+    validator,
+) -> int | None:
+    try:
+        return validator(value)
+    except ValueError as exc:
+        raise RAGChunkContractError(
+            f"{owner} {field_name} violates the chunk location contract "
+            f"for chunk_id={chunk_id!r}: {exc}"
+        ) from exc
+
+
+def _validate_ordering(
+    validator,
+    start: int | None,
+    end: int | None,
+    *,
+    start_field: str,
+    end_field: str,
+    chunk_id: str,
+    owner: str,
+) -> None:
+    try:
+        validator(start, end, start_field=start_field, end_field=end_field)
+    except ValueError as exc:
+        raise RAGChunkContractError(
+            f"{owner} {start_field}/{end_field} violates the chunk location "
+            f"contract for chunk_id={chunk_id!r}: {exc}"
+        ) from exc
