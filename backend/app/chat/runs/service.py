@@ -184,6 +184,7 @@ class ChatRunService:
             ),
             missing_checkpoint_detail="Cannot rerun this response because its checkpoint history is unavailable.",
         )
+        await self.session.commit()
         return PreparedChatRun(
             thread_id=thread_id,
             human_message_id=replay.human_message_id,
@@ -246,6 +247,7 @@ class ChatRunService:
             ),
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
         )
+        await self.session.commit()
         agent_input = build_pdf_turn_agent_input(
             human_message_id=replay.human_message_id,
             human_content=payload.message,
@@ -324,7 +326,6 @@ class ChatRunService:
                 project_id=loaded.project_id,
             ),
         )
-        await self.session.commit()
         return _ReplayPreparation(
             human_message_id=human_message_id,
             turn_id=turn_id,

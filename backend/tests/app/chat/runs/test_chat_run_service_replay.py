@@ -267,6 +267,62 @@ async def test_prepare_rerun_replay_later_turn_does_not_rebuild_initial_prompt(
     )
 
 
+@pytest.mark.parametrize("path", ["rerun", "edit"])
+async def test_prepare_replay_commits_current_pdf_state_before_streaming(
+    path: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+    )
+
+    if path == "rerun":
+        async with session_factory() as session:
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_rerun_for_streaming(
+                thread_id=thread_id,
+                assistant_message_id=assistant_id,
+                payload=ChatRerunRequest(
+                    currentPdfName="paper.pdf",
+                    currentPdfDocumentId=str(document_id),
+                ),
+            )
+    else:
+        async with session_factory() as session:
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=ChatEditRequest(
+                    message="new question",
+                    currentPdfName="paper.pdf",
+                    currentPdfDocumentId=str(document_id),
+                ),
+            )
+
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["current_pdf_state"] == {
+        "name": "paper.pdf",
+        "document_id": str(document_id),
+        "page": None,
+    }
+
+
 async def test_prepare_edit_later_turn_replays_edited_human_payload(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
