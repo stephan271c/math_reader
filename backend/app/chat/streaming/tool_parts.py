@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn, TypeGuard, cast
@@ -231,10 +232,20 @@ class _ToolStep:
 
 @dataclass(slots=True)
 class ToolStepLedger:
-    parts: list[PersistedUiPart] = field(default_factory=list)
-    _steps: dict[str, _ToolStep] = field(default_factory=dict)
-    _completed_call_ids: set[str] = field(default_factory=set)
-    _part_indexes_by_call_id: dict[str, int] = field(default_factory=dict)
+    _parts: list[PersistedUiPart] = field(default_factory=list, init=False)
+    _steps: dict[str, _ToolStep] = field(default_factory=dict, init=False)
+    _completed_call_ids: set[str] = field(default_factory=set, init=False)
+    _part_indexes_by_call_id: dict[str, int] = field(
+        default_factory=dict,
+        init=False,
+    )
+
+    @property
+    def parts(self) -> tuple[PersistedUiPart, ...]:
+        return tuple(self.persisted_parts())
+
+    def persisted_parts(self) -> list[PersistedUiPart]:
+        return cast(list[PersistedUiPart], deepcopy(self._parts))
 
     def start_tool_call(
         self,
@@ -250,9 +261,9 @@ class ToolStepLedger:
             tool_name,
             context=f"Tool input for {tool_call_id!r}",
         )
-        self.parts.append({"type": "step-start"})
-        tool_part_index = len(self.parts)
-        self.parts.append(
+        self._parts.append({"type": "step-start"})
+        tool_part_index = len(self._parts)
+        self._parts.append(
             _persisted_tool_input_part(
                 tool_call_id=tool_call_id,
                 tool_name=checked_tool_name,
@@ -285,7 +296,7 @@ class ToolStepLedger:
         self,
         chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
     ) -> None:
-        self.parts.append(_persisted_data_part(chunk))
+        self._parts.append(_persisted_data_part(chunk))
 
     def finish_uncompleted(self) -> int:
         finished_count = 0
@@ -302,7 +313,7 @@ class ToolStepLedger:
         output_result: ToolOutputResult,
     ) -> None:
         tool_part_index = self._required_tool_part_index(tool_call_id)
-        matching_part = self.parts[tool_part_index]
+        matching_part = self._parts[tool_part_index]
         checked_tool_name = required_tool_name(
             output_result.tool_name,
             context=f"Tool output for {tool_call_id!r}",
@@ -316,7 +327,7 @@ class ToolStepLedger:
                 matching_part=matching_part,
             ),
         )
-        self.parts[tool_part_index] = updated_part
+        self._parts[tool_part_index] = updated_part
 
     def _required_tool_part_index(self, tool_call_id: str) -> int:
         if tool_call_id not in self._part_indexes_by_call_id:
@@ -324,7 +335,7 @@ class ToolStepLedger:
                 f"Tool output for {tool_call_id!r} has no registered input part."
             )
         tool_part_index = self._part_indexes_by_call_id[tool_call_id]
-        if not 0 <= tool_part_index < len(self.parts):
+        if not 0 <= tool_part_index < len(self._parts):
             raise ChatStreamArtifactContractError(
                 f"Tool output for {tool_call_id!r} maps to out-of-range "
                 f"ui part index {tool_part_index}."
@@ -370,7 +381,7 @@ def _persisted_tool_input_part(
         "type": _persisted_tool_part_type(tool_name),
         "toolCallId": tool_call_id,
         "state": "input-available",
-        "input": tool_input,
+        "input": deepcopy(tool_input),
         "title": title,
     }
 
@@ -519,7 +530,7 @@ def _updated_persisted_tool_part(
             key: value for key, value in matching_part.items() if key != "errorText"
         }
         updated_part["state"] = "output-available"
-        updated_part["output"] = output_result.output
+        updated_part["output"] = deepcopy(output_result.output)
     return cast(PersistedToolPart, updated_part)
 
 

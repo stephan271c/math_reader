@@ -114,7 +114,7 @@ async def stream_chat_response(
             assistant_message_id=state.assistant_message_id,
             turn_id=prepared.turn_id,
             emitted_text=state.emitted_text,
-            persisted_ui_parts=state.tool_steps.parts,
+            persisted_ui_parts=state.tool_steps.persisted_parts(),
             citation_context=citation_context,
             replacement_plan=prepared.replacement_plan,
         )

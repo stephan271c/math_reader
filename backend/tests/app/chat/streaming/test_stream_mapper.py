@@ -12,7 +12,9 @@ from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.protocol import encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
+    ToolOutputResult,
     ToolStepLedger,
+    tool_step_title,
 )
 
 from tests.app.chat_streaming_helpers import _ui_chunks
@@ -21,24 +23,47 @@ from tests.app.chat_streaming_helpers import _ui_chunks
 async def _step_events_from_updates(
     stream_data: Any,
     *,
-    registered_steps: dict[str, object],
-    part_indexes: dict[str, int],
-    completed_call_ids: set[str],
-    persisted_ui_parts: list[PersistedUiPart],
+    state: AssistantStreamState | None = None,
 ) -> AsyncIterator[str]:
-    state = AssistantStreamState(
-        tool_steps=ToolStepLedger(
-            parts=persisted_ui_parts,
-            _steps=registered_steps,
-            _completed_call_ids=completed_call_ids,
-            _part_indexes_by_call_id=part_indexes,
-        ),
-    )
+    if state is None:
+        state = AssistantStreamState()
     mapper = StreamEventMapper(state)
     for chunk in mapper.events_from_agent_chunk(
         {"type": "updates", "data": stream_data}
     ):
         yield encode_ui_sse_chunk(chunk)
+
+
+def _state_with_started_tool_call(
+    *,
+    tool_call_id: str,
+    tool_name: str,
+    tool_input: dict[str, object],
+) -> AssistantStreamState:
+    state = AssistantStreamState()
+    state.tool_steps.start_tool_call(
+        tool_call_id=tool_call_id,
+        tool_name=tool_name,
+        tool_input=tool_input,
+        title=tool_step_title(tool_name),
+    )
+    return state
+
+
+def _state_with_corrupt_ledger(
+    *,
+    parts: list[PersistedUiPart],
+    part_indexes_by_call_id: dict[str, int],
+    completed_call_ids: set[str] | None = None,
+) -> AssistantStreamState:
+    ledger = ToolStepLedger()
+    ledger._parts.extend(parts)
+    ledger._part_indexes_by_call_id.update(part_indexes_by_call_id)
+    for tool_call_id in part_indexes_by_call_id:
+        ledger._steps[tool_call_id] = object()
+    if completed_call_ids is not None:
+        ledger._completed_call_ids.update(completed_call_ids)
+    return AssistantStreamState(tool_steps=ledger)
 
 
 def _message_events_from_content(content: object) -> list[dict | str]:
@@ -192,21 +217,10 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
 
 
 def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
-    state = AssistantStreamState(
-        tool_steps=ToolStepLedger(
-            parts=[
-                {"type": "step-start"},
-                {
-                    "type": "tool-list_project_documents",
-                    "toolCallId": "call-list",
-                    "state": "input-available",
-                    "input": {},
-                    "title": "Listing documents",
-                },
-            ],
-            _steps={"call-list": object()},
-            _part_indexes_by_call_id={"call-list": 1},
-        ),
+    state = _state_with_started_tool_call(
+        tool_call_id="call-list",
+        tool_name="list_project_documents",
+        tool_input={},
     )
     mapper = StreamEventMapper(state)
     tool_update = {
@@ -317,14 +331,17 @@ def test_stream_event_mapper_rejects_malformed_tool_input_contract(
 
 
 def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> None:
-    state = AssistantStreamState(
-        tool_steps=ToolStepLedger(
-            parts=[
-                {"type": "step-start"},
-            ],
-            _steps={"call-rag": object()},
-            _completed_call_ids={"call-rag"},
-            _part_indexes_by_call_id={"call-rag": 99},
+    state = _state_with_started_tool_call(
+        tool_call_id="call-rag",
+        tool_name="retrieve_project_context",
+        tool_input={"query": "compactness"},
+    )
+    state.tool_steps.complete_tool_call(
+        "call-rag",
+        ToolOutputResult(
+            status="success",
+            output=[],
+            tool_name="retrieve_project_context",
         ),
     )
     mapper = StreamEventMapper(state)
@@ -351,13 +368,23 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
 
 
 def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> None:
-    state = AssistantStreamState(
-        tool_steps=ToolStepLedger(
-            _steps={
-                "call-open": object(),
-                "call-done": object(),
-            },
-            _completed_call_ids={"call-done"},
+    state = _state_with_started_tool_call(
+        tool_call_id="call-open",
+        tool_name="read_file",
+        tool_input={"document_id": "doc-1"},
+    )
+    state.tool_steps.start_tool_call(
+        tool_call_id="call-done",
+        tool_name="list_project_documents",
+        tool_input={},
+        title="Listing documents",
+    )
+    state.tool_steps.complete_tool_call(
+        "call-done",
+        ToolOutputResult(
+            status="success",
+            output=[],
+            tool_name="list_project_documents",
         ),
     )
     mapper = StreamEventMapper(state)
@@ -369,21 +396,10 @@ def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> Non
 
 
 def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> None:
-    state = AssistantStreamState(
-        tool_steps=ToolStepLedger(
-            parts=[
-                {"type": "step-start"},
-                {
-                    "type": "tool-retrieve_project_context",
-                    "toolCallId": "call-rag",
-                    "state": "input-available",
-                    "input": {"query": "compactness"},
-                    "title": "Retrieving context",
-                },
-            ],
-            _steps={"call-rag": object()},
-            _part_indexes_by_call_id={"call-rag": 1},
-        ),
+    state = _state_with_started_tool_call(
+        tool_call_id="call-rag",
+        tool_name="retrieve_project_context",
+        tool_input={"query": "compactness"},
     )
     mapper = StreamEventMapper(state)
 
@@ -432,22 +448,10 @@ def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> No
 
 
 def test_stream_event_mapper_rejects_mismatched_artifact_before_completion() -> None:
-    persisted_ui_parts: list[PersistedUiPart] = [
-        {"type": "step-start"},
-        {
-            "type": "tool-retrieve_project_context",
-            "toolCallId": "call-rag",
-            "state": "input-available",
-            "input": {"query": "compactness"},
-            "title": "Retrieving context",
-        },
-    ]
-    state = AssistantStreamState(
-        tool_steps=ToolStepLedger(
-            parts=persisted_ui_parts,
-            _steps={"call-rag": object()},
-            _part_indexes_by_call_id={"call-rag": 1},
-        ),
+    state = _state_with_started_tool_call(
+        tool_call_id="call-rag",
+        tool_name="retrieve_project_context",
+        tool_input={"query": "compactness"},
     )
     mapper = StreamEventMapper(state)
 
@@ -470,7 +474,7 @@ def test_stream_event_mapper_rejects_mismatched_artifact_before_completion() -> 
             }
         )
 
-    assert persisted_ui_parts == [
+    assert state.tool_steps.persisted_parts() == [
         {"type": "step-start"},
         {
             "type": "tool-retrieve_project_context",
@@ -483,8 +487,60 @@ def test_stream_event_mapper_rejects_mismatched_artifact_before_completion() -> 
     assert state.tool_steps.is_completed("call-rag") is False
 
 
+def test_stream_event_mapper_rejects_mismatched_statement_search_artifact_before_completion() -> (
+    None
+):
+    state = _state_with_started_tool_call(
+        tool_call_id="call-statement",
+        tool_name="statement_search",
+        tool_input={"query": "Lemma 4.4"},
+    )
+    mapper = StreamEventMapper(state)
+
+    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
+        mapper.events_from_agent_chunk(
+            {
+                "type": "updates",
+                "data": {
+                    "tools": {
+                        "messages": [
+                            ToolMessage(
+                                content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+                                name="statement_search",
+                                tool_call_id="call-statement",
+                                artifact={
+                                    "toolCallId": "other-call",
+                                    "document_id": "doc-1",
+                                    "document_title": "Doc One",
+                                    "statement_index": 4,
+                                    "name": "Lemma 4.4",
+                                    "targets": [],
+                                },
+                            )
+                        ]
+                    }
+                },
+            }
+        )
+
+    assert state.tool_steps.persisted_parts() == [
+        {"type": "step-start"},
+        {
+            "type": "tool-statement_search",
+            "toolCallId": "call-statement",
+            "state": "input-available",
+            "input": {"query": "Lemma 4.4"},
+            "title": "Using statement search",
+        },
+    ]
+    assert state.tool_steps.is_completed("call-statement") is False
+
+
 async def test_step_events_raise_on_stale_tool_part_index() -> None:
-    persisted_ui_parts = [{"type": "step-start"}]
+    state = _state_with_corrupt_ledger(
+        parts=[{"type": "step-start"}],
+        part_indexes_by_call_id={"call-list": 99},
+    )
 
     with pytest.raises(ChatStreamArtifactContractError):
         [
@@ -501,25 +557,17 @@ async def test_step_events_raise_on_stale_tool_part_index() -> None:
                         ]
                     }
                 },
-                registered_steps={"call-list": object()},
-                part_indexes={"call-list": 99},
-                completed_call_ids=set(),
-                persisted_ui_parts=persisted_ui_parts,
+                state=state,
             )
         ]
 
 
 async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None:
-    persisted_ui_parts = [
-        {"type": "step-start"},
-        {
-            "type": "tool-statement_search",
-            "toolCallId": "call-mixed",
-            "state": "input-available",
-            "input": {"query": "Lemma 4.4"},
-            "title": "Using statement search",
-        },
-    ]
+    state = _state_with_started_tool_call(
+        tool_call_id="call-mixed",
+        tool_name="statement_search",
+        tool_input={"query": "Lemma 4.4"},
+    )
 
     with pytest.raises(ChatStreamArtifactContractError):
         [
@@ -537,10 +585,7 @@ async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None
                         ]
                     }
                 },
-                registered_steps={"call-mixed": object()},
-                part_indexes={"call-mixed": 1},
-                completed_call_ids=set(),
-                persisted_ui_parts=persisted_ui_parts,
+                state=state,
             )
         ]
 
@@ -570,10 +615,6 @@ async def test_step_events_title_read_file_tool() -> None:
                     ]
                 }
             },
-            registered_steps={},
-            part_indexes={},
-            completed_call_ids=set(),
-            persisted_ui_parts=[],
         )
     ]
 
@@ -611,28 +652,26 @@ async def test_step_events_reject_empty_tool_input_name() -> None:
                             )
                         ]
                     }
-                },
-                registered_steps={},
-                part_indexes={},
-                completed_call_ids=set(),
-                persisted_ui_parts=[],
+                }
             )
         ]
 
 
-async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
-    persisted_ui_parts = [
-        {"type": "step-start"},
-        {
-            "type": "tool-statement_search",
-            "toolCallId": "call-statement",
-            "state": "input-available",
-            "input": {"query": "Lemma 4.4"},
-            "title": "Using statement search",
-        },
-    ]
+@pytest.mark.parametrize(
+    "artifact_tool_call_id",
+    [None, "call-statement"],
+    ids=["null-tool-call-id", "matching-tool-call-id"],
+)
+async def test_step_events_stream_and_persist_statement_search_artifact(
+    artifact_tool_call_id: str | None,
+) -> None:
+    state = _state_with_started_tool_call(
+        tool_call_id="call-statement",
+        tool_name="statement_search",
+        tool_input={"query": "Lemma 4.4"},
+    )
     artifact = {
-        "toolCallId": None,
+        "toolCallId": artifact_tool_call_id,
         "document_id": "doc-1",
         "document_title": "Doc One",
         "statement_index": 4,
@@ -664,10 +703,7 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
                     ]
                 }
             },
-            registered_steps={"call-statement": object()},
-            part_indexes={"call-statement": 1},
-            completed_call_ids=set(),
-            persisted_ui_parts=persisted_ui_parts,
+            state=state,
         )
     ]
 
@@ -684,13 +720,14 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     assert data_part["data"]["targets"][0]["line_regions"] == [
         {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
     ]
-    assert persisted_ui_parts[1]["state"] == "output-available"
-    assert persisted_ui_parts[1]["output"] == {
+    persisted_parts = state.tool_steps.persisted_parts()
+    assert persisted_parts[1]["state"] == "output-available"
+    assert persisted_parts[1]["output"] == {
         "name": "Lemma 4.4",
         "references": [],
         "used_by": [],
     }
-    assert persisted_ui_parts[2] == {
+    assert persisted_parts[2] == {
         "type": "data-statement-search-source",
         "id": "call-statement",
         "data": {
@@ -701,16 +738,11 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
 
 
 async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
-    persisted_ui_parts = [
-        {"type": "step-start"},
-        {
-            "type": "tool-retrieve_project_context",
-            "toolCallId": "call-rag",
-            "state": "input-available",
-            "input": {"query": "compactness"},
-            "title": "Retrieving context",
-        },
-    ]
+    state = _state_with_started_tool_call(
+        tool_call_id="call-rag",
+        tool_name="retrieve_project_context",
+        tool_input={"query": "compactness"},
+    )
     artifact = {
         "toolCallId": None,
         "sources": [
@@ -749,10 +781,7 @@ async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
                     ]
                 }
             },
-            registered_steps={"call-rag": object()},
-            part_indexes={"call-rag": 1},
-            completed_call_ids=set(),
-            persisted_ui_parts=persisted_ui_parts,
+            state=state,
         )
     ]
 
@@ -769,11 +798,10 @@ async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
     assert data_part["data"]["sources"][0]["line_regions"] == [
         {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
     ]
-    assert persisted_ui_parts[1]["state"] == "output-available"
-    assert persisted_ui_parts[1]["output"] == [
-        {"chunk_id": "chunk_001", "statements": []}
-    ]
-    assert persisted_ui_parts[2] == {
+    persisted_parts = state.tool_steps.persisted_parts()
+    assert persisted_parts[1]["state"] == "output-available"
+    assert persisted_parts[1]["output"] == [{"chunk_id": "chunk_001", "statements": []}]
+    assert persisted_parts[2] == {
         "type": "data-rag-sources",
         "id": "call-rag",
         "data": {
@@ -807,10 +835,6 @@ async def test_step_events_title_invalid_tool() -> None:
                     ]
                 }
             },
-            registered_steps={},
-            part_indexes={},
-            completed_call_ids=set(),
-            persisted_ui_parts=[],
         )
     ]
 
