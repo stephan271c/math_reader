@@ -1,10 +1,75 @@
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
 from uuid import uuid4
 
 import pytest
 
 from app.chat.runs.replacement import ChatMessageUpdatePlan, ChatReplacementPlan
+
+
+def test_replacement_plan_is_immutable_after_construction() -> None:
+    human_message_id = uuid4()
+    assistant_message_id = uuid4()
+    plan = ChatReplacementPlan.for_rerun(
+        assistant_message_id=assistant_message_id,
+        human_message_id=human_message_id,
+        turn_id=uuid4(),
+    )
+
+    with pytest.raises(FrozenInstanceError):
+        plan.delete_message_ids = ()
+
+    with pytest.raises(FrozenInstanceError):
+        plan.update_human_message = ChatMessageUpdatePlan(
+            message_id=human_message_id,
+            content="edited",
+            metadata_json=None,
+            turn_id=uuid4(),
+        )
+
+
+def test_message_update_plan_is_immutable_after_construction() -> None:
+    update_plan = ChatMessageUpdatePlan(
+        message_id=uuid4(),
+        content="edited",
+        metadata_json=None,
+        turn_id=uuid4(),
+    )
+
+    with pytest.raises(FrozenInstanceError):
+        update_plan.turn_id = uuid4()
+
+    with pytest.raises(FrozenInstanceError):
+        update_plan.message_id = uuid4()
+
+
+def test_replacement_plan_normalizes_list_inputs_to_tuples() -> None:
+    human_message_id = uuid4()
+    turn_id = uuid4()
+    assistant_message_id = uuid4()
+    update_plan = ChatMessageUpdatePlan(
+        message_id=human_message_id,
+        content="edited",
+        metadata_json=None,
+        turn_id=turn_id,
+    )
+
+    plan = ChatReplacementPlan(
+        expected_tail_message_ids=[human_message_id, assistant_message_id],
+        human_message_id=human_message_id,
+        turn_id=turn_id,
+        delete_message_ids=[assistant_message_id],
+        update_human_message=update_plan,
+        generated_context_drafts=[],
+    )
+
+    assert plan.expected_tail_message_ids == (human_message_id, assistant_message_id)
+    assert plan.delete_message_ids == (assistant_message_id,)
+    assert plan.generated_context_drafts == ()
+    assert isinstance(plan.expected_tail_message_ids, tuple)
+    assert isinstance(plan.delete_message_ids, tuple)
+    assert isinstance(plan.generated_context_drafts, tuple)
 
 
 def test_replacement_plan_rejects_invalid_edit_update_message_id() -> None:

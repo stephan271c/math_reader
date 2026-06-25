@@ -9,7 +9,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ChatMessageUpdatePlan:
     message_id: UUID
     content: str
@@ -17,7 +17,7 @@ class ChatMessageUpdatePlan:
     turn_id: UUID
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class ChatReplacementPlan:
     expected_tail_message_ids: tuple[UUID, ...]
     human_message_id: UUID
@@ -27,6 +27,21 @@ class ChatReplacementPlan:
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "expected_tail_message_ids",
+            tuple(self.expected_tail_message_ids),
+        )
+        object.__setattr__(
+            self,
+            "delete_message_ids",
+            tuple(self.delete_message_ids),
+        )
+        object.__setattr__(
+            self,
+            "generated_context_drafts",
+            tuple(self.generated_context_drafts),
+        )
         if self.update_human_message is None:
             self._validate_rerun()
         else:
