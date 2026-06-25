@@ -17,6 +17,7 @@ from app.chat.exceptions import (
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
+    ChatSelectionMetadataInvalidError,
     ReplaySelectionKind,
     ReplaySelectionState,
     payload_selection_or_message_selection,
@@ -735,44 +736,84 @@ async def test_prepare_rerun_selection_context_preserves_omitted_and_clears_expl
     assert isinstance(cleared.agent_input["messages"][0], SystemMessage)
     assert isinstance(cleared.agent_input["messages"][1], HumanMessage)
 
-    _, malformed_thread_id = await app_factory.create_thread()
-    _malformed_human_id, malformed_assistant_id = await app_factory.seed_messages(
-        malformed_thread_id,
+    malformed_metadata = {
+        "selection": {
+            **selection,
+            "selection_expansion": {
+                "original_offsets": {"start": 0, "end": 1},
+                "expanded_offsets": {"start": 0, "end": 2},
+                "threshold": 0.5,
+                "expanded_statement_indices": [False],
+            },
+        }
+    }
+
+    _, malformed_cleared_thread_id = await app_factory.create_thread()
+    (
+        _malformed_cleared_human_id,
+        malformed_cleared_assistant_id,
+    ) = await app_factory.seed_messages(
+        malformed_cleared_thread_id,
         [
             (ChatMessageRole.human, "question"),
             (ChatMessageRole.ai, "answer"),
         ],
-        metadata_by_index={
-            0: {
-                "selection": {
-                    **selection,
-                    "selection_expansion": {
-                        "original_offsets": {"start": 0, "end": 1},
-                        "expanded_offsets": {"start": 0, "end": 2},
-                        "threshold": 0.5,
-                        "expanded_statement_indices": [False],
-                    },
-                }
-            }
-        },
+        metadata_by_index={0: malformed_metadata},
     )
-    malformed_history = _FakeCheckpointHistory()
+    malformed_cleared_history = _FakeCheckpointHistory()
 
     async with session_factory() as session:
-        malformed = await ChatRunService(
+        malformed_cleared = await ChatRunService(
             session,
-            _service_request(malformed_history),
+            _service_request(malformed_cleared_history),
         ).prepare_rerun_for_streaming(
-            thread_id=malformed_thread_id,
-            assistant_message_id=malformed_assistant_id,
-            payload=ChatRerunRequest(),
+            thread_id=malformed_cleared_thread_id,
+            assistant_message_id=malformed_cleared_assistant_id,
+            payload=ChatRerunRequest(selection=None),
         )
 
-    assert malformed.context["selection"] is None
-    assert malformed.replacement_plan is not None
-    assert malformed.replacement_plan.generated_context_drafts == ()
-    assert isinstance(malformed.agent_input["messages"][0], SystemMessage)
-    assert "<active_selection>" not in malformed.agent_input["messages"][0].content
+    assert malformed_cleared.context["selection"] is None
+    assert malformed_cleared.replacement_plan is not None
+    assert malformed_cleared.replacement_plan.generated_context_drafts == ()
+    assert isinstance(malformed_cleared.agent_input["messages"][0], SystemMessage)
+    assert (
+        "<active_selection>" not in malformed_cleared.agent_input["messages"][0].content
+    )
+
+    _, malformed_omitted_thread_id = await app_factory.create_thread()
+    (
+        _malformed_omitted_human_id,
+        malformed_omitted_assistant_id,
+    ) = await app_factory.seed_messages(
+        malformed_omitted_thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+        metadata_by_index={0: malformed_metadata},
+    )
+    malformed_omitted_history = _FakeCheckpointHistory()
+
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionMetadataInvalidError):
+            await ChatRunService(
+                session,
+                _service_request(malformed_omitted_history),
+            ).prepare_rerun_for_streaming(
+                thread_id=malformed_omitted_thread_id,
+                assistant_message_id=malformed_omitted_assistant_id,
+                payload=ChatRerunRequest(),
+            )
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(
+            malformed_omitted_thread_id
+        )
+    assert messages[0].metadata_json == malformed_metadata
+    assert [(message.role, message.content) for message in messages] == [
+        (ChatMessageRole.human, "question"),
+        (ChatMessageRole.ai, "answer"),
+    ]
 
 
 async def test_prepare_rerun_rejects_malformed_persisted_reading_position_context(

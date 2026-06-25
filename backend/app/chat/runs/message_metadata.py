@@ -17,6 +17,10 @@ from app.selection_debug_metrics import sanitize_selection_debug_metrics
 logger = logging.getLogger("app.chat.runs.service")
 
 
+class ChatSelectionMetadataInvalidError(RuntimeError):
+    pass
+
+
 class ReplaySelectionKind(Enum):
     OMITTED = "omitted"
     EXPLICIT_NULL = "explicit_null"
@@ -116,7 +120,7 @@ def payload_selection_or_message_selection(
     human_message: ChatMessage,
 ) -> SelectionInput | None:
     if selection_state.kind is ReplaySelectionKind.OMITTED:
-        return selection_without_debug_metrics(message_selection(human_message))
+        return selection_without_debug_metrics(stored_message_selection(human_message))
     if selection_state.kind is ReplaySelectionKind.EXPLICIT_NULL:
         return selection_without_debug_metrics(None)
     if selection_state.kind is ReplaySelectionKind.EXPLICIT_SELECTION:
@@ -126,16 +130,12 @@ def payload_selection_or_message_selection(
     )
 
 
-def message_selection(message: ChatMessage) -> SelectionInput | None:
+def stored_message_selection(message: ChatMessage) -> SelectionInput | None:
     if not isinstance(message.metadata_json, dict):
         return None
-    return metadata_selection(message.metadata_json)
-
-
-def metadata_selection(metadata_json: dict[str, Any] | None) -> SelectionInput | None:
-    if not isinstance(metadata_json, dict):
+    if "selection" not in message.metadata_json:
         return None
-    return selection_input_from_metadata(metadata_json.get("selection"))
+    return _required_stored_selection(message.metadata_json.get("selection"))
 
 
 def coerce_chat_message_metadata(
@@ -148,12 +148,19 @@ def coerce_chat_message_metadata(
         key: value for key, value in metadata_json.items() if key != "selection"
     }
     if "selection" in metadata_json:
-        selection = selection_input_from_metadata(metadata_json.get("selection"))
-        if selection is not None:
-            clean["selection"] = selection
+        clean["selection"] = _required_stored_selection(metadata_json.get("selection"))
     if not clean:
         return None
     return cast(ChatMessageMetadata, clean)
+
+
+def _required_stored_selection(value: object) -> SelectionInput:
+    selection = selection_input_from_metadata(value)
+    if selection is None:
+        raise ChatSelectionMetadataInvalidError(
+            "Stored chat message selection metadata is malformed."
+        )
+    return selection
 
 
 def message_turn_id(message: ChatMessage) -> UUID | None:

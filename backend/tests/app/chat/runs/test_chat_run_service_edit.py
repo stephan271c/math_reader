@@ -12,6 +12,7 @@ from app.chat.exceptions import InvalidChatEditError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
+    ChatSelectionMetadataInvalidError,
     ReplaySelectionKind,
     ReplaySelectionState,
     edited_message_metadata,
@@ -26,6 +27,20 @@ from tests.app.chat_run_service_helpers import (
     _service_request,
     _selection,
 )
+
+
+def _malformed_selection_metadata(selection: dict) -> dict:
+    return {
+        "selection": {
+            **selection,
+            "selection_expansion": {
+                "original_offsets": {"start": 0, "end": 1},
+                "expanded_offsets": {"start": 0, "end": 2},
+                "threshold": 0.5,
+                "expanded_statement_indices": [False],
+            },
+        }
+    }
 
 
 @pytest.mark.parametrize(
@@ -256,22 +271,12 @@ async def test_prepare_edit_clears_selection_in_human_update(
     assert prepared.replacement_plan.update_human_message.metadata_json is None
 
 
-async def test_prepare_edit_ignores_malformed_selection_in_human_update(
+async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
     selection = _selection()
-    malformed_metadata = {
-        "selection": {
-            **selection,
-            "selection_expansion": {
-                "original_offsets": {"start": 0, "end": 1},
-                "expanded_offsets": {"start": 0, "end": 2},
-                "threshold": 0.5,
-                "expanded_statement_indices": [False],
-            },
-        }
-    }
+    malformed_metadata = _malformed_selection_metadata(selection)
     _, thread_id = await app_factory.create_thread()
     human_id, _assistant_id = await app_factory.seed_messages(
         thread_id,
@@ -289,7 +294,7 @@ async def test_prepare_edit_ignores_malformed_selection_in_human_update(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=ChatEditRequest(message="new question"),
+            payload=ChatEditRequest(message="new question", selection=None),
         )
 
     assert prepared.context["selection"] is None
@@ -299,6 +304,42 @@ async def test_prepare_edit_ignores_malformed_selection_in_human_update(
     assert prepared.replacement_plan.generated_context_drafts == ()
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" not in prepared.agent_input["messages"][0].content
+
+
+async def test_prepare_edit_omitted_selection_rejects_malformed_stored_selection(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    selection = _selection()
+    malformed_metadata = _malformed_selection_metadata(selection)
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: malformed_metadata},
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionMetadataInvalidError):
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=ChatEditRequest(message="new question"),
+            )
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert [(message.id, message.role, message.content) for message in messages] == [
+        (human_id, ChatMessageRole.human, "old question"),
+        (assistant_id, ChatMessageRole.ai, "old answer"),
+    ]
+    assert messages[0].metadata_json == malformed_metadata
 
 
 async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(

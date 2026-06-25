@@ -17,6 +17,7 @@ from app.chat.exceptions import (
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.runs.message_metadata import ChatSelectionMetadataInvalidError
 from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from tests.app.factories import AppTestFactory
@@ -97,16 +98,6 @@ _EDIT_SELECTION_REPLAY_SCENARIOS = (
         expected_agent_message_types=(SystemMessage, HumanMessage),
         expected_human_metadata=_VALID_SELECTION_METADATA,
     ),
-    _EditSelectionReplayScenario(
-        id="ignore-malformed-metadata",
-        original_metadata=_MALFORMED_SELECTION_METADATA,
-        payload=ChatEditRequest(message="new question"),
-        expected_context_selection=None,
-        expected_generated_context_events=(),
-        expected_active_selection_prompt=False,
-        expected_agent_message_types=(SystemMessage, HumanMessage),
-        expected_human_metadata=_MALFORMED_SELECTION_METADATA,
-    ),
 )
 
 _RERUN_SELECTION_REPLAY_SCENARIOS = (
@@ -129,16 +120,6 @@ _RERUN_SELECTION_REPLAY_SCENARIOS = (
         expected_active_selection_prompt=False,
         expected_agent_message_types=(SystemMessage, HumanMessage),
         expected_human_metadata=_VALID_SELECTION_METADATA,
-    ),
-    _RerunSelectionReplayScenario(
-        id="ignore-malformed-metadata",
-        original_metadata=_MALFORMED_SELECTION_METADATA,
-        payload=ChatRerunRequest(),
-        expected_context_selection=None,
-        expected_generated_context_events=(),
-        expected_active_selection_prompt=False,
-        expected_agent_message_types=(SystemMessage, HumanMessage),
-        expected_human_metadata=_MALFORMED_SELECTION_METADATA,
     ),
 )
 
@@ -552,6 +533,80 @@ async def test_prepare_rerun_replay_selection_contract(
         expected_human_metadata=scenario.expected_human_metadata,
         expected_human_content="old question",
     )
+
+
+async def test_prepare_edit_replay_omitted_selection_rejects_malformed_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    original_metadata = deepcopy(_MALFORMED_SELECTION_METADATA)
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: original_metadata},
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionMetadataInvalidError):
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=ChatEditRequest(message="new question"),
+            )
+
+    await _assert_original_messages(
+        session_factory,
+        thread_id=thread_id,
+        expected_human_metadata=original_metadata,
+        expected_human_content="old question",
+    )
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert [message.id for message in messages] == [human_id, assistant_id]
+
+
+async def test_prepare_rerun_replay_omitted_selection_rejects_malformed_metadata(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    original_metadata = deepcopy(_MALFORMED_SELECTION_METADATA)
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "old question"),
+            (ChatMessageRole.ai, "old answer"),
+        ],
+        metadata_by_index={0: original_metadata},
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(ChatSelectionMetadataInvalidError):
+            await ChatRunService(
+                session,
+                _service_request(_FakeCheckpointHistory()),
+            ).prepare_rerun_for_streaming(
+                thread_id=thread_id,
+                assistant_message_id=assistant_id,
+                payload=ChatRerunRequest(),
+            )
+
+    await _assert_original_messages(
+        session_factory,
+        thread_id=thread_id,
+        expected_human_metadata=original_metadata,
+        expected_human_content="old question",
+    )
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert [message.id for message in messages] == [human_id, assistant_id]
 
 
 async def _seed_thread_with_replay_reading_position(
