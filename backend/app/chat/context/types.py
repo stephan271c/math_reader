@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from typing import NotRequired, TypedDict
+from dataclasses import dataclass
+from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.project_document_context_types import ProjectDocumentsContext
 from app.chat.context.selection_types import SelectionInput
-from app.projects.snapshots import ProjectDocumentSnapshotMetadata
+from app.projects.snapshots import (
+    ProjectDocumentSnapshot,
+    ProjectDocumentSnapshotMetadata,
+)
 
 
 class CurrentPdfPageContext(TypedDict):
@@ -17,12 +21,35 @@ class CurrentPdfPageContext(TypedDict):
     confidence: NotRequired[str | None]
 
 
-class PdfChatContextBaseline(TypedDict):
+class PdfChatContextBaselineMetadata(TypedDict):
+    schemaVersion: Literal[1]
     projectDocuments: ProjectDocumentsContext
     projectDocumentSnapshots: list[ProjectDocumentSnapshotMetadata]
     initialCurrentPdfName: str | None
     initialCurrentPdfDocumentId: str | None
     initialCurrentPdfPage: CurrentPdfPageContext | None
+
+
+@dataclass(frozen=True, slots=True)
+class PdfChatContextBaseline:
+    schema_version: Literal[1]
+    project_documents: ProjectDocumentsContext
+    project_document_snapshots: tuple[ProjectDocumentSnapshot, ...]
+    initial_current_pdf_name: str | None
+    initial_current_pdf_document_id: str | None
+    initial_current_pdf_page: CurrentPdfPageContext | None
+
+    def to_metadata(self) -> PdfChatContextBaselineMetadata:
+        return {
+            "schemaVersion": self.schema_version,
+            "projectDocuments": self.project_documents,
+            "projectDocumentSnapshots": [
+                snapshot.to_metadata() for snapshot in self.project_document_snapshots
+            ],
+            "initialCurrentPdfName": self.initial_current_pdf_name,
+            "initialCurrentPdfDocumentId": self.initial_current_pdf_document_id,
+            "initialCurrentPdfPage": self.initial_current_pdf_page,
+        }
 
 
 class PdfChatContext(TypedDict):
@@ -31,7 +58,7 @@ class PdfChatContext(TypedDict):
     currentPdfName: str | None
     currentPdfDocumentId: str | None
     currentPdfPage: CurrentPdfPageContext | None
-    contextBaseline: PdfChatContextBaseline
+    contextBaseline: PdfChatContextBaselineMetadata
     agentModel: str | None
     agentApiKey: str | None
     agentProvider: str | None

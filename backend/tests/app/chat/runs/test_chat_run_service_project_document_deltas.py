@@ -547,6 +547,11 @@ async def test_prepare_new_run_rejects_old_baseline_without_snapshots(
         thread.metadata_json = {"context_baseline": old_baseline}
         await session.commit()
 
+    await app_factory.add_project_document(
+        project_id,
+        title="New Paper",
+    )
+
     async with session_factory() as session:
         with pytest.raises(
             ChatContextBaselineInvalidError,
@@ -558,3 +563,12 @@ async def test_prepare_new_run_rejects_old_baseline_without_snapshots(
                 thread_id=thread_id,
                 payload=ChatRunRequest(message="What changed?"),
             )
+
+    async with session_factory() as session:
+        messages = await ChatRepository(session).list_messages(thread_id)
+    assert not [
+        message
+        for message in messages
+        if message.role == ChatMessageRole.context
+        and message.context_event == "project_document_added"
+    ]

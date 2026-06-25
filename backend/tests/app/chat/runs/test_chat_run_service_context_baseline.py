@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.runs.baseline import (
     ChatContextBaselineInvalidError,
@@ -57,13 +58,31 @@ def _baseline_snapshot(
     )
 
 
+def _snapshot_metadata(
+    document_id: str = "doc-1",
+    *,
+    title: str = "Paper.pdf",
+    status: str = "uploaded",
+    checksum_sha256: str | None = "checksum",
+    source_pdf_sha256: str | None = None,
+    ocr_markdown_sha256: str | None = None,
+    ocr_blocks_sha256: str | None = None,
+) -> dict[str, object]:
+    return {
+        "id": document_id,
+        "title": title,
+        "status": status,
+        "checksum_sha256": checksum_sha256,
+        "source_pdf_sha256": source_pdf_sha256,
+        "ocr_markdown_sha256": ocr_markdown_sha256,
+        "ocr_blocks_sha256": ocr_blocks_sha256,
+    }
+
+
 def _valid_context_baseline_metadata() -> dict[str, object]:
     snapshot = _baseline_snapshot()
-    snapshot_metadata = {
-        **snapshot.to_metadata(),
-        "legacy_snapshot_key": "ignored",
-    }
     return {
+        "schemaVersion": 1,
         "projectDocuments": {
             "total_count": 1,
             "rendered_count": 1,
@@ -77,8 +96,7 @@ def _valid_context_baseline_metadata() -> dict[str, object]:
                 }
             ],
         },
-        "projectDocumentSnapshots": [snapshot_metadata],
-        "projectDocumentIds": ["doc-1"],
+        "projectDocumentSnapshots": [snapshot.to_metadata()],
         "initialCurrentPdfName": "Paper.pdf",
         "initialCurrentPdfDocumentId": "doc-1",
         "initialCurrentPdfPage": {
@@ -92,9 +110,8 @@ def _valid_context_baseline_metadata() -> dict[str, object]:
 
 
 def _valid_truncated_context_baseline_metadata() -> dict[str, object]:
-    first_snapshot = _baseline_snapshot("doc-1", title="Paper.pdf")
-    second_snapshot = _baseline_snapshot("doc-2", title="Appendix.pdf")
     return {
+        "schemaVersion": 1,
         "projectDocuments": {
             "total_count": 2,
             "rendered_count": 1,
@@ -109,8 +126,8 @@ def _valid_truncated_context_baseline_metadata() -> dict[str, object]:
             ],
         },
         "projectDocumentSnapshots": [
-            first_snapshot.to_metadata(),
-            second_snapshot.to_metadata(),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
+            _snapshot_metadata("doc-2", title="Appendix.pdf"),
         ],
         "initialCurrentPdfName": "Paper.pdf",
         "initialCurrentPdfDocumentId": "doc-1",
@@ -140,8 +157,8 @@ def _incoherent_context_baseline_metadata(
     elif mutation == "untruncated_fewer_rendered_than_total":
         project_documents["total_count"] = 2
         metadata["projectDocumentSnapshots"] = [
-            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
-            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
+            _snapshot_metadata("doc-2", title="Appendix.pdf"),
         ]
     elif mutation == "truncated_all_documents_rendered":
         project_documents["truncated"] = True
@@ -149,8 +166,8 @@ def _incoherent_context_baseline_metadata(
         metadata["projectDocumentSnapshots"] = []
     elif mutation == "duplicate_snapshot_ids":
         metadata["projectDocumentSnapshots"] = [
-            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
-            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
         ]
         project_documents["total_count"] = 2
         project_documents["truncated"] = True
@@ -159,13 +176,17 @@ def _incoherent_context_baseline_metadata(
         project_documents["rendered_count"] = 2
         project_documents["items"] = [items[0], {**items[0], "is_current": False}]
         metadata["projectDocumentSnapshots"] = [
-            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
-            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
+            _snapshot_metadata("doc-2", title="Appendix.pdf"),
         ]
     elif mutation == "manifest_item_missing_from_snapshots":
         items[0]["id"] = "doc-missing"
     elif mutation == "title_mismatch":
         items[0]["title"] = "Different.pdf"
+    elif mutation == "status_mismatch":
+        metadata["projectDocumentSnapshots"][0]["ocr_markdown_sha256"] = "ocr-markdown"
+    elif mutation == "rendered_initial_current_not_marked_current":
+        items[0]["is_current"] = False
     elif mutation == "multiple_current_items":
         project_documents["total_count"] = 2
         project_documents["rendered_count"] = 2
@@ -179,8 +200,8 @@ def _incoherent_context_baseline_metadata(
             },
         ]
         metadata["projectDocumentSnapshots"] = [
-            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
-            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
+            _snapshot_metadata("doc-2", title="Appendix.pdf"),
         ]
     elif mutation == "current_item_mismatches_initial_current_id":
         metadata["initialCurrentPdfDocumentId"] = "doc-2"
@@ -188,9 +209,33 @@ def _incoherent_context_baseline_metadata(
         project_documents["total_count"] = 2
         project_documents["truncated"] = True
         metadata["projectDocumentSnapshots"] = [
-            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
-            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+            _snapshot_metadata("doc-1", title="Paper.pdf"),
+            _snapshot_metadata("doc-2", title="Appendix.pdf"),
         ]
+    elif mutation == "truncated_manifest_omits_current_document":
+        metadata = {
+            "schemaVersion": 1,
+            "projectDocuments": {
+                "total_count": 2,
+                "rendered_count": 1,
+                "truncated": True,
+                "items": [
+                    {
+                        "id": "doc-1",
+                        "title": "Paper 1.pdf",
+                        "status": "no_ocr_markdown",
+                        "is_current": False,
+                    }
+                ],
+            },
+            "projectDocumentSnapshots": [
+                _snapshot_metadata("doc-1", title="Paper 1.pdf"),
+                _snapshot_metadata("doc-501", title="Paper 501.pdf"),
+            ],
+            "initialCurrentPdfName": "Paper 501.pdf",
+            "initialCurrentPdfDocumentId": "doc-501",
+            "initialCurrentPdfPage": None,
+        }
     elif mutation == "initial_current_id_missing_from_snapshots":
         metadata["initialCurrentPdfDocumentId"] = "doc-missing"
         metadata["initialCurrentPdfPage"] = None
@@ -208,6 +253,14 @@ def _incoherent_context_baseline_metadata(
     return metadata
 
 
+def _valid_context_baseline(metadata: object | None = None):
+    baseline = pdf_chat_context_baseline_from_metadata(
+        _valid_context_baseline_metadata() if metadata is None else metadata
+    )
+    assert baseline is not None
+    return baseline
+
+
 def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys() -> (
     None
 ):
@@ -222,6 +275,22 @@ def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys(
     assert snapshot is None
 
 
+def test_selection_with_trusted_document_title_ignores_unmatched_baseline_snapshot() -> (
+    None
+):
+    selection = {
+        "document_id": "other-doc",
+        "text": "selected text",
+        "pages": [],
+    }
+    baseline = _valid_context_baseline()
+
+    enriched = selection_with_trusted_document_title(selection, baseline)
+
+    assert enriched == selection
+    assert "document_title" not in enriched
+
+
 def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot() -> (
     None
 ):
@@ -231,28 +300,27 @@ def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot()
         "text": "selected text",
         "pages": [],
     }
-    baseline = {
-        "projectDocuments": {
+    snapshot = _baseline_snapshot(title="  Complete\nsnapshot title.pdf  ")
+    baseline = PdfChatContextBaseline(
+        schema_version=1,
+        project_documents={
             "total_count": 1,
-            "rendered_count": 0,
-            "truncated": True,
-            "items": [],
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [
+                {
+                    "id": "doc-1",
+                    "title": snapshot.title,
+                    "status": "no_ocr_markdown",
+                    "is_current": False,
+                }
+            ],
         },
-        "projectDocumentSnapshots": [
-            {
-                "id": "doc-1",
-                "title": "  Complete\nsnapshot title.pdf  ",
-                "status": "uploaded",
-                "checksum_sha256": "checksum",
-                "source_pdf_sha256": None,
-                "ocr_markdown_sha256": None,
-                "ocr_blocks_sha256": None,
-            }
-        ],
-        "initialCurrentPdfName": None,
-        "initialCurrentPdfDocumentId": None,
-        "initialCurrentPdfPage": None,
-    }
+        project_document_snapshots=(snapshot,),
+        initial_current_pdf_name=None,
+        initial_current_pdf_document_id=None,
+        initial_current_pdf_page=None,
+    )
 
     enriched = selection_with_trusted_document_title(selection, baseline)
 
@@ -295,7 +363,9 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_valid_full_baseline() -
         _valid_context_baseline_metadata()
     )
 
-    assert baseline == {
+    assert baseline is not None
+    assert baseline.to_metadata() == {
+        "schemaVersion": 1,
         "projectDocuments": {
             "total_count": 1,
             "rendered_count": 1,
@@ -330,7 +400,7 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_valid_truncated_baselin
     )
 
     assert baseline is not None
-    assert baseline["projectDocuments"] == {
+    assert baseline.project_documents == {
         "total_count": 2,
         "rendered_count": 1,
         "truncated": True,
@@ -343,19 +413,97 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_valid_truncated_baselin
             }
         ],
     }
-    assert baseline["projectDocumentSnapshots"] == [
-        _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
-        _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
-    ]
+    assert baseline.project_document_snapshots == (
+        _baseline_snapshot("doc-1", title="Paper.pdf"),
+        _baseline_snapshot("doc-2", title="Appendix.pdf"),
+    )
 
 
-def test_pdf_chat_context_baseline_from_metadata_drops_unknown_legacy_key() -> None:
-    baseline = pdf_chat_context_baseline_from_metadata(
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {
+            **_valid_context_baseline_metadata(),
+            "projectDocumentIds": ["doc-1"],
+            "debug": {"source": "legacy"},
+        },
+        {
+            **_valid_context_baseline_metadata(),
+            "projectDocumentSnapshots": [
+                {**_baseline_snapshot().to_metadata(), "legacy_snapshot_key": "ignored"}
+            ],
+        },
+        {
+            **_valid_context_baseline_metadata(),
+            "projectDocuments": {
+                **cast(
+                    dict[str, object],
+                    _valid_context_baseline_metadata()["projectDocuments"],
+                ),
+                "extra": "legacy",
+            },
+        },
+        {
+            **_valid_context_baseline_metadata(),
+            "projectDocuments": {
+                **cast(
+                    dict[str, object],
+                    _valid_context_baseline_metadata()["projectDocuments"],
+                ),
+                "items": [
+                    {
+                        "id": "doc-1",
+                        "title": "Paper.pdf",
+                        "status": "no_ocr_markdown",
+                        "is_current": True,
+                        "extra": "legacy",
+                    }
+                ],
+            },
+        },
+        {
+            **_valid_context_baseline_metadata(),
+            "initialCurrentPdfPage": {
+                "document_id": "doc-1",
+                "page_index": 0,
+                "page_number": 1,
+                "markdown_start_line": None,
+                "mapping_method": None,
+                "extra": "legacy",
+            },
+        },
+    ],
+)
+def test_pdf_chat_context_baseline_from_metadata_normalizes_extra_keys(
+    metadata: object,
+) -> None:
+    baseline = pdf_chat_context_baseline_from_metadata(metadata)
+    expected = pdf_chat_context_baseline_from_metadata(
         _valid_context_baseline_metadata()
     )
 
+    assert baseline == expected
     assert baseline is not None
-    assert "projectDocumentIds" not in baseline
+    assert "projectDocumentIds" not in baseline.to_metadata()
+    assert "debug" not in baseline.to_metadata()
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {
+            key: value
+            for key, value in _valid_context_baseline_metadata().items()
+            if key != "schemaVersion"
+        },
+        {**_valid_context_baseline_metadata(), "schemaVersion": 2},
+        {**_valid_context_baseline_metadata(), "schemaVersion": True},
+    ],
+)
+def test_pdf_chat_context_baseline_from_metadata_rejects_unsupported_schema_version(
+    metadata: object,
+) -> None:
+    assert pdf_chat_context_baseline_from_metadata(metadata) is None
 
 
 @pytest.mark.parametrize(
@@ -392,6 +540,11 @@ def test_pdf_chat_context_baseline_from_metadata_drops_unknown_legacy_key() -> N
                 }
             ],
         },
+        {
+            key: value
+            for key, value in _valid_context_baseline_metadata().items()
+            if key != "projectDocumentSnapshots"
+        },
     ],
 )
 def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
@@ -414,8 +567,11 @@ def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
         "duplicate_manifest_item_ids",
         "manifest_item_missing_from_snapshots",
         "title_mismatch",
+        "status_mismatch",
+        "rendered_initial_current_not_marked_current",
         "multiple_current_items",
         "current_item_mismatches_initial_current_id",
+        "truncated_manifest_omits_current_document",
         "initial_current_id_missing_from_snapshots",
         "page_document_id_mismatch",
         "page_without_initial_current_id",
@@ -477,16 +633,17 @@ async def test_missing_context_baseline_builds_and_persists() -> None:
     assert loader.list_calls == 1
     assert loader.session.flush_calls == 1
     assert thread.metadata_json["retained"] == "thread metadata"
-    assert thread.metadata_json["context_baseline"] == baseline
-    assert baseline["initialCurrentPdfName"] == "Fresh.pdf"
-    assert baseline["initialCurrentPdfDocumentId"] == "doc-fresh"
-    assert baseline["initialCurrentPdfPage"] == {
+    assert thread.metadata_json["context_baseline"] == baseline.to_metadata()
+    assert baseline.initial_current_pdf_name == "Fresh.pdf"
+    assert baseline.initial_current_pdf_document_id == "doc-fresh"
+    assert baseline.initial_current_pdf_page == {
         "document_id": "doc-fresh",
         "page_index": 2,
         "page_number": 3,
     }
-    assert baseline["projectDocumentSnapshots"] == [document.to_metadata()]
-    assert "projectDocumentIds" not in baseline
+    assert baseline.schema_version == 1
+    assert baseline.project_document_snapshots == (document,)
+    assert "projectDocumentIds" not in baseline.to_metadata()
 
 
 async def test_malformed_existing_context_baseline_raises_without_rebuild() -> None:
@@ -583,11 +740,12 @@ async def test_non_dict_thread_metadata_builds_and_persists_baseline() -> None:
 
     assert loader.list_calls == 1
     assert loader.session.flush_calls == 1
-    assert thread.metadata_json == {"context_baseline": baseline}
-    assert baseline["initialCurrentPdfName"] == "Fresh.pdf"
-    assert baseline["initialCurrentPdfDocumentId"] == "doc-fresh"
-    assert baseline["initialCurrentPdfPage"] is None
-    assert baseline["projectDocumentSnapshots"] == [document.to_metadata()]
+    assert thread.metadata_json == {"context_baseline": baseline.to_metadata()}
+    assert baseline.initial_current_pdf_name == "Fresh.pdf"
+    assert baseline.initial_current_pdf_document_id == "doc-fresh"
+    assert baseline.initial_current_pdf_page is None
+    assert baseline.schema_version == 1
+    assert baseline.project_document_snapshots == (document,)
 
 
 async def test_valid_existing_context_baseline_reuses_without_rebuild() -> None:

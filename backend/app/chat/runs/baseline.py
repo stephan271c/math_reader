@@ -1,24 +1,42 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import cast
+from typing import Final, cast
 
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
+from app.chat.context.metadata_coercion import (
+    coerce_current_pdf_page_context,
+    is_strict_int,
+)
 from app.chat.context.project_document_context_types import (
     ProjectDocumentsContext,
     project_documents_context_from_metadata,
 )
 from app.chat.context.project_documents import (
+    build_project_document_context_item,
     build_project_documents_context,
 )
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.models import ChatThread
 from app.chat.runs.document_loader import ProjectDocumentLoader
-from app.projects.snapshots import ProjectDocumentSnapshot
+from app.projects.snapshots import (
+    ProjectDocumentSnapshot,
+    project_document_snapshots_from_metadata,
+)
 
 MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
+CONTEXT_BASELINE_SCHEMA_VERSION: Final = 1
+_CONTEXT_BASELINE_V1_REQUIRED_KEYS = frozenset(
+    (
+        "schemaVersion",
+        "projectDocuments",
+        "projectDocumentSnapshots",
+        "initialCurrentPdfName",
+        "initialCurrentPdfDocumentId",
+        "initialCurrentPdfPage",
+    )
+)
 
 
 class ChatContextBaselineInvalidError(RuntimeError):
@@ -44,85 +62,88 @@ async def ensure_context_baseline(
         return existing_baseline
 
     documents = await document_loader.list()
-    baseline: PdfChatContextBaseline = {
-        "projectDocuments": build_project_documents_context(
+    baseline = PdfChatContextBaseline(
+        schema_version=CONTEXT_BASELINE_SCHEMA_VERSION,
+        project_documents=build_project_documents_context(
             documents=documents,
             current_document_id=current_pdf.document_id,
         ),
-        "projectDocumentSnapshots": [document.to_metadata() for document in documents],
-        "initialCurrentPdfName": current_pdf.name,
-        "initialCurrentPdfDocumentId": current_pdf.document_id,
-        "initialCurrentPdfPage": current_page,
-    }
-    thread.metadata_json = {**metadata, "context_baseline": baseline}
+        project_document_snapshots=tuple(documents),
+        initial_current_pdf_name=current_pdf.name,
+        initial_current_pdf_document_id=current_pdf.document_id,
+        initial_current_pdf_page=current_page,
+    )
+    thread.metadata_json = {**metadata, "context_baseline": baseline.to_metadata()}
     await document_loader.session.flush()
     return baseline
 
 
 def pdf_chat_context_baseline_from_metadata(
-    metadata: object,
+    raw_baseline: object,
 ) -> PdfChatContextBaseline | None:
-    """Parse persisted baseline metadata, dropping unknown legacy keys."""
-    if not isinstance(metadata, Mapping):
+    """Parse supported versioned baseline schemas; unversioned legacy schemas fail."""
+    if not isinstance(raw_baseline, Mapping):
         return None
-    if not {
-        "projectDocuments",
-        "projectDocumentSnapshots",
-        "initialCurrentPdfName",
-        "initialCurrentPdfDocumentId",
-        "initialCurrentPdfPage",
-    }.issubset(metadata):
+    schema_version = raw_baseline.get("schemaVersion")
+    if not is_strict_int(schema_version):
+        return None
+    if schema_version == CONTEXT_BASELINE_SCHEMA_VERSION:
+        return _pdf_chat_context_baseline_v1_from_metadata(raw_baseline)
+    return None
+
+
+def _pdf_chat_context_baseline_v1_from_metadata(
+    raw_baseline: Mapping[object, object],
+) -> PdfChatContextBaseline | None:
+    if not _CONTEXT_BASELINE_V1_REQUIRED_KEYS <= frozenset(raw_baseline):
         return None
 
     project_documents = project_documents_context_from_metadata(
-        metadata.get("projectDocuments")
+        raw_baseline.get("projectDocuments")
     )
     if project_documents is None:
         return None
 
-    raw_snapshots = metadata.get("projectDocumentSnapshots")
-    if not isinstance(raw_snapshots, list):
+    snapshots = project_document_snapshots_from_metadata(
+        raw_baseline.get("projectDocumentSnapshots")
+    )
+    if snapshots is None:
         return None
-    snapshots: list[ProjectDocumentSnapshot] = []
-    for raw_snapshot in raw_snapshots:
-        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
-        if snapshot is None:
-            return None
-        snapshots.append(snapshot)
 
-    current_pdf_name = metadata.get("initialCurrentPdfName")
+    current_pdf_name = raw_baseline.get("initialCurrentPdfName")
     if current_pdf_name is not None and not isinstance(current_pdf_name, str):
         return None
 
-    current_pdf_document_id = metadata.get("initialCurrentPdfDocumentId")
+    current_pdf_document_id = raw_baseline.get("initialCurrentPdfDocumentId")
     if current_pdf_document_id is not None and not isinstance(
         current_pdf_document_id, str
     ):
         return None
 
-    raw_page = metadata.get("initialCurrentPdfPage")
+    raw_page = raw_baseline.get("initialCurrentPdfPage")
     if raw_page is None:
-        page = None
+        current_pdf_page = None
     else:
-        page = coerce_current_pdf_page_context(raw_page)
-        if page is None:
+        current_pdf_page = coerce_current_pdf_page_context(raw_page)
+        if current_pdf_page is None:
             return None
 
     if not _is_valid_project_document_baseline(
         project_documents=project_documents,
         snapshots=snapshots,
         current_pdf_document_id=current_pdf_document_id,
-        page=page,
+        page=current_pdf_page,
     ):
         return None
 
-    return {
-        "projectDocuments": project_documents,
-        "projectDocumentSnapshots": [snapshot.to_metadata() for snapshot in snapshots],
-        "initialCurrentPdfName": current_pdf_name,
-        "initialCurrentPdfDocumentId": current_pdf_document_id,
-        "initialCurrentPdfPage": page,
-    }
+    return PdfChatContextBaseline(
+        schema_version=CONTEXT_BASELINE_SCHEMA_VERSION,
+        project_documents=project_documents,
+        project_document_snapshots=tuple(snapshots),
+        initial_current_pdf_name=current_pdf_name,
+        initial_current_pdf_document_id=current_pdf_document_id,
+        initial_current_pdf_page=current_pdf_page,
+    )
 
 
 def _is_valid_project_document_baseline(
@@ -143,11 +164,11 @@ def _is_valid_project_document_baseline(
         return False
     if rendered_count > total_count:
         return False
+    if len(snapshots) != total_count:
+        return False
     if not truncated and rendered_count != total_count:
         return False
     if truncated and rendered_count >= total_count:
-        return False
-    if len(snapshots) != total_count:
         return False
 
     snapshot_by_id: dict[str, ProjectDocumentSnapshot] = {}
@@ -156,20 +177,8 @@ def _is_valid_project_document_baseline(
             return False
         snapshot_by_id[snapshot.id] = snapshot
 
-    if (
-        current_pdf_document_id is not None
-        and current_pdf_document_id not in snapshot_by_id
-    ):
-        return False
-
-    if page is not None:
-        if current_pdf_document_id is None:
-            return False
-        if page["document_id"] != current_pdf_document_id:
-            return False
-
-    current_item_ids: list[str] = []
     manifest_item_ids: set[str] = set()
+    current_item_ids: list[str] = []
     for item in items:
         item_id = item["id"]
         if item_id in manifest_item_ids:
@@ -179,16 +188,48 @@ def _is_valid_project_document_baseline(
         snapshot = snapshot_by_id.get(item_id)
         if snapshot is None:
             return False
-        if item["title"] != snapshot.title:
+
+        expected_item = build_project_document_context_item(
+            snapshot,
+            current_document_id=current_pdf_document_id,
+        )
+        if item["id"] != expected_item["id"]:
             return False
+        if item["title"] != expected_item["title"]:
+            return False
+        if item["status"] != expected_item["status"]:
+            return False
+
         if item["is_current"]:
             current_item_ids.append(item_id)
 
+    if (
+        current_pdf_document_id is not None
+        and current_pdf_document_id not in snapshot_by_id
+    ):
+        return False
+    if page is not None and current_pdf_document_id is None:
+        return False
+    if (
+        page is not None
+        and current_pdf_document_id is not None
+        and page["document_id"] != current_pdf_document_id
+    ):
+        return False
     if len(current_item_ids) > 1:
         return False
     if current_pdf_document_id is None:
         return not current_item_ids
-    return not current_item_ids or current_item_ids[0] == current_pdf_document_id
+    if current_item_ids and current_item_ids[0] != current_pdf_document_id:
+        return False
+    if rendered_count > 0 and current_pdf_document_id not in manifest_item_ids:
+        return False
+    if (
+        current_pdf_document_id in manifest_item_ids
+        and current_pdf_document_id not in current_item_ids
+    ):
+        return False
+    return True
 
 
 def selection_with_trusted_document_title(
@@ -222,10 +263,7 @@ def _trusted_selection_document_title(
     selection: SelectionInput,
     baseline: PdfChatContextBaseline,
 ) -> str | None:
-    for raw_snapshot in baseline["projectDocumentSnapshots"]:
-        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
-        if snapshot is None:
-            continue
+    for snapshot in baseline.project_document_snapshots:
         if snapshot.id == selection["document_id"]:
             return _normalize_selection_document_title(snapshot.title)
     return None

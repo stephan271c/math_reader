@@ -54,14 +54,14 @@ class ProjectDocumentsContext(TypedDict):
 
 
 def project_documents_context_from_metadata(
-    value: object,
+    raw_project_documents: object,
 ) -> ProjectDocumentsContext | None:
-    if not isinstance(value, Mapping):
+    if not isinstance(raw_project_documents, Mapping):
         return None
-    total_count = value.get("total_count")
-    rendered_count = value.get("rendered_count")
-    truncated = value.get("truncated")
-    raw_items = value.get("items")
+    total_count = raw_project_documents.get("total_count")
+    rendered_count = raw_project_documents.get("rendered_count")
+    truncated = raw_project_documents.get("truncated")
+    raw_items = raw_project_documents.get("items")
     if (
         not is_strict_int(total_count)
         or not is_strict_int(rendered_count)
@@ -86,16 +86,16 @@ def project_documents_context_from_metadata(
 
 
 def project_document_context_item_from_metadata(
-    value: object,
+    raw_item: object,
     *,
     snapshot: ProjectDocumentSnapshot | None,
 ) -> ProjectDocumentContextItem | None:
-    if not isinstance(value, Mapping):
+    if not isinstance(raw_item, Mapping):
         return None
-    document_id = value.get("id")
-    title = value.get("title")
-    status = value.get("status")
-    is_current = value.get("is_current")
+    document_id = raw_item.get("id")
+    title = raw_item.get("title")
+    status = raw_item.get("status")
+    is_current = raw_item.get("is_current")
     if (
         not isinstance(document_id, str)
         or not isinstance(title, str)
@@ -116,16 +116,18 @@ def project_document_context_item_from_metadata(
 
 
 def project_document_context_event_from_metadata(
-    value: object,
+    raw_event: object,
 ) -> ProjectDocumentContextEvent | None:
-    if not isinstance(value, Mapping):
+    if not isinstance(raw_event, Mapping):
         return None
-    snapshot = ProjectDocumentSnapshot.from_metadata(value.get("snapshot"))
+    snapshot = ProjectDocumentSnapshot.from_metadata(raw_event.get("snapshot"))
+    if snapshot is None:
+        return None
     item = project_document_context_item_from_metadata(
-        value.get("item"),
+        raw_event.get("item"),
         snapshot=snapshot,
     )
-    if item is None or snapshot is None:
+    if item is None:
         return None
     return ProjectDocumentContextEvent(item=item, snapshot=snapshot)
 

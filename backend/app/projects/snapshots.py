@@ -48,12 +48,15 @@ class ProjectDocumentSnapshot:
         return bool(self.ocr_markdown_sha256) or self.status in OCR_READY_STATUSES
 
     @classmethod
-    def from_metadata(cls, value: object) -> "ProjectDocumentSnapshot | None":
-        if not isinstance(value, Mapping):
+    def from_metadata(
+        cls,
+        raw_snapshot: object,
+    ) -> "ProjectDocumentSnapshot | None":
+        if not isinstance(raw_snapshot, Mapping):
             return None
-        document_id = value.get("id")
-        title = value.get("title")
-        status = value.get("status")
+        document_id = raw_snapshot.get("id")
+        title = raw_snapshot.get("title")
+        status = raw_snapshot.get("status")
         if (
             not isinstance(document_id, str)
             or not isinstance(title, str)
@@ -63,9 +66,9 @@ class ProjectDocumentSnapshot:
 
         digests: dict[str, str | None] = {}
         for key in PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS:
-            if key not in value:
+            if key not in raw_snapshot:
                 return None
-            digest = value.get(key)
+            digest = raw_snapshot.get(key)
             if digest is not None and not isinstance(digest, str):
                 return None
             digests[key] = digest
@@ -93,3 +96,17 @@ class ProjectDocumentSnapshot:
 
     def changed_from(self, previous: "ProjectDocumentSnapshot") -> bool:
         return self.to_metadata() != previous.to_metadata()
+
+
+def project_document_snapshots_from_metadata(
+    value: object,
+) -> list[ProjectDocumentSnapshot] | None:
+    if not isinstance(value, list):
+        return None
+    snapshots: list[ProjectDocumentSnapshot] = []
+    for raw_snapshot in value:
+        snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
+        if snapshot is None:
+            return None
+        snapshots.append(snapshot)
+    return snapshots

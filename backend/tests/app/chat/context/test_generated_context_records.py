@@ -611,6 +611,21 @@ def test_current_pdf_page_coercion_rejects_invalid_optional_fields(
     )
 
 
+def test_current_pdf_page_coercion_ignores_extra_keys() -> None:
+    assert coerce_current_pdf_page_context(
+        {
+            "document_id": "doc-1",
+            "page_index": 1,
+            "page_number": 2,
+            "legacy": "ignored",
+        }
+    ) == {
+        "document_id": "doc-1",
+        "page_index": 1,
+        "page_number": 2,
+    }
+
+
 def test_generated_context_record_ignores_metadata_only_identity() -> None:
     human_id = uuid4()
     message = ChatMessage(
@@ -1428,6 +1443,38 @@ def test_project_document_strict_payload_parser_parses_raw_payload_once() -> Non
     assert [event.item["id"] for event in parsed.events] == [document_id]
     assert parsed.events[0].to_metadata() == event_metadata
     assert parsed.metadata == {"project_document_events": [event_metadata]}
+
+
+@pytest.mark.parametrize(
+    "event_metadata",
+    [
+        {**_project_document_event_metadata("doc-1"), "extra": "legacy"},
+        {
+            **_project_document_event_metadata("doc-1"),
+            "item": {
+                **_project_document_event_metadata("doc-1")["item"],
+                "extra": "legacy",
+            },
+        },
+        {
+            **_project_document_event_metadata("doc-1"),
+            "snapshot": {
+                **_project_document_event_metadata("doc-1")["snapshot"],
+                "extra": "legacy",
+            },
+        },
+    ],
+)
+def test_project_document_strict_payload_parser_normalizes_legacy_nested_keys(
+    event_metadata: dict[str, object],
+) -> None:
+    parsed = parse_project_document_events_context_payload_strict(
+        {"project_document_events": [event_metadata]}
+    )
+
+    assert parsed.metadata == {
+        "project_document_events": [_project_document_event_metadata("doc-1")]
+    }
 
 
 @pytest.mark.parametrize(

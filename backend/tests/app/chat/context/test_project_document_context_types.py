@@ -90,6 +90,35 @@ def test_project_documents_context_from_metadata_accepts_valid_context() -> None
 @pytest.mark.parametrize(
     "metadata",
     [
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [_valid_item()],
+            "extra": "legacy",
+        },
+        {
+            "total_count": 1,
+            "rendered_count": 1,
+            "truncated": False,
+            "items": [{**_valid_item(), "extra": "legacy"}],
+        },
+    ],
+)
+def test_project_documents_context_from_metadata_ignores_extra_keys(
+    metadata: object,
+) -> None:
+    assert project_documents_context_from_metadata(metadata) == {
+        "total_count": 1,
+        "rendered_count": 1,
+        "truncated": False,
+        "items": [_valid_item()],
+    }
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
         "bad",
         {},
         {
@@ -172,6 +201,15 @@ def test_project_document_snapshot_domain_parser_accepts_none_digests() -> None:
     )
 
 
+def test_project_document_snapshot_domain_parser_ignores_extra_keys() -> None:
+    assert (
+        ProjectDocumentSnapshot.from_metadata(
+            {**_valid_snapshot(), "legacy_snapshot_key": "ignored"}
+        )
+        == _valid_snapshot_object()
+    )
+
+
 def test_project_document_snapshot_serializes_without_derived_has_ocr() -> None:
     snapshot = ProjectDocumentSnapshot(
         id="doc-1",
@@ -192,6 +230,31 @@ def test_project_document_context_event_from_metadata_accepts_full_canonical_eve
 ):
     assert project_document_context_event_from_metadata(
         _valid_event_metadata()
+    ) == ProjectDocumentContextEvent(
+        item=_valid_item(),
+        snapshot=_valid_snapshot_object(),
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {**_valid_event_metadata(), "extra": "legacy"},
+        {
+            "item": {**_valid_item(), "extra": "legacy"},
+            "snapshot": _valid_snapshot(),
+        },
+        {
+            "item": _valid_item(),
+            "snapshot": {**_valid_snapshot(), "extra": "legacy"},
+        },
+    ],
+)
+def test_project_document_context_event_from_metadata_ignores_extra_keys(
+    metadata: object,
+) -> None:
+    assert project_document_context_event_from_metadata(
+        metadata
     ) == ProjectDocumentContextEvent(
         item=_valid_item(),
         snapshot=_valid_snapshot_object(),

@@ -12,7 +12,7 @@ from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import (
     CurrentPdfPageContext,
     PdfChatContext,
-    PdfChatContextBaseline,
+    PdfChatContextBaselineMetadata,
     PdfChatModelCallContext,
 )
 from app.documents.enums import DocumentStatus
@@ -43,7 +43,7 @@ def _pdf_chat_context(
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
     current_pdf_page: CurrentPdfPageContext | None = None,
-    context_baseline: PdfChatContextBaseline | None = None,
+    context_baseline: PdfChatContextBaselineMetadata | None = None,
 ) -> PdfChatContext:
     return {
         "project_id": project_id,
@@ -70,7 +70,7 @@ def _pdf_chat_context_baseline(
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
     current_pdf_page: CurrentPdfPageContext | None = None,
-) -> PdfChatContextBaseline:
+) -> PdfChatContextBaselineMetadata:
     baseline_document_id = current_pdf_document_id
     if baseline_document_id is None and current_pdf_page is not None:
         baseline_document_id = current_pdf_page["document_id"]
@@ -110,6 +110,7 @@ def _pdf_chat_context_baseline(
         ]
 
     return {
+        "schemaVersion": 1,
         "projectDocuments": project_documents,
         "projectDocumentSnapshots": project_document_snapshots,
         "initialCurrentPdfName": current_pdf_name,
@@ -130,7 +131,7 @@ def _pdf_chat_model_call_context(
     current_pdf_name: str | None = None,
     current_pdf_document_id: str | None = None,
     current_pdf_page: CurrentPdfPageContext | None = None,
-    context_baseline: PdfChatContextBaseline | None = None,
+    context_baseline: PdfChatContextBaselineMetadata | None = None,
     observability_request_id: str = "req_pdf_chat_test",
     observability_thread_id: str | object = _DEFAULT_OBSERVABILITY_UUID,
     observability_chat_message_id: str | object = _DEFAULT_OBSERVABILITY_UUID,

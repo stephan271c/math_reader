@@ -5,6 +5,7 @@ from langchain_core.messages import SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import PdfChatContextBaseline
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.repository import ChatRepository
@@ -367,17 +368,18 @@ def test_current_pdf_context_key_derives_document_id_from_page_when_omitted() ->
         baseline_current_pdf_context_key(
             # This is intentionally not a persisted normalized baseline fixture.
             # It isolates CurrentPdfContext.key() derivation from page metadata.
-            {
-                "projectDocuments": {
+            PdfChatContextBaseline(
+                schema_version=1,
+                project_documents={
                     "total_count": 0,
                     "rendered_count": 0,
                     "truncated": False,
                     "items": [],
                 },
-                "projectDocumentSnapshots": [],
-                "initialCurrentPdfName": None,
-                "initialCurrentPdfDocumentId": None,
-                "initialCurrentPdfPage": page,
-            }
+                project_document_snapshots=(),
+                initial_current_pdf_name=None,
+                initial_current_pdf_document_id=None,
+                initial_current_pdf_page=page,
+            )
         )
     )

@@ -394,6 +394,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert thread.title == "New chat"
     assert thread.metadata_json is not None
     baseline = thread.metadata_json["context_baseline"]
+    assert baseline["schemaVersion"] == 1
     assert baseline["initialCurrentPdfName"] == "paper.pdf"
     assert baseline["projectDocuments"]["items"][0]["is_current"] is True
     assert "projectDocumentIds" not in baseline

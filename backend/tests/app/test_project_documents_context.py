@@ -42,6 +42,24 @@ def _snapshot(
     )
 
 
+def _baseline(
+    snapshots: list[ProjectDocumentSnapshot] | None = None,
+) -> PdfChatContextBaseline:
+    return PdfChatContextBaseline(
+        schema_version=1,
+        project_documents={
+            "total_count": 0,
+            "rendered_count": 0,
+            "truncated": False,
+            "items": [],
+        },
+        project_document_snapshots=tuple(snapshots or []),
+        initial_current_pdf_name=None,
+        initial_current_pdf_document_id=None,
+        initial_current_pdf_page=None,
+    )
+
+
 async def test_project_document_context_diff_loads_once_and_classifies_documents() -> (
     None
 ):
@@ -54,34 +72,7 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
     )
     added = _snapshot("added", title="Added.pdf")
     loader = CountingProjectDocumentLoader([added, changed_after, unchanged])
-    baseline: PdfChatContextBaseline = {
-        "projectDocuments": {
-            "total_count": 2,
-            "rendered_count": 2,
-            "truncated": False,
-            "items": [
-                {
-                    "id": changed_before.id,
-                    "title": changed_before.title,
-                    "status": "no_ocr_markdown",
-                    "is_current": False,
-                },
-                {
-                    "id": unchanged.id,
-                    "title": unchanged.title,
-                    "status": "no_ocr_markdown",
-                    "is_current": False,
-                },
-            ],
-        },
-        "projectDocumentSnapshots": [
-            changed_before.to_metadata(),
-            unchanged.to_metadata(),
-        ],
-        "initialCurrentPdfName": None,
-        "initialCurrentPdfDocumentId": None,
-        "initialCurrentPdfPage": None,
-    }
+    baseline = _baseline([changed_before, unchanged])
 
     diff = await project_document_context_diff(
         baseline=baseline,
@@ -114,18 +105,7 @@ async def test_project_document_context_diff_excludes_current_human_records() ->
         project_document_events=(event,),
     )
     loader = CountingProjectDocumentLoader([document])
-    baseline: PdfChatContextBaseline = {
-        "projectDocuments": {
-            "total_count": 0,
-            "rendered_count": 0,
-            "truncated": False,
-            "items": [],
-        },
-        "projectDocumentSnapshots": [],
-        "initialCurrentPdfName": None,
-        "initialCurrentPdfDocumentId": None,
-        "initialCurrentPdfPage": None,
-    }
+    baseline = _baseline()
 
     diff = await project_document_context_diff(
         baseline=baseline,

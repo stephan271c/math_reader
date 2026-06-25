@@ -92,6 +92,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
         _pdf_chat_context(
             project_id="9db6430f-139d-4c7d-a5ea-1659c16fe3d4",
             context_baseline={
+                "schemaVersion": 1,
                 "projectDocuments": {
                     "total_count": 1,
                     "rendered_count": 1,
@@ -110,9 +111,9 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                         "id": "doc-1",
                         "title": "Paper.pdf",
                         "status": "ocr_ready",
-                        "checksum_sha256": "checksum",
+                        "checksum_sha256": None,
                         "source_pdf_sha256": None,
-                        "ocr_markdown_sha256": None,
+                        "ocr_markdown_sha256": "ocr-markdown",
                         "ocr_blocks_sha256": None,
                     }
                 ],

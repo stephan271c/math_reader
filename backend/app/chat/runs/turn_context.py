@@ -92,7 +92,7 @@ def chat_context(
         "currentPdfName": current_pdf.name,
         "currentPdfDocumentId": current_pdf.document_id,
         "currentPdfPage": current_page,
-        "contextBaseline": baseline,
+        "contextBaseline": baseline.to_metadata(),
         **AgentRuntimeOverride.from_payload(payload).to_chat_context_fields(),
     }
 
