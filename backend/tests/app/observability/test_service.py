@@ -12,7 +12,9 @@ from sqlalchemy import select
 from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
+    LlmUsageMetrics,
     LlmUsageRecord,
+    LlmUsageTelemetry,
     ObservabilityEventRecord,
 )
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
@@ -36,6 +38,7 @@ def _llm_usage_record(**overrides: Any) -> LlmUsageRecord:
         "operation": "test_operation",
         "success": True,
         "correlation": CorrelationSnapshot(),
+        "metrics": LlmUsageMetrics(),
     }
     kwargs.update(overrides)
     return LlmUsageRecord(**kwargs)
@@ -49,6 +52,46 @@ def _event_record(**overrides: Any) -> ObservabilityEventRecord:
     }
     kwargs.update(overrides)
     return ObservabilityEventRecord(**kwargs)
+
+
+def test_llm_usage_metrics_default_currency_is_usd() -> None:
+    metrics = LlmUsageMetrics(cost_usd=Decimal("0.01"))
+
+    assert metrics.currency == "USD"
+
+
+def test_llm_usage_metrics_normalizes_lowercase_usd() -> None:
+    metrics = LlmUsageMetrics(cost_usd=Decimal("0.01"), currency="usd")
+
+    assert metrics.currency == "USD"
+
+
+def test_llm_usage_record_accepts_canonical_metrics_boundary() -> None:
+    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost_usd="0.01")
+    record = LlmUsageRecord(
+        operation="test_operation",
+        success=True,
+        correlation=CorrelationSnapshot(),
+        metrics=metrics,
+    )
+
+    assert record.metrics is metrics
+    assert record.total_tokens == 5
+    assert record.cost_usd == Decimal("0.01")
+
+
+def test_llm_usage_telemetry_accepts_canonical_metrics_boundary() -> None:
+    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost_usd="0.01")
+    telemetry = LlmUsageTelemetry(
+        operation="test_operation",
+        success=True,
+        llm_call_id="llm_test",
+        metrics=metrics,
+    )
+
+    assert telemetry.metrics is metrics
+    assert telemetry.total_tokens == 5
+    assert telemetry.cost_usd == Decimal("0.01")
 
 
 async def test_observability_service_records_event_with_explicit_correlation(
@@ -344,9 +387,9 @@ async def test_observability_service_records_llm_usage_with_nullable_usage_and_c
             operation="pdf_chat",
             success=True,
             correlation=CorrelationSnapshot(request_id="req_llm", llm_call_id="call_1"),
+            metrics=LlmUsageMetrics(cost_usd=Decimal("0.12345678")),
             provider="openai",
             model="test-model",
-            cost_usd=Decimal("0.12345678"),
             cost_source="litellm_response",
             raw_usage_json={"total_tokens": None},
             observability_metadata_json={"safe": "metadata"},
@@ -717,35 +760,36 @@ def test_llm_usage_record_rejects_invalid_token_counts(
     value: object,
 ) -> None:
     with pytest.raises((TypeError, ValueError), match=field_name):
-        _llm_usage_record(**{field_name: value})
+        LlmUsageMetrics(**{field_name: value})
 
 
 @pytest.mark.parametrize("value", (-1, True, False, 1.2, "1"))
 def test_llm_usage_record_rejects_invalid_duration_ms(value: object) -> None:
     with pytest.raises((TypeError, ValueError), match="duration_ms"):
-        _llm_usage_record(duration_ms=value)
+        LlmUsageMetrics(duration_ms=value)
 
 
 @pytest.mark.parametrize("value", (Decimal("-0.01"), -1, "-0.01"))
 def test_llm_usage_record_rejects_negative_cost(value: object) -> None:
     with pytest.raises(ValueError, match="cost_usd"):
-        _llm_usage_record(cost_usd=value)
+        LlmUsageMetrics(cost_usd=value)
 
 
-@pytest.mark.parametrize("currency", ("usd1", "US", ""))
+@pytest.mark.parametrize("currency", ("usd1", "US", "", "EUR"))
 def test_llm_usage_record_rejects_invalid_currency(currency: str) -> None:
     with pytest.raises(ValueError, match="currency"):
-        _llm_usage_record(cost_usd=Decimal("0.01"), currency=currency)
+        LlmUsageMetrics(cost_usd=Decimal("0.01"), currency=currency)
 
 
 def test_llm_usage_record_normalizes_cost_currency_and_derived_total() -> None:
-    record = _llm_usage_record(
+    metrics = LlmUsageMetrics(
         input_tokens=10,
         output_tokens=6,
         cost_usd="0.0012",
         currency="usd",
     )
 
+    record = _llm_usage_record(metrics=metrics)
     assert record.total_tokens == 16
     assert record.metrics.total_tokens == 16
     assert record.cost_usd == Decimal("0.0012")
@@ -756,17 +800,18 @@ def test_llm_usage_record_normalizes_cost_currency_and_derived_total() -> None:
 
 def test_llm_usage_record_rejects_total_less_than_input_output_components() -> None:
     with pytest.raises(ValueError, match="total_tokens"):
-        _llm_usage_record(input_tokens=10, output_tokens=6, total_tokens=15)
+        LlmUsageMetrics(input_tokens=10, output_tokens=6, total_tokens=15)
 
 
 def test_llm_usage_record_allows_provider_total_with_detail_token_fields() -> None:
-    record = _llm_usage_record(
+    metrics = LlmUsageMetrics(
         input_tokens=10,
         cached_input_tokens=7,
         output_tokens=6,
         reasoning_tokens=5,
         total_tokens=16,
     )
+    record = _llm_usage_record(metrics=metrics)
 
     assert record.total_tokens == 16
     assert record.metrics.cached_input_tokens == 7
@@ -849,14 +894,16 @@ async def test_observability_service_persists_typed_llm_usage_record_with_redact
                 pipeline_phase="statement_extraction",
                 llm_call_id="llm_typed",
             ),
+            metrics=LlmUsageMetrics(
+                input_tokens=10,
+                output_tokens=6,
+                total_tokens=16,
+                cost_usd=Decimal("0.00000001"),
+                currency="usd",
+            ),
             provider="openrouter api_key=provider-secret",
             model="provider/model sk-modelsecret1234",
-            input_tokens=10,
-            output_tokens=6,
-            total_tokens=16,
-            cost_usd=Decimal("0.00000001"),
             cost_source='headers={"apiToken":"cost-secret"} total_tokens=16',
-            currency="usd",
             error_message="Authorization: Bearer llm-error-secret",
             raw_usage_json={"prompt_tokens": 10, "total_tokens": 16},
             raw_response_metadata_json={"api_key": "raw-response-secret"},

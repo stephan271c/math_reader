@@ -33,7 +33,6 @@ class UsageGroupColumns:
 
 @dataclass(frozen=True, slots=True)
 class UsageGroupSpec:
-    name: UsageGroupBy
     columns: Callable[[AsyncSession], UsageGroupColumns]
     response_mapper: Callable[[Any], dict[str, Any]]
 
@@ -197,42 +196,34 @@ def _utc_day_bucket(session: AsyncSession) -> ColumnElement[Any]:
 
 USAGE_GROUPS: dict[UsageGroupBy, UsageGroupSpec] = {
     UsageGroupBy.DAY: UsageGroupSpec(
-        name=UsageGroupBy.DAY,
         columns=_day_columns,
         response_mapper=_map_day,
     ),
     UsageGroupBy.MODEL: UsageGroupSpec(
-        name=UsageGroupBy.MODEL,
         columns=_model_columns,
         response_mapper=_map_model,
     ),
     UsageGroupBy.PROVIDER: UsageGroupSpec(
-        name=UsageGroupBy.PROVIDER,
         columns=_dimension_columns("provider"),
         response_mapper=_map_dimension(UsageGroupBy.PROVIDER, "provider"),
     ),
     UsageGroupBy.OPERATION: UsageGroupSpec(
-        name=UsageGroupBy.OPERATION,
         columns=_dimension_columns("operation"),
         response_mapper=_map_dimension(UsageGroupBy.OPERATION, "operation"),
     ),
     UsageGroupBy.PIPELINE_PHASE: UsageGroupSpec(
-        name=UsageGroupBy.PIPELINE_PHASE,
         columns=_dimension_columns("pipeline_phase"),
         response_mapper=_map_dimension(UsageGroupBy.PIPELINE_PHASE, "pipeline_phase"),
     ),
     UsageGroupBy.DOCUMENT: UsageGroupSpec(
-        name=UsageGroupBy.DOCUMENT,
         columns=_context_columns("document_id"),
         response_mapper=_map_context(UsageGroupBy.DOCUMENT, "document_id"),
     ),
     UsageGroupBy.THREAD: UsageGroupSpec(
-        name=UsageGroupBy.THREAD,
         columns=_context_columns("thread_id"),
         response_mapper=_map_context(UsageGroupBy.THREAD, "thread_id"),
     ),
     UsageGroupBy.CHAT_TURN: UsageGroupSpec(
-        name=UsageGroupBy.CHAT_TURN,
         columns=_context_columns("chat_turn_id"),
         response_mapper=_map_context(UsageGroupBy.CHAT_TURN, "chat_turn_id"),
     ),

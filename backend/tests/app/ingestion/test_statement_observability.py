@@ -12,7 +12,11 @@ from app.ingestion.statement_observability import (
     StatementPipelineTelemetryAdapter,
     statement_stage_recorder,
 )
-from app.observability.contracts import CorrelationSnapshot, LlmUsageTelemetry
+from app.observability.contracts import (
+    CorrelationSnapshot,
+    LlmUsageMetrics,
+    LlmUsageTelemetry,
+)
 from app.observability.models import LlmUsageEvent
 from doc_processing.extraction.observability import (
     StatementPipelineTelemetryRecord,
@@ -81,14 +85,16 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
             operation="statement_extraction",
             success=True,
             llm_call_id="llm-call-id",
+            metrics=LlmUsageMetrics(
+                input_tokens=10,
+                cached_input_tokens=4,
+                output_tokens=6,
+                reasoning_tokens=2,
+                total_tokens=16,
+                cost_usd=Decimal("0.0012"),
+            ),
             provider="openrouter",
             model="provider/model",
-            input_tokens=10,
-            cached_input_tokens=4,
-            output_tokens=6,
-            reasoning_tokens=2,
-            total_tokens=16,
-            cost_usd=Decimal("0.0012"),
             cost_source="litellm_response",
             raw_usage_json={"prompt_tokens": 10},
             raw_response_metadata_json={"model": "provider/model"},

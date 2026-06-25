@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import re
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 
@@ -244,65 +244,68 @@ class LlmUsageMetrics:
         }
 
 
+class _LlmUsageMetricsView:
+    __slots__ = ()
+
+    metrics: LlmUsageMetrics
+
+    @property
+    def input_tokens(self) -> int | None:
+        return self.metrics.input_tokens
+
+    @property
+    def cached_input_tokens(self) -> int | None:
+        return self.metrics.cached_input_tokens
+
+    @property
+    def output_tokens(self) -> int | None:
+        return self.metrics.output_tokens
+
+    @property
+    def reasoning_tokens(self) -> int | None:
+        return self.metrics.reasoning_tokens
+
+    @property
+    def total_tokens(self) -> int | None:
+        return self.metrics.total_tokens
+
+    @property
+    def duration_ms(self) -> int | None:
+        return self.metrics.duration_ms
+
+    @property
+    def cost_usd(self) -> Decimal | None:
+        return cast(Decimal | None, self.metrics.cost_usd)
+
+    @property
+    def currency(self) -> str:
+        return self.metrics.currency
+
+
 @dataclass(frozen=True, slots=True)
-class LlmUsageRecord:
+class LlmUsageRecord(_LlmUsageMetricsView):
     operation: str
     success: bool
     correlation: CorrelationSnapshot
+    metrics: LlmUsageMetrics
     provider: str | None = None
     model: str | None = None
-    input_tokens: int | None = None
-    cached_input_tokens: int | None = None
-    output_tokens: int | None = None
-    reasoning_tokens: int | None = None
-    total_tokens: int | None = None
-    cost_usd: Decimal | int | float | str | None = None
     cost_source: str | None = None
-    currency: str = "USD"
-    duration_ms: int | None = None
     error_type: str | None = None
     error_message: str | None = None
     raw_usage_json: dict[str, Any] | None = None
     raw_response_metadata_json: dict[str, Any] | None = None
     observability_metadata_json: dict[str, Any] | None = None
-    metrics: LlmUsageMetrics = field(init=False)
-
-    def __post_init__(self) -> None:
-        metrics = LlmUsageMetrics(
-            input_tokens=self.input_tokens,
-            cached_input_tokens=self.cached_input_tokens,
-            output_tokens=self.output_tokens,
-            reasoning_tokens=self.reasoning_tokens,
-            total_tokens=self.total_tokens,
-            duration_ms=self.duration_ms,
-            cost_usd=self.cost_usd,
-            currency=self.currency,
-        )
-        object.__setattr__(self, "metrics", metrics)
-        object.__setattr__(self, "input_tokens", metrics.input_tokens)
-        object.__setattr__(self, "cached_input_tokens", metrics.cached_input_tokens)
-        object.__setattr__(self, "output_tokens", metrics.output_tokens)
-        object.__setattr__(self, "reasoning_tokens", metrics.reasoning_tokens)
-        object.__setattr__(self, "total_tokens", metrics.total_tokens)
-        object.__setattr__(self, "cost_usd", metrics.cost_usd)
-        object.__setattr__(self, "currency", metrics.currency)
-        object.__setattr__(self, "duration_ms", metrics.duration_ms)
 
 
 @dataclass(frozen=True, slots=True)
-class LlmUsageTelemetry:
+class LlmUsageTelemetry(_LlmUsageMetricsView):
     operation: str
     success: bool
     llm_call_id: str
+    metrics: LlmUsageMetrics
     provider: str | None = None
     model: str | None = None
-    duration_ms: int | None = None
-    input_tokens: int | None = None
-    cached_input_tokens: int | None = None
-    output_tokens: int | None = None
-    reasoning_tokens: int | None = None
-    total_tokens: int | None = None
-    cost_usd: Decimal | None = None
     cost_source: str | None = None
     error_type: str | None = None
     error_message: str | None = None
@@ -385,6 +388,8 @@ def _normalize_currency(value: object) -> str:
     currency = value.strip().upper()
     if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
         raise ValueError("currency must be a three-letter ASCII code.")
+    if currency != "USD":
+        raise ValueError("currency must be USD.")
     return currency
 
 

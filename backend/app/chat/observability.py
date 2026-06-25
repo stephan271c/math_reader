@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.observability.contracts import (
     CorrelationSnapshot,
+    LlmUsageMetrics,
     LlmUsageRecord,
     ObservabilityEventRecord,
 )
@@ -78,14 +79,16 @@ class ChatObservabilityRecorder:
                 operation=CHAT_LLM_OPERATION,
                 success=True,
                 correlation=self._llm_correlation(llm_call_id),
+                metrics=LlmUsageMetrics(
+                    duration_ms=duration_ms,
+                    cost_usd=cost_usd,
+                    **normalized_usage.as_record_kwargs(),
+                ),
                 provider=_model_provider(model, raw_response_metadata),
                 model=_model_name(model, raw_response_metadata),
-                duration_ms=duration_ms,
-                cost_usd=cost_usd,
                 cost_source=cost_source,
                 raw_usage_json=dict_or_none(raw_usage),
                 raw_response_metadata_json=raw_response_metadata,
-                **normalized_usage.as_record_kwargs(),
             )
         )
 
@@ -102,16 +105,10 @@ class ChatObservabilityRecorder:
                 operation=CHAT_LLM_OPERATION,
                 success=False,
                 correlation=self._llm_correlation(llm_call_id),
+                metrics=LlmUsageMetrics(duration_ms=duration_ms),
                 provider=_model_provider(model, None),
                 model=_model_name(model, None),
-                duration_ms=duration_ms,
-                cost_usd=None,
                 cost_source="unavailable",
-                input_tokens=None,
-                cached_input_tokens=None,
-                output_tokens=None,
-                reasoning_tokens=None,
-                total_tokens=None,
                 error_type=type(exc).__name__,
                 error_message=str(exc),
                 raw_usage_json=None,

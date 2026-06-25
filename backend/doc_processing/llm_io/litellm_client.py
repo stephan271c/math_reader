@@ -13,7 +13,11 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
-from app.observability.contracts import LlmUsageObserver, LlmUsageTelemetry
+from app.observability.contracts import (
+    LlmUsageMetrics,
+    LlmUsageObserver,
+    LlmUsageTelemetry,
+)
 
 from .client_config import LiteLLMClientConfig, get_client
 from .usage import (
@@ -223,15 +227,17 @@ async def _record_litellm_usage(
             operation=usage_observer.operation,
             llm_call_id=llm_call_id,
             success=success,
+            metrics=LlmUsageMetrics(
+                input_tokens=normalized_usage.input_tokens,
+                cached_input_tokens=normalized_usage.cached_input_tokens,
+                output_tokens=normalized_usage.output_tokens,
+                reasoning_tokens=normalized_usage.reasoning_tokens,
+                total_tokens=normalized_usage.total_tokens,
+                duration_ms=duration_ms,
+                cost_usd=cost_usd,
+            ),
             provider=provider,
             model=model,
-            duration_ms=duration_ms,
-            input_tokens=normalized_usage.input_tokens,
-            cached_input_tokens=normalized_usage.cached_input_tokens,
-            output_tokens=normalized_usage.output_tokens,
-            reasoning_tokens=normalized_usage.reasoning_tokens,
-            total_tokens=normalized_usage.total_tokens,
-            cost_usd=cost_usd,
             cost_source=cost_source,
             raw_usage_json=raw_usage,
             raw_response_metadata_json=safe_litellm_response_metadata(completion_dump),
@@ -258,15 +264,9 @@ async def _record_litellm_failure(
             operation=usage_observer.operation,
             llm_call_id=llm_call_id,
             success=False,
+            metrics=LlmUsageMetrics(duration_ms=duration_ms),
             provider=provider,
             model=model,
-            duration_ms=duration_ms,
-            input_tokens=None,
-            cached_input_tokens=None,
-            output_tokens=None,
-            reasoning_tokens=None,
-            total_tokens=None,
-            cost_usd=None,
             cost_source="unavailable",
             raw_usage_json=None,
             raw_response_metadata_json=None,
