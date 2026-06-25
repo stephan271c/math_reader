@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from uuid import UUID
@@ -63,40 +64,55 @@ class _GeneratedContextDraftSnapshot:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class ChatReplacementPlan:
     expected_tail_message_ids: tuple[UUID, ...]
     human_message_id: UUID
     turn_id: UUID
     delete_message_ids: tuple[UUID, ...] = ()
     update_human_message: ChatMessageUpdatePlan | None = None
-    generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
     _generated_context_draft_snapshots: tuple[_GeneratedContextDraftSnapshot, ...] = (
         field(default=(), init=False, repr=False, compare=True)
     )
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        expected_tail_message_ids: Sequence[UUID],
+        human_message_id: UUID,
+        turn_id: UUID,
+        delete_message_ids: Sequence[UUID] = (),
+        update_human_message: ChatMessageUpdatePlan | None = None,
+        generated_context_drafts: Sequence[GeneratedContextMessageDraft] = (),
+    ) -> None:
         generated_context_snapshots = tuple(
             _GeneratedContextDraftSnapshot.from_draft(draft)
-            for draft in self.generated_context_drafts
+            for draft in generated_context_drafts
         )
         object.__setattr__(
             self,
             "expected_tail_message_ids",
-            tuple(self.expected_tail_message_ids),
+            tuple(expected_tail_message_ids),
+        )
+        object.__setattr__(
+            self,
+            "human_message_id",
+            human_message_id,
+        )
+        object.__setattr__(
+            self,
+            "turn_id",
+            turn_id,
         )
         object.__setattr__(
             self,
             "delete_message_ids",
-            tuple(self.delete_message_ids),
+            tuple(delete_message_ids),
         )
         object.__setattr__(
             self,
-            "generated_context_drafts",
-            tuple(
-                snapshot.to_draft_projection()
-                for snapshot in generated_context_snapshots
-            ),
+            "update_human_message",
+            update_human_message,
         )
         object.__setattr__(
             self,
@@ -151,6 +167,10 @@ class ChatReplacementPlan:
             snapshot.to_draft_projection()
             for snapshot in self._generated_context_draft_snapshots
         )
+
+    @property
+    def generated_context_drafts(self) -> tuple[GeneratedContextMessageDraft, ...]:
+        return self.generated_context_draft_projections()
 
     def _validate_rerun(self) -> None:
         if len(self.expected_tail_message_ids) != 1:

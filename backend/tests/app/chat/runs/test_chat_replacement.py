@@ -182,8 +182,13 @@ def test_generated_context_draft_metadata_is_copy_isolated_in_replacement_plan()
         generated_context_drafts=(draft,),
     )
 
+    assert "generated_context_drafts" not in {
+        field.name for field in fields(ChatReplacementPlan)
+    }
+
     metadata_json["reading_position"]["current_pdf_name"] = "mutated.pdf"
-    assert plan.generated_context_drafts[0].metadata_json == {
+    first_property_projection = plan.generated_context_drafts
+    assert first_property_projection[0].metadata_json == {
         "reading_position": {
             "current_pdf_name": "original.pdf",
             "document_id": "document-1",
@@ -194,9 +199,22 @@ def test_generated_context_draft_metadata_is_copy_isolated_in_replacement_plan()
     projected_metadata = plan.generated_context_draft_projections()[0].metadata_json
     projected_metadata["reading_position"]["current_pdf_name"] = "accessor-mutated.pdf"
 
-    plan.generated_context_drafts[0].metadata_json["reading_position"][
+    first_property_projection[0].metadata_json["reading_position"][
         "current_pdf_name"
-    ] = "public-view-mutated.pdf"
+    ] = "property-view-mutated.pdf"
+
+    second_property_projection = plan.generated_context_drafts
+    assert (
+        first_property_projection[0].metadata_json
+        is not second_property_projection[0].metadata_json
+    )
+    assert second_property_projection[0].metadata_json == {
+        "reading_position": {
+            "current_pdf_name": "original.pdf",
+            "document_id": "document-1",
+        },
+        "current_pdf_page": None,
+    }
 
     assert plan.generated_context_draft_projections()[0].metadata_json == {
         "reading_position": {
