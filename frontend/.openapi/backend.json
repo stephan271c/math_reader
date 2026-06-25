@@ -886,6 +886,7 @@
             "anyOf": [
               {
                 "items": {
+                  "minimum": 0.0,
                   "type": "integer"
                 },
                 "type": "array"
@@ -993,6 +994,7 @@
             "anyOf": [
               {
                 "items": {
+                  "minimum": 0.0,
                   "type": "integer"
                 },
                 "type": "array"
@@ -1891,6 +1893,17 @@
             ],
             "title": "Chat Turn Id"
           },
+          "cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          },
           "cost_source": {
             "anyOf": [
               {
@@ -1901,17 +1914,6 @@
               }
             ],
             "title": "Cost Source"
-          },
-          "cost_usd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cost Usd"
           },
           "created_at": {
             "format": "date-time",
@@ -2160,8 +2162,8 @@
             "title": "Llm Usage Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -2175,7 +2177,7 @@
           "llm_success_count",
           "llm_failure_count",
           "total_tokens",
-          "total_cost_usd"
+          "total_cost"
         ],
         "title": "ObservabilityTimelineSummary",
         "type": "object"
@@ -3051,8 +3053,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3069,7 +3071,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by",
           "key",
           "kind",
@@ -3132,8 +3134,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3150,7 +3152,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by",
           "key",
           "date"
@@ -3219,8 +3221,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3237,7 +3239,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by",
           "key",
           "kind",
@@ -3332,8 +3334,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3350,7 +3352,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by",
           "key"
         ],
@@ -3425,8 +3427,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3443,7 +3445,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by"
         ],
         "title": "UsageOperationGroup",
@@ -3517,8 +3519,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3535,7 +3537,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by"
         ],
         "title": "UsagePipelinePhaseGroup",
@@ -3609,8 +3611,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3627,7 +3629,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by"
         ],
         "title": "UsageProviderGroup",
@@ -3753,8 +3755,8 @@
             "title": "Successful Call Count",
             "type": "integer"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3771,7 +3773,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd"
+          "total_cost"
         ],
         "title": "UsageSummaryTotals",
         "type": "object"
@@ -3837,8 +3839,8 @@
             "title": "Thread Id",
             "type": "string"
           },
-          "total_cost_usd": {
-            "title": "Total Cost Usd",
+          "total_cost": {
+            "title": "Total Cost",
             "type": "string"
           },
           "total_tokens": {
@@ -3855,7 +3857,7 @@
           "output_tokens",
           "reasoning_tokens",
           "total_tokens",
-          "total_cost_usd",
+          "total_cost",
           "group_by",
           "key",
           "kind",

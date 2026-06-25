@@ -33,7 +33,7 @@ async def test_usage_summary_group_metrics_match_totals_for_same_bucket(
                     output_tokens=5,
                     reasoning_tokens=2,
                     total_tokens=18,
-                    cost_usd=Decimal("0.01000001"),
+                    cost=Decimal("0.01000001"),
                     duration_ms=100,
                 ),
                 usage_event(
@@ -51,7 +51,7 @@ async def test_usage_summary_group_metrics_match_totals_for_same_bucket(
                     output_tokens=0,
                     reasoning_tokens=0,
                     total_tokens=22,
-                    cost_usd=Decimal("0.02000002"),
+                    cost=Decimal("0.02000002"),
                     duration_ms=200,
                 ),
             ]
@@ -94,7 +94,7 @@ async def test_usage_summary_totals_and_groups_use_shared_aggregate_definitions(
                 output_tokens=5,
                 reasoning_tokens=2,
                 total_tokens=18,
-                cost_usd=Decimal("0.01000001"),
+                cost=Decimal("0.01000001"),
                 duration_ms=100,
             )
         )
@@ -149,7 +149,7 @@ async def test_usage_summary_query_applies_filters_and_parent_request_id(
                     output_tokens=5,
                     reasoning_tokens=2,
                     total_tokens=18,
-                    cost_usd=Decimal("0.01000001"),
+                    cost=Decimal("0.01000001"),
                     duration_ms=100,
                     request_id="req_usage",
                 ),
@@ -168,7 +168,7 @@ async def test_usage_summary_query_applies_filters_and_parent_request_id(
                     output_tokens=0,
                     reasoning_tokens=0,
                     total_tokens=22,
-                    cost_usd=Decimal("0.02000002"),
+                    cost=Decimal("0.02000002"),
                     duration_ms=200,
                     parent_request_id="req_usage",
                 ),
@@ -187,7 +187,7 @@ async def test_usage_summary_query_applies_filters_and_parent_request_id(
                     output_tokens=100,
                     reasoning_tokens=0,
                     total_tokens=200,
-                    cost_usd=Decimal("1.00000000"),
+                    cost=Decimal("1.00000000"),
                     duration_ms=1000,
                     request_id="req_other",
                 ),
@@ -206,7 +206,7 @@ async def test_usage_summary_query_applies_filters_and_parent_request_id(
                     output_tokens=100,
                     reasoning_tokens=0,
                     total_tokens=200,
-                    cost_usd=Decimal("1.00000000"),
+                    cost=Decimal("1.00000000"),
                     duration_ms=1000,
                     request_id="req_usage",
                 ),
@@ -262,7 +262,7 @@ async def test_usage_summary_query_emits_group_identity_fields_for_each_group(
                 output_tokens=5,
                 reasoning_tokens=2,
                 total_tokens=18,
-                cost_usd=Decimal("0.01000001"),
+                cost=Decimal("0.01000001"),
                 duration_ms=100,
             )
         )
@@ -352,7 +352,7 @@ async def test_usage_summary_query_model_group_key_disambiguates_provider(
                     output_tokens=1,
                     reasoning_tokens=0,
                     total_tokens=10,
-                    cost_usd=Decimal("0.00000010"),
+                    cost=Decimal("0.00000010"),
                     duration_ms=10,
                 ),
                 usage_event(
@@ -370,7 +370,7 @@ async def test_usage_summary_query_model_group_key_disambiguates_provider(
                     output_tokens=1,
                     reasoning_tokens=0,
                     total_tokens=20,
-                    cost_usd=Decimal("0.00000020"),
+                    cost=Decimal("0.00000020"),
                     duration_ms=20,
                 ),
                 usage_event(
@@ -388,7 +388,7 @@ async def test_usage_summary_query_model_group_key_disambiguates_provider(
                     output_tokens=1,
                     reasoning_tokens=0,
                     total_tokens=30,
-                    cost_usd=Decimal("0.00000030"),
+                    cost=Decimal("0.00000030"),
                     duration_ms=30,
                 ),
             ]
@@ -445,7 +445,7 @@ async def test_usage_summary_query_context_groups_exclude_null_identity_values(
                     output_tokens=1,
                     reasoning_tokens=0,
                     total_tokens=10,
-                    cost_usd=Decimal("0.00000001"),
+                    cost=Decimal("0.00000001"),
                     duration_ms=10,
                 ),
                 usage_event(
@@ -463,7 +463,7 @@ async def test_usage_summary_query_context_groups_exclude_null_identity_values(
                     output_tokens=100,
                     reasoning_tokens=0,
                     total_tokens=1000,
-                    cost_usd=Decimal("0.00000010"),
+                    cost=Decimal("0.00000010"),
                     duration_ms=10,
                 ),
             ]

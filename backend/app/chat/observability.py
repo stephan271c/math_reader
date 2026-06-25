@@ -70,7 +70,7 @@ class ChatObservabilityRecorder:
         raw_response_metadata = safe_chat_response_metadata(
             getattr(message, "response_metadata", None)
         )
-        cost_usd, cost_source = response_metadata_cost(raw_response_metadata)
+        cost, cost_source = response_metadata_cost(raw_response_metadata)
         await self._record_llm_usage_record(
             LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
@@ -78,7 +78,7 @@ class ChatObservabilityRecorder:
                 correlation=self._llm_correlation(llm_call_id),
                 metrics=LlmUsageMetrics(
                     duration_ms=duration_ms,
-                    cost_usd=cost_usd,
+                    cost=cost,
                     **normalized_usage.as_record_kwargs(),
                 ),
                 provider=_model_provider(model, raw_response_metadata),

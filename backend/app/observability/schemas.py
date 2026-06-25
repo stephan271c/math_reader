@@ -53,7 +53,7 @@ class ObservabilityTimelineLlmUsageItem(BaseModel):
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
-    cost_usd: str | None = None
+    cost: str | None = None
     cost_source: str | None = None
     error_type: str | None = None
 
@@ -64,7 +64,7 @@ class ObservabilityTimelineSummary(BaseModel):
     llm_success_count: int
     llm_failure_count: int
     total_tokens: int
-    total_cost_usd: str
+    total_cost: str
 
 
 class ObservabilityTimelineResponse(BaseModel):
@@ -86,7 +86,7 @@ class UsageMetrics(BaseModel):
     output_tokens: int
     reasoning_tokens: int
     total_tokens: int
-    total_cost_usd: str
+    total_cost: str
     average_duration_ms: int | None = None
 
 

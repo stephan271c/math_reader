@@ -74,7 +74,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
                     output_tokens=40,
                     reasoning_tokens=5,
                     total_tokens=145,
-                    cost_usd=Decimal("0.00012345"),
+                    cost=Decimal("0.00012345"),
                     cost_source="litellm",
                     duration_ms=1200,
                     success=True,
@@ -112,7 +112,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
         "llm_success_count": 1,
         "llm_failure_count": 0,
         "total_tokens": 145,
-        "total_cost_usd": "0.00012345",
+        "total_cost": "0.00012345",
     }
 
     request_item = payload["items"][0]
@@ -131,7 +131,7 @@ async def test_observability_events_trace_request_id_across_parent_and_child(
     usage_item = payload["items"][2]
     assert usage_item["parent_request_id"] == "req_trace"
     assert usage_item["llm_call_id"] == "llm_1"
-    assert usage_item["cost_usd"] == "0.00012345"
+    assert usage_item["cost"] == "0.00012345"
     assert "raw_usage_json" not in usage_item
     assert "raw_response_metadata_json" not in usage_item
     assert "observability_metadata_json" not in usage_item
@@ -215,7 +215,7 @@ async def test_observability_events_filters_kind_and_limit(
                     provider="openrouter",
                     model="glm-4.5",
                     total_tokens=20,
-                    cost_usd=Decimal("0.01000000"),
+                    cost=Decimal("0.01000000"),
                     cost_source="litellm",
                     success=False,
                 ),

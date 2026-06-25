@@ -54,20 +54,19 @@ def _event_record(**overrides: Any) -> ObservabilityEventRecord:
     return ObservabilityEventRecord(**kwargs)
 
 
-def test_llm_usage_metrics_default_currency_is_usd() -> None:
-    metrics = LlmUsageMetrics(cost_usd=Decimal("0.01"))
+def test_llm_usage_metrics_has_no_currency_contract() -> None:
+    metrics = LlmUsageMetrics(cost=Decimal("0.01"))
 
-    assert metrics.currency == "USD"
+    assert not hasattr(metrics, "currency")
 
 
-def test_llm_usage_metrics_normalizes_lowercase_usd() -> None:
-    metrics = LlmUsageMetrics(cost_usd=Decimal("0.01"), currency="usd")
-
-    assert metrics.currency == "USD"
+def test_llm_usage_metrics_rejects_currency_argument() -> None:
+    with pytest.raises(TypeError, match="currency"):
+        LlmUsageMetrics(**{"cost": Decimal("0.01"), "currency": "usd"})
 
 
 def test_llm_usage_record_accepts_canonical_metrics_boundary() -> None:
-    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost_usd="0.01")
+    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost="0.01")
     record = LlmUsageRecord(
         operation="test_operation",
         success=True,
@@ -77,11 +76,11 @@ def test_llm_usage_record_accepts_canonical_metrics_boundary() -> None:
 
     assert record.metrics is metrics
     assert record.total_tokens == 5
-    assert record.cost_usd == Decimal("0.01")
+    assert record.cost == Decimal("0.01")
 
 
 def test_llm_usage_telemetry_accepts_canonical_metrics_boundary() -> None:
-    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost_usd="0.01")
+    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost="0.01")
     telemetry = LlmUsageTelemetry(
         operation="test_operation",
         success=True,
@@ -91,7 +90,7 @@ def test_llm_usage_telemetry_accepts_canonical_metrics_boundary() -> None:
 
     assert telemetry.metrics is metrics
     assert telemetry.total_tokens == 5
-    assert telemetry.cost_usd == Decimal("0.01")
+    assert telemetry.cost == Decimal("0.01")
 
 
 async def test_observability_service_records_event_with_explicit_correlation(
@@ -387,7 +386,7 @@ async def test_observability_service_records_llm_usage_with_nullable_usage_and_c
             operation="pdf_chat",
             success=True,
             correlation=CorrelationSnapshot(request_id="req_llm", llm_call_id="call_1"),
-            metrics=LlmUsageMetrics(cost_usd=Decimal("0.12345678")),
+            metrics=LlmUsageMetrics(cost=Decimal("0.12345678")),
             provider="openai",
             model="test-model",
             cost_source="litellm_response",
@@ -409,7 +408,7 @@ async def test_observability_service_records_llm_usage_with_nullable_usage_and_c
     assert event.model == "test-model"
     assert event.input_tokens is None
     assert event.output_tokens is None
-    assert event.cost_usd == Decimal("0.12345678")
+    assert event.cost == Decimal("0.12345678")
     assert event.cost_source == "litellm_response"
     assert event.raw_usage_json == {"total_tokens": None}
     assert event.observability_metadata_json == {"safe": "metadata"}
@@ -771,31 +770,28 @@ def test_llm_usage_record_rejects_invalid_duration_ms(value: object) -> None:
 
 @pytest.mark.parametrize("value", (Decimal("-0.01"), -1, "-0.01"))
 def test_llm_usage_record_rejects_negative_cost(value: object) -> None:
-    with pytest.raises(ValueError, match="cost_usd"):
-        LlmUsageMetrics(cost_usd=value)
+    with pytest.raises(ValueError, match="cost"):
+        LlmUsageMetrics(cost=value)
 
 
-@pytest.mark.parametrize("currency", ("usd1", "US", "", "EUR"))
-def test_llm_usage_record_rejects_invalid_currency(currency: str) -> None:
-    with pytest.raises(ValueError, match="currency"):
-        LlmUsageMetrics(cost_usd=Decimal("0.01"), currency=currency)
+@pytest.mark.parametrize("value", (True, False, object(), "not-a-decimal"))
+def test_llm_usage_record_rejects_invalid_cost(value: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="cost"):
+        LlmUsageMetrics(cost=value)
 
 
-def test_llm_usage_record_normalizes_cost_currency_and_derived_total() -> None:
+def test_llm_usage_record_normalizes_cost_and_derived_total() -> None:
     metrics = LlmUsageMetrics(
         input_tokens=10,
         output_tokens=6,
-        cost_usd="0.0012",
-        currency="usd",
+        cost="0.0012",
     )
 
     record = _llm_usage_record(metrics=metrics)
     assert record.total_tokens == 16
     assert record.metrics.total_tokens == 16
-    assert record.cost_usd == Decimal("0.0012")
-    assert record.metrics.cost_usd == Decimal("0.0012")
-    assert record.currency == "USD"
-    assert record.metrics.currency == "USD"
+    assert record.cost == Decimal("0.0012")
+    assert record.metrics.cost == Decimal("0.0012")
 
 
 def test_llm_usage_record_rejects_total_less_than_input_output_components() -> None:
@@ -898,8 +894,7 @@ async def test_observability_service_persists_typed_llm_usage_record_with_redact
                 input_tokens=10,
                 output_tokens=6,
                 total_tokens=16,
-                cost_usd=Decimal("0.00000001"),
-                currency="usd",
+                cost=Decimal("0.00000001"),
             ),
             provider="openrouter api_key=provider-secret",
             model="provider/model sk-modelsecret1234",
@@ -927,8 +922,7 @@ async def test_observability_service_persists_typed_llm_usage_record_with_redact
     assert event.input_tokens == 10
     assert event.output_tokens == 6
     assert event.total_tokens == 16
-    assert event.cost_usd == Decimal("0.00000001")
-    assert event.currency == "USD"
+    assert event.cost == Decimal("0.00000001")
     assert event.raw_usage_json == {"prompt_tokens": 10, "total_tokens": 16}
     serialized = str(
         {

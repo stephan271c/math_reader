@@ -95,7 +95,7 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
                 output_tokens=6,
                 reasoning_tokens=2,
                 total_tokens=16,
-                cost_usd=Decimal("0.0012"),
+                cost=Decimal("0.0012"),
             ),
             provider="openrouter",
             model="provider/model",
@@ -133,7 +133,7 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
     assert event.output_tokens == 6
     assert event.reasoning_tokens == 2
     assert event.total_tokens == 16
-    assert event.cost_usd == Decimal("0.00120000")
+    assert event.cost == Decimal("0.00120000")
     assert event.cost_source == "litellm_response"
     assert event.raw_usage_json == {"prompt_tokens": 10}
     assert event.observability_metadata_json == {

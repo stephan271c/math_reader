@@ -113,12 +113,9 @@ class LlmUsageEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reasoning_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+    cost: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
     cost_source: Mapped[str | None] = mapped_column(
         NulStrippingString(128), nullable=True
-    )
-    currency: Mapped[str] = mapped_column(
-        NulStrippingString(3), default="USD", nullable=False
     )
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     success: Mapped[bool] = mapped_column(Boolean, nullable=False)

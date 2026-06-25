@@ -301,7 +301,7 @@ async def test_send_llm_request_records_success_usage_event(
     assert record.output_tokens == 6
     assert record.reasoning_tokens == 2
     assert record.total_tokens == 16
-    assert record.cost_usd == Decimal("0.0012")
+    assert record.cost == Decimal("0.0012")
     assert record.cost_source == "litellm_response"
     assert record.raw_usage_json["prompt_tokens"] == 10
     assert record.raw_response_metadata_json["finish_reasons"] == ["stop"]
@@ -349,7 +349,7 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
     )
 
     assert observer.records[0].input_tokens is None
-    assert observer.records[0].cost_usd is None
+    assert observer.records[0].cost is None
     assert observer.records[0].cost_source == "unavailable"
     assert observer.records[0].raw_usage_json is None
 
@@ -483,7 +483,7 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
     assert observer.records[0].success is False
     assert observer.records[0].error_type == "_FakeAPIConnectionError"
     assert observer.records[0].error_message == "provider failed"
-    assert observer.records[0].cost_usd is None
+    assert observer.records[0].cost is None
     assert observer.records[0].observability_metadata_json == {
         "chunk": {"chunk_id": "chunk_001"}
     }

@@ -216,7 +216,7 @@ async def _record_litellm_usage(
     raw_usage_value = completion_dump.get("usage")
     raw_usage = dict_or_none(raw_usage_value)
     normalized_usage = normalize_llm_usage(raw_usage_value)
-    cost_usd, cost_source = litellm_completion_cost(
+    cost, cost_source = litellm_completion_cost(
         completion,
         completion_dump,
         normalized_usage=normalized_usage,
@@ -234,7 +234,7 @@ async def _record_litellm_usage(
                 reasoning_tokens=normalized_usage.reasoning_tokens,
                 total_tokens=normalized_usage.total_tokens,
                 duration_ms=duration_ms,
-                cost_usd=cost_usd,
+                cost=cost,
             ),
             provider=provider,
             model=model,

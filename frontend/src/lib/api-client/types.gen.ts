@@ -905,13 +905,13 @@ export type ObservabilityTimelineLlmUsageItem = {
      */
     chat_turn_id?: string | null;
     /**
+     * Cost
+     */
+    cost?: string | null;
+    /**
      * Cost Source
      */
     cost_source?: string | null;
-    /**
-     * Cost Usd
-     */
-    cost_usd?: string | null;
     /**
      * Created At
      */
@@ -1026,9 +1026,9 @@ export type ObservabilityTimelineSummary = {
      */
     llm_usage_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1548,9 +1548,9 @@ export type UsageChatTurnGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1606,9 +1606,9 @@ export type UsageDayGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1668,9 +1668,9 @@ export type UsageDocumentGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1735,9 +1735,9 @@ export type UsageModelGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1793,9 +1793,9 @@ export type UsageOperationGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1851,9 +1851,9 @@ export type UsagePipelinePhaseGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1909,9 +1909,9 @@ export type UsageProviderGroup = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -1981,9 +1981,9 @@ export type UsageSummaryTotals = {
      */
     successful_call_count: number;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */
@@ -2043,9 +2043,9 @@ export type UsageThreadGroup = {
      */
     thread_id: string;
     /**
-     * Total Cost Usd
+     * Total Cost
      */
-    total_cost_usd: string;
+    total_cost: string;
     /**
      * Total Tokens
      */

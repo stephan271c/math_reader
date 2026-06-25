@@ -20,7 +20,7 @@ USAGE_AGGREGATE_LABELS = (
     "output_tokens",
     "reasoning_tokens",
     "total_tokens",
-    "total_cost_usd",
+    "total_cost",
     "average_duration_ms",
 )
 
@@ -43,7 +43,7 @@ def usage_aggregate_columns() -> tuple[ColumnElement[Any], ...]:
             "reasoning_tokens"
         ),
         func.coalesce(func.sum(LlmUsageEvent.total_tokens), 0).label("total_tokens"),
-        func.coalesce(func.sum(LlmUsageEvent.cost_usd), 0).label("total_cost_usd"),
+        func.coalesce(func.sum(LlmUsageEvent.cost), 0).label("total_cost"),
         func.avg(LlmUsageEvent.duration_ms).label("average_duration_ms"),
     )
 
@@ -58,7 +58,7 @@ def map_usage_aggregate_row(row: Any) -> dict[str, Any]:
         "output_tokens": row.output_tokens or 0,
         "reasoning_tokens": row.reasoning_tokens or 0,
         "total_tokens": row.total_tokens or 0,
-        "total_cost_usd": cost_string(row.total_cost_usd),
+        "total_cost": cost_string(row.total_cost),
         "average_duration_ms": rounded_average(row.average_duration_ms),
     }
 

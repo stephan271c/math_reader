@@ -28,7 +28,7 @@ async def test_usage_summary_returns_http_contract(
                 output_tokens=40,
                 reasoning_tokens=5,
                 total_tokens=145,
-                cost_usd=Decimal("0.01000001"),
+                cost=Decimal("0.01000001"),
                 duration_ms=1000,
             )
         )
@@ -56,7 +56,7 @@ async def test_usage_summary_returns_http_contract(
             "output_tokens": 40,
             "reasoning_tokens": 5,
             "total_tokens": 145,
-            "total_cost_usd": "0.01000001",
+            "total_cost": "0.01000001",
             "average_duration_ms": 1000,
         }
     ]

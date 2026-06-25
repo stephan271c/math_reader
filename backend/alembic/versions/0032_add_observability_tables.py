@@ -139,11 +139,8 @@ def upgrade() -> None:
         sa.Column("output_tokens", sa.Integer(), nullable=True),
         sa.Column("reasoning_tokens", sa.Integer(), nullable=True),
         sa.Column("total_tokens", sa.Integer(), nullable=True),
-        sa.Column("cost_usd", sa.Numeric(18, 8), nullable=True),
+        sa.Column("cost", sa.Numeric(18, 8), nullable=True),
         sa.Column("cost_source", sa.String(length=128), nullable=True),
-        sa.Column(
-            "currency", sa.String(length=3), nullable=False, server_default="USD"
-        ),
         sa.Column("duration_ms", sa.Integer(), nullable=True),
         sa.Column("success", sa.Boolean(), nullable=False),
         sa.Column("error_type", sa.String(length=255), nullable=True),

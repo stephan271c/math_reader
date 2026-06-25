@@ -227,7 +227,7 @@ def _timeline_llm_usage_item(event: LlmUsageEvent) -> dict[str, Any]:
         "output_tokens": event.output_tokens,
         "reasoning_tokens": event.reasoning_tokens,
         "total_tokens": event.total_tokens,
-        "cost_usd": usage_metrics.optional_cost_string(event.cost_usd),
+        "cost": usage_metrics.optional_cost_string(event.cost),
         "cost_source": event.cost_source,
         "error_type": event.error_type,
     }
@@ -242,12 +242,12 @@ def _timeline_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
         "llm_success_count": sum(1 for item in usage_items if item["success"]),
         "llm_failure_count": sum(1 for item in usage_items if not item["success"]),
         "total_tokens": sum(item.get("total_tokens") or 0 for item in usage_items),
-        "total_cost_usd": usage_metrics.cost_string(
+        "total_cost": usage_metrics.cost_string(
             sum(
                 (
-                    Decimal(item["cost_usd"])
+                    Decimal(item["cost"])
                     for item in usage_items
-                    if item.get("cost_usd") is not None
+                    if item.get("cost") is not None
                 ),
                 usage_metrics.ZERO_COST,
             )

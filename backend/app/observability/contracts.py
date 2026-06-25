@@ -206,8 +206,7 @@ class LlmUsageMetrics:
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
     duration_ms: int | None = None
-    cost_usd: Decimal | int | float | str | None = None
-    currency: str = "USD"
+    cost: Decimal | int | float | str | None = None
 
     def __post_init__(self) -> None:
         input_tokens = _validate_optional_non_negative_int(
@@ -228,8 +227,7 @@ class LlmUsageMetrics:
         duration_ms = _validate_optional_non_negative_int(
             "duration_ms", self.duration_ms
         )
-        cost_usd = _normalize_optional_cost("cost_usd", self.cost_usd)
-        currency = _normalize_currency(self.currency)
+        cost = _normalize_optional_cost("cost", self.cost)
 
         derived_total = _validated_total_tokens(
             total_tokens=total_tokens,
@@ -243,8 +241,7 @@ class LlmUsageMetrics:
         object.__setattr__(self, "reasoning_tokens", reasoning_tokens)
         object.__setattr__(self, "total_tokens", derived_total)
         object.__setattr__(self, "duration_ms", duration_ms)
-        object.__setattr__(self, "cost_usd", cost_usd)
-        object.__setattr__(self, "currency", currency)
+        object.__setattr__(self, "cost", cost)
 
     def to_db_kwargs(self) -> dict[str, Any]:
         return {
@@ -253,8 +250,7 @@ class LlmUsageMetrics:
             "output_tokens": self.output_tokens,
             "reasoning_tokens": self.reasoning_tokens,
             "total_tokens": self.total_tokens,
-            "cost_usd": self.cost_usd,
-            "currency": self.currency,
+            "cost": self.cost,
             "duration_ms": self.duration_ms,
         }
 
@@ -289,12 +285,8 @@ class _LlmUsageMetricsView:
         return self.metrics.duration_ms
 
     @property
-    def cost_usd(self) -> Decimal | None:
-        return cast(Decimal | None, self.metrics.cost_usd)
-
-    @property
-    def currency(self) -> str:
-        return self.metrics.currency
+    def cost(self) -> Decimal | None:
+        return cast(Decimal | None, self.metrics.cost)
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,17 +387,6 @@ def _normalize_optional_cost(
     if cost < 0:
         raise ValueError(f"{field_name} must be non-negative.")
     return cost
-
-
-def _normalize_currency(value: object) -> str:
-    if not isinstance(value, str):
-        raise TypeError("currency must be a three-letter string.")
-    currency = value.strip().upper()
-    if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
-        raise ValueError("currency must be a three-letter ASCII code.")
-    if currency != "USD":
-        raise ValueError("currency must be USD.")
-    return currency
 
 
 def _validated_total_tokens(
