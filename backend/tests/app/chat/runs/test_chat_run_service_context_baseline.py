@@ -139,7 +139,7 @@ def _copied_valid_context_baseline_metadata() -> dict[str, Any]:
     return cast(dict[str, Any], deepcopy(_valid_context_baseline_metadata()))
 
 
-def _incoherent_context_baseline_metadata(
+def _invalid_context_baseline_metadata(
     mutation: str,
 ) -> dict[str, Any]:
     metadata = _copied_valid_context_baseline_metadata()
@@ -179,10 +179,6 @@ def _incoherent_context_baseline_metadata(
         ]
     elif mutation == "manifest_item_missing_from_snapshots":
         items[0]["id"] = "doc-missing"
-    elif mutation == "title_mismatch":
-        items[0]["title"] = "Different.pdf"
-    elif mutation == "status_mismatch":
-        metadata["projectDocumentSnapshots"][0]["ocr_markdown_sha256"] = "ocr-markdown"
     elif mutation == "rendered_initial_current_not_marked_current":
         items[0]["is_current"] = False
     elif mutation == "multiple_current_items":
@@ -210,6 +206,33 @@ def _incoherent_context_baseline_metadata(
             _snapshot_metadata("doc-1", title="Paper.pdf"),
             _snapshot_metadata("doc-2", title="Appendix.pdf"),
         ]
+    elif mutation == "initial_current_id_missing_from_snapshots":
+        metadata["initialCurrentPdfDocumentId"] = "doc-missing"
+        metadata["initialCurrentPdfPage"] = None
+    elif mutation == "page_document_id_mismatch":
+        metadata["initialCurrentPdfPage"]["document_id"] = "doc-2"
+    elif mutation == "page_without_initial_current_id":
+        metadata["initialCurrentPdfDocumentId"] = None
+        items[0]["is_current"] = False
+    elif mutation == "current_item_without_initial_current_id":
+        metadata["initialCurrentPdfDocumentId"] = None
+        metadata["initialCurrentPdfPage"] = None
+    else:
+        raise AssertionError(f"Unhandled mutation: {mutation}")
+
+    return metadata
+
+
+def _historical_context_baseline_metadata(
+    mutation: str,
+) -> dict[str, Any]:
+    metadata = _copied_valid_context_baseline_metadata()
+    items = metadata["projectDocuments"]["items"]
+
+    if mutation == "title_mismatch":
+        items[0]["title"] = "Different.pdf"
+    elif mutation == "status_mismatch":
+        metadata["projectDocumentSnapshots"][0]["ocr_markdown_sha256"] = "ocr-markdown"
     elif mutation == "truncated_manifest_omits_current_document":
         metadata = {
             "schemaVersion": 1,
@@ -234,17 +257,6 @@ def _incoherent_context_baseline_metadata(
             "initialCurrentPdfDocumentId": "doc-501",
             "initialCurrentPdfPage": None,
         }
-    elif mutation == "initial_current_id_missing_from_snapshots":
-        metadata["initialCurrentPdfDocumentId"] = "doc-missing"
-        metadata["initialCurrentPdfPage"] = None
-    elif mutation == "page_document_id_mismatch":
-        metadata["initialCurrentPdfPage"]["document_id"] = "doc-2"
-    elif mutation == "page_without_initial_current_id":
-        metadata["initialCurrentPdfDocumentId"] = None
-        items[0]["is_current"] = False
-    elif mutation == "current_item_without_initial_current_id":
-        metadata["initialCurrentPdfDocumentId"] = None
-        metadata["initialCurrentPdfPage"] = None
     else:
         raise AssertionError(f"Unhandled mutation: {mutation}")
 
@@ -453,7 +465,7 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_historical_rendered_val
     mutation: str,
 ) -> None:
     baseline = pdf_chat_context_baseline_from_metadata(
-        _incoherent_context_baseline_metadata(mutation)
+        _historical_context_baseline_metadata(mutation)
     )
 
     assert baseline is not None
@@ -614,12 +626,12 @@ def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
         "current_item_without_initial_current_id",
     ],
 )
-def test_pdf_chat_context_baseline_from_metadata_rejects_incoherent_baselines(
+def test_pdf_chat_context_baseline_from_metadata_rejects_invalid_baselines(
     mutation: str,
 ) -> None:
     assert (
         pdf_chat_context_baseline_from_metadata(
-            _incoherent_context_baseline_metadata(mutation)
+            _invalid_context_baseline_metadata(mutation)
         )
         is None
     )
@@ -723,12 +735,12 @@ async def test_malformed_existing_context_baseline_raises_without_rebuild() -> N
     assert thread.metadata_json == original_metadata
 
 
-async def test_incoherent_existing_context_baseline_raises_without_rebuild() -> None:
+async def test_invalid_existing_context_baseline_raises_without_rebuild() -> None:
     document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
     loader = _FakeBaselineDocumentLoader([document])
     original_metadata = {
         "retained": "thread metadata",
-        "context_baseline": _incoherent_context_baseline_metadata(
+        "context_baseline": _invalid_context_baseline_metadata(
             "duplicate_snapshot_ids"
         ),
     }
