@@ -27,6 +27,7 @@ from app.chat.context.types import (
     PdfChatContextBaseline,
 )
 from app.chat.models import ChatThread
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.baseline import (
     ensure_context_baseline,
     selection_with_trusted_document_title,
@@ -95,11 +96,7 @@ def chat_context(
         "currentPdfDocumentId": current_pdf.document_id,
         "currentPdfPage": current_page,
         "contextBaseline": baseline,
-        "agentModel": payload.agentModel,
-        "agentApiKey": payload.agentApiKey,
-        "agentProvider": payload.agentProvider,
-        "agentBaseUrl": payload.agentBaseUrl,
-        "agentReasoningEffort": payload.agentReasoningEffort,
+        **AgentRuntimeOverride.from_payload(payload).to_chat_context_fields(),
     }
     if project_documents is not None:
         context["projectDocuments"] = project_documents
