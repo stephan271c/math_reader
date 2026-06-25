@@ -12,7 +12,6 @@ from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.protocol import encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
-    PersistedUiParts,
     ToolStepLedger,
 )
 
@@ -29,7 +28,7 @@ async def _step_events_from_updates(
 ) -> AsyncIterator[str]:
     state = AssistantStreamState(
         tool_steps=ToolStepLedger(
-            persisted_ui_parts=PersistedUiParts(parts=persisted_ui_parts),
+            parts=persisted_ui_parts,
             _steps=registered_steps,
             _completed_call_ids=completed_call_ids,
             _part_indexes_by_call_id=part_indexes,
@@ -195,18 +194,16 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
 def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
     state = AssistantStreamState(
         tool_steps=ToolStepLedger(
-            persisted_ui_parts=PersistedUiParts(
-                parts=[
-                    {"type": "step-start"},
-                    {
-                        "type": "tool-list_project_documents",
-                        "toolCallId": "call-list",
-                        "state": "input-available",
-                        "input": {},
-                        "title": "Listing documents",
-                    },
-                ],
-            ),
+            parts=[
+                {"type": "step-start"},
+                {
+                    "type": "tool-list_project_documents",
+                    "toolCallId": "call-list",
+                    "state": "input-available",
+                    "input": {},
+                    "title": "Listing documents",
+                },
+            ],
             _steps={"call-list": object()},
             _part_indexes_by_call_id={"call-list": 1},
         ),
@@ -322,11 +319,9 @@ def test_stream_event_mapper_rejects_malformed_tool_input_contract(
 def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> None:
     state = AssistantStreamState(
         tool_steps=ToolStepLedger(
-            persisted_ui_parts=PersistedUiParts(
-                parts=[
-                    {"type": "step-start"},
-                ],
-            ),
+            parts=[
+                {"type": "step-start"},
+            ],
             _steps={"call-rag": object()},
             _completed_call_ids={"call-rag"},
             _part_indexes_by_call_id={"call-rag": 99},
@@ -376,18 +371,16 @@ def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> Non
 def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> None:
     state = AssistantStreamState(
         tool_steps=ToolStepLedger(
-            persisted_ui_parts=PersistedUiParts(
-                parts=[
-                    {"type": "step-start"},
-                    {
-                        "type": "tool-retrieve_project_context",
-                        "toolCallId": "call-rag",
-                        "state": "input-available",
-                        "input": {"query": "compactness"},
-                        "title": "Retrieving context",
-                    },
-                ],
-            ),
+            parts=[
+                {"type": "step-start"},
+                {
+                    "type": "tool-retrieve_project_context",
+                    "toolCallId": "call-rag",
+                    "state": "input-available",
+                    "input": {"query": "compactness"},
+                    "title": "Retrieving context",
+                },
+            ],
             _steps={"call-rag": object()},
             _part_indexes_by_call_id={"call-rag": 1},
         ),
@@ -436,6 +429,58 @@ def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> No
     finish_events = mapper.finish_uncompleted_tool_steps()
     assert [event.type for event in finish_events] == ["finish-step"]
     assert state.tool_steps.finish_uncompleted() == 0
+
+
+def test_stream_event_mapper_rejects_mismatched_artifact_before_completion() -> None:
+    persisted_ui_parts: list[PersistedUiPart] = [
+        {"type": "step-start"},
+        {
+            "type": "tool-retrieve_project_context",
+            "toolCallId": "call-rag",
+            "state": "input-available",
+            "input": {"query": "compactness"},
+            "title": "Retrieving context",
+        },
+    ]
+    state = AssistantStreamState(
+        tool_steps=ToolStepLedger(
+            parts=persisted_ui_parts,
+            _steps={"call-rag": object()},
+            _part_indexes_by_call_id={"call-rag": 1},
+        ),
+    )
+    mapper = StreamEventMapper(state)
+
+    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
+        mapper.events_from_agent_chunk(
+            {
+                "type": "updates",
+                "data": {
+                    "tools": {
+                        "messages": [
+                            ToolMessage(
+                                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                                name="retrieve_project_context",
+                                tool_call_id="call-rag",
+                                artifact={"toolCallId": "other-call", "sources": []},
+                            )
+                        ]
+                    }
+                },
+            }
+        )
+
+    assert persisted_ui_parts == [
+        {"type": "step-start"},
+        {
+            "type": "tool-retrieve_project_context",
+            "toolCallId": "call-rag",
+            "state": "input-available",
+            "input": {"query": "compactness"},
+            "title": "Retrieving context",
+        },
+    ]
+    assert state.tool_steps.is_completed("call-rag") is False
 
 
 async def test_step_events_raise_on_stale_tool_part_index() -> None:

@@ -157,13 +157,13 @@ class StreamEventMapper:
             return []
 
         output_result = tool_output_result(message)
+        data_chunks = tool_data_chunks(tool_call_id, output_result)
         completed = self.state.tool_steps.complete_tool_call(
             tool_call_id,
             output_result,
         )
         if not completed:
             return []
-        data_chunks = tool_data_chunks(tool_call_id, output_result)
         for data_chunk in data_chunks:
             self.state.tool_steps.add_data_chunk(data_chunk)
 

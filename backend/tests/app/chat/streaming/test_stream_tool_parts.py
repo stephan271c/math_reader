@@ -5,7 +5,6 @@ from langchain_core.messages import ToolMessage
 
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
-    PersistedUiParts,
     RagSourcesArtifact,
     StatementSearchSourcesArtifact,
     ToolOutputResult,
@@ -121,7 +120,7 @@ def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
 
 def test_tool_step_ledger_out_of_range_tool_index_raises() -> None:
     ledger = ToolStepLedger(
-        persisted_ui_parts=PersistedUiParts(parts=[{"type": "step-start"}]),
+        parts=[{"type": "step-start"}],
         _steps={"call-list": object()},
         _part_indexes_by_call_id={"call-list": 99},
     )
@@ -139,7 +138,7 @@ def test_tool_step_ledger_out_of_range_tool_index_raises() -> None:
 
 def test_tool_step_ledger_non_tool_part_index_raises() -> None:
     ledger = ToolStepLedger(
-        persisted_ui_parts=PersistedUiParts(parts=[{"type": "step-start"}]),
+        parts=[{"type": "step-start"}],
         _steps={"call-list": object()},
         _part_indexes_by_call_id={"call-list": 0},
     )
@@ -157,16 +156,14 @@ def test_tool_step_ledger_non_tool_part_index_raises() -> None:
 
 def test_tool_step_ledger_wrong_type_with_matching_tool_call_id_raises() -> None:
     ledger = ToolStepLedger(
-        persisted_ui_parts=PersistedUiParts(
-            parts=[
-                {
-                    "type": "data-rag-sources",
-                    "id": "call-list",
-                    "toolCallId": "call-list",
-                    "data": {},
-                }
-            ],
-        ),
+        parts=[
+            {
+                "type": "data-rag-sources",
+                "id": "call-list",
+                "toolCallId": "call-list",
+                "data": {},
+            }
+        ],
         _steps={"call-list": object()},
         _part_indexes_by_call_id={"call-list": 0},
     )
@@ -197,7 +194,7 @@ def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises
         "output": "old output",
     }
     ledger = ToolStepLedger(
-        persisted_ui_parts=PersistedUiParts(parts=[persisted_part.copy()]),
+        parts=[persisted_part.copy()],
         _steps={"call-list": object()},
         _part_indexes_by_call_id={"call-list": 0},
     )
@@ -221,17 +218,15 @@ def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises
 
 def test_tool_step_ledger_stream_tool_chunk_with_matching_tool_call_id_raises() -> None:
     ledger = ToolStepLedger(
-        persisted_ui_parts=PersistedUiParts(
-            parts=[
-                {
-                    "type": "tool-input-available",
-                    "toolCallId": "call-list",
-                    "toolName": "list_project_documents",
-                    "input": {},
-                    "title": "Listing documents",
-                }
-            ],
-        ),
+        parts=[
+            {
+                "type": "tool-input-available",
+                "toolCallId": "call-list",
+                "toolName": "list_project_documents",
+                "input": {},
+                "title": "Listing documents",
+            }
+        ],
         _steps={"call-list": object()},
         _part_indexes_by_call_id={"call-list": 0},
     )
@@ -252,17 +247,15 @@ def test_tool_step_ledger_stream_tool_chunk_with_matching_tool_call_id_raises() 
 
 def test_tool_step_ledger_mismatched_tool_call_id_raises() -> None:
     ledger = ToolStepLedger(
-        persisted_ui_parts=PersistedUiParts(
-            parts=[
-                {
-                    "type": "tool-list_project_documents",
-                    "toolCallId": "other-call",
-                    "state": "input-available",
-                    "input": {},
-                    "title": "Listing documents",
-                }
-            ],
-        ),
+        parts=[
+            {
+                "type": "tool-list_project_documents",
+                "toolCallId": "other-call",
+                "state": "input-available",
+                "input": {},
+                "title": "Listing documents",
+            }
+        ],
         _steps={"call-list": object()},
         _part_indexes_by_call_id={"call-list": 0},
     )
@@ -325,13 +318,13 @@ def test_statement_search_data_part_persistence() -> None:
 
     assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
     chunks = tool_data_chunks("call-statement", output_result)
-    persisted = PersistedUiParts()
-    persisted.add_data_chunk(chunks[0])
+    ledger = ToolStepLedger()
+    ledger.add_data_chunk(chunks[0])
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-statement-search-source"
     assert chunks[0].id == "call-statement"
-    assert persisted.parts == [
+    assert ledger.parts == [
         {
             "type": "data-statement-search-source",
             "id": "call-statement",
@@ -341,6 +334,54 @@ def test_statement_search_data_part_persistence() -> None:
             },
         }
     ]
+
+
+def test_statement_search_artifact_matching_tool_call_id_emits_stream_id() -> None:
+    artifact = {
+        "toolCallId": "call-statement",
+        "document_id": "doc-1",
+        "document_title": "Doc One",
+        "statement_index": 4,
+        "name": "Lemma 4.4",
+        "targets": [],
+    }
+    output_result = tool_output_result(
+        ToolMessage(
+            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+            name="statement_search",
+            tool_call_id="call-statement",
+            artifact=artifact,
+        )
+    )
+
+    assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
+    assert output_result.artifact.tool_call_id == "call-statement"
+    chunks = tool_data_chunks("call-statement", output_result)
+
+    assert len(chunks) == 1
+    assert chunks[0].id == "call-statement"
+    assert chunks[0].data.tool_call_id == "call-statement"
+
+
+def test_statement_search_artifact_mismatched_tool_call_id_raises() -> None:
+    output_result = tool_output_result(
+        ToolMessage(
+            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
+            name="statement_search",
+            tool_call_id="call-statement",
+            artifact={
+                "toolCallId": "other-call",
+                "document_id": "doc-1",
+                "document_title": "Doc One",
+                "statement_index": 4,
+                "name": "Lemma 4.4",
+                "targets": [],
+            },
+        )
+    )
+
+    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
+        tool_data_chunks("call-statement", output_result)
 
 
 def test_rag_sources_data_part_persistence() -> None:
@@ -376,13 +417,13 @@ def test_rag_sources_data_part_persistence() -> None:
 
     assert isinstance(output_result.artifact, RagSourcesArtifact)
     chunks = tool_data_chunks("call-rag", output_result)
-    persisted = PersistedUiParts()
-    persisted.add_data_chunk(chunks[0])
+    ledger = ToolStepLedger()
+    ledger.add_data_chunk(chunks[0])
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-rag-sources"
     assert chunks[0].id == "call-rag"
-    assert persisted.parts == [
+    assert ledger.parts == [
         {
             "type": "data-rag-sources",
             "id": "call-rag",
@@ -392,6 +433,39 @@ def test_rag_sources_data_part_persistence() -> None:
             },
         }
     ]
+
+
+def test_rag_sources_artifact_matching_tool_call_id_emits_stream_id() -> None:
+    output_result = tool_output_result(
+        ToolMessage(
+            content='[{"chunk_id":"chunk_001","statements":[]}]',
+            name="retrieve_project_context",
+            tool_call_id="call-rag",
+            artifact={"toolCallId": "call-rag", "sources": []},
+        )
+    )
+
+    assert isinstance(output_result.artifact, RagSourcesArtifact)
+    assert output_result.artifact.tool_call_id == "call-rag"
+    chunks = tool_data_chunks("call-rag", output_result)
+
+    assert len(chunks) == 1
+    assert chunks[0].id == "call-rag"
+    assert chunks[0].data.tool_call_id == "call-rag"
+
+
+def test_rag_sources_artifact_mismatched_tool_call_id_raises() -> None:
+    output_result = tool_output_result(
+        ToolMessage(
+            content='[{"chunk_id":"chunk_001","statements":[]}]',
+            name="retrieve_project_context",
+            tool_call_id="call-rag",
+            artifact={"toolCallId": "other-call", "sources": []},
+        )
+    )
+
+    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
+        tool_data_chunks("call-rag", output_result)
 
 
 @pytest.mark.parametrize(
@@ -808,6 +882,7 @@ def test_successful_rag_output_requires_parsed_artifact_for_data_chunks() -> Non
                 output=[],
                 tool_name="retrieve_project_context",
                 artifact=StatementSearchSourcesArtifact(
+                    tool_call_id=None,
                     document_id="doc-1",
                     document_title="Doc One",
                     statement_index=4,
@@ -863,6 +938,6 @@ def test_successful_statement_search_output_requires_parsed_artifact_for_data_ch
                 status="success",
                 output={"name": "Lemma 4.4"},
                 tool_name="statement_search",
-                artifact=RagSourcesArtifact(sources=()),
+                artifact=RagSourcesArtifact(tool_call_id=None, sources=()),
             ),
         )

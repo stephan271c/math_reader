@@ -54,7 +54,6 @@ _STREAM_TOOL_CHUNK_TYPES = frozenset(
 
 __all__ = [
     "ChatStreamArtifactContractError",
-    "PersistedUiParts",
     "RagSourcesArtifact",
     "StatementSearchSourcesArtifact",
     "ToolStepLedger",
@@ -74,6 +73,7 @@ class ChatStreamArtifactContractError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class StatementSearchSourcesArtifact:
+    tool_call_id: str | None
     document_id: str
     document_title: str
     statement_index: int
@@ -93,7 +93,7 @@ class StatementSearchSourcesArtifact:
             allowed_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
             required_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
         )
-        _validate_artifact_tool_call_id(
+        artifact_tool_call_id = _validate_artifact_tool_call_id(
             tool_name="statement_search",
             artifact=artifact_mapping,
         )
@@ -126,6 +126,7 @@ class StatementSearchSourcesArtifact:
             ) from exc
 
         return cls(
+            tool_call_id=artifact_tool_call_id,
             document_id=data.document_id,
             document_title=data.document_title,
             statement_index=data.statement_index,
@@ -134,6 +135,11 @@ class StatementSearchSourcesArtifact:
         )
 
     def data_chunk(self, tool_call_id: str) -> DataStatementSearchSourceChunk:
+        _validate_matching_artifact_tool_call_id(
+            tool_name="statement_search",
+            artifact_tool_call_id=self.tool_call_id,
+            stream_tool_call_id=tool_call_id,
+        )
         return DataStatementSearchSourceChunk(
             id=tool_call_id,
             data=StatementSearchSourceData(
@@ -149,6 +155,7 @@ class StatementSearchSourcesArtifact:
 
 @dataclass(frozen=True, slots=True)
 class RagSourcesArtifact:
+    tool_call_id: str | None
     sources: tuple[RagCitationSource, ...]
 
     @classmethod
@@ -164,7 +171,7 @@ class RagSourcesArtifact:
             allowed_keys=_RAG_SOURCES_ARTIFACT_KEYS,
             required_keys=_RAG_SOURCES_ARTIFACT_KEYS,
         )
-        _validate_artifact_tool_call_id(
+        artifact_tool_call_id = _validate_artifact_tool_call_id(
             tool_name="retrieve_project_context",
             artifact=artifact_mapping,
         )
@@ -187,9 +194,14 @@ class RagSourcesArtifact:
             raise ChatStreamArtifactContractError(
                 f"retrieve_project_context artifact is malformed: {exc}"
             ) from exc
-        return cls(sources=sources)
+        return cls(tool_call_id=artifact_tool_call_id, sources=sources)
 
     def data_chunk(self, tool_call_id: str) -> DataRagSourcesChunk:
+        _validate_matching_artifact_tool_call_id(
+            tool_name="retrieve_project_context",
+            artifact_tool_call_id=self.tool_call_id,
+            stream_tool_call_id=tool_call_id,
+        )
         return DataRagSourcesChunk(
             id=tool_call_id,
             data=RagSourcesData(
@@ -219,16 +231,10 @@ class _ToolStep:
 
 @dataclass(slots=True)
 class ToolStepLedger:
-    persisted_ui_parts: PersistedUiParts = field(
-        default_factory=lambda: PersistedUiParts()
-    )
+    parts: list[PersistedUiPart] = field(default_factory=list)
     _steps: dict[str, _ToolStep] = field(default_factory=dict)
     _completed_call_ids: set[str] = field(default_factory=set)
     _part_indexes_by_call_id: dict[str, int] = field(default_factory=dict)
-
-    @property
-    def parts(self) -> list[PersistedUiPart]:
-        return self.persisted_ui_parts.parts
 
     def start_tool_call(
         self,
@@ -244,9 +250,9 @@ class ToolStepLedger:
             tool_name,
             context=f"Tool input for {tool_call_id!r}",
         )
-        self.persisted_ui_parts.parts.append({"type": "step-start"})
-        tool_part_index = len(self.persisted_ui_parts.parts)
-        self.persisted_ui_parts.parts.append(
+        self.parts.append({"type": "step-start"})
+        tool_part_index = len(self.parts)
+        self.parts.append(
             _persisted_tool_input_part(
                 tool_call_id=tool_call_id,
                 tool_name=checked_tool_name,
@@ -279,7 +285,7 @@ class ToolStepLedger:
         self,
         chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
     ) -> None:
-        self.persisted_ui_parts.add_data_chunk(chunk)
+        self.parts.append(_persisted_data_part(chunk))
 
     def finish_uncompleted(self) -> int:
         finished_count = 0
@@ -296,7 +302,7 @@ class ToolStepLedger:
         output_result: ToolOutputResult,
     ) -> None:
         tool_part_index = self._required_tool_part_index(tool_call_id)
-        matching_part = self.persisted_ui_parts.parts[tool_part_index]
+        matching_part = self.parts[tool_part_index]
         checked_tool_name = required_tool_name(
             output_result.tool_name,
             context=f"Tool output for {tool_call_id!r}",
@@ -310,7 +316,7 @@ class ToolStepLedger:
                 matching_part=matching_part,
             ),
         )
-        self.persisted_ui_parts.parts[tool_part_index] = updated_part
+        self.parts[tool_part_index] = updated_part
 
     def _required_tool_part_index(self, tool_call_id: str) -> int:
         if tool_call_id not in self._part_indexes_by_call_id:
@@ -318,23 +324,12 @@ class ToolStepLedger:
                 f"Tool output for {tool_call_id!r} has no registered input part."
             )
         tool_part_index = self._part_indexes_by_call_id[tool_call_id]
-        if not 0 <= tool_part_index < len(self.persisted_ui_parts.parts):
+        if not 0 <= tool_part_index < len(self.parts):
             raise ChatStreamArtifactContractError(
                 f"Tool output for {tool_call_id!r} maps to out-of-range "
                 f"ui part index {tool_part_index}."
             )
         return tool_part_index
-
-
-@dataclass(slots=True)
-class PersistedUiParts:
-    parts: list[PersistedUiPart] = field(default_factory=list)
-
-    def add_data_chunk(
-        self,
-        chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
-    ) -> None:
-        self.parts.append(_persisted_data_part(chunk))
 
 
 def required_tool_name(value: object, *, context: str) -> str:
@@ -624,12 +619,27 @@ def _validate_artifact_tool_call_id(
     *,
     tool_name: str,
     artifact: dict[str, Any],
-) -> None:
+) -> str | None:
     tool_call_id = artifact["toolCallId"]
     if tool_call_id is not None and not isinstance(tool_call_id, str):
         _raise_artifact_contract(
             f"{tool_name} artifact.toolCallId must be a string or null."
         )
+    return tool_call_id
+
+
+def _validate_matching_artifact_tool_call_id(
+    *,
+    tool_name: str,
+    artifact_tool_call_id: str | None,
+    stream_tool_call_id: str,
+) -> None:
+    if artifact_tool_call_id is None or artifact_tool_call_id == stream_tool_call_id:
+        return
+    _raise_artifact_contract(
+        f"{tool_name} artifact.toolCallId {artifact_tool_call_id!r} does not match "
+        f"stream tool call id {stream_tool_call_id!r}."
+    )
 
 
 def _raise_artifact_contract(message: str) -> NoReturn:
