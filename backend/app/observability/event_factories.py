@@ -128,6 +128,18 @@ class StageEventFactory:
             correlation=correlation.merge(pipeline_phase=self.pipeline_phase),
         )
 
+    @staticmethod
+    def log_identity(
+        record: ObservabilityEventRecord,
+        *,
+        stage_log_extra_key: str,
+    ) -> dict[str, str]:
+        stage_event = ObservedStageEvent.from_record(record)
+        return {
+            stage_log_extra_key: stage_event.stage,
+            "pipeline_status": stage_event.status,
+        }
+
     def payload(
         self,
         *,

@@ -17,7 +17,6 @@ OCR_STAGE_RECORDER = StageRecorderConfig(
     pipeline_phase="ocr",
     event_type_prefix="document_pipeline.ocr",
     stage_log_extra_key="ocr_stage",
-    db_failure_message="Failed to record OCR observability event.",
 )
 
 

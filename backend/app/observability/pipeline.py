@@ -21,7 +21,7 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
-from app.observability.contracts import CorrelationSnapshot
+from app.observability.contracts import CorrelationSnapshot, ObservabilityEventRecord
 from app.observability.event_factories import PipelineEventFactory
 from app.observability.service import ObservabilityService
 from app.observability.timing import duration_ms_since
@@ -62,14 +62,21 @@ def _pipeline_task_outcome_status(
     raise TypeError("Pipeline lifecycle operation must return PipelineTaskOutcome.")
 
 
-def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
+def validate_optional_parent_request_id(parent_request_id: object) -> str | None:
     if parent_request_id is None:
-        return {}
+        return None
     if not isinstance(parent_request_id, str):
         raise TypeError("parent_request_id must be a string or None.")
     if parent_request_id.strip() == "":
         raise ValueError("parent_request_id must be a non-empty string or None.")
-    return {PARENT_REQUEST_ID_HEADER: parent_request_id}
+    return parent_request_id
+
+
+def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
+    validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
+    if validated_parent_request_id is None:
+        return {}
+    return {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
 
 
 def ensure_no_running_event_loop_for_sync_enqueue(function_name: str) -> None:
@@ -128,7 +135,10 @@ class PipelineTaskDispatcher:
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         parsed_document_id = parse_document_uuid(document_id)
-        headers = pipeline_task_headers(parent_request_id)
+        validated_parent_request_id = validate_optional_parent_request_id(
+            parent_request_id
+        )
+        headers = pipeline_task_headers(validated_parent_request_id)
         try:
             result = spec.task.apply_async(
                 args=args,
@@ -141,7 +151,7 @@ class PipelineTaskDispatcher:
             pipeline_phase=spec.pipeline_phase,
             document_id=parsed_document_id,
             celery_task_id=require_celery_task_id(result),
-            parent_request_id=parent_request_id,
+            parent_request_id=validated_parent_request_id,
         )
 
     async def dispatch_and_record(
@@ -213,15 +223,7 @@ def celery_parent_request_id(celery_request: object | None) -> str | None:
     if not isinstance(headers, Mapping):
         raise TypeError("Celery request headers must be a mapping or None.")
     parent_request_id = headers.get(PARENT_REQUEST_ID_HEADER)
-    if parent_request_id is None:
-        return None
-    if not isinstance(parent_request_id, str):
-        raise TypeError("Celery parent_request_id header must be a string or None.")
-    if parent_request_id.strip() == "":
-        raise ValueError(
-            "Celery parent_request_id header must be non-empty when present."
-        )
-    return parent_request_id
+    return validate_optional_parent_request_id(parent_request_id)
 
 
 async def run_pipeline_task_lifecycle(
@@ -321,14 +323,7 @@ async def record_pipeline_lifecycle_event(
         ),
         extra=log_extra,
     )
-    try:
-        async with task_session_factory_context() as session_factory:
-            await ObservabilityService(
-                session_factory,
-                settings or get_settings(),
-            ).record_event_record(record)
-    except Exception:
-        logger.warning("Failed to record pipeline observability event.", exc_info=True)
+    await _record_pipeline_event_record(record, settings=settings)
 
 
 async def async_record_pipeline_enqueue_event(
@@ -340,10 +335,11 @@ async def async_record_pipeline_enqueue_event(
     retry_attempt: int | None = None,
     settings: Settings | None = None,
 ) -> None:
+    validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
     correlation = CorrelationSnapshot(
         document_id=parse_document_uuid(document_id),
         celery_task_id=celery_task_id,
-        parent_request_id=parent_request_id,
+        parent_request_id=validated_parent_request_id,
         pipeline_phase=pipeline_phase,
     )
     message = f"{pipeline_phase} task enqueued."
@@ -355,21 +351,14 @@ async def async_record_pipeline_enqueue_event(
             "retry_attempt": retry_attempt,
         },
     )
-    try:
-        record = PipelineEventFactory(logger_name=__name__).enqueue_record(
-            pipeline_phase=pipeline_phase,
-            message=message,
-            correlation=correlation,
-            retry_attempt=retry_attempt,
-            parent_request_id=parent_request_id,
-        )
-        async with task_session_factory_context() as session_factory:
-            await ObservabilityService(
-                session_factory,
-                settings or get_settings(),
-            ).record_event_record(record)
-    except Exception:
-        logger.warning("Failed to record pipeline observability event.", exc_info=True)
+    record = PipelineEventFactory(logger_name=__name__).enqueue_record(
+        pipeline_phase=pipeline_phase,
+        message=message,
+        correlation=correlation,
+        retry_attempt=retry_attempt,
+        parent_request_id=validated_parent_request_id,
+    )
+    await _record_pipeline_event_record(record, settings=settings)
 
 
 def record_pipeline_enqueue_event(
@@ -408,6 +397,18 @@ def parse_document_uuid(document_id: UUID | str) -> UUID:
         return UUID(str(document_id))
     except (TypeError, ValueError, AttributeError):
         raise ValueError(f"Invalid document_id UUID: {document_id!r}.") from None
+
+
+async def _record_pipeline_event_record(
+    record: ObservabilityEventRecord,
+    *,
+    settings: Settings | None,
+) -> None:
+    async with task_session_factory_context() as session_factory:
+        await ObservabilityService(
+            session_factory,
+            settings or get_settings(),
+        ).record_event_record(record)
 
 
 def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:

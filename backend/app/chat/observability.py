@@ -7,7 +7,6 @@ observability helpers, not replacements for ordinary process logging.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from typing import Any, Protocol
 from uuid import uuid4
@@ -34,8 +33,6 @@ from doc_processing.llm_io.usage import (
 
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
-
-logger = logging.getLogger(__name__)
 
 
 class ChatStreamTimingRecorder(Protocol):
@@ -120,13 +117,10 @@ class ChatObservabilityRecorder:
         return self.correlation.merge(llm_call_id=llm_call_id)
 
     async def _record_llm_usage_record(self, record: LlmUsageRecord) -> None:
-        try:
-            await ObservabilityService(
-                self.session_factory,
-                self.settings,
-            ).record_llm_usage_record(record)
-        except Exception:
-            logger.warning("Failed to record chat LLM usage event.", exc_info=True)
+        await ObservabilityService(
+            self.session_factory,
+            self.settings,
+        ).record_llm_usage_record(record)
 
 
 async def record_chat_stream_timing(
@@ -139,23 +133,20 @@ async def record_chat_stream_timing(
     error_message: str | None = None,
 ) -> None:
     level = "error" if status == "failed" else "info"
-    try:
-        await service.record_event_record(
-            ObservabilityEventRecord(
-                event_type=CHAT_STREAM_EVENT_TYPE,
-                message=f"PDF chat stream {status}.",
-                level=level,
-                logger_name=__name__,
-                correlation=correlation,
-                status=status,
-                duration_ms=duration_ms,
-                error_type=error_type,
-                error_message=error_message,
-                payload_json={"status": status},
-            )
+    await service.record_event_record(
+        ObservabilityEventRecord(
+            event_type=CHAT_STREAM_EVENT_TYPE,
+            message=f"PDF chat stream {status}.",
+            level=level,
+            logger_name=__name__,
+            correlation=correlation,
+            status=status,
+            duration_ms=duration_ms,
+            error_type=error_type,
+            error_message=error_message,
+            payload_json={"status": status},
         )
-    except Exception:
-        logger.warning("Failed to record chat stream timing event.", exc_info=True)
+    )
 
 
 def new_llm_call_id() -> str:

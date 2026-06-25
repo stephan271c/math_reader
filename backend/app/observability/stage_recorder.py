@@ -38,7 +38,6 @@ class StageRecorderConfig:
     pipeline_phase: str
     event_type_prefix: str
     stage_log_extra_key: str
-    db_failure_message: str
     include_duration_and_error_in_payload: bool = False
 
 
@@ -112,8 +111,10 @@ class PipelineStageRecorder:
         )
         log_extra = {
             **correlation.to_logger_extra(),
-            self.config.stage_log_extra_key: stage,
-            "pipeline_status": status,
+            **self.event_factory.log_identity(
+                record,
+                stage_log_extra_key=self.config.stage_log_extra_key,
+            ),
             "duration_ms": duration_ms,
             "error_type": error_type,
             "error_message": error_message,
@@ -121,16 +122,13 @@ class PipelineStageRecorder:
         self.logger.log(python_log_level, message, extra=log_extra)
 
         service = ObservabilityService(self.session_factory, self.settings)
-        try:
-            if session is not None:
-                await service.record_event_record_in_session(
-                    session=session,
-                    record=record,
-                )
-                return
-            await service.record_event_record(record)
-        except Exception:
-            self.logger.warning(self.config.db_failure_message, exc_info=True)
+        if session is not None:
+            await service.record_event_record_in_session(
+                session=session,
+                record=record,
+            )
+            return
+        await service.record_event_record(record)
 
 
 T = TypeVar("T")
@@ -214,20 +212,14 @@ async def run_observed_stage(
             message = _policy_message(policy, exc)
             payload_json = _policy_payload(policy, exc)
             elapsed_ms = duration_ms_since(started_at)
-            try:
-                await recorder.record(
-                    stage=stage,
-                    status=policy.status,
-                    message=message,
-                    level=policy.level,
-                    duration_ms=elapsed_ms,
-                    payload_json=payload_json,
-                )
-            except Exception:
-                recorder.logger.warning(
-                    "Failed to record observed stage exception policy event.",
-                    exc_info=True,
-                )
+            await recorder.record(
+                stage=stage,
+                status=policy.status,
+                message=message,
+                level=policy.level,
+                duration_ms=elapsed_ms,
+                payload_json=payload_json,
+            )
             raise
         await recorder.record(
             stage=stage,

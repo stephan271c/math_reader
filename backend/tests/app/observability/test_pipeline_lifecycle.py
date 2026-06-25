@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -867,72 +866,3 @@ async def test_lifecycle_records_failure_and_propagates(session_factory) -> None
         "status": "failed",
         "retry_attempt": 1,
     }
-
-
-async def test_lifecycle_db_logging_failure_does_not_break_task(monkeypatch) -> None:
-    @asynccontextmanager
-    async def broken_session_context():
-        raise RuntimeError("database unavailable")
-        yield
-
-    monkeypatch.setattr(
-        pipeline,
-        "task_session_factory_context",
-        broken_session_context,
-    )
-
-    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
-        return PipelineTaskOutcome.COMPLETED
-
-    document_id = uuid4()
-    request = _request()
-    outcome = await run_pipeline_task_lifecycle(
-        document_id=document_id,
-        pipeline_phase="ocr",
-        celery_request=request,
-        operation=operation,
-    )
-
-    assert outcome == PipelineTaskOutcome.COMPLETED
-
-
-def test_enqueue_db_logging_failure_does_not_break_enqueue(monkeypatch) -> None:
-    @asynccontextmanager
-    async def broken_session_context():
-        raise RuntimeError("database unavailable")
-        yield
-
-    monkeypatch.setattr(
-        pipeline,
-        "task_session_factory_context",
-        broken_session_context,
-    )
-
-    pipeline.record_pipeline_enqueue_event(
-        pipeline_phase="rag",
-        document_id=uuid4(),
-        celery_task_id="task-id",
-        parent_request_id="req_parent",
-    )
-
-
-async def test_async_enqueue_db_logging_failure_does_not_break_enqueue(
-    monkeypatch,
-) -> None:
-    @asynccontextmanager
-    async def broken_session_context():
-        raise RuntimeError("database unavailable")
-        yield
-
-    monkeypatch.setattr(
-        pipeline,
-        "task_session_factory_context",
-        broken_session_context,
-    )
-
-    await pipeline.async_record_pipeline_enqueue_event(
-        pipeline_phase="rag",
-        document_id=uuid4(),
-        celery_task_id="task-id",
-        parent_request_id="req_parent",
-    )

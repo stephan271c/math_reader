@@ -17,7 +17,6 @@ RAG_STAGE_RECORDER = StageRecorderConfig(
     pipeline_phase="rag",
     event_type_prefix="document_pipeline.rag",
     stage_log_extra_key="rag_stage",
-    db_failure_message="Failed to record RAG observability event.",
     include_duration_and_error_in_payload=True,
 )
 

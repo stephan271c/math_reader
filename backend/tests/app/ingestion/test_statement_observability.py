@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from decimal import Decimal
 import logging
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select
 
 from app.core.config import Settings
@@ -25,24 +27,26 @@ from doc_processing.extraction.observability import (
 )
 
 
+@contextmanager
+def capture_app_logger(caplog, level: int, logger_name: str):
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    caplog.set_level(level, logger=logger_name)
+    try:
+        yield
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+
 async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
-    session_factory,
-    monkeypatch,
     caplog,
 ) -> None:
-    class _ObservabilityService:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def record_event_record(self, _record) -> None:
+    class BrokenSessionFactory:
+        def __call__(self):
             raise RuntimeError("db unavailable")
 
-    monkeypatch.setattr(
-        "app.observability.stage_recorder.ObservabilityService",
-        _ObservabilityService,
-    )
     recorder = statement_stage_recorder(
-        session_factory,
+        BrokenSessionFactory(),
         Settings(_env_file=None),
         document_id=uuid4(),
         logger=logging.getLogger("tests.statement_observability"),
@@ -50,7 +54,7 @@ async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
     )
     adapter = StatementPipelineTelemetryAdapter(recorder)
 
-    with caplog.at_level(logging.WARNING, logger="tests.statement_observability"):
+    with capture_app_logger(caplog, logging.WARNING, "app.observability.service"):
         await adapter.record(
             StatementPipelineTelemetryRecord(
                 stage=StatementTelemetryStage.CHUNKS_PLANNED,
@@ -59,7 +63,7 @@ async def test_statement_pipeline_adapter_keeps_db_persistence_best_effort(
             )
         )
 
-    assert "Failed to record statement extraction observability event." in caplog.text
+    assert "Failed to record observability event." in caplog.text
 
 
 async def test_statement_recorder_persists_llm_usage_with_statement_context(
@@ -141,3 +145,69 @@ async def test_statement_recorder_persists_llm_usage_with_statement_context(
             "source_offsets": {"start": 0, "end": 16},
         }
     }
+
+
+async def test_statement_llm_usage_db_failure_does_not_raise() -> None:
+    class BrokenSessionFactory:
+        def __call__(self):
+            raise RuntimeError("db unavailable")
+
+    document_id = uuid4()
+    recorder = StatementLlmUsageRecorder(
+        BrokenSessionFactory(),
+        Settings(_env_file=None),
+        document_id=document_id,
+        operation="statement_extraction",
+        logger=logging.getLogger("tests.statement_observability"),
+    )
+
+    await recorder.record_llm_usage(
+        LlmUsageTelemetry(
+            operation="statement_extraction",
+            success=False,
+            llm_call_id="llm-call-id",
+            metrics=LlmUsageMetrics(duration_ms=1),
+            error_type="RuntimeError",
+            error_message="model unavailable",
+        )
+    )
+
+
+async def test_statement_llm_usage_recorder_propagates_mapping_errors(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SentinelMappingError(RuntimeError):
+        pass
+
+    def fail_llm_usage_mapping(self: CorrelationSnapshot) -> dict[str, object]:
+        raise SentinelMappingError("statement llm usage mapping bug")
+
+    monkeypatch.setattr(
+        CorrelationSnapshot,
+        "to_llm_usage_db_kwargs",
+        fail_llm_usage_mapping,
+    )
+    document_id = uuid4()
+    recorder = StatementLlmUsageRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        document_id=document_id,
+        operation="statement_extraction",
+        logger=logging.getLogger("tests.statement_observability"),
+    )
+
+    with pytest.raises(
+        SentinelMappingError,
+        match="statement llm usage mapping bug",
+    ):
+        await recorder.record_llm_usage(
+            LlmUsageTelemetry(
+                operation="statement_extraction",
+                success=False,
+                llm_call_id="llm-call-id",
+                metrics=LlmUsageMetrics(duration_ms=1),
+                error_type="RuntimeError",
+                error_message="model unavailable",
+            )
+        )

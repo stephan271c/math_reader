@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 from uuid import uuid4
 
@@ -14,6 +15,17 @@ from app.observability.stage_recorder import (
     StageRecorderConfig,
     run_observed_stage,
 )
+
+
+@contextmanager
+def capture_app_logger(caplog, level: int, logger_name: str):
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(caplog.handler)
+    caplog.set_level(level, logger=logger_name)
+    try:
+        yield
+    finally:
+        app_logger.removeHandler(caplog.handler)
 
 
 class _StageCallRecorder:
@@ -38,7 +50,6 @@ def _make_pipeline_stage_recorder(session_factory, *, logger: logging.Logger):
             pipeline_phase="ocr",
             event_type_prefix="document_pipeline.ocr",
             stage_log_extra_key="ocr_stage",
-            db_failure_message="Failed to record OCR observability event.",
         ),
     )
 
@@ -78,7 +89,6 @@ async def test_stage_recorder_builds_event_type_correlation_and_log_extra(
             pipeline_phase="rag",
             event_type_prefix="document_pipeline.rag",
             stage_log_extra_key="rag_stage",
-            db_failure_message="Failed to record RAG observability event.",
         ),
     )
 
@@ -301,7 +311,6 @@ async def test_stage_recorder_uses_supplied_session(
             pipeline_phase="ocr",
             event_type_prefix="document_pipeline.ocr",
             stage_log_extra_key="ocr_stage",
-            db_failure_message="Failed to record OCR observability event.",
         ),
     )
     supplied_session = object()
@@ -321,24 +330,15 @@ async def test_stage_recorder_uses_supplied_session(
 
 
 async def test_stage_recorder_swallow_db_failures(
-    session_factory,
-    monkeypatch,
     caplog,
 ) -> None:
-    class _ObservabilityService:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def record_event_record(self, record) -> None:
+    class BrokenSessionFactory:
+        def __call__(self):
             raise RuntimeError("db unavailable")
 
-    monkeypatch.setattr(
-        "app.observability.stage_recorder.ObservabilityService",
-        _ObservabilityService,
-    )
     document_id = uuid4()
     recorder = PipelineStageRecorder(
-        session_factory,
+        BrokenSessionFactory(),
         Settings(_env_file=None),
         document_id=document_id,
         correlation=CorrelationSnapshot(document_id=document_id),
@@ -348,18 +348,45 @@ async def test_stage_recorder_swallow_db_failures(
             pipeline_phase="statement_extraction",
             event_type_prefix="document_pipeline.statement_extraction",
             stage_log_extra_key="statement_stage",
-            db_failure_message="Failed to record statement extraction observability event.",
         ),
     )
 
-    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
+    with capture_app_logger(caplog, logging.WARNING, "app.observability.service"):
         await recorder.record(
             stage="source_ocr",
             status="loaded",
             message="Statement extraction source OCR loaded.",
         )
 
-    assert "Failed to record statement extraction observability event." in caplog.text
+    assert "Failed to record observability event." in caplog.text
+
+
+async def test_stage_recorder_propagates_mapping_errors(
+    session_factory,
+    monkeypatch,
+) -> None:
+    class SentinelMappingError(RuntimeError):
+        pass
+
+    def fail_event_mapping(self: CorrelationSnapshot) -> dict[str, object]:
+        raise SentinelMappingError("stage mapping bug")
+
+    monkeypatch.setattr(
+        CorrelationSnapshot,
+        "to_event_db_kwargs",
+        fail_event_mapping,
+    )
+    recorder = _make_pipeline_stage_recorder(
+        session_factory,
+        logger=logging.getLogger("tests.stage_recorder.mapping"),
+    )
+
+    with pytest.raises(SentinelMappingError, match="stage mapping bug"):
+        await recorder.record(
+            stage="source_ocr",
+            status="loaded",
+            message="Statement extraction source OCR loaded.",
+        )
 
 
 async def test_stage_recorder_rag_payload_duration_and_error_copy_is_configured(
@@ -383,13 +410,11 @@ async def test_stage_recorder_rag_payload_duration_and_error_copy_is_configured(
         pipeline_phase="ocr",
         event_type_prefix="document_pipeline.ocr",
         stage_log_extra_key="ocr_stage",
-        db_failure_message="failed",
     )
     rag_config = StageRecorderConfig(
         pipeline_phase="rag",
         event_type_prefix="document_pipeline.rag",
         stage_log_extra_key="rag_stage",
-        db_failure_message="failed",
         include_duration_and_error_in_payload=True,
     )
 
@@ -664,9 +689,7 @@ async def test_run_observed_stage_policy_payload_callback_error_propagates() -> 
     assert [call["status"] for call in recorder.calls] == ["started"]
 
 
-async def test_run_observed_stage_policy_record_failure_preserves_original_exception(
-    caplog,
-) -> None:
+async def test_run_observed_stage_policy_record_failure_propagates() -> None:
     class _OriginalError(Exception):
         pass
 
@@ -678,25 +701,69 @@ async def test_run_observed_stage_policy_record_failure_preserves_original_excep
 
     recorder = _FailingPolicyRecorder()
 
-    with caplog.at_level(logging.WARNING, logger="tests.stage_recorder"):
-        with pytest.raises(_OriginalError, match="original"):
-            await run_observed_stage(
-                recorder=recorder,
-                stage="input_load",
-                started_message="Input load started.",
-                completed_message="Input load completed.",
-                operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
-                exception_statuses=(
-                    ObservedStageExceptionStatus(
-                        exception_type=_OriginalError,
-                        status="skipped",
-                        message="Input load skipped.",
-                    ),
+    with pytest.raises(RuntimeError, match="record failed"):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="input_load",
+            started_message="Input load started.",
+            completed_message="Input load completed.",
+            operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=_OriginalError,
+                    status="skipped",
+                    message="Input load skipped.",
                 ),
-            )
+            ),
+        )
 
     assert [call["status"] for call in recorder.calls] == ["started"]
-    assert "Failed to record observed stage exception policy event." in caplog.text
+
+
+async def test_run_observed_stage_policy_mapping_error_propagates(
+    session_factory,
+    monkeypatch,
+) -> None:
+    class _OriginalError(Exception):
+        pass
+
+    class SentinelMappingError(RuntimeError):
+        pass
+
+    def fail_event_mapping(self: CorrelationSnapshot) -> dict[str, object]:
+        raise SentinelMappingError("observed stage policy mapping bug")
+
+    def operation() -> None:
+        monkeypatch.setattr(
+            CorrelationSnapshot,
+            "to_event_db_kwargs",
+            fail_event_mapping,
+        )
+        raise _OriginalError("original")
+
+    recorder = _make_pipeline_stage_recorder(
+        session_factory,
+        logger=logging.getLogger("tests.stage_recorder.policy_mapping"),
+    )
+
+    with pytest.raises(
+        SentinelMappingError,
+        match="observed stage policy mapping bug",
+    ):
+        await run_observed_stage(
+            recorder=recorder,
+            stage="input_load",
+            started_message="Input load started.",
+            completed_message="Input load completed.",
+            operation=operation,
+            exception_statuses=(
+                ObservedStageExceptionStatus(
+                    exception_type=_OriginalError,
+                    status="skipped",
+                    message="Input load skipped.",
+                ),
+            ),
+        )
 
 
 async def test_run_observed_stage_policy_duration_contract_failure_propagates(

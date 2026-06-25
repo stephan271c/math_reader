@@ -18,6 +18,7 @@ from app.observability.contracts import (
     LlmUsageRecord,
     ObservabilityEventRecord,
 )
+from app.observability.service import ObservabilityService
 from tests.app.chat_agent_helpers import _pdf_chat_context
 
 
@@ -168,23 +169,42 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert record.payload_json == {"status": "failed"}
 
 
-async def test_chat_stream_timing_recorder_failure_does_not_raise() -> None:
-    class _BrokenStreamTimingRecorder:
-        async def record_event_record(
-            self,
-            record: ObservabilityEventRecord,
-            *,
-            raise_on_error: bool = False,
-        ) -> None:
-            del record, raise_on_error
+async def test_chat_stream_timing_db_failure_does_not_raise() -> None:
+    class BrokenSessionFactory:
+        def __call__(self):
             raise RuntimeError("db unavailable")
 
     await record_chat_stream_timing(
-        service=_BrokenStreamTimingRecorder(),
+        service=ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None)),
         correlation=CorrelationSnapshot(request_id="req_stream_timing"),
         status="completed",
         duration_ms=1,
     )
+
+
+async def test_chat_stream_timing_propagates_mapping_errors(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SentinelMappingError(RuntimeError):
+        pass
+
+    def fail_event_mapping(self: CorrelationSnapshot) -> dict[str, object]:
+        raise SentinelMappingError("chat stream mapping bug")
+
+    monkeypatch.setattr(
+        CorrelationSnapshot,
+        "to_event_db_kwargs",
+        fail_event_mapping,
+    )
+
+    with pytest.raises(SentinelMappingError, match="chat stream mapping bug"):
+        await record_chat_stream_timing(
+            service=ObservabilityService(session_factory, Settings(_env_file=None)),
+            correlation=CorrelationSnapshot(request_id="req_stream_timing"),
+            status="completed",
+            duration_ms=1,
+        )
 
 
 async def test_chat_llm_usage_recorder_maps_success_with_fakes(
@@ -305,23 +325,13 @@ async def test_chat_llm_usage_recorder_maps_failed_model_call_with_fakes(
     assert record.cost_source == "unavailable"
 
 
-async def test_chat_llm_observability_db_failure_does_not_raise(
-    monkeypatch: pytest.MonkeyPatch,
-    session_factory,
-) -> None:
-    class _BrokenObservabilityService:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        async def record_llm_usage_record(self, *args, **kwargs) -> None:
+async def test_chat_llm_observability_db_failure_does_not_raise() -> None:
+    class BrokenSessionFactory:
+        def __call__(self):
             raise RuntimeError("db unavailable")
 
-    monkeypatch.setattr(
-        "app.chat.observability.ObservabilityService",
-        _BrokenObservabilityService,
-    )
     recorder = ChatObservabilityRecorder(
-        session_factory,
+        BrokenSessionFactory(),
         Settings(_env_file=None),
         correlation=CorrelationSnapshot(),
     )
@@ -343,6 +353,36 @@ async def test_chat_llm_observability_db_failure_does_not_raise(
         llm_call_id="llm_failure_tolerance",
         duration_ms=1,
     )
+
+
+async def test_chat_llm_usage_recorder_propagates_mapping_errors(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SentinelMappingError(RuntimeError):
+        pass
+
+    def fail_llm_usage_mapping(self: CorrelationSnapshot) -> dict[str, object]:
+        raise SentinelMappingError("chat llm usage mapping bug")
+
+    monkeypatch.setattr(
+        CorrelationSnapshot,
+        "to_llm_usage_db_kwargs",
+        fail_llm_usage_mapping,
+    )
+    recorder = ChatObservabilityRecorder(
+        session_factory,
+        Settings(_env_file=None),
+        correlation=CorrelationSnapshot(request_id="req_chat_failure"),
+    )
+
+    with pytest.raises(SentinelMappingError, match="chat llm usage mapping bug"):
+        await recorder.record_model_failure(
+            model=_UsageChatModel(),
+            llm_call_id="llm_mapping_failure",
+            duration_ms=1,
+            exc=RuntimeError("model unavailable"),
+        )
 
 
 def test_chat_llm_usage_recorder_uses_typed_record_boundary() -> None:

@@ -30,7 +30,6 @@ STATEMENT_STAGE_RECORDER = StageRecorderConfig(
     pipeline_phase="statement_extraction",
     event_type_prefix="document_pipeline.statement_extraction",
     stage_log_extra_key="statement_stage",
-    db_failure_message="Failed to record statement extraction observability event.",
 )
 
 
@@ -127,31 +126,25 @@ class StatementLlmUsageRecorder:
                 "error_message": telemetry.error_message,
             },
         )
-        try:
-            await ObservabilityService(
-                self.session_factory,
-                self.settings,
-            ).record_llm_usage_record(
-                LlmUsageRecord(
-                    operation=telemetry.operation,
-                    success=telemetry.success,
-                    correlation=correlation,
-                    metrics=telemetry.metrics,
-                    provider=telemetry.provider,
-                    model=telemetry.model,
-                    cost_source=telemetry.cost_source,
-                    error_type=telemetry.error_type,
-                    error_message=telemetry.error_message,
-                    raw_usage_json=telemetry.raw_usage_json,
-                    raw_response_metadata_json=telemetry.raw_response_metadata_json,
-                    observability_metadata_json=telemetry.observability_metadata_json,
-                )
+        await ObservabilityService(
+            self.session_factory,
+            self.settings,
+        ).record_llm_usage_record(
+            LlmUsageRecord(
+                operation=telemetry.operation,
+                success=telemetry.success,
+                correlation=correlation,
+                metrics=telemetry.metrics,
+                provider=telemetry.provider,
+                model=telemetry.model,
+                cost_source=telemetry.cost_source,
+                error_type=telemetry.error_type,
+                error_message=telemetry.error_message,
+                raw_usage_json=telemetry.raw_usage_json,
+                raw_response_metadata_json=telemetry.raw_response_metadata_json,
+                observability_metadata_json=telemetry.observability_metadata_json,
             )
-        except Exception:
-            self.logger.warning(
-                "Failed to record statement extraction LLM usage event.",
-                exc_info=True,
-            )
+        )
 
 
 def _statement_telemetry_message(*, stage: str, status: str) -> str:
