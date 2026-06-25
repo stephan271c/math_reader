@@ -136,11 +136,6 @@ class StatementSearchSourcesArtifact:
         )
 
     def data_chunk(self, tool_call_id: str) -> DataStatementSearchSourceChunk:
-        _validate_matching_artifact_tool_call_id(
-            tool_name="statement_search",
-            artifact_tool_call_id=self.tool_call_id,
-            stream_tool_call_id=tool_call_id,
-        )
         return DataStatementSearchSourceChunk(
             id=tool_call_id,
             data=StatementSearchSourceData(
@@ -198,11 +193,6 @@ class RagSourcesArtifact:
         return cls(tool_call_id=artifact_tool_call_id, sources=sources)
 
     def data_chunk(self, tool_call_id: str) -> DataRagSourcesChunk:
-        _validate_matching_artifact_tool_call_id(
-            tool_name="retrieve_project_context",
-            artifact_tool_call_id=self.tool_call_id,
-            stream_tool_call_id=tool_call_id,
-        )
         return DataRagSourcesChunk(
             id=tool_call_id,
             data=RagSourcesData(
@@ -257,23 +247,19 @@ class ToolStepLedger:
     ) -> bool:
         if tool_call_id in self._steps:
             return False
-        checked_tool_name = required_tool_name(
-            tool_name,
-            context=f"Tool input for {tool_call_id!r}",
-        )
         self._parts.append({"type": "step-start"})
         tool_part_index = len(self._parts)
         self._parts.append(
             _persisted_tool_input_part(
                 tool_call_id=tool_call_id,
-                tool_name=checked_tool_name,
+                tool_name=tool_name,
                 tool_input=tool_input,
                 title=title,
             )
         )
         self._part_indexes_by_call_id[tool_call_id] = tool_part_index
         self._steps[tool_call_id] = _ToolStep(
-            tool_name=checked_tool_name,
+            tool_name=tool_name,
             title=title,
         )
         return True
@@ -314,11 +300,7 @@ class ToolStepLedger:
     ) -> None:
         tool_part_index = self._required_tool_part_index(tool_call_id)
         matching_part = self._parts[tool_part_index]
-        checked_tool_name = required_tool_name(
-            output_result.tool_name,
-            context=f"Tool output for {tool_call_id!r}",
-        )
-        expected_type = _persisted_tool_part_type(checked_tool_name)
+        expected_type = _persisted_tool_part_type(output_result.tool_name)
         updated_part = _updated_persisted_tool_part(
             output_result,
             _required_persisted_tool_part(
@@ -335,11 +317,6 @@ class ToolStepLedger:
                 f"Tool output for {tool_call_id!r} has no registered input part."
             )
         tool_part_index = self._part_indexes_by_call_id[tool_call_id]
-        if not 0 <= tool_part_index < len(self._parts):
-            raise ChatStreamArtifactContractError(
-                f"Tool output for {tool_call_id!r} maps to out-of-range "
-                f"ui part index {tool_part_index}."
-            )
         return tool_part_index
 
 
@@ -358,13 +335,9 @@ def stream_tool_input_chunk(
     tool_input: dict[str, Any],
     title: str,
 ) -> ToolInputAvailableChunk:
-    checked_tool_name = required_tool_name(
-        tool_name,
-        context=f"Tool input for {tool_call_id!r}",
-    )
     return ToolInputAvailableChunk(
         toolCallId=tool_call_id,
-        toolName=checked_tool_name,
+        toolName=tool_name,
         input=tool_input,
         title=title,
     )
@@ -387,11 +360,7 @@ def _persisted_tool_input_part(
 
 
 def _persisted_tool_part_type(tool_name: str) -> str:
-    checked_tool_name = required_tool_name(
-        tool_name,
-        context="Persisted tool part",
-    )
-    return f"tool-{checked_tool_name}"
+    return f"tool-{tool_name}"
 
 
 def stream_tool_output_chunk(
@@ -637,20 +606,6 @@ def _validate_artifact_tool_call_id(
             f"{tool_name} artifact.toolCallId must be a string or null."
         )
     return tool_call_id
-
-
-def _validate_matching_artifact_tool_call_id(
-    *,
-    tool_name: str,
-    artifact_tool_call_id: str | None,
-    stream_tool_call_id: str,
-) -> None:
-    if artifact_tool_call_id is None or artifact_tool_call_id == stream_tool_call_id:
-        return
-    _raise_artifact_contract(
-        f"{tool_name} artifact.toolCallId {artifact_tool_call_id!r} does not match "
-        f"stream tool call id {stream_tool_call_id!r}."
-    )
 
 
 def _raise_artifact_contract(message: str) -> NoReturn:

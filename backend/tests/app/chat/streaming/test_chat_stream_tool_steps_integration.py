@@ -7,7 +7,6 @@ from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
-from app.chat.streaming.tool_parts import ChatStreamArtifactContractError
 
 from tests.app.chat_streaming_helpers import (
     assert_chunk_types,
@@ -67,122 +66,6 @@ async def test_stream_error_after_open_tool_step_propagates(client, app) -> None
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()
     assert [message["role"] for message in messages] == ["human"]
-
-
-@pytest.mark.parametrize(
-    (
-        "tool_name",
-        "tool_args",
-        "tool_call_id",
-        "tool_content",
-        "artifact",
-        "forbidden_data_part_type",
-    ),
-    (
-        (
-            "statement_search",
-            {"query": "Lemma 4.4"},
-            "call-statement",
-            '{"name":"Lemma 4.4","references":[],"used_by":[]}',
-            {
-                "toolCallId": "other-call",
-                "document_id": "doc-1",
-                "document_title": "Doc One",
-                "statement_index": 4,
-                "name": "Lemma 4.4",
-                "targets": [],
-            },
-            "data-statement-search-source",
-        ),
-        (
-            "retrieve_project_context",
-            {"query": "compactness"},
-            "call-rag",
-            '[{"chunk_id":"chunk_001","statements":[]}]',
-            {"toolCallId": "other-call", "sources": []},
-            "data-rag-sources",
-        ),
-    ),
-)
-async def test_mismatched_source_artifact_does_not_persist_assistant_metadata(
-    client,
-    app,
-    tool_name: str,
-    tool_args: dict,
-    tool_call_id: str,
-    tool_content: str,
-    artifact: dict,
-    forbidden_data_part_type: str,
-) -> None:
-    class MismatchedArtifactAgent:
-        async def astream(
-            self,
-            agent_input: PdfTurnAgentInput,
-            *,
-            config: dict,
-            context: dict,
-            stream_mode: object,
-            version: str,
-        ) -> AsyncIterator[dict]:
-            del agent_input, config, context, stream_mode, version
-            yield {
-                "type": "updates",
-                "data": {
-                    "agent": {
-                        "messages": [
-                            AIMessage(
-                                content="",
-                                tool_calls=[
-                                    {
-                                        "name": tool_name,
-                                        "args": tool_args,
-                                        "id": tool_call_id,
-                                        "type": "tool_call",
-                                    }
-                                ],
-                            )
-                        ]
-                    }
-                },
-            }
-            yield {
-                "type": "updates",
-                "data": {
-                    "tools": {
-                        "messages": [
-                            ToolMessage(
-                                content=tool_content,
-                                name=tool_name,
-                                tool_call_id=tool_call_id,
-                                artifact=artifact,
-                            )
-                        ]
-                    }
-                },
-            }
-
-    app.state.pdf_chat_agent = MismatchedArtifactAgent()
-    project = (
-        await client.post("/api/v1/projects", json={"name": "Artifact mismatch"})
-    ).json()
-    thread = await _create_chat_thread(client, project["id"])
-
-    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
-        await client.post(
-            f"/api/v1/chat/threads/{thread['id']}/runs/stream",
-            json={"message": "Use a tool with a mismatched artifact"},
-        )
-
-    messages = (
-        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()
-    assert [message["role"] for message in messages] == ["human"]
-    for message in messages:
-        metadata = message.get("metadata_json") or {}
-        assert not any(
-            part.get("type") == forbidden_data_part_type
-            for part in metadata.get("ui_parts", [])
-        )
 
 
 async def test_chat_stream_closes_unfinished_tool_step_before_persistence(

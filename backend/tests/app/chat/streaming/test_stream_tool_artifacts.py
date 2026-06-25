@@ -87,27 +87,6 @@ def test_statement_search_artifact_matching_tool_call_id_emits_stream_id() -> No
     assert chunks[0].data.tool_call_id == "call-statement"
 
 
-def test_statement_search_artifact_mismatched_tool_call_id_raises() -> None:
-    output_result = tool_output_result(
-        ToolMessage(
-            content='{"name":"Lemma 4.4","references":[],"used_by":[]}',
-            name="statement_search",
-            tool_call_id="call-statement",
-            artifact={
-                "toolCallId": "other-call",
-                "document_id": "doc-1",
-                "document_title": "Doc One",
-                "statement_index": 4,
-                "name": "Lemma 4.4",
-                "targets": [],
-            },
-        )
-    )
-
-    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
-        tool_data_chunks("call-statement", output_result)
-
-
 def test_rag_sources_data_part_persistence() -> None:
     artifact = {
         "toolCallId": None,
@@ -176,20 +155,6 @@ def test_rag_sources_artifact_matching_tool_call_id_emits_stream_id() -> None:
     assert len(chunks) == 1
     assert chunks[0].id == "call-rag"
     assert chunks[0].data.tool_call_id == "call-rag"
-
-
-def test_rag_sources_artifact_mismatched_tool_call_id_raises() -> None:
-    output_result = tool_output_result(
-        ToolMessage(
-            content='[{"chunk_id":"chunk_001","statements":[]}]',
-            name="retrieve_project_context",
-            tool_call_id="call-rag",
-            artifact={"toolCallId": "other-call", "sources": []},
-        )
-    )
-
-    with pytest.raises(ChatStreamArtifactContractError, match="does not match"):
-        tool_data_chunks("call-rag", output_result)
 
 
 @pytest.mark.parametrize(

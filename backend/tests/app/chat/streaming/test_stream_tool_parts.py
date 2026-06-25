@@ -192,23 +192,6 @@ def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
         )
 
 
-def test_tool_step_ledger_out_of_range_tool_index_raises() -> None:
-    ledger = _ledger_with_corrupt_state(
-        parts=[{"type": "step-start"}],
-        part_indexes_by_call_id={"call-list": 99},
-    )
-
-    with pytest.raises(ChatStreamArtifactContractError):
-        ledger.complete_tool_call(
-            "call-list",
-            ToolOutputResult(
-                status="success",
-                output=[],
-                tool_name="list_project_documents",
-            ),
-        )
-
-
 def test_tool_step_ledger_non_tool_part_index_raises() -> None:
     ledger = _ledger_with_corrupt_state(
         parts=[{"type": "step-start"}],
@@ -336,25 +319,6 @@ def test_tool_step_ledger_mismatched_tool_call_id_raises() -> None:
                 output=[],
                 tool_name="list_project_documents",
             ),
-        )
-
-
-def test_tool_step_ledger_empty_tool_output_name_raises() -> None:
-    ledger = ToolStepLedger()
-    ledger.start_tool_call(
-        tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={},
-        title="Listing documents",
-    )
-
-    with pytest.raises(
-        ChatStreamArtifactContractError,
-        match="Tool output for 'call-list' tool name must be a non-empty string",
-    ):
-        ledger.complete_tool_call(
-            "call-list",
-            ToolOutputResult(status="success", output=[], tool_name=""),
         )
 
 
