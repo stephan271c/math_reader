@@ -41,6 +41,15 @@ VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 
 type ChatMetadataJson = ChatMessageMetadata | GeneratedContextMetadata
 
+
+class ChatMessagesMissingError(RuntimeError):
+    def __init__(self, *, thread_id: UUID, missing_message_ids: Sequence[UUID]) -> None:
+        self.thread_id = thread_id
+        self.missing_message_ids = tuple(missing_message_ids)
+        missing = ", ".join(str(message_id) for message_id in missing_message_ids)
+        super().__init__(f"Chat messages not found for thread {thread_id}: {missing}.")
+
+
 _CHAT_METADATA_KEYS = frozenset(
     (
         "selection",
@@ -140,7 +149,12 @@ class ChatRepository:
         )
 
     async def get_latest_visible_message(self, thread_id: UUID) -> ChatMessage | None:
-        return await self.session.scalar(_latest_visible_message_select(thread_id))
+        statement = (
+            _visible_messages_select(thread_id)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+        return await self.session.scalar(statement)
 
     async def get_latest_human_message(self, thread_id: UUID) -> ChatMessage | None:
         return await self.session.scalar(
@@ -229,11 +243,15 @@ class ChatRepository:
             .where(ChatMessage.id.in_(message_ids))
         )
         messages_by_id = {UUID(str(message.id)): message for message in result.all()}
-        return [
-            messages_by_id[message_id]
-            for message_id in message_ids
-            if message_id in messages_by_id
+        missing_message_ids = [
+            message_id for message_id in message_ids if message_id not in messages_by_id
         ]
+        if missing_message_ids:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=missing_message_ids,
+            )
+        return [messages_by_id[message_id] for message_id in message_ids]
 
     async def list_generated_context_records_for_human(
         self,
@@ -407,17 +425,11 @@ class ChatRepository:
         )
 
 
-def _visible_message_filters(
-    thread_id: UUID,
-) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
-    return (
+def _visible_messages_select(thread_id: UUID):
+    return select(ChatMessage).where(
         _sql_bool(ChatMessage.thread_id == thread_id),
         _sql_bool(ChatMessage.role.in_(VISIBLE_CHAT_ROLES)),
     )
-
-
-def _visible_messages_select(thread_id: UUID):
-    return select(ChatMessage).where(*_visible_message_filters(thread_id))
 
 
 def _generated_context_message_filters(
@@ -436,14 +448,6 @@ def _generated_context_messages_select(thread_id: UUID):
 
 def _generated_context_messages_delete(thread_id: UUID):
     return delete(ChatMessage).where(*_generated_context_message_filters(thread_id))
-
-
-def _latest_visible_message_select(thread_id: UUID):
-    return (
-        _visible_messages_select(thread_id)
-        .order_by(ChatMessage.created_at.desc())
-        .limit(1)
-    )
 
 
 def _human_messages_select(thread_id: UUID):

@@ -23,7 +23,6 @@ from app.observability.contracts import (
     ObservabilityEventRecord,
 )
 from app.observability.service import ObservabilityService
-from app.observability.timing import duration_ms_since
 from doc_processing.llm_io.usage import (
     dict_or_none,
     normalize_llm_usage,
@@ -164,10 +163,6 @@ async def record_chat_stream_timing(
 
 def new_llm_call_id() -> str:
     return f"llm_{uuid4()}"
-
-
-def duration_ms(started_at: float) -> int:
-    return duration_ms_since(started_at)
 
 
 def _response_ai_message(response: Any) -> AIMessage | None:

@@ -11,7 +11,7 @@ from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.chat.repository import ChatRepository
+from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from app.projects.models import Project
 
 
@@ -169,6 +169,75 @@ async def test_replace_context_messages_for_human_persists_generated_context_col
     assert message.is_generated_context is True
     assert message.context_event == "active_selection"
     assert UUID(str(message.context_human_message_id)) == human_id
+
+
+async def test_list_messages_by_ids_returns_empty_for_empty_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        assert (
+            await ChatRepository(session).list_messages_by_ids(
+                thread_id=uuid4(),
+                message_ids=[],
+            )
+            == []
+        )
+
+
+async def test_list_messages_by_ids_preserves_requested_order(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    first_id = uuid4()
+    second_id = uuid4()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="first",
+            message_id=first_id,
+        )
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="second",
+            message_id=second_id,
+        )
+
+        messages = await repository.list_messages_by_ids(
+            thread_id=thread_id,
+            message_ids=[second_id, first_id],
+        )
+
+    assert [UUID(str(message.id)) for message in messages] == [second_id, first_id]
+
+
+async def test_list_messages_by_ids_rejects_missing_requested_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, thread_id = await _seed_thread(session_factory)
+    existing_id = uuid4()
+    missing_id = uuid4()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="existing",
+            message_id=existing_id,
+        )
+
+        with pytest.raises(ChatMessagesMissingError, match=str(missing_id)) as exc_info:
+            await repository.list_messages_by_ids(
+                thread_id=thread_id,
+                message_ids=[existing_id, missing_id],
+            )
+
+    assert exc_info.value.thread_id == thread_id
+    assert exc_info.value.missing_message_ids == (missing_id,)
 
 
 async def test_list_generated_context_records_for_human_ignores_metadata_only_rows(

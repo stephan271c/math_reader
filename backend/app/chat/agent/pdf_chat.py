@@ -33,10 +33,10 @@ from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import (
     ChatObservabilityRecorder,
-    duration_ms,
     new_llm_call_id,
 )
 from app.observability.contracts import CorrelationSnapshot
+from app.observability.timing import duration_ms_since
 
 
 type PdfChatStreamMode = (
@@ -254,7 +254,7 @@ class RecordPdfChatModelCallMiddleware(
             await recorder.record_model_failure(
                 model=model,
                 llm_call_id=llm_call_id,
-                duration_ms=duration_ms(started_at),
+                duration_ms=duration_ms_since(started_at),
                 exc=exc,
             )
             raise
@@ -262,7 +262,7 @@ class RecordPdfChatModelCallMiddleware(
             model=model,
             response=response,
             llm_call_id=llm_call_id,
-            duration_ms=duration_ms(started_at),
+            duration_ms=duration_ms_since(started_at),
         )
         return response
 

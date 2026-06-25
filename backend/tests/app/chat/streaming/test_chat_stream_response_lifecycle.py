@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
-import app.chat.observability as chat_observability
 from app.chat.runs.service import PreparedChatRun
 from app.chat.runs.turn_locks import ThreadTurnLockManager
 from app.chat.streaming import response as streaming_response
@@ -170,7 +169,7 @@ async def test_stream_finalization_duration_contract_failure_propagates(
         "record_chat_stream_timing",
         capture_record_chat_stream_timing,
     )
-    monkeypatch.setattr(chat_observability, "duration_ms_since", reject_duration)
+    monkeypatch.setattr(streaming_response, "duration_ms_since", reject_duration)
 
     with pytest.raises(ValueError, match="Impossible negative duration_ms"):
         [

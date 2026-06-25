@@ -11,7 +11,7 @@ from app.chat.agent.runtime import get_pdf_chat_agent
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
-from app.chat.observability import duration_ms, record_chat_stream_timing
+from app.chat.observability import record_chat_stream_timing
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.persistence import (
@@ -30,6 +30,7 @@ from app.chat.runs.turn_locks import ThreadTurnLock
 from app.core.request_id import require_request_id
 from app.observability.app_state import require_observability_service
 from app.observability.contracts import CorrelationSnapshot
+from app.observability.timing import duration_ms_since
 
 __all__ = [
     "stream_chat_response",
@@ -142,7 +143,7 @@ async def stream_chat_response(
                 service=require_observability_service(request),
                 correlation=correlation,
                 status=status or "failed",
-                duration_ms=duration_ms(started_at),
+                duration_ms=duration_ms_since(started_at),
                 error_type=error_type,
                 error_message=error_message,
             )
