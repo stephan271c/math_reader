@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, fields, is_dataclass, replace
 from uuid import UUID, uuid4
 
 import pytest
@@ -134,6 +134,32 @@ def test_message_update_plan_metadata_is_copy_isolated() -> None:
     }
 
 
+def test_generated_context_message_draft_is_simple_dataclass_dto() -> None:
+    metadata_json = {
+        "reading_position": {
+            "current_pdf_name": "original.pdf",
+            "document_id": "document-1",
+        },
+        "current_pdf_page": None,
+    }
+    draft = GeneratedContextMessageDraft(
+        event="reading_position",
+        content="Reading original.pdf",
+        metadata_json=metadata_json,
+    )
+
+    assert is_dataclass(draft)
+    assert [field.name for field in fields(draft)] == [
+        "event",
+        "content",
+        "metadata_json",
+    ]
+    assert replace(draft, content="Updated").metadata_json is metadata_json
+
+    metadata_json["reading_position"]["current_pdf_name"] = "mutated.pdf"
+    assert draft.metadata_json["reading_position"]["current_pdf_name"] == "mutated.pdf"
+
+
 def test_generated_context_draft_metadata_is_copy_isolated_in_replacement_plan() -> (
     None
 ):
@@ -165,10 +191,14 @@ def test_generated_context_draft_metadata_is_copy_isolated_in_replacement_plan()
         "current_pdf_page": None,
     }
 
-    projected_metadata = plan.generated_context_drafts[0].metadata_json
+    projected_metadata = plan.generated_context_draft_projections()[0].metadata_json
     projected_metadata["reading_position"]["current_pdf_name"] = "accessor-mutated.pdf"
 
-    assert plan.generated_context_drafts[0].metadata_json == {
+    plan.generated_context_drafts[0].metadata_json["reading_position"][
+        "current_pdf_name"
+    ] = "public-view-mutated.pdf"
+
+    assert plan.generated_context_draft_projections()[0].metadata_json == {
         "reading_position": {
             "current_pdf_name": "original.pdf",
             "document_id": "document-1",

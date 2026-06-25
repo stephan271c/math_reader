@@ -4,6 +4,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from app.chat.context.generated_context_event_types import ContextEvent
+from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.message_metadata_types import ChatMessageMetadata
 from app.chat.enums import ChatMessageRole
@@ -37,6 +39,31 @@ class ChatMessageUpdatePlan:
 
 
 @dataclass(frozen=True, slots=True)
+class _GeneratedContextDraftSnapshot:
+    event: ContextEvent
+    content: str
+    _metadata_json: GeneratedContextMetadata = field(repr=False, compare=True)
+
+    @classmethod
+    def from_draft(
+        cls,
+        draft: GeneratedContextMessageDraft,
+    ) -> _GeneratedContextDraftSnapshot:
+        return cls(
+            event=draft.event,
+            content=draft.content,
+            _metadata_json=_copy_generated_context_metadata(draft.metadata_json),
+        )
+
+    def to_draft_projection(self) -> GeneratedContextMessageDraft:
+        return GeneratedContextMessageDraft(
+            event=self.event,
+            content=self.content,
+            metadata_json=_copy_generated_context_metadata(self._metadata_json),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ChatReplacementPlan:
     expected_tail_message_ids: tuple[UUID, ...]
     human_message_id: UUID
@@ -44,8 +71,15 @@ class ChatReplacementPlan:
     delete_message_ids: tuple[UUID, ...] = ()
     update_human_message: ChatMessageUpdatePlan | None = None
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
+    _generated_context_draft_snapshots: tuple[_GeneratedContextDraftSnapshot, ...] = (
+        field(default=(), init=False, repr=False, compare=True)
+    )
 
     def __post_init__(self) -> None:
+        generated_context_snapshots = tuple(
+            _GeneratedContextDraftSnapshot.from_draft(draft)
+            for draft in self.generated_context_drafts
+        )
         object.__setattr__(
             self,
             "expected_tail_message_ids",
@@ -59,7 +93,15 @@ class ChatReplacementPlan:
         object.__setattr__(
             self,
             "generated_context_drafts",
-            tuple(self.generated_context_drafts),
+            tuple(
+                snapshot.to_draft_projection()
+                for snapshot in generated_context_snapshots
+            ),
+        )
+        object.__setattr__(
+            self,
+            "_generated_context_draft_snapshots",
+            generated_context_snapshots,
         )
         if self.update_human_message is None:
             self._validate_rerun()
@@ -100,6 +142,14 @@ class ChatReplacementPlan:
             delete_message_ids=delete_message_ids,
             update_human_message=update_human_message,
             generated_context_drafts=generated_context_drafts,
+        )
+
+    def generated_context_draft_projections(
+        self,
+    ) -> tuple[GeneratedContextMessageDraft, ...]:
+        return tuple(
+            snapshot.to_draft_projection()
+            for snapshot in self._generated_context_draft_snapshots
         )
 
     def _validate_rerun(self) -> None:
@@ -190,7 +240,7 @@ async def apply_replacement_plan(
         thread_id=thread_id,
         human_message_id=replacement_plan.human_message_id,
         turn_id=replacement_plan.turn_id,
-        generated_context_drafts=replacement_plan.generated_context_drafts,
+        generated_context_drafts=replacement_plan.generated_context_draft_projections(),
     )
 
     if replacement_plan.update_human_message is not None:
@@ -260,4 +310,10 @@ def _copy_chat_message_metadata(
 ) -> ChatMessageMetadata | None:
     if metadata_json is None:
         return None
+    return deepcopy(metadata_json)
+
+
+def _copy_generated_context_metadata(
+    metadata_json: GeneratedContextMetadata,
+) -> GeneratedContextMetadata:
     return deepcopy(metadata_json)
