@@ -105,7 +105,17 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                         }
                     ],
                 },
-                "projectDocumentSnapshots": [],
+                "projectDocumentSnapshots": [
+                    {
+                        "id": "doc-1",
+                        "title": "Paper.pdf",
+                        "status": "ocr_ready",
+                        "checksum_sha256": "checksum",
+                        "source_pdf_sha256": None,
+                        "ocr_markdown_sha256": None,
+                        "ocr_blocks_sha256": None,
+                    }
+                ],
                 "initialCurrentPdfName": "Paper.pdf",
                 "initialCurrentPdfDocumentId": "doc-1",
                 "initialCurrentPdfPage": {

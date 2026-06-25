@@ -71,16 +71,49 @@ def _pdf_chat_context_baseline(
     current_pdf_document_id: str | None = None,
     current_pdf_page: CurrentPdfPageContext | None = None,
 ) -> PdfChatContextBaseline:
-    return {
-        "projectDocuments": {
-            "total_count": 0,
-            "rendered_count": 0,
+    baseline_document_id = current_pdf_document_id
+    if baseline_document_id is None and current_pdf_page is not None:
+        baseline_document_id = current_pdf_page["document_id"]
+
+    project_documents = {
+        "total_count": 0,
+        "rendered_count": 0,
+        "truncated": False,
+        "items": [],
+    }
+    project_document_snapshots = []
+    if baseline_document_id is not None:
+        title = current_pdf_name or "Current PDF"
+        project_documents = {
+            "total_count": 1,
+            "rendered_count": 1,
             "truncated": False,
-            "items": [],
-        },
-        "projectDocumentSnapshots": [],
+            "items": [
+                {
+                    "id": baseline_document_id,
+                    "title": title,
+                    "status": "no_ocr_markdown",
+                    "is_current": True,
+                }
+            ],
+        }
+        project_document_snapshots = [
+            {
+                "id": baseline_document_id,
+                "title": title,
+                "status": "uploaded",
+                "checksum_sha256": None,
+                "source_pdf_sha256": None,
+                "ocr_markdown_sha256": None,
+                "ocr_blocks_sha256": None,
+            }
+        ]
+
+    return {
+        "projectDocuments": project_documents,
+        "projectDocumentSnapshots": project_document_snapshots,
         "initialCurrentPdfName": current_pdf_name,
-        "initialCurrentPdfDocumentId": current_pdf_document_id,
+        "initialCurrentPdfDocumentId": baseline_document_id,
         "initialCurrentPdfPage": current_pdf_page,
     }
 

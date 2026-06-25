@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any, cast
 from uuid import uuid4
 
@@ -90,6 +91,123 @@ def _valid_context_baseline_metadata() -> dict[str, object]:
     }
 
 
+def _valid_truncated_context_baseline_metadata() -> dict[str, object]:
+    first_snapshot = _baseline_snapshot("doc-1", title="Paper.pdf")
+    second_snapshot = _baseline_snapshot("doc-2", title="Appendix.pdf")
+    return {
+        "projectDocuments": {
+            "total_count": 2,
+            "rendered_count": 1,
+            "truncated": True,
+            "items": [
+                {
+                    "id": "doc-1",
+                    "title": "Paper.pdf",
+                    "status": "no_ocr_markdown",
+                    "is_current": True,
+                }
+            ],
+        },
+        "projectDocumentSnapshots": [
+            first_snapshot.to_metadata(),
+            second_snapshot.to_metadata(),
+        ],
+        "initialCurrentPdfName": "Paper.pdf",
+        "initialCurrentPdfDocumentId": "doc-1",
+        "initialCurrentPdfPage": None,
+    }
+
+
+def _copied_valid_context_baseline_metadata() -> dict[str, Any]:
+    return cast(dict[str, Any], deepcopy(_valid_context_baseline_metadata()))
+
+
+def _incoherent_context_baseline_metadata(
+    mutation: str,
+) -> dict[str, Any]:
+    metadata = _copied_valid_context_baseline_metadata()
+    project_documents = metadata["projectDocuments"]
+    items = project_documents["items"]
+
+    if mutation == "rendered_count_mismatch":
+        project_documents["rendered_count"] = 0
+    elif mutation == "rendered_count_exceeds_total":
+        project_documents["total_count"] = 0
+    elif mutation == "negative_total_count":
+        project_documents["total_count"] = -1
+    elif mutation == "negative_rendered_count":
+        project_documents["rendered_count"] = -1
+    elif mutation == "untruncated_fewer_rendered_than_total":
+        project_documents["total_count"] = 2
+        metadata["projectDocumentSnapshots"] = [
+            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+        ]
+    elif mutation == "truncated_all_documents_rendered":
+        project_documents["truncated"] = True
+    elif mutation == "snapshot_count_mismatch":
+        metadata["projectDocumentSnapshots"] = []
+    elif mutation == "duplicate_snapshot_ids":
+        metadata["projectDocumentSnapshots"] = [
+            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+        ]
+        project_documents["total_count"] = 2
+        project_documents["truncated"] = True
+    elif mutation == "duplicate_manifest_item_ids":
+        project_documents["total_count"] = 2
+        project_documents["rendered_count"] = 2
+        project_documents["items"] = [items[0], {**items[0], "is_current": False}]
+        metadata["projectDocumentSnapshots"] = [
+            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+        ]
+    elif mutation == "manifest_item_missing_from_snapshots":
+        items[0]["id"] = "doc-missing"
+    elif mutation == "title_mismatch":
+        items[0]["title"] = "Different.pdf"
+    elif mutation == "multiple_current_items":
+        project_documents["total_count"] = 2
+        project_documents["rendered_count"] = 2
+        project_documents["items"] = [
+            items[0],
+            {
+                "id": "doc-2",
+                "title": "Appendix.pdf",
+                "status": "no_ocr_markdown",
+                "is_current": True,
+            },
+        ]
+        metadata["projectDocumentSnapshots"] = [
+            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+        ]
+    elif mutation == "current_item_mismatches_initial_current_id":
+        metadata["initialCurrentPdfDocumentId"] = "doc-2"
+        metadata["initialCurrentPdfPage"] = None
+        project_documents["total_count"] = 2
+        project_documents["truncated"] = True
+        metadata["projectDocumentSnapshots"] = [
+            _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+            _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+        ]
+    elif mutation == "initial_current_id_missing_from_snapshots":
+        metadata["initialCurrentPdfDocumentId"] = "doc-missing"
+        metadata["initialCurrentPdfPage"] = None
+    elif mutation == "page_document_id_mismatch":
+        metadata["initialCurrentPdfPage"]["document_id"] = "doc-2"
+    elif mutation == "page_without_initial_current_id":
+        metadata["initialCurrentPdfDocumentId"] = None
+        items[0]["is_current"] = False
+    elif mutation == "current_item_without_initial_current_id":
+        metadata["initialCurrentPdfDocumentId"] = None
+        metadata["initialCurrentPdfPage"] = None
+    else:
+        raise AssertionError(f"Unhandled mutation: {mutation}")
+
+    return metadata
+
+
 def test_project_document_baseline_snapshot_metadata_rejects_absent_digest_keys() -> (
     None
 ):
@@ -115,9 +233,9 @@ def test_selection_with_trusted_document_title_uses_complete_baseline_snapshot()
     }
     baseline = {
         "projectDocuments": {
-            "total_count": 0,
+            "total_count": 1,
             "rendered_count": 0,
-            "truncated": False,
+            "truncated": True,
             "items": [],
         },
         "projectDocumentSnapshots": [
@@ -204,6 +322,33 @@ def test_pdf_chat_context_baseline_from_metadata_accepts_valid_full_baseline() -
     }
 
 
+def test_pdf_chat_context_baseline_from_metadata_accepts_valid_truncated_baseline() -> (
+    None
+):
+    baseline = pdf_chat_context_baseline_from_metadata(
+        _valid_truncated_context_baseline_metadata()
+    )
+
+    assert baseline is not None
+    assert baseline["projectDocuments"] == {
+        "total_count": 2,
+        "rendered_count": 1,
+        "truncated": True,
+        "items": [
+            {
+                "id": "doc-1",
+                "title": "Paper.pdf",
+                "status": "no_ocr_markdown",
+                "is_current": True,
+            }
+        ],
+    }
+    assert baseline["projectDocumentSnapshots"] == [
+        _baseline_snapshot("doc-1", title="Paper.pdf").to_metadata(),
+        _baseline_snapshot("doc-2", title="Appendix.pdf").to_metadata(),
+    ]
+
+
 def test_pdf_chat_context_baseline_from_metadata_drops_unknown_legacy_key() -> None:
     baseline = pdf_chat_context_baseline_from_metadata(
         _valid_context_baseline_metadata()
@@ -253,6 +398,39 @@ def test_pdf_chat_context_baseline_from_metadata_rejects_malformed_known_fields(
     metadata: object,
 ) -> None:
     assert pdf_chat_context_baseline_from_metadata(metadata) is None
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "rendered_count_mismatch",
+        "rendered_count_exceeds_total",
+        "negative_total_count",
+        "negative_rendered_count",
+        "untruncated_fewer_rendered_than_total",
+        "truncated_all_documents_rendered",
+        "snapshot_count_mismatch",
+        "duplicate_snapshot_ids",
+        "duplicate_manifest_item_ids",
+        "manifest_item_missing_from_snapshots",
+        "title_mismatch",
+        "multiple_current_items",
+        "current_item_mismatches_initial_current_id",
+        "initial_current_id_missing_from_snapshots",
+        "page_document_id_mismatch",
+        "page_without_initial_current_id",
+        "current_item_without_initial_current_id",
+    ],
+)
+def test_pdf_chat_context_baseline_from_metadata_rejects_incoherent_baselines(
+    mutation: str,
+) -> None:
+    assert (
+        pdf_chat_context_baseline_from_metadata(
+            _incoherent_context_baseline_metadata(mutation)
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -325,6 +503,41 @@ async def test_malformed_existing_context_baseline_raises_without_rebuild() -> N
                 "page_number": 1,
             },
         },
+    }
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json=original_metadata.copy(),
+    )
+
+    with pytest.raises(
+        ChatContextBaselineInvalidError,
+        match="Persisted chat context baseline metadata is invalid",
+    ):
+        await ensure_context_baseline(
+            thread=thread,
+            current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
+            current_page={
+                "document_id": "doc-fresh",
+                "page_index": 2,
+                "page_number": 3,
+            },
+            document_loader=cast(Any, loader),
+        )
+
+    assert loader.list_calls == 0
+    assert loader.session.flush_calls == 0
+    assert thread.metadata_json == original_metadata
+
+
+async def test_incoherent_existing_context_baseline_raises_without_rebuild() -> None:
+    document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
+    loader = _FakeBaselineDocumentLoader([document])
+    original_metadata = {
+        "retained": "thread metadata",
+        "context_baseline": _incoherent_context_baseline_metadata(
+            "snapshot_count_mismatch"
+        ),
     }
     thread = ChatThread(
         project_id=uuid4(),

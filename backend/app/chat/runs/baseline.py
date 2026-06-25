@@ -6,6 +6,7 @@ from typing import cast
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.metadata_coercion import coerce_current_pdf_page_context
 from app.chat.context.project_document_context_types import (
+    ProjectDocumentsContext,
     project_documents_context_from_metadata,
 )
 from app.chat.context.project_documents import (
@@ -82,12 +83,12 @@ def pdf_chat_context_baseline_from_metadata(
     raw_snapshots = metadata.get("projectDocumentSnapshots")
     if not isinstance(raw_snapshots, list):
         return None
-    snapshots = []
+    snapshots: list[ProjectDocumentSnapshot] = []
     for raw_snapshot in raw_snapshots:
         snapshot = ProjectDocumentSnapshot.from_metadata(raw_snapshot)
         if snapshot is None:
             return None
-        snapshots.append(snapshot.to_metadata())
+        snapshots.append(snapshot)
 
     current_pdf_name = metadata.get("initialCurrentPdfName")
     if current_pdf_name is not None and not isinstance(current_pdf_name, str):
@@ -107,13 +108,87 @@ def pdf_chat_context_baseline_from_metadata(
         if page is None:
             return None
 
+    if not _is_valid_project_document_baseline(
+        project_documents=project_documents,
+        snapshots=snapshots,
+        current_pdf_document_id=current_pdf_document_id,
+        page=page,
+    ):
+        return None
+
     return {
         "projectDocuments": project_documents,
-        "projectDocumentSnapshots": snapshots,
+        "projectDocumentSnapshots": [snapshot.to_metadata() for snapshot in snapshots],
         "initialCurrentPdfName": current_pdf_name,
         "initialCurrentPdfDocumentId": current_pdf_document_id,
         "initialCurrentPdfPage": page,
     }
+
+
+def _is_valid_project_document_baseline(
+    *,
+    project_documents: ProjectDocumentsContext,
+    snapshots: list[ProjectDocumentSnapshot],
+    current_pdf_document_id: str | None,
+    page: CurrentPdfPageContext | None,
+) -> bool:
+    total_count = project_documents["total_count"]
+    rendered_count = project_documents["rendered_count"]
+    items = project_documents["items"]
+    truncated = project_documents["truncated"]
+
+    if total_count < 0 or rendered_count < 0:
+        return False
+    if rendered_count != len(items):
+        return False
+    if rendered_count > total_count:
+        return False
+    if not truncated and rendered_count != total_count:
+        return False
+    if truncated and rendered_count >= total_count:
+        return False
+    if len(snapshots) != total_count:
+        return False
+
+    snapshot_by_id: dict[str, ProjectDocumentSnapshot] = {}
+    for snapshot in snapshots:
+        if snapshot.id in snapshot_by_id:
+            return False
+        snapshot_by_id[snapshot.id] = snapshot
+
+    if (
+        current_pdf_document_id is not None
+        and current_pdf_document_id not in snapshot_by_id
+    ):
+        return False
+
+    if page is not None:
+        if current_pdf_document_id is None:
+            return False
+        if page["document_id"] != current_pdf_document_id:
+            return False
+
+    current_item_ids: list[str] = []
+    manifest_item_ids: set[str] = set()
+    for item in items:
+        item_id = item["id"]
+        if item_id in manifest_item_ids:
+            return False
+        manifest_item_ids.add(item_id)
+
+        snapshot = snapshot_by_id.get(item_id)
+        if snapshot is None:
+            return False
+        if item["title"] != snapshot.title:
+            return False
+        if item["is_current"]:
+            current_item_ids.append(item_id)
+
+    if len(current_item_ids) > 1:
+        return False
+    if current_pdf_document_id is None:
+        return not current_item_ids
+    return not current_item_ids or current_item_ids[0] == current_pdf_document_id
 
 
 def selection_with_trusted_document_title(

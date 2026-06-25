@@ -56,10 +56,23 @@ async def test_project_document_context_diff_loads_once_and_classifies_documents
     loader = CountingProjectDocumentLoader([added, changed_after, unchanged])
     baseline: PdfChatContextBaseline = {
         "projectDocuments": {
-            "total_count": 0,
-            "rendered_count": 0,
+            "total_count": 2,
+            "rendered_count": 2,
             "truncated": False,
-            "items": [],
+            "items": [
+                {
+                    "id": changed_before.id,
+                    "title": changed_before.title,
+                    "status": "no_ocr_markdown",
+                    "is_current": False,
+                },
+                {
+                    "id": unchanged.id,
+                    "title": unchanged.title,
+                    "status": "no_ocr_markdown",
+                    "is_current": False,
+                },
+            ],
         },
         "projectDocumentSnapshots": [
             changed_before.to_metadata(),
