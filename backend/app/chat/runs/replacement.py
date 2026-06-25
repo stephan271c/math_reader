@@ -26,6 +26,107 @@ class ChatReplacementPlan:
     update_human_message: ChatMessageUpdatePlan | None = None
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = ()
 
+    def __post_init__(self) -> None:
+        if self.update_human_message is None:
+            self._validate_rerun()
+        else:
+            self._validate_edit()
+
+    @classmethod
+    def for_rerun(
+        cls,
+        *,
+        assistant_message_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = (),
+    ) -> ChatReplacementPlan:
+        return cls(
+            expected_tail_message_ids=(assistant_message_id,),
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            delete_message_ids=(assistant_message_id,),
+            generated_context_drafts=generated_context_drafts,
+        )
+
+    @classmethod
+    def for_edit(
+        cls,
+        *,
+        human_message_id: UUID,
+        turn_id: UUID,
+        delete_message_ids: tuple[UUID, ...],
+        update_human_message: ChatMessageUpdatePlan,
+        generated_context_drafts: tuple[GeneratedContextMessageDraft, ...] = (),
+    ) -> ChatReplacementPlan:
+        return cls(
+            expected_tail_message_ids=(human_message_id, *delete_message_ids),
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            delete_message_ids=delete_message_ids,
+            update_human_message=update_human_message,
+            generated_context_drafts=generated_context_drafts,
+        )
+
+    def _validate_rerun(self) -> None:
+        if len(self.expected_tail_message_ids) != 1:
+            raise ValueError(
+                "Rerun replacement requires exactly one expected assistant message."
+            )
+        if self.delete_message_ids != self.expected_tail_message_ids:
+            raise ValueError(
+                "Rerun replacement delete ids must match the expected assistant message."
+            )
+        assistant_message_id = self.expected_tail_message_ids[0]
+        if assistant_message_id == self.human_message_id:
+            raise ValueError(
+                "Rerun replacement assistant message id must differ from the human "
+                "message id."
+            )
+
+    def _validate_edit(self) -> None:
+        update_plan = self.update_human_message
+        if update_plan is None:
+            raise ValueError("Edit replacement requires a human message update plan.")
+        if not self.expected_tail_message_ids:
+            raise ValueError("Edit replacement expected tail cannot be empty.")
+        if self.expected_tail_message_ids[0] != self.human_message_id:
+            raise ValueError(
+                "Edit replacement expected tail must start with the human message id."
+            )
+        if self.delete_message_ids != self.expected_tail_message_ids[1:]:
+            raise ValueError(
+                "Edit replacement delete ids must match the expected tail suffix."
+            )
+        if self.human_message_id in self.delete_message_ids:
+            raise ValueError(
+                "Edit replacement delete ids must not include the human message id."
+            )
+        self._ensure_unique_message_ids(
+            "Edit replacement expected tail",
+            self.expected_tail_message_ids,
+        )
+        self._ensure_unique_message_ids(
+            "Edit replacement delete ids",
+            self.delete_message_ids,
+        )
+        if update_plan.message_id != self.human_message_id:
+            raise ValueError(
+                "Edit replacement update message id must match the human message id."
+            )
+        if update_plan.turn_id != self.turn_id:
+            raise ValueError(
+                "Edit replacement update turn id must match the replacement turn id."
+            )
+
+    @staticmethod
+    def _ensure_unique_message_ids(
+        field_name: str,
+        message_ids: tuple[UUID, ...],
+    ) -> None:
+        if len(set(message_ids)) != len(message_ids):
+            raise ValueError(f"{field_name} must not contain duplicate ids.")
+
 
 async def apply_replacement_plan(
     *,
@@ -44,6 +145,13 @@ async def apply_replacement_plan(
         actual_tail=actual_tail,
         replacement_plan=replacement_plan,
     )
+    if replacement_plan.update_human_message is None:
+        await _ensure_rerun_human_message_turn(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=replacement_plan,
+        )
+
     await repository.replace_context_messages_for_human(
         thread_id=thread_id,
         human_message_id=replacement_plan.human_message_id,
@@ -67,22 +175,6 @@ async def apply_replacement_plan(
             metadata_json=update_plan.metadata_json,
             turn_id=update_plan.turn_id,
         )
-    else:
-        human_message = await repository.get_message_by_role(
-            thread_id=thread_id,
-            message_id=replacement_plan.human_message_id,
-            role=ChatMessageRole.human,
-        )
-        if human_message is None:
-            raise RuntimeError(
-                "Cannot apply chat replacement; human message "
-                f"{replacement_plan.human_message_id} not found."
-            )
-        if getattr(human_message, "turn_id", None) is None:
-            await repository.assign_message_turn_id(
-                human_message,
-                turn_id=replacement_plan.turn_id,
-            )
 
     delete_messages = await repository.list_messages_by_ids(
         thread_id=thread_id,
@@ -90,6 +182,30 @@ async def apply_replacement_plan(
     )
     if delete_messages:
         await repository.delete_messages(delete_messages)
+
+
+async def _ensure_rerun_human_message_turn(
+    *,
+    repository: ChatRepository,
+    thread_id: UUID,
+    replacement_plan: ChatReplacementPlan,
+) -> None:
+    human_message = await repository.get_message_by_role(
+        thread_id=thread_id,
+        message_id=replacement_plan.human_message_id,
+        role=ChatMessageRole.human,
+    )
+    if human_message is None:
+        raise RuntimeError(
+            "Cannot apply chat replacement; human message "
+            f"{replacement_plan.human_message_id} not found."
+        )
+    if human_message.turn_id != replacement_plan.turn_id:
+        raise RuntimeError(
+            "Cannot apply chat replacement; human message "
+            f"{replacement_plan.human_message_id} has turn id "
+            f"{human_message.turn_id}, expected {replacement_plan.turn_id}."
+        )
 
 
 def _ensure_replacement_tail(

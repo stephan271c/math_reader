@@ -186,3 +186,64 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
         "Answer 1: Original stale edit",
         "Concurrent answer",
     ]
+
+
+@pytest.mark.parametrize("stored_turn_id", [None, uuid4()])
+async def test_rerun_replacement_requires_existing_human_turn_id(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    stored_turn_id: UUID | None,
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Rerun turn id"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original rerun turn id"},
+    )
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, _service_request(app)
+        ).prepare_rerun_for_streaming(
+            thread_id=UUID(thread["id"]),
+            assistant_message_id=UUID(messages[-1]["id"]),
+            payload=ChatRerunRequest(),
+        )
+    assert prepared.replacement_plan is not None
+    assert stored_turn_id != prepared.turn_id
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        human_message = await repository.get_message(
+            thread_id=UUID(thread["id"]),
+            message_id=prepared.human_message_id,
+        )
+        assert human_message is not None
+        human_message.turn_id = stored_turn_id
+        await session.commit()
+
+    with pytest.raises(RuntimeError, match="has turn id"):
+        await persist_assistant_message(
+            thread_id=UUID(thread["id"]),
+            assistant_message_id=uuid4(),
+            turn_id=prepared.turn_id,
+            emitted_text="Replacement",
+            persisted_ui_parts=[],
+            replacement_plan=prepared.replacement_plan,
+        )
+
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert [message["content"] for message in messages] == [
+        "Original rerun turn id",
+        "Answer 1: Original rerun turn id",
+    ]

@@ -198,11 +198,10 @@ class ChatRunService:
             title_text=human_message.content,
             context=replay.resolved_context.chat_context,
             checkpoint_id=replay.checkpoint_id,
-            replacement_plan=ChatReplacementPlan(
-                expected_tail_message_ids=(assistant_id,),
+            replacement_plan=ChatReplacementPlan.for_rerun(
+                assistant_message_id=assistant_id,
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
-                delete_message_ids=(assistant_id,),
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
         )
@@ -266,11 +265,7 @@ class ChatRunService:
             title_text=payload.message,
             context=replay.resolved_context.chat_context,
             checkpoint_id=replay.checkpoint_id,
-            replacement_plan=ChatReplacementPlan(
-                expected_tail_message_ids=(
-                    replay.human_message_id,
-                    *following_message_ids,
-                ),
+            replacement_plan=ChatReplacementPlan.for_edit(
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=following_message_ids,
