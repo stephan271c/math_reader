@@ -18,6 +18,7 @@ def _collect_for_source(
     relative_to: Path,
     forbidden_prefixes: set[str],
     allowed_imports: tuple[AllowedImport, ...] = (),
+    resolve_relative_imports: bool = False,
 ) -> list[ImportViolation]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
@@ -26,6 +27,7 @@ def _collect_for_source(
         forbidden_prefixes,
         relative_to=relative_to,
         allowed_imports=allowed_imports,
+        resolve_relative_imports=resolve_relative_imports,
     )
 
 
@@ -50,6 +52,48 @@ def test_import_from_symbol_is_checked_as_module_and_imported_symbol(
 
     assert [violation.name for violation in module_violations] == ["package"]
     assert [violation.name for violation in symbol_violations] == ["package.symbol"]
+
+
+def test_relative_imports_are_skipped_by_default(tmp_path: Path) -> None:
+    path = tmp_path / "doc_processing" / "layout" / "example.py"
+
+    assert (
+        _collect_for_source(
+            "from ..extraction.statement_spans import recover_statement_spans\n",
+            path=path,
+            relative_to=tmp_path,
+            forbidden_prefixes={"doc_processing.extraction.statement_spans"},
+        )
+        == []
+    )
+
+
+def test_relative_imports_can_be_resolved_before_policy_check(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "doc_processing" / "layout" / "example.py"
+    violations = _collect_for_source(
+        "\n".join(
+            [
+                "from ..extraction.statement_spans import recover_statement_spans",
+                "from ..extraction import statement_offsets",
+            ]
+        ),
+        path=path,
+        relative_to=tmp_path,
+        forbidden_prefixes={
+            "doc_processing.extraction.statement_offsets",
+            "doc_processing.extraction.statement_spans",
+        },
+        resolve_relative_imports=True,
+    )
+
+    assert [
+        (violation.line, violation.kind, violation.name) for violation in violations
+    ] == [
+        (1, "from", "doc_processing.extraction.statement_spans"),
+        (2, "from", "doc_processing.extraction.statement_offsets"),
+    ]
 
 
 def test_exact_import_from_allowance_only_allows_that_symbol(tmp_path: Path) -> None:

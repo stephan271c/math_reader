@@ -24,6 +24,7 @@ DOC_PROCESSING_ROOT = PROJECT_ROOT / "doc_processing"
 TESTS_ROOT = PROJECT_ROOT / "tests"
 PIPELINE_ROOT = DOC_PROCESSING_ROOT / "research_pipeline"
 LATEX_UTILS_ROOT = DOC_PROCESSING_ROOT / "latex_utils"
+LAYOUT_ROOT = DOC_PROCESSING_ROOT / "layout"
 APP_ROOT = PROJECT_ROOT / "app"
 DOCUMENT_PIPELINE_ROOT = DOC_PROCESSING_ROOT / "document_pipeline"
 STATEMENT_VERIFIER_ROOT = DOC_PROCESSING_ROOT / "statement_verifier"
@@ -92,6 +93,10 @@ TEX_LINKING_CONTRACT_SYMBOLS = (
 
 def _iter_pipeline_python_files() -> list[Path]:
     return sorted(path for path in PIPELINE_ROOT.rglob("*.py") if path.is_file())
+
+
+def _iter_layout_python_files() -> list[Path]:
+    return sorted(path for path in LAYOUT_ROOT.rglob("*.py") if path.is_file())
 
 
 def _iter_non_research_doc_processing_python_files() -> list[Path]:
@@ -180,6 +185,7 @@ class ImportPolicyRule:
     forbidden_prefixes: frozenset[str]
     message: str
     allowed_imports: tuple[AllowedImport, ...] = ()
+    resolve_relative_imports: bool = False
     unavailable_modules: frozenset[str] = frozenset()
     absent_symbols: tuple[ModuleSymbolAbsence, ...] = ()
 
@@ -237,6 +243,18 @@ IMPORT_POLICY_RULES = (
         ),
         forbidden_prefixes=frozenset({"doc_processing.research_pipeline"}),
         message="latex_utils must not depend on pipeline modules:",
+    ),
+    ImportPolicyRule(
+        name="layout-no-extraction-statement-recovery",
+        paths=_iter_layout_python_files,
+        forbidden_prefixes=frozenset(
+            {
+                "doc_processing.extraction.statement_offsets",
+                "doc_processing.extraction.statement_spans",
+            }
+        ),
+        message="layout must not depend on extraction statement recovery modules:",
+        resolve_relative_imports=True,
     ),
     ImportPolicyRule(
         name="removed-latex-utils-shim-imports",
@@ -399,6 +417,7 @@ def test_import_removal_policy(rule: ImportPolicyRule) -> None:
         set(rule.forbidden_prefixes),
         relative_to=PROJECT_ROOT,
         allowed_imports=rule.allowed_imports,
+        resolve_relative_imports=rule.resolve_relative_imports,
     )
     assert not violations, f"{rule.message}\n{_render_violations(violations)}"
 

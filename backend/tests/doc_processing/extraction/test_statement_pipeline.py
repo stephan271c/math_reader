@@ -21,6 +21,7 @@ from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
 )
 from doc_processing.extraction.statement_pipeline import (
+    run_statement_pipeline,
     run_statement_pipeline_async,
 )
 from doc_processing.extraction.statement_spans import (
@@ -711,6 +712,42 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
         assert "source_chunk" not in statement
         assert "source_offsets" not in statement
         assert "proof_source_offsets" not in statement
+
+
+def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> None:
+    statement_text = "Theorem 1. Every compact metric space is bounded."
+    markdown = "\n\n".join(["# Section", statement_text])
+    ocr_blocks = [[_ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30])]]
+
+    result = run_statement_pipeline(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=statement_text, proof=None)],
+            )
+        ],
+    )
+
+    statements = result["resolved_statements"]["statements"]
+    assert len(statements) == 1
+
+    statement = statements[0]
+    statement_start = markdown.index(statement_text)
+    assert statement["statement"] == statement_text
+    assert statement["markdown_start_offset"] == statement_start
+    assert statement["markdown_end_offset"] == statement_start + len(statement_text)
+    assert statement["pdf_regions"]
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
 
 
 async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -> None:
