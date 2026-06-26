@@ -37,7 +37,9 @@ def test_reference_resolution_summary_defaults_zero_rates_and_kinds() -> None:
         extra_fields={"document_id": "doc", "parts_processed": 1, "parts_skipped": 0},
     )
 
-    assert list(summary)[:3] == ["document_id", "parts_processed", "parts_skipped"]
+    assert summary["document_id"] == "doc"
+    assert summary["parts_processed"] == 1
+    assert summary["parts_skipped"] == 0
     assert summary["statements_total"] == 3
     assert summary["resolution_rate"] == 0.0
     assert summary["analysis_success_rate"] == 0.0

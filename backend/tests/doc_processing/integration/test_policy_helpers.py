@@ -72,9 +72,33 @@ def test_exact_import_from_allowance_only_allows_that_symbol(tmp_path: Path) -> 
         )
 
     assert collect("from package.module import Allowed\n") == []
-    assert collect("import package.module\n")
-    assert collect("from package.module import *\n")
-    assert collect("from package.module import Allowed, Extra\n")
+    assert collect("import package.module\n") == [
+        ImportViolation(
+            path=path,
+            line=1,
+            kind="import",
+            name="package.module",
+            rendered="allowed.py:1 import package.module",
+        )
+    ]
+    assert collect("from package.module import *\n") == [
+        ImportViolation(
+            path=path,
+            line=1,
+            kind="from",
+            name="package.module",
+            rendered="allowed.py:1 from package.module import ...",
+        )
+    ]
+    assert collect("from package.module import Allowed, Extra\n") == [
+        ImportViolation(
+            path=path,
+            line=1,
+            kind="from",
+            name="package.module",
+            rendered="allowed.py:1 from package.module import ...",
+        )
+    ]
 
 
 def test_exact_import_from_allowance_does_not_leak_to_other_files(
@@ -106,7 +130,15 @@ def test_exact_import_from_allowance_does_not_leak_to_other_files(
         relative_to=tmp_path,
         forbidden_prefixes={"package.module"},
         allowed_imports=allowed_imports,
-    )
+    ) == [
+        ImportViolation(
+            path=blocked_path,
+            line=1,
+            kind="from",
+            name="package.module",
+            rendered="blocked.py:1 from package.module import ...",
+        )
+    ]
 
 
 def test_path_prefix_allowance_does_not_leak_outside_prefix(tmp_path: Path) -> None:
@@ -135,4 +167,12 @@ def test_path_prefix_allowance_does_not_leak_outside_prefix(tmp_path: Path) -> N
         relative_to=tmp_path,
         forbidden_prefixes={"package.allowed"},
         allowed_imports=allowed_imports,
-    )
+    ) == [
+        ImportViolation(
+            path=outside_path,
+            line=1,
+            kind="import",
+            name="package.allowed.submodule",
+            rendered="src/outside/blocked.py:1 import package.allowed.submodule",
+        )
+    ]

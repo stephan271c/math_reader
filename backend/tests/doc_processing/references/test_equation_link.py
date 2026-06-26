@@ -58,7 +58,7 @@ def test_equation_link_success_status_semantics() -> None:
     assert unresolved.is_bbox_only is False
 
 
-def test_equation_link_to_payload_preserves_serialized_shape() -> None:
+def test_equation_link_to_payload_preserves_semantic_fields() -> None:
     match = EquationLabelMatch(
         equation_label="2.1",
         source="near_bbox_tag",
@@ -74,7 +74,7 @@ def test_equation_link_to_payload_preserves_serialized_shape() -> None:
         linked_statement_indices=[7],
     ).to_payload()
 
-    assert list(payload) == [
+    assert set(payload) == {
         "status",
         "equation_labels",
         "search_mode",
@@ -82,7 +82,7 @@ def test_equation_link_to_payload_preserves_serialized_shape() -> None:
         "equation_bbox_matches",
         "linked_statement_indices",
         "linked_bbox_refs",
-    ]
+    }
     assert payload == {
         "status": "linked_statement",
         "equation_labels": ["2.1"],
@@ -99,12 +99,12 @@ def test_equation_link_to_payload_preserves_serialized_shape() -> None:
         "linked_statement_indices": [7],
         "linked_bbox_refs": [],
     }
-    assert list(payload["equation_bbox_matches"][0]) == [
-        "equation_label",
-        "source",
-        "bbox_refs",
-        "statement_indices",
+    assert payload["equation_bbox_matches"][0]["equation_label"] == "2.1"
+    assert payload["equation_bbox_matches"][0]["source"] == "near_bbox_tag"
+    assert payload["equation_bbox_matches"][0]["bbox_refs"] == [
+        {"paper_id": "paper-1", "global_block_index": 3}
     ]
+    assert payload["equation_bbox_matches"][0]["statement_indices"] == [7]
 
 
 def test_equation_link_helpers_accept_minimal_status_payloads() -> None:

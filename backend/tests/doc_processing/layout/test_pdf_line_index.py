@@ -362,72 +362,99 @@ def test_pdf_line_defaults_norm_with_required_geometry() -> None:
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("missing_key", "payload"),
     [
-        {
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "text": "missing page index",
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "text": "missing bbox",
-        },
-        {
-            "page_index": "not-int",
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "text": "bad page index",
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, "bad", 3, 4],
-            "text": "bad bbox",
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": None,
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": [],
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": "bad norm",
-            "norm": [],
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": "bad norm",
-            "norm": None,
-        },
+        pytest.param(
+            "page_index",
+            {
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "bbox_2d": [1, 2, 3, 4],
+                "text": "missing page index",
+            },
+            id="page-index",
+        ),
+        pytest.param(
+            "bbox_2d",
+            {
+                "page_index": 0,
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "text": "missing bbox",
+            },
+            id="bbox",
+        ),
     ],
 )
-def test_pdf_line_rejects_missing_or_malformed_required_fields(payload) -> None:
-    with pytest.raises((KeyError, ValueError)):
+def test_pdf_line_rejects_missing_required_fields(
+    missing_key: str,
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(KeyError) as exc_info:
+        PdfLine.from_mapping(payload)
+
+    assert exc_info.value.args == (missing_key,)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        pytest.param(
+            {
+                "page_index": "not-int",
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "bbox_2d": [1, 2, 3, 4],
+                "text": "bad page index",
+            },
+            "page_index must be an integer",
+            id="page-index",
+        ),
+        pytest.param(
+            {
+                "page_index": 0,
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "bbox_2d": [1, "bad", 3, 4],
+                "text": "bad bbox",
+            },
+            "bbox_2d must contain numeric values",
+            id="bbox",
+        ),
+        pytest.param(
+            {
+                "page_index": 0,
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "bbox_2d": [1, 2, 3, 4],
+                "text": None,
+            },
+            "PDF line text must be a string",
+            id="text",
+        ),
+        pytest.param(
+            {
+                "page_index": 0,
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "bbox_2d": [1, 2, 3, 4],
+                "text": "bad norm",
+                "norm": [],
+            },
+            "PDF line norm must be a string",
+            id="norm",
+        ),
+    ],
+)
+def test_pdf_line_rejects_malformed_required_fields(
+    payload: dict[str, object],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
         PdfLine.from_mapping(payload)

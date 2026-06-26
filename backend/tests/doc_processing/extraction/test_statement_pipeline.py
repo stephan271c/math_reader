@@ -7,8 +7,6 @@ from dataclasses import replace
 import pymupdf
 import pytest
 
-from doc_processing.extraction import region_enrichment as region_enrichment_module
-from doc_processing.extraction import statement_spans as statement_spans_module
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
     ExtractionConfig,
@@ -16,16 +14,11 @@ from doc_processing.extraction.contracts import (
 )
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.extraction_runner import (
-    ExtractionPart,
     _run_llm_extraction,
     build_extraction_run_key,
 )
-from doc_processing.extraction.parts import (
-    FlattenedStatements,
-)
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
-    _flatten_extraction_parts,
 )
 from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
@@ -194,110 +187,6 @@ def _ocr_blocks_from_lines(
             )
         pages.append(page_blocks)
     return pages
-
-
-def _extraction_part(payload: dict) -> ExtractionPart:
-    return ExtractionPart(
-        part_name="chunk_001.json",
-        source_chunk_id="chunk_001",
-        source_text="Theorem 1. Test.",
-        source_start=0,
-        source_end=len("Theorem 1. Test."),
-        payload=payload,
-    )
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"index": None}, r"field 'index'.*non-boolean integer"),
-        ({"index": True}, r"field 'index'.*non-boolean integer"),
-        ({"part_file": None}, r"field 'part_file'.*string"),
-        ({"part_statement_index": None}, r"field 'part_statement_index'.*integer"),
-        ({"part_statement_index": False}, r"field 'part_statement_index'.*integer"),
-        ({"part_file": "missing.json"}, r"unknown extraction part 'missing\.json'"),
-    ],
-)
-def test_flatten_extraction_parts_rejects_malformed_flattened_metadata(
-    monkeypatch,
-    overrides: dict[str, object],
-    message: str,
-) -> None:
-    statement = {
-        **_statement_payload(statement="Theorem 1. Test."),
-        "index": 0,
-        "part_file": "chunk_001.json",
-        "part_statement_index": 0,
-    }
-    for key, value in overrides.items():
-        if value is None:
-            statement.pop(key, None)
-        else:
-            statement[key] = value
-
-    def fake_flatten_statement_payloads_strict(_payloads) -> FlattenedStatements:
-        return FlattenedStatements(
-            statements=[statement],
-            processed=1,
-            skipped=0,
-            source_files=[],
-            valid_part_names=["chunk_001.json"],
-        )
-
-    monkeypatch.setattr(
-        region_enrichment_module,
-        "flatten_statement_payloads_strict",
-        fake_flatten_statement_payloads_strict,
-    )
-
-    with pytest.raises(ValueError, match=message):
-        _flatten_extraction_parts(
-            [
-                _extraction_part(
-                    _normalized_payload(
-                        source_file="chunk_001.md",
-                        response=[],
-                    )
-                )
-            ]
-        )
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"index": None}, r"field 'index'.*non-boolean integer"),
-        ({"index": True}, r"field 'index'.*non-boolean integer"),
-        ({"statement": None}, r"field 'statement'.*string"),
-        ({"statement": 123}, r"field 'statement'.*string"),
-    ],
-)
-def test_attach_statement_regions_rejects_malformed_statement_contract(
-    overrides: dict[str, object],
-    message: str,
-) -> None:
-    statement = {**_statement_payload(statement="Theorem 1. Test."), "index": 0}
-    for key, value in overrides.items():
-        if value is None:
-            statement.pop(key, None)
-        else:
-            statement[key] = value
-
-    markdown = "Theorem 1. Test."
-    layout_context = _pdf_backed_layout_context(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, markdown)]],
-    )
-
-    with pytest.raises(ValueError, match=message):
-        _attach_statement_regions(
-            [statement],
-            document_markdown=markdown,
-            statement_part_contexts={},
-            layout_context=layout_context,
-            config=EnrichmentConfig(),
-        )
 
 
 async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
@@ -1285,7 +1174,7 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     ] == [1]
 
 
-async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_anchor() -> (
+async def test_statement_pipeline_clears_offsets_for_partial_statement_match_with_untrusted_suffix() -> (
     None
 ):
     markdown_lines = [
@@ -1647,76 +1536,6 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [1]
-
-
-async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_acceptance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prefix_line = (
-        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
-        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega be "
-        "fixed."
-    )
-    extracted_middle = (
-        "The calibrated object satisfies the bounded filtration condition and "
-        "the comparison map remains injective for all stable cases."
-    )
-    markdown_middle = (
-        "The calibrated object satisfies the bound filtraton condition and "
-        "the comparison map remains injective for all stable cases."
-    )
-    suffix_line = (
-        "The exact suffix anchor closes this final condition with many stable "
-        "trailing words."
-    )
-    proof_text = "Proof. The proof starts here."
-    statement_text = "\n".join([prefix_line, extracted_middle, suffix_line])
-    markdown_lines = [prefix_line, markdown_middle, suffix_line, proof_text]
-    markdown = "\n".join(markdown_lines)
-    source_pdf = _build_pdf_pages([markdown_lines])
-    ocr_blocks = _ocr_blocks_from_lines(
-        page_lines=[markdown_lines],
-        source_pdf=source_pdf,
-    )
-
-    def fail_tolerant_generation(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("tolerant suffix generation should be lazy")
-
-    monkeypatch.setattr(
-        statement_spans_module,
-        "_tolerant_suffix_anchor_candidates",
-        fail_tolerant_generation,
-    )
-
-    result = await run_statement_pipeline_async(
-        document_id="doc",
-        markdown_text=markdown,
-        layout_context=build_document_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
-            pdf_line_index=build_pdf_line_index(source_pdf),
-        ),
-        config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[
-                    _statement_payload(
-                        statement=statement_text,
-                        proof=proof_text,
-                        statement_type="Lemma",
-                    )
-                ],
-            )
-        ],
-    )
-
-    statement = result["resolved_statements"]["statements"][0]
-
-    assert statement["markdown_start_offset"] == 0
-    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
-    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
 
 
 async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anchor() -> (

@@ -285,6 +285,13 @@ def test_resolve_from_alignment_index_skips_ambiguous_partial_expansion():
 
     assert result is not None
     assert result.text == "Alpha term. Another alpha term."
+    assert result.resolution_method == "alignment"
+    assert result.source_offsets.start == 0
+    assert result.source_offsets.end == len(markdown)
+    assert result.sentence_indices == (0, 1)
+    assert result.debug_metrics.partial_line_expanded is False
+    assert result.debug_metrics.partial_line_expansion_count == 0
+    assert result.debug_metrics.fell_back_to_raw is False
 
 
 def test_resolve_from_alignment_index_repeated_sentence_uses_line_fragments_once():

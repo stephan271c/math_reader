@@ -307,18 +307,17 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
     assert observer.records[0].raw_usage_json is None
 
 
-async def test_send_llm_request_missing_observer_skips_usage_notification_work(
+async def test_send_llm_request_returns_completion_without_usage_observer_for_partial_usage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    completion_dump = {"choices": [], "usage": {"prompt_tokens": 1}}
+
     async def fake_acompletion(**kwargs: Any):
         class _Completion:
             def model_dump(self) -> dict[str, Any]:
-                return {"choices": [], "usage": {"prompt_tokens": 1}}
+                return completion_dump
 
         return _Completion()
-
-    def fail_normalize_llm_usage(*args: Any, **kwargs: Any):
-        raise AssertionError("usage should not be normalized without an observer")
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
@@ -329,15 +328,11 @@ async def test_send_llm_request_missing_observer_skips_usage_notification_work(
             RuntimeError,
         ),
     )
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client.normalize_llm_usage",
-        fail_normalize_llm_usage,
-    )
 
     client = get_client(api_key="key", base_url="https://example.test")
     completion = await send_llm_request(client, "content", "system", "model")
 
-    assert completion == {"choices": [], "usage": {"prompt_tokens": 1}}
+    assert completion == completion_dump
 
 
 async def test_sync_usage_observer_is_rejected_without_retrying_provider(

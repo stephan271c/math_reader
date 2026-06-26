@@ -130,6 +130,4 @@ def test_malformed_bracket_citation_groups_are_ignored_or_best_effort() -> None:
     assert parse_citation_groups("[AB12, Thm. 1.6") == []
     assert parse_citation_groups("[]") == []
     assert parse_citation_groups("[, ]") == []
-    assert parse_citation_groups("[[AB12], Thm. 1.6]") == [
-        {"payload": "[AB12", "citation_items": [], "locator_text": "[AB12"}
-    ]
+    assert extract_citation_items("[[AB12], Thm. 1.6]", None) == []
