@@ -245,6 +245,13 @@ export function buildApiUrl<TRoute extends ApiRoute>(
   return buildUrl(baseUrl, route, args[0]);
 }
 
+export function buildDocumentPdfUrl(
+  apiUrl: string,
+  path: GetDocumentPdfData["path"],
+): string {
+  return buildApiUrl(apiUrl, apiRoutes.getDocumentPdf, path);
+}
+
 export function buildStreamChatRunUrl(
   apiUrl: string,
   path: StreamChatRunData["path"],

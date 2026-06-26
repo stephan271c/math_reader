@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   apiRoutes,
   buildApiPath,
+  buildDocumentPdfUrl,
   buildEditChatMessageStreamUrl,
   buildRerunChatMessageStreamUrl,
   buildStreamChatRunUrl,
@@ -100,5 +101,20 @@ test("chat stream route builders produce contract URLs", () => {
       thread_id: "thread-1",
     }),
     "http://api.test/api/v1/chat/threads/thread-1/messages/human-1/edit/stream",
+  );
+});
+
+test("document PDF route builder produces an encoded contract URL", () => {
+  assert.equal(
+    buildDocumentPdfUrl("http://api.test", {
+      document_id: "123e4567-e89b-12d3-a456-426614174000",
+    }),
+    "http://api.test/api/v1/documents/123e4567-e89b-12d3-a456-426614174000/pdf",
+  );
+  assert.equal(
+    buildDocumentPdfUrl("http://api.test", {
+      document_id: "doc/../metadata",
+    }),
+    "http://api.test/api/v1/documents/doc%2F..%2Fmetadata/pdf",
   );
 });
