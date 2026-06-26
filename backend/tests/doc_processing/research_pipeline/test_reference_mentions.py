@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.mentions import (
     extract_reference_mentions_from_text,
@@ -7,216 +9,116 @@ from doc_processing.research_pipeline.s02_tex_extract.latex_utils.references.men
 )
 
 
-def test_extract_reference_mentions_preserves_prefix_citation_locator() -> None:
-    refs = extract_references_from_text(
-        "By Theorem 2.1 [AB16].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
+def _citation_locator_payloads(
+    *,
+    raw: str,
+    citation: str,
+    citation_items: tuple[str, ...],
+) -> list[dict[str, object]]:
+    return [
         {
-            "raw": "Theorem 2.1 [AB16]",
+            "raw": raw,
             "kind": "semantic",
-            "citation": "[AB16]",
+            "citation": citation,
             "target": None,
             "citation_statement_type": "theorem",
             "citation_statement_number": "2.1",
             "citation_locator": "2.1",
-            "_citation_item": "AB16",
+            "_citation_item": citation_item,
         }
+        for citation_item in citation_items
     ]
 
 
-def test_extract_reference_mentions_preserves_alphabetic_prefix_citation_locator() -> (
-    None
-):
+@pytest.mark.parametrize(
+    ("text", "expected_refs"),
+    [
+        (
+            "By Theorem 2.1 [AB16].",
+            _citation_locator_payloads(
+                raw="Theorem 2.1 [AB16]",
+                citation="[AB16]",
+                citation_items=("AB16",),
+            ),
+        ),
+        (
+            "By Theorem 2.1 [Smith].",
+            _citation_locator_payloads(
+                raw="Theorem 2.1 [Smith]",
+                citation="[Smith]",
+                citation_items=("Smith",),
+            ),
+        ),
+        (
+            "By Theorem 2.1 [AB16, CD17].",
+            _citation_locator_payloads(
+                raw="Theorem 2.1 [AB16, CD17]",
+                citation="[AB16, CD17]",
+                citation_items=("AB16", "CD17"),
+            ),
+        ),
+        (
+            "By Theorem 2.1 [Smith, Jones].",
+            _citation_locator_payloads(
+                raw="Theorem 2.1 [Smith, Jones]",
+                citation="[Smith, Jones]",
+                citation_items=("Smith", "Jones"),
+            ),
+        ),
+        (
+            "By [AB16, Theorem 2.1].",
+            _citation_locator_payloads(
+                raw="[AB16, Theorem 2.1]",
+                citation="[AB16, Theorem 2.1]",
+                citation_items=("AB16",),
+            ),
+        ),
+        (
+            "By [AB16, CD17, Theorem 2.1].",
+            _citation_locator_payloads(
+                raw="[AB16, CD17, Theorem 2.1]",
+                citation="[AB16, CD17, Theorem 2.1]",
+                citation_items=("AB16", "CD17"),
+            ),
+        ),
+        (
+            "By [Smith, Jones, Theorem 2.1].",
+            _citation_locator_payloads(
+                raw="[Smith, Jones, Theorem 2.1]",
+                citation="[Smith, Jones, Theorem 2.1]",
+                citation_items=("Smith", "Jones"),
+            ),
+        ),
+        (
+            "By [Smith, Theorem 2.1].",
+            _citation_locator_payloads(
+                raw="[Smith, Theorem 2.1]",
+                citation="[Smith, Theorem 2.1]",
+                citation_items=("Smith",),
+            ),
+        ),
+    ],
+    ids=[
+        "prefix-single",
+        "prefix-alpha-single",
+        "prefix-multi",
+        "prefix-alpha-multi",
+        "grouped-single",
+        "grouped-multi",
+        "grouped-alpha-multi",
+        "grouped-alpha-single",
+    ],
+)
+def test_extract_reference_mentions_preserves_citation_locator_payloads(
+    text: str,
+    expected_refs: list[dict[str, object]],
+) -> None:
     refs = extract_references_from_text(
-        "By Theorem 2.1 [Smith].",
+        text,
         reference_policy=ReferencePolicy(profile="gold"),
     )
 
-    assert refs == [
-        {
-            "raw": "Theorem 2.1 [Smith]",
-            "kind": "semantic",
-            "citation": "[Smith]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "Smith",
-        }
-    ]
-
-
-def test_extract_reference_mentions_preserves_multi_key_prefix_citation_locator() -> (
-    None
-):
-    refs = extract_references_from_text(
-        "By Theorem 2.1 [AB16, CD17].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
-        {
-            "raw": "Theorem 2.1 [AB16, CD17]",
-            "kind": "semantic",
-            "citation": "[AB16, CD17]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "AB16",
-        },
-        {
-            "raw": "Theorem 2.1 [AB16, CD17]",
-            "kind": "semantic",
-            "citation": "[AB16, CD17]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "CD17",
-        },
-    ]
-
-
-def test_extract_reference_mentions_preserves_alphabetic_multi_key_prefix_locator() -> (
-    None
-):
-    refs = extract_references_from_text(
-        "By Theorem 2.1 [Smith, Jones].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
-        {
-            "raw": "Theorem 2.1 [Smith, Jones]",
-            "kind": "semantic",
-            "citation": "[Smith, Jones]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "Smith",
-        },
-        {
-            "raw": "Theorem 2.1 [Smith, Jones]",
-            "kind": "semantic",
-            "citation": "[Smith, Jones]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "Jones",
-        },
-    ]
-
-
-def test_extract_reference_mentions_preserves_grouped_citation_locator() -> None:
-    refs = extract_references_from_text(
-        "By [AB16, Theorem 2.1].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
-        {
-            "raw": "[AB16, Theorem 2.1]",
-            "kind": "semantic",
-            "citation": "[AB16, Theorem 2.1]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "AB16",
-        }
-    ]
-
-
-def test_extract_reference_mentions_preserves_multi_key_grouped_citation_locator() -> (
-    None
-):
-    refs = extract_references_from_text(
-        "By [AB16, CD17, Theorem 2.1].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
-        {
-            "raw": "[AB16, CD17, Theorem 2.1]",
-            "kind": "semantic",
-            "citation": "[AB16, CD17, Theorem 2.1]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "AB16",
-        },
-        {
-            "raw": "[AB16, CD17, Theorem 2.1]",
-            "kind": "semantic",
-            "citation": "[AB16, CD17, Theorem 2.1]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "CD17",
-        },
-    ]
-
-
-def test_extract_reference_mentions_preserves_alphabetic_multi_key_grouped_locator() -> (
-    None
-):
-    refs = extract_references_from_text(
-        "By [Smith, Jones, Theorem 2.1].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
-        {
-            "raw": "[Smith, Jones, Theorem 2.1]",
-            "kind": "semantic",
-            "citation": "[Smith, Jones, Theorem 2.1]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "Smith",
-        },
-        {
-            "raw": "[Smith, Jones, Theorem 2.1]",
-            "kind": "semantic",
-            "citation": "[Smith, Jones, Theorem 2.1]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "Jones",
-        },
-    ]
-
-
-def test_extract_reference_mentions_preserves_alphabetic_grouped_citation_locator() -> (
-    None
-):
-    refs = extract_references_from_text(
-        "By [Smith, Theorem 2.1].",
-        reference_policy=ReferencePolicy(profile="gold"),
-    )
-
-    assert refs == [
-        {
-            "raw": "[Smith, Theorem 2.1]",
-            "kind": "semantic",
-            "citation": "[Smith, Theorem 2.1]",
-            "target": None,
-            "citation_statement_type": "theorem",
-            "citation_statement_number": "2.1",
-            "citation_locator": "2.1",
-            "_citation_item": "Smith",
-        }
-    ]
+    assert refs == expected_refs
 
 
 def test_extract_reference_mentions_rejects_prose_polluted_citation_locator() -> None:
