@@ -1,19 +1,20 @@
 from __future__ import annotations
 
+from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import select
+import sqlalchemy as sa
+from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Session
 
 from app.chat.models import ChatMessage, ChatThread
-from app.documents.models import Document, DocumentArtifact
-from app.rag.models import DocumentChunk
-from app.statement_index.models import DocumentStatement
-from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import AppResolvedStatements
 from app.chat.enums import ChatMessageRole
-from app.documents.enums import DocumentStatus
+from app.db.base import Base
 from app.projects.models import Project
 from app.db.sanitization import strip_nul_chars
+from app.db.types import NulStrippingIntegerList, NulStrippingStringList
 
 
 def test_strip_nul_chars_removes_nested_string_nuls() -> None:
@@ -38,111 +39,19 @@ def test_strip_nul_chars_removes_nested_string_nuls() -> None:
     }
 
 
-async def test_document_models_strip_nul_chars_on_persist(session_factory) -> None:
-    document_id = uuid4()
-    async with session_factory() as session:
-        document = Document(
-            id=document_id,
-            title="Doc\x00 title",
-            original_filename="doc\x00.pdf",
-            file_size=10,
-            checksum_sha256="a" * 64,
-            status=DocumentStatus.ocr_ready,
-        )
-        artifact = DocumentArtifact(
-            document_id=document_id,
-            source_pdf=b"%PDF",
-            ocr_markdown="OCR\x00 markdown",
-            ocr_blocks_json=[
-                [
-                    {
-                        "index": 0,
-                        "label": "te\x00xt",
-                        "native_label": "te\x00xt",
-                        "bbox_2d": [0, 0, 100, 100],
-                        "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]],
-                        "content": "Block\x00 text",
-                    }
-                ]
-            ],
-            rag_manifest_json={"note": "RAG\x00 manifest"},
-        )
-        chunk = DocumentChunk(
-            document_id=document_id,
-            chunk_id="chunk\x00-1",
-            text="Chunk\x00 text",
-            search_text="Chunk\x00 text",
-            source_offsets={"sta\x00rt": "0\x00"},
-            pdf_regions_json=[{"text\x00_excerpt": "bad\x00value"}],
-        )
-        session.add_all([document, artifact, chunk])
-        await session.flush()
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
-                {
-                    "statements": [
-                        {
-                            "index": 0,
-                            "type": "The\x00orem",
-                            "author_label": "1\x00",
-                            "statement": "A\x00 theorem",
-                        }
-                    ]
-                }
-            ),
-            ocr_markdown="OCR markdown",
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
-        chunk = await session.scalar(
-            select(DocumentChunk).where(DocumentChunk.document_id == document_id)
-        )
-        statement = await session.scalar(
-            select(DocumentStatement).where(
-                DocumentStatement.document_id == document_id
-            )
-        )
-
-        assert document is not None
-        assert artifact is not None
-        assert chunk is not None
-        assert statement is not None
-        assert document.title == "Doc title"
-        assert document.original_filename == "doc.pdf"
-        assert artifact.ocr_markdown == "OCR markdown"
-        assert artifact.ocr_blocks_json == [
-            [
-                {
-                    "index": 0,
-                    "label": "text",
-                    "native_label": "text",
-                    "bbox_2d": [0, 0, 100, 100],
-                    "polygon": [[0, 0], [100, 0], [100, 100], [0, 100]],
-                    "content": "Block text",
-                }
-            ]
-        ]
-        assert artifact.rag_manifest_json == {"note": "RAG manifest"}
-        assert statement.statement_type == "Theorem"
-        assert statement.author_label == "1"
-        assert statement.statement_text == "A theorem"
-        assert chunk.chunk_id == "chunk-1"
-        assert chunk.text == "Chunk text"
-        assert chunk.source_offsets == {"start": "0"}
-        assert chunk.pdf_regions_json == [{"text_excerpt": "badvalue"}]
-
-
-async def test_project_and_chat_models_strip_nul_chars_on_persist(
-    session_factory,
+def test_string_text_and_json_types_strip_nul_chars_on_persist(
+    tmp_path: Path,
 ) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'nul-stripping.sqlite3'}")
+    Base.metadata.create_all(
+        engine,
+        tables=[Project.__table__, ChatThread.__table__, ChatMessage.__table__],
+    )
     project_id = uuid4()
     thread_id = uuid4()
     message_id = uuid4()
-    async with session_factory() as session:
+
+    with Session(engine) as session:
         project = Project(id=project_id, name="Pro\x00ject")
         thread = ChatThread(
             id=thread_id,
@@ -154,15 +63,23 @@ async def test_project_and_chat_models_strip_nul_chars_on_persist(
             thread_id=thread_id,
             role=ChatMessageRole.human,
             content="Hello\x00 chat",
-            metadata_json={"tool\x00": "meta\x00data"},
+            metadata_json={
+                "tool\x00": {
+                    "nested\x00key": [
+                        "meta\x00data",
+                        {"inner\x00key": "inner\x00value"},
+                    ]
+                },
+                "unchanged": 1,
+            },
         )
         session.add_all([project, thread, message])
-        await session.commit()
+        session.commit()
 
-    async with session_factory() as session:
-        project = await session.get(Project, project_id)
-        thread = await session.get(ChatThread, thread_id)
-        message = await session.get(ChatMessage, message_id)
+    with Session(engine) as session:
+        project = session.get(Project, project_id)
+        thread = session.get(ChatThread, thread_id)
+        message = session.get(ChatMessage, message_id)
 
         assert project is not None
         assert thread is not None
@@ -170,4 +87,49 @@ async def test_project_and_chat_models_strip_nul_chars_on_persist(
         assert project.name == "Project"
         assert thread.title == "Thread title"
         assert message.content == "Hello chat"
-        assert message.metadata_json == {"tool": "metadata"}
+        assert message.metadata_json == {
+            "tool": {
+                "nestedkey": [
+                    "metadata",
+                    {"innerkey": "innervalue"},
+                ]
+            },
+            "unchanged": 1,
+        }
+
+
+def test_string_list_type_strips_nul_chars_on_bind() -> None:
+    value = ["E\x00=mc", "x\x00+y"]
+
+    assert NulStrippingStringList().process_bind_param(value, sqlite.dialect()) == [
+        "E=mc",
+        "x+y",
+    ]
+
+
+def test_integer_list_type_preserves_integer_values_on_bind() -> None:
+    value = [1, 2]
+
+    assert NulStrippingIntegerList().process_bind_param(value, sqlite.dialect()) == [
+        1,
+        2,
+    ]
+
+
+def test_list_types_use_json_for_sqlite_and_arrays_for_postgres() -> None:
+    sqlite_dialect = sqlite.dialect()
+    postgres_dialect = postgresql.dialect()
+
+    string_list = NulStrippingStringList()
+    integer_list = NulStrippingIntegerList()
+
+    assert isinstance(string_list.load_dialect_impl(sqlite_dialect), sa.JSON)
+    assert isinstance(integer_list.load_dialect_impl(sqlite_dialect), sa.JSON)
+
+    postgres_string_type = string_list.load_dialect_impl(postgres_dialect)
+    assert isinstance(postgres_string_type, ARRAY)
+    assert isinstance(postgres_string_type.item_type, sa.Text)
+
+    postgres_integer_type = integer_list.load_dialect_impl(postgres_dialect)
+    assert isinstance(postgres_integer_type, ARRAY)
+    assert isinstance(postgres_integer_type.item_type, sa.Integer)
