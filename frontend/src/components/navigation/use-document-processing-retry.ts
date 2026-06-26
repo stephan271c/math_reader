@@ -1,14 +1,14 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
   resumeDocumentStatements,
   retryDocumentOcr,
-  type DocumentRead,
   type ExtractionPipelineSettings,
 } from "@/lib/backend-api";
+import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import { logApiError } from "@/lib/frontend-logger";
 
 interface UseDocumentProcessingRetryOptions {
@@ -26,65 +26,31 @@ export function useDocumentProcessingRetry(
   const [retryingDocumentIds, setRetryingDocumentIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const retryingDocumentIdsRef = useRef<Set<string>>(new Set());
 
   const retryProcessing = useCallback(
-    async (
-      document: Pick<DocumentRead, "id" | "status">,
-      retryOptions?: { forceRefresh?: boolean },
-    ) => {
-      const documentId = document.id;
-      if (retryingDocumentIds.has(documentId)) return;
-      const forceRefresh = retryOptions?.forceRefresh === true;
+    async (intent: DocumentProcessingRetryIntent) => {
+      const documentId = intent.documentId;
+      if (retryingDocumentIdsRef.current.has(documentId)) return;
 
+      retryingDocumentIdsRef.current.add(documentId);
       setRetryingDocumentIds((current) => new Set(current).add(documentId));
       try {
-        if (document.status === "statement_failed") {
-          await resumeDocumentStatements(
-            apiUrl,
-            documentId,
-            extractionSettings,
-            { forceRefresh },
-          );
-        } else {
-          await retryDocumentOcr(apiUrl, documentId, extractionSettings);
-        }
+        await dispatchRetryIntent(apiUrl, extractionSettings, intent);
         refreshProjectDocuments(projectId);
-        toast.success(
-          document.status === "statement_failed" && forceRefresh
-            ? "Statement extraction restarted"
-            : document.status === "statement_failed"
-              ? "Statement extraction queued"
-              : "OCR queued",
-          {
-            description:
-              document.status === "statement_failed" && forceRefresh
-                ? "Cached extraction parts were cleared and the document has been queued again."
-                : document.status === "statement_failed"
-                  ? "The document has been queued to resume statement extraction."
-                  : "The document has been queued for OCR processing.",
-          },
-        );
+        const successToast = retrySuccessToast(intent);
+        toast.success(successToast.title, {
+          description: successToast.description,
+        });
       } catch (error) {
         logApiError("Failed to retry document processing", error);
         const message =
-          error instanceof Error
-            ? error.message
-            : document.status === "statement_failed" && forceRefresh
-              ? "Statement extraction restart failed."
-              : document.status === "statement_failed"
-                ? "Statement extraction resume failed."
-                : "OCR retry failed.";
-        toast.error(
-          document.status === "statement_failed" && forceRefresh
-            ? "Restart extraction failed"
-            : document.status === "statement_failed"
-              ? "Resume extraction failed"
-              : "OCR retry failed",
-          {
-            description: message,
-          },
-        );
+          error instanceof Error ? error.message : retryFallbackError(intent);
+        toast.error(retryErrorTitle(intent), {
+          description: message,
+        });
       } finally {
+        retryingDocumentIdsRef.current.delete(documentId);
         setRetryingDocumentIds((current) => {
           const next = new Set(current);
           next.delete(documentId);
@@ -97,7 +63,6 @@ export function useDocumentProcessingRetry(
       extractionSettings,
       projectId,
       refreshProjectDocuments,
-      retryingDocumentIds,
     ],
   );
 
@@ -105,4 +70,93 @@ export function useDocumentProcessingRetry(
     retryingDocumentIds,
     retryProcessing,
   };
+}
+
+async function dispatchRetryIntent(
+  apiUrl: string,
+  extractionSettings: ExtractionPipelineSettings,
+  intent: DocumentProcessingRetryIntent,
+) {
+  switch (intent.type) {
+    case "resume-statements":
+      await resumeDocumentStatements(
+        apiUrl,
+        intent.documentId,
+        extractionSettings,
+      );
+      return;
+    case "restart-statements":
+      await resumeDocumentStatements(
+        apiUrl,
+        intent.documentId,
+        extractionSettings,
+        { forceRefresh: true },
+      );
+      return;
+    case "retry-ocr":
+      await retryDocumentOcr(apiUrl, intent.documentId, extractionSettings);
+      return;
+    default: {
+      const exhaustiveIntent: never = intent;
+      return exhaustiveIntent;
+    }
+  }
+}
+
+function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
+  description: string;
+  title: string;
+} {
+  switch (intent.type) {
+    case "resume-statements":
+      return {
+        title: "Statement extraction queued",
+        description: "The document has been queued to resume statement extraction.",
+      };
+    case "restart-statements":
+      return {
+        title: "Statement extraction restarted",
+        description:
+          "Cached extraction parts were cleared and the document has been queued again.",
+      };
+    case "retry-ocr":
+      return {
+        title: "OCR queued",
+        description: "The document has been queued for OCR processing.",
+      };
+    default: {
+      const exhaustiveIntent: never = intent;
+      return exhaustiveIntent;
+    }
+  }
+}
+
+function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
+  switch (intent.type) {
+    case "resume-statements":
+      return "Statement extraction resume failed.";
+    case "restart-statements":
+      return "Statement extraction restart failed.";
+    case "retry-ocr":
+      return "OCR retry failed.";
+    default: {
+      const exhaustiveIntent: never = intent;
+      return exhaustiveIntent;
+    }
+  }
+}
+
+function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
+  switch (intent.type) {
+    case "resume-statements":
+      return "Resume extraction failed";
+    case "restart-statements":
+      return "Restart extraction failed";
+    case "retry-ocr":
+      return "OCR retry failed";
+    default: {
+      const exhaustiveIntent: never = intent;
+      return exhaustiveIntent;
+    }
+  }
 }

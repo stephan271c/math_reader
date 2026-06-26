@@ -1,8 +1,11 @@
 import type { DocumentRead } from "@/lib/backend-api";
 import {
+  documentProcessingRetryIntentsForDocument,
+  type DocumentProcessingRetryIntent,
+} from "@/lib/document-processing-retry-intents";
+import {
   documentStatusLabel,
   documentStatusLabelForDocument,
-  isDocumentRetryableFailure,
 } from "@/lib/document-status";
 import type {
   ViewerDocumentSnapshot,
@@ -103,61 +106,63 @@ function projectDocumentStatusLabel(
 function projectDocumentRetryActions(options: {
   document: DocumentRead;
   retrying: boolean;
-  onRetryProcessing: (
-    document: DocumentRead,
-    options?: { forceRefresh?: boolean },
-  ) => void;
+  onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
 }): DocumentListItemAction[] {
-  if (!isDocumentRetryableFailure(options.document)) {
-    return [];
-  }
+  return documentProcessingRetryIntentsForDocument(options.document).map(
+    (intent) => retryActionForIntent(intent, options),
+  );
+}
 
-  if (options.document.status === "statement_failed") {
-    return [
-      {
+function retryActionForIntent(
+  intent: DocumentProcessingRetryIntent,
+  options: {
+    retrying: boolean;
+    onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
+  },
+): DocumentListItemAction {
+  switch (intent.type) {
+    case "resume-statements":
+      return {
         disabled: options.retrying,
         icon: "refresh",
-        id: `${options.document.id}:resume-extraction`,
+        id: `${intent.documentId}:resume-extraction`,
         label: "Resume extraction",
         loading: options.retrying,
         variant: "outline",
-        onClick: () => options.onRetryProcessing(options.document),
-      },
-      {
+        onClick: () => options.onRetryProcessing(intent),
+      };
+    case "restart-statements":
+      return {
         disabled: options.retrying,
         icon: "refresh",
-        id: `${options.document.id}:restart-extraction`,
+        id: `${intent.documentId}:restart-extraction`,
         label: "Restart extraction",
         loading: options.retrying,
         variant: "outline",
-        onClick: () =>
-          options.onRetryProcessing(options.document, { forceRefresh: true }),
-      },
-    ];
+        onClick: () => options.onRetryProcessing(intent),
+      };
+    case "retry-ocr":
+      return {
+        disabled: options.retrying,
+        icon: "refresh",
+        id: `${intent.documentId}:retry-processing`,
+        label: "Retry OCR",
+        loading: options.retrying,
+        variant: "outline",
+        onClick: () => options.onRetryProcessing(intent),
+      };
+    default: {
+      const exhaustiveIntent: never = intent;
+      return exhaustiveIntent;
+    }
   }
-
-  return [
-    {
-      disabled: options.retrying,
-      icon: "refresh",
-      id: `${options.document.id}:retry-processing`,
-      label:
-        options.document.status === "failed" ? "Retry OCR" : "Retry processing",
-      loading: options.retrying,
-      variant: "outline",
-      onClick: () => options.onRetryProcessing(options.document),
-    },
-  ];
 }
 
 export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
   isReady: boolean;
-  onRetryProcessing: (
-    document: DocumentRead,
-    options?: { forceRefresh?: boolean },
-  ) => void;
+  onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: DocumentRead) => void;
   projectDocuments: DocumentRead[];
   retryingDocumentIds: Set<string>;

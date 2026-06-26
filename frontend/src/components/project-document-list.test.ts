@@ -5,6 +5,10 @@ import { renderToString } from "react-dom/server";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import {
+  documentProcessingRetryIntentsForDocument,
+  type DocumentProcessingRetryIntent,
+} from "@/lib/document-processing-retry-intents";
+import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
@@ -251,13 +255,13 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
     ...documentFixture("doc-1"),
     status: "statement_failed",
   };
-  const retryRequests: Array<{ forceRefresh?: boolean } | undefined> = [];
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
     isReady: true,
-    onRetryProcessing: (_document, options) => retryRequests.push(options),
+    onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(["doc-1"]),
@@ -283,7 +287,82 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
   item.retryActions[0]?.onClick?.();
   item.retryActions[1]?.onClick?.();
 
-  assert.deepEqual(retryRequests, [undefined, { forceRefresh: true }]);
+  assert.deepEqual(retryRequests, [
+    { type: "resume-statements", documentId: "doc-1" },
+    { type: "restart-statements", documentId: "doc-1" },
+  ]);
+});
+
+test("buildProjectDocumentListItems exposes OCR retry action", () => {
+  const document: DocumentRead = {
+    ...documentFixture("doc-1"),
+    status: "failed",
+  };
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    isReady: true,
+    onRetryProcessing: (intent) => retryRequests.push(intent),
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.deepEqual(
+    item.retryActions.map((action) => ({
+      disabled: action.disabled,
+      label: action.label,
+      loading: action.loading,
+    })),
+    [{ disabled: false, label: "Retry OCR", loading: false }],
+  );
+
+  item.retryActions[0]?.onClick?.();
+
+  assert.deepEqual(retryRequests, [
+    { type: "retry-ocr", documentId: "doc-1" },
+  ]);
+});
+
+test("documentProcessingRetryIntentsForDocument resolves retryable UI statuses explicitly", () => {
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-statements",
+      status: "statement_failed",
+    }),
+    [
+      { type: "resume-statements", documentId: "doc-statements" },
+      { type: "restart-statements", documentId: "doc-statements" },
+    ],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-ocr",
+      status: "failed",
+    }),
+    [{ type: "retry-ocr", documentId: "doc-ocr" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-indexing",
+      status: "indexing_failed",
+    }),
+    [],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-ready",
+      status: "indexed",
+    }),
+    [],
+  );
 });
 
 test("buildLocalDocumentListItems exposes local upload retry policy", () => {

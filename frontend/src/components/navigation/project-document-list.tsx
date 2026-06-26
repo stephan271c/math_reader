@@ -1,6 +1,7 @@
 "use client";
 
 import type { DocumentRead } from "@/lib/backend-api";
+import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 
 import { LocalDocumentCard } from "./local-document-card";
@@ -20,10 +21,7 @@ interface ProjectDocumentListProps {
   openDocument: (document: DocumentRead) => Promise<void>;
   retryUpload: (viewerDocumentId: string) => void;
   onNavigate?: () => void;
-  onRetryProcessing: (
-    document: DocumentRead,
-    options?: { forceRefresh?: boolean },
-  ) => Promise<void>;
+  onRetryProcessing: (intent: DocumentProcessingRetryIntent) => Promise<void>;
 }
 
 export function ProjectDocumentList(props: ProjectDocumentListProps) {
@@ -36,8 +34,8 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
       void props.closeDocument(documentId);
     },
     isReady: props.isReady,
-    onRetryProcessing: (targetDocument, options) => {
-      void props.onRetryProcessing(targetDocument, options);
+    onRetryProcessing: (intent) => {
+      void props.onRetryProcessing(intent);
     },
     openDocument: (targetDocument) => {
       void props.openDocument(targetDocument);

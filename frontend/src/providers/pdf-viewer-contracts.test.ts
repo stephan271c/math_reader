@@ -39,6 +39,7 @@ import {
   useAnnotationAutosave,
 } from "./pdf-viewer/use-annotation-autosave";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
+import { uploadFinishedToastForDocument } from "./pdf-viewer/use-document-open-actions";
 
 const exportCapability: ExportCapability = {
   saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
@@ -523,6 +524,49 @@ test("closed backend document highlights open to a viewer id before highlight be
     "scroll:backend-doc",
   ]);
   assert.equal(viewerState.activeDocumentId, "backend-doc");
+});
+
+test("upload finished toast only advertises document-list retry actions when retry intents exist", () => {
+  assert.deepEqual(
+    uploadFinishedToastForDocument("Ocr.pdf", {
+      id: "doc-ocr",
+      status: "failed",
+    }),
+    {
+      level: "warning",
+      title: "PDF saved, OCR could not be queued",
+      description:
+        "Ocr.pdf is synced to the project. Retry OCR from the document list.",
+    },
+  );
+
+  assert.deepEqual(
+    uploadFinishedToastForDocument("Statements.pdf", {
+      id: "doc-statements",
+      status: "statement_failed",
+    }),
+    {
+      level: "warning",
+      title: "PDF saved, statement extraction failed",
+      description:
+        "Statements.pdf is synced to the project. Resume or restart extraction from the document list.",
+    },
+  );
+
+  const indexingFailureToast = uploadFinishedToastForDocument("Index.pdf", {
+    id: "doc-index",
+    status: "indexing_failed",
+  });
+  assert.equal(indexingFailureToast.level, "warning");
+  assert.equal(indexingFailureToast.title, "PDF saved, indexing failed");
+  assert.equal(
+    indexingFailureToast.description,
+    "Index.pdf is synced to the project, but indexing did not finish.",
+  );
+  assert.equal(
+    indexingFailureToast.description.includes("document list"),
+    false,
+  );
 });
 
 test("annotation autosave capability contract requires export capability", () => {
