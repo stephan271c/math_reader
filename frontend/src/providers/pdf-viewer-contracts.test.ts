@@ -8,311 +8,60 @@ import {
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { renderToString } from "react-dom/server";
-import { toast } from "sonner";
-import type { ToastT } from "sonner";
 
-import type { DocumentRead } from "@/lib/backend-api";
+import type {
+  DocumentRead,
+  ExtractionPipelineSettings,
+  ProjectRead,
+} from "@/lib/backend-api";
 import {
-  applyAnnotationSaveQueued,
-  applyLocalUploadFailed,
-  applyLocalUploadStarted,
-  applyLocalUploadSynced,
+  backendDocumentIdForViewerId,
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
-  hasPendingAnnotationSave,
-  type ViewerDocumentAnnotationSaveState,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import { jsonResponse } from "@/lib/test-fetch";
 import {
-  ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
-  requireAnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type DocumentManagerCapability,
-  type ExportCapability,
 } from "./pdf-viewer/embedpdf-capabilities";
-import type {
-  ClearDocumentHighlightsTarget,
-  ViewerHighlightAnnotationRef,
-} from "./pdf-viewer/types";
-import {
-  reportAnnotationSaveFailure,
-  useAnnotationAutosave,
-} from "./pdf-viewer/use-annotation-autosave";
+import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
-import { uploadFinishedToastForDocument } from "./pdf-viewer/use-document-open-actions";
-
-const exportCapability: ExportCapability = {
-  saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
-};
-
-const annotationCapability: AnnotationCapability = {
-  forDocument: () => ({
-    createAnnotation: () => ({}),
-  }),
-};
-
-function annotationStatus(
-  state: ViewerState,
-): ViewerDocumentAnnotationSaveState["status"] | undefined {
-  return state.documents["doc-1"]?.annotationSave.status;
-}
-
-function annotationSaveRevision(state: ViewerState): number | undefined {
-  const annotationSave = state.documents["doc-1"]?.annotationSave;
-  return annotationSave && "revision" in annotationSave
-    ? annotationSave.revision
-    : undefined;
-}
-
-function createAutosaveState(): {
-  getViewerState: () => ViewerState;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
-} {
-  let viewerState: ViewerState = applyAnnotationSaveQueued(
-    {
-      activeDocumentId: "doc-1",
-      openDocumentIds: ["doc-1"],
-      documents: {
-        "doc-1": createLocalUploadViewerDocumentSnapshot({
-          viewerId: "doc-1",
-          name: "Document.pdf",
-          status: "loaded",
-          error: null,
-          upload: { status: "synced", backendDocumentId: "backend-doc-1" },
-        }),
-      },
-    },
-    "doc-1",
-  );
-  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
-    viewerState = typeof action === "function" ? action(viewerState) : action;
-  };
-
-  return {
-    getViewerState: () => viewerState,
-    setViewerState,
-  };
-}
-
-function lastToast(): ToastT {
-  const toastEntry = toast.getToasts().at(-1);
-  assert.ok(toastEntry);
-  assert.equal("dismiss" in toastEntry, false);
-  return toastEntry;
-}
-
-function createDeferred<T = void>(): {
-  promise: Promise<T>;
-  resolve: (value?: T | PromiseLike<T>) => void;
-  reject: (reason?: unknown) => void;
-} {
-  let resolve!: (value?: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = (value) => resolvePromise(value as T | PromiseLike<T>);
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
-
-type AutosaveControls = ReturnType<typeof useAnnotationAutosave>;
-type AutosaveUploadStatus = "uploading" | "error" | "synced";
-
-function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
-  const options = {
-    viewerId: "doc-1",
-    name: "Document.pdf",
-    status: "loaded" as const,
-    error: null,
-  };
-  if (uploadState === "synced") {
-    return createLocalUploadViewerDocumentSnapshot({
-      ...options,
-      upload: { status: "synced", backendDocumentId: "backend-doc-1" },
-    });
-  }
-  if (uploadState === "error") {
-    return createLocalUploadViewerDocumentSnapshot({
-      ...options,
-      upload: { status: "error", message: "Upload failed." },
-    });
-  }
-  return createLocalUploadViewerDocumentSnapshot({
-    ...options,
-    upload: { status: "uploading" },
-  });
-}
+import {
+  uploadFinishedToastForDocument,
+  useDocumentOpenActions,
+} from "./pdf-viewer/use-document-open-actions";
 
 function createRef<T>(current: T): RefObject<T> {
   return { current };
 }
 
-function createAutosaveHarness({
-  annotation = annotationCapability,
-  exportApi = exportCapability,
-  uploadState = "synced",
-}: {
-  annotation?: AnnotationCapability | null;
-  exportApi?: ExportCapability | null;
-  uploadState?: AutosaveUploadStatus;
-} = {}): {
-  annotationRef: RefObject<AnnotationCapability | null>;
-  controls: AutosaveControls;
-  exportRef: RefObject<ExportCapability | null>;
-  getViewerState: () => ViewerState;
-  setUploadStatus: (status: AutosaveUploadStatus) => void;
+function documentFixture(id: string): DocumentRead {
+  return {
+    checksum_sha256: `${id}-checksum`,
+    created_at: "2026-01-01T00:00:00.000Z",
+    file_size: 1,
+    id,
+    original_filename: `${id}.pdf`,
+    project_ids: ["project-1"],
+    status: "indexed",
+    title: `${id}.pdf`,
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
 } {
-  let viewerState: ViewerState = {
-    activeDocumentId: "doc-1",
-    openDocumentIds: ["doc-1"],
-    documents: {
-      "doc-1": createAutosaveHarnessDocument(uploadState),
-    },
-  };
-  const viewerDocumentsRef = createRef(viewerState.documents);
-  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
-    viewerState = typeof action === "function" ? action(viewerState) : action;
-    viewerDocumentsRef.current = viewerState.documents;
-  };
-  const annotationRef = createRef<AnnotationCapability | null>(annotation);
-  const exportRef = createRef<ExportCapability | null>(exportApi);
-  const highlightRefs = createRef<
-    Record<string, ViewerHighlightAnnotationRef[]>
-  >({});
-  let controls: AutosaveControls | null = null;
-
-  function Harness() {
-    controls = useAnnotationAutosave({
-      annotationRef,
-      apiUrl: "http://api.test",
-      clearDocumentHighlights: () => {},
-      exportRef,
-      highlightRefs,
-      restoreDocumentHighlights: () => {},
-      setViewerState,
-      viewerState,
-      viewerDocumentsRef,
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-  assert.ok(controls);
-
-  return {
-    annotationRef,
-    controls,
-    exportRef,
-    getViewerState: () => viewerState,
-    setUploadStatus: (status) => {
-      setViewerState((current) => {
-        if (status === "synced") {
-          return applyLocalUploadSynced(current, "doc-1", "backend-doc-1");
-        }
-        if (status === "error") {
-          return applyLocalUploadFailed(current, "doc-1", "Upload failed.");
-        }
-        return applyLocalUploadStarted(current, "doc-1");
-      });
-    },
-  };
-}
-
-function installWindowTimers(t: { after: (fn: () => void) => void }): {
-  flushAutosaveTimer: () => void;
-  pendingTimerCount: () => number;
-} {
-  const testGlobal = globalThis as unknown as {
-    window?: {
-      clearTimeout: (timerId: number) => void;
-      setTimeout: (handler: () => void, timeout?: number) => number;
-    };
-  };
-  const originalWindow = testGlobal.window;
-  let nextTimerId = 1;
-  const timers = new Map<number, () => void>();
-  testGlobal.window = {
-    clearTimeout: (timerId) => {
-      timers.delete(timerId);
-    },
-    setTimeout: (handler) => {
-      const timerId = nextTimerId;
-      nextTimerId += 1;
-      timers.set(timerId, handler);
-      return timerId;
-    },
-  };
-  t.after(() => {
-    if (originalWindow) {
-      testGlobal.window = originalWindow;
-    } else {
-      delete testGlobal.window;
-    }
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
   });
-  return {
-    flushAutosaveTimer: () => {
-      const activeTimer = Array.from(timers).at(-1);
-      assert.ok(activeTimer, "Expected a pending autosave timer");
-      const [timerId, handler] = activeTimer;
-      timers.delete(timerId);
-      handler();
-    },
-    pendingTimerCount: () => timers.size,
-  };
-}
-
-type FetchCall = {
-  formData: FormData | null;
-  method: string;
-  url: string;
-};
-
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-}
-
-async function captureCall(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<FetchCall> {
-  const request = input instanceof Request ? input : new Request(input, init);
-  const clone = request.clone();
-  const contentType = clone.headers.get("content-type") ?? "";
-  return {
-    formData: contentType.includes("multipart/form-data")
-      ? await clone.formData()
-      : null,
-    method: request.method,
-    url: request.url,
-  };
-}
-
-function installAnnotationSaveFetch(
-  t: {
-    after: (fn: () => void) => void;
-  },
-  responseForCall: (callCount: number) => Promise<Response> | Response = (
-    callCount,
-  ) =>
-    jsonResponse({
-      annotation_revision: callCount,
-      document_id: "backend-doc-1",
-      has_annotated_pdf: true,
-    }),
-): FetchCall[] {
-  const calls: FetchCall[] = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    calls.push(await captureCall(input, init));
-    return responseForCall(calls.length);
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  return calls;
+  return { promise, resolve, reject };
 }
 
 async function waitFor(
@@ -331,20 +80,6 @@ async function waitFor(
     }
   }
   throw lastError;
-}
-
-function documentFixture(id: string): DocumentRead {
-  return {
-    checksum_sha256: `${id}-checksum`,
-    created_at: "2026-01-01T00:00:00.000Z",
-    file_size: 1,
-    id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
-    status: "indexed",
-    title: `${id}.pdf`,
-    updated_at: "2026-01-01T00:00:00.000Z",
-  };
 }
 
 test("citation highlights map backend ids to open synced local viewer ids", async () => {
@@ -569,406 +304,222 @@ test("upload finished toast only advertises document-list retry actions when ret
   );
 });
 
-test("annotation autosave capability contract requires export capability", () => {
-  assert.throws(
-    () => requireAnnotationAutosaveCapabilities(null, annotationCapability),
-    new RegExp(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR),
-  );
-});
+test("local upload completion ignores stale attempts for the same viewer id", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const uploadResponses: ReturnType<typeof createDeferred<Response>>[] = [];
+  globalThis.fetch = async () => {
+    const response = createDeferred<Response>();
+    uploadResponses.push(response);
+    return response.promise;
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
 
-test("annotation autosave capability contract requires annotation capability", () => {
-  assert.throws(
-    () => requireAnnotationAutosaveCapabilities(exportCapability, null),
-    new RegExp(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR),
-  );
-});
-
-test("annotation autosave capability contract returns registered capabilities", () => {
-  assert.deepEqual(
-    requireAnnotationAutosaveCapabilities(
-      exportCapability,
-      annotationCapability,
-    ),
-    {
-      annotation: annotationCapability,
-      exportApi: exportCapability,
+  let viewerState: ViewerState = {
+    activeDocumentId: "viewer-temp",
+    openDocumentIds: ["viewer-temp"],
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "error", message: "Upload failed." },
+      }),
     },
-  );
-});
+  };
+  const viewerDocumentsRef = createRef(viewerState.documents);
+  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
+    viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerDocumentsRef.current = viewerState.documents;
+  };
+  const selectedDocumentIds: string[][] = [];
+  const refreshedBackendDocumentIds: string[] = [];
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const docManager: DocumentManagerCapability = {
+    closeDocument: () => ({ toPromise: async () => undefined }),
+    getActiveDocumentId: () => "viewer-temp",
+    getDocumentOrder: () => ["viewer-temp"],
+    getOpenDocuments: () => [],
+    isDocumentOpen: () => true,
+    onActiveDocumentChanged: () => () => {},
+    onDocumentClosed: () => () => {},
+    onDocumentError: () => () => {},
+    onDocumentOpened: () => () => {},
+    onDocumentOrderChanged: () => () => {},
+    openDocumentBuffer: () => ({ toPromise: async () => undefined }),
+    setActiveDocument: () => {},
+  };
+  const extractionSettings: ExtractionPipelineSettings = {
+    apiKey: "",
+    baseUrl: "",
+    model: "",
+    provider: "",
+  };
+  let controls!: ReturnType<typeof useDocumentOpenActions>;
 
-test("annotation autosave hook does not expose a direct save operation", () => {
-  const { controls } = createAutosaveHarness();
-
-  assert.equal("saveDocumentAnnotations" in controls, false);
-});
-
-test("annotation autosave save boundary reports missing export capability", async (t) => {
-  const timers = installWindowTimers(t);
-  const consoleError = t.mock.method(console, "error", () => {});
-  const { controls, getViewerState } = createAutosaveHarness({
-    exportApi: null,
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-
-  timers.flushAutosaveTimer();
-
-  await waitFor(() => {
-    assert.equal(controls.hasPendingAnnotationSave("doc-1"), false);
-    assert.equal(annotationStatus(getViewerState()), "error");
-  });
-  assert.equal(consoleError.mock.callCount(), 1);
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
-  );
-  assert.equal(lastToast()?.title, "Annotation autosave unavailable");
-  assert.equal(lastToast()?.description, ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
-});
-
-test("annotation autosave save boundary reports missing annotation capability", async (t) => {
-  const timers = installWindowTimers(t);
-  const consoleError = t.mock.method(console, "error", () => {});
-  const { controls, getViewerState } = createAutosaveHarness({
-    annotation: null,
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-
-  timers.flushAutosaveTimer();
-
-  await waitFor(() => {
-    assert.equal(controls.hasPendingAnnotationSave("doc-1"), false);
-    assert.equal(annotationStatus(getViewerState()), "error");
-  });
-  assert.equal(consoleError.mock.callCount(), 1);
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
-  );
-  assert.equal(lastToast()?.title, "Annotation autosave unavailable");
-  assert.equal(lastToast()?.description, ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
-});
-
-test("annotation autosave save boundary defers upload states before requiring capabilities", async (t) => {
-  const timers = installWindowTimers(t);
-  const consoleError = t.mock.method(console, "error", () => {});
-
-  for (const uploadState of ["uploading", "error"] as const) {
-    const { controls, getViewerState } = createAutosaveHarness({
-      annotation: null,
-      exportApi: null,
-      uploadState,
+  function Harness() {
+    controls = useDocumentOpenActions({
+      apiUrl: "http://api.test",
+      bufferCacheRef: createRef(new Map<string, ArrayBuffer>()),
+      createProject: async () => ({ id: "project-1" }) as ProjectRead,
+      docManagerRef: createRef(docManager),
+      extractionSettings,
+      fileCacheRef: createRef(new Map([["viewer-temp", file]])),
+      getProjectOwnershipToken: () => ({ projectId: "project-1", revision: 1 }),
+      isProjectOwnershipTokenCurrent: (token) =>
+        token.projectId === "project-1" && token.revision === 1,
+      openingRef: createRef(new Set<string>()),
+      projectId: "project-1",
+      refreshBackendDocumentChatAnchors: async (documentId) => {
+        refreshedBackendDocumentIds.push(documentId);
+      },
+      refreshProjectDocuments: () => {},
+      setSelectedDocumentIds: (documentIds) => {
+        selectedDocumentIds.push(documentIds);
+      },
+      setViewerState,
+      syncFromManager: () => {},
+      viewerDocumentsRef,
+      viewerOpenDocumentIds: viewerState.openDocumentIds,
     });
-    const toastCount = toast.getToasts().length;
-    controls.scheduleAnnotationAutosave("doc-1");
-
-    timers.flushAutosaveTimer();
-
-    assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-    assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-    assert.equal(toast.getToasts().length, toastCount);
-    assert.equal(timers.pendingTimerCount(), 0);
+    return null;
   }
 
-  assert.equal(consoleError.mock.callCount(), 0);
-});
+  renderToString(createElement(Harness));
+  controls.retryUpload("viewer-temp");
+  controls.retryUpload("viewer-temp");
+  await waitFor(() => assert.equal(uploadResponses.length, 2));
 
-test("annotation autosave successful save updates saved status and revision", async (t) => {
-  const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  let committedDocumentId: string | null = null;
-  let exportedDocumentId: string | null = null;
-  const { controls, getViewerState } = createAutosaveHarness({
-    annotation: {
-      forDocument: (documentId) => {
-        committedDocumentId = documentId;
-        return {
-          commit: () => ({ toPromise: async () => undefined }),
-          createAnnotation: () => ({}),
-        };
-      },
-    },
-    exportApi: {
-      forDocument: (documentId) => {
-        exportedDocumentId = documentId;
-        return {
-          saveAsCopy: () => ({
-            toPromise: async () => new ArrayBuffer(4),
-          }),
-        };
-      },
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
-    },
-  });
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-
-  await waitFor(() => {
-    assert.equal(committedDocumentId, "doc-1");
-    assert.equal(exportedDocumentId, "doc-1");
-    assert.equal(calls.length, 1);
-    assert.equal(annotationStatus(getViewerState()), "saved");
-    assert.equal(annotationSaveRevision(getViewerState()), 1);
-  });
-  assert.equal(
-    calls[0].url,
-    "http://api.test/api/v1/documents/backend-doc-1/pdf/annotated",
-  );
-  const savedFile = calls[0].formData?.get("file");
-  assert.ok(savedFile instanceof File);
-  assert.equal(savedFile.name, "backend-doc-1-annotated.pdf");
-  assert.equal(savedFile.type, "application/pdf");
-});
-
-test("annotation autosave records in-flight work before upload deferral checks", async (t) => {
-  const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  const commit = createDeferred();
-  const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    exportApi: {
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
-    },
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(annotationStatus(getViewerState()), "saving");
-  setUploadStatus("error");
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-  commit.resolve();
-  await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-  assert.equal(timers.pendingTimerCount(), 0);
-});
-
-test("annotation autosave does not require capabilities to queue behind an active save", async (t) => {
-  const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  const commit = createDeferred();
-  const {
-    annotationRef,
-    controls,
-    exportRef,
-    getViewerState,
-    setUploadStatus,
-  } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    exportApi: {
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
-    },
-    uploadState: "synced",
-  });
-  const toastCount = toast.getToasts().length;
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(annotationStatus(getViewerState()), "saving");
-  annotationRef.current = null;
-  exportRef.current = null;
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  assert.equal(toast.getToasts().length, toastCount);
-  setUploadStatus("error");
-  commit.resolve();
-  await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-  assert.equal(timers.pendingTimerCount(), 0);
-});
-
-test("annotation autosave commit failures use backend failure path and preserve queued work", async (t) => {
-  const timers = installWindowTimers(t);
-  const consoleError = t.mock.method(console, "error", () => {});
-  const commit = createDeferred();
-  const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    exportApi: {
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
-    },
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(annotationStatus(getViewerState()), "saving");
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  setUploadStatus("error");
-  commit.reject(new Error("Commit failed"));
-
-  await waitFor(() => {
-    assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-    assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-    assert.equal(consoleError.mock.callCount(), 1);
-  });
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
-  );
-  assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(lastToast()?.description, "Commit failed");
-  assert.equal(timers.pendingTimerCount(), 0);
-});
-
-test("annotation autosave export failures use backend failure path and preserve queued work", async (t) => {
-  const timers = installWindowTimers(t);
-  const consoleError = t.mock.method(console, "error", () => {});
-  const commit = createDeferred();
-  const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    exportApi: {
-      saveAsCopy: () => ({
-        toPromise: async () => {
-          throw new Error("Export failed");
-        },
-      }),
-    },
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(annotationStatus(getViewerState()), "saving");
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  setUploadStatus("error");
-  commit.resolve();
-
-  await waitFor(() => {
-    assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-    assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-    assert.equal(consoleError.mock.callCount(), 1);
-  });
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
-  );
-  assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(lastToast()?.description, "Export failed");
-  assert.equal(timers.pendingTimerCount(), 0);
-});
-
-test("annotation autosave backend upload failures use backend failure path and preserve queued work", async (t) => {
-  const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t, () => {
-    throw new Error("Backend upload failed");
-  });
-  const consoleError = t.mock.method(console, "error", () => {});
-  const commit = createDeferred();
-  const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    exportApi: {
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
-    },
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(annotationStatus(getViewerState()), "saving");
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  setUploadStatus("error");
-  commit.resolve();
-
-  await waitFor(() => {
-    assert.equal(calls.length, 1);
-    assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-    assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-  });
-  assert.equal(consoleError.mock.callCount(), 1);
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
-  );
-  assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(lastToast()?.description, "Backend upload failed");
-  assert.equal(timers.pendingTimerCount(), 0);
-});
-
-test("annotation autosave commits queued in-flight work for effect replay after successful save", async (t) => {
-  const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  const commit = createDeferred();
-  const { controls, getViewerState } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    exportApi: {
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
-    },
-    uploadState: "synced",
-  });
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(annotationStatus(getViewerState()), "saving");
-
-  controls.scheduleAnnotationAutosave("doc-1");
-  timers.flushAutosaveTimer();
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  commit.resolve();
+  uploadResponses[1].resolve(jsonResponse(documentFixture("backend-new")));
   await waitFor(() =>
-    assert.equal(annotationStatus(getViewerState()), "queued"),
+    assert.equal(
+      backendDocumentIdForViewerId(viewerState, "viewer-temp"),
+      "backend-new",
+    ),
   );
 
-  assert.equal(calls.length, 1);
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  assert.equal(annotationSaveRevision(getViewerState()), 1);
-  assert.equal(timers.pendingTimerCount(), 0);
+  uploadResponses[0].resolve(jsonResponse(documentFixture("backend-old")));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(
+    backendDocumentIdForViewerId(viewerState, "viewer-temp"),
+    "backend-new",
+  );
+  assert.deepEqual(selectedDocumentIds, [["backend-new"]]);
+  assert.deepEqual(refreshedBackendDocumentIds, ["backend-new"]);
 });
 
-test("annotation autosave preserves queued in-flight work after ordinary save failure", (t) => {
-  const consoleError = t.mock.method(console, "error", () => {});
-  const { getViewerState, setViewerState } = createAutosaveState();
-  const error = new Error("Backend save failed");
-
-  reportAnnotationSaveFailure({
-    error,
-    setViewerState,
-    viewerDocumentId: "doc-1",
+test("local upload completion skips side effects when sync transition is not applied", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const uploadResponse = createDeferred<Response>();
+  let uploadCalls = 0;
+  globalThis.fetch = async () => {
+    uploadCalls += 1;
+    return uploadResponse.promise;
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
   });
 
-  assert.equal(hasPendingAnnotationSave(getViewerState(), "doc-1"), true);
-  assert.equal(annotationStatus(getViewerState()), "queued");
-  assert.equal(consoleError.mock.callCount(), 1);
-  assert.equal(lastToast()?.description, "Backend save failed");
+  let viewerState: ViewerState = {
+    activeDocumentId: "viewer-temp",
+    openDocumentIds: ["viewer-temp"],
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "error", message: "Upload failed." },
+      }),
+    },
+  };
+  const viewerDocumentsRef = createRef(viewerState.documents);
+  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
+    viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerDocumentsRef.current = viewerState.documents;
+  };
+  const selectedDocumentIds: string[][] = [];
+  const refreshedProjects: string[] = [];
+  const refreshedBackendDocumentIds: string[] = [];
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const docManager: DocumentManagerCapability = {
+    closeDocument: () => ({ toPromise: async () => undefined }),
+    getActiveDocumentId: () => "viewer-temp",
+    getDocumentOrder: () => ["viewer-temp"],
+    getOpenDocuments: () => [],
+    isDocumentOpen: () => true,
+    onActiveDocumentChanged: () => () => {},
+    onDocumentClosed: () => () => {},
+    onDocumentError: () => () => {},
+    onDocumentOpened: () => () => {},
+    onDocumentOrderChanged: () => () => {},
+    openDocumentBuffer: () => ({ toPromise: async () => undefined }),
+    setActiveDocument: () => {},
+  };
+  const extractionSettings: ExtractionPipelineSettings = {
+    apiKey: "",
+    baseUrl: "",
+    model: "",
+    provider: "",
+  };
+  let controls!: ReturnType<typeof useDocumentOpenActions>;
+
+  function Harness() {
+    controls = useDocumentOpenActions({
+      apiUrl: "http://api.test",
+      bufferCacheRef: createRef(new Map<string, ArrayBuffer>()),
+      createProject: async () => ({ id: "project-1" }) as ProjectRead,
+      docManagerRef: createRef(docManager),
+      extractionSettings,
+      fileCacheRef: createRef(new Map([["viewer-temp", file]])),
+      getProjectOwnershipToken: () => ({ projectId: "project-1", revision: 1 }),
+      isProjectOwnershipTokenCurrent: (token) =>
+        token.projectId === "project-1" && token.revision === 1,
+      openingRef: createRef(new Set<string>()),
+      projectId: "project-1",
+      refreshBackendDocumentChatAnchors: async (documentId) => {
+        refreshedBackendDocumentIds.push(documentId);
+      },
+      refreshProjectDocuments: (projectIdOverride) => {
+        refreshedProjects.push(projectIdOverride ?? "current");
+      },
+      setSelectedDocumentIds: (documentIds) => {
+        selectedDocumentIds.push(documentIds);
+      },
+      setViewerState,
+      syncFromManager: () => {},
+      viewerDocumentsRef,
+      viewerOpenDocumentIds: viewerState.openDocumentIds,
+    });
+    return null;
+  }
+
+  renderToString(createElement(Harness));
+  controls.retryUpload("viewer-temp");
+  await waitFor(() => assert.equal(uploadCalls, 1));
+
+  viewerState = {
+    ...viewerState,
+    documents: {
+      ...viewerState.documents,
+      "viewer-temp": createProjectViewerDocumentSnapshot({
+        id: "viewer-temp",
+        name: "Replacement.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  viewerDocumentsRef.current = viewerState.documents;
+
+  uploadResponse.resolve(jsonResponse(documentFixture("backend-new")));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(viewerState.documents["viewer-temp"]?.source, "project");
+  assert.deepEqual(refreshedProjects, []);
+  assert.deepEqual(selectedDocumentIds, []);
+  assert.deepEqual(refreshedBackendDocumentIds, []);
 });

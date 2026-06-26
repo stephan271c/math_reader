@@ -1,9 +1,11 @@
 import {
   useCallback,
+  useRef,
   type Dispatch,
   type RefObject,
   type SetStateAction,
 } from "react";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
 
 import { isApiErrorCode } from "@/lib/api-errors";
@@ -125,6 +127,81 @@ function resolvedDocumentOrder(
   );
 }
 
+function commitLocalUploadSyncedCompletion({
+  backendDocumentId,
+  fileName,
+  setViewerState,
+  viewerDocumentId,
+  viewerDocumentsRef,
+}: {
+  backendDocumentId: string;
+  fileName: string;
+  setViewerState: Dispatch<SetStateAction<ViewerState>>;
+  viewerDocumentId: string;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+}): boolean {
+  const before = viewerDocumentsRef.current[viewerDocumentId];
+  if (before?.source !== "local-upload") {
+    return false;
+  }
+
+  flushSync(() => {
+    setViewerState((current) =>
+      current.documents[viewerDocumentId]?.source === "local-upload"
+        ? applyLocalUploadSynced(
+            current,
+            viewerDocumentId,
+            backendDocumentId,
+            fileName,
+          )
+        : current,
+    );
+  });
+
+  const after = viewerDocumentsRef.current[viewerDocumentId];
+  return (
+    before !== after &&
+    after?.source === "local-upload" &&
+    after.upload.status === "synced" &&
+    after.upload.backendDocumentId === backendDocumentId
+  );
+}
+
+function commitLocalUploadFailedCompletion({
+  fileName,
+  message,
+  setViewerState,
+  viewerDocumentId,
+  viewerDocumentsRef,
+}: {
+  fileName: string;
+  message: string;
+  setViewerState: Dispatch<SetStateAction<ViewerState>>;
+  viewerDocumentId: string;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+}): boolean {
+  const before = viewerDocumentsRef.current[viewerDocumentId];
+  if (before?.source !== "local-upload") {
+    return false;
+  }
+
+  flushSync(() => {
+    setViewerState((current) =>
+      current.documents[viewerDocumentId]?.source === "local-upload"
+        ? applyLocalUploadFailed(current, viewerDocumentId, message, fileName)
+        : current,
+    );
+  });
+
+  const after = viewerDocumentsRef.current[viewerDocumentId];
+  return (
+    before !== after &&
+    after?.source === "local-upload" &&
+    after.upload.status === "error" &&
+    after.upload.message === message
+  );
+}
+
 export function useDocumentOpenActions({
   apiUrl,
   bufferCacheRef,
@@ -144,6 +221,8 @@ export function useDocumentOpenActions({
   viewerDocumentsRef,
   viewerOpenDocumentIds,
 }: UseDocumentOpenActionsOptions) {
+  const uploadAttemptTokensRef = useRef<Record<string, symbol>>({});
+
   const openDocument = useCallback(
     async (document: DocumentRead, options: OpenDocumentOptions = {}) => {
       const projectOwnershipToken = getProjectOwnershipToken();
@@ -253,6 +332,10 @@ export function useDocumentOpenActions({
       const isCurrent = () =>
         isProjectOwnershipTokenCurrent(projectOwnershipToken);
       const targetProjectId = projectOwnershipToken.projectId;
+      const uploadAttemptToken = Symbol(viewerDocumentId);
+      uploadAttemptTokensRef.current[viewerDocumentId] = uploadAttemptToken;
+      const isCurrentUploadAttempt = () =>
+        uploadAttemptTokensRef.current[viewerDocumentId] === uploadAttemptToken;
       setViewerState((current) =>
         applyLocalUploadStarted(current, viewerDocumentId, file.name),
       );
@@ -265,17 +348,19 @@ export function useDocumentOpenActions({
         extractionSettings,
       )
         .then((doc) => {
-          if (!isCurrent()) {
+          if (!isCurrent() || !isCurrentUploadAttempt()) {
             return;
           }
-          setViewerState((current) =>
-            applyLocalUploadSynced(
-              current,
-              viewerDocumentId,
-              doc.id,
-              file.name,
-            ),
-          );
+          const completionApplied = commitLocalUploadSyncedCompletion({
+            backendDocumentId: doc.id,
+            fileName: file.name,
+            setViewerState,
+            viewerDocumentId,
+            viewerDocumentsRef,
+          });
+          if (!completionApplied || !isCurrent() || !isCurrentUploadAttempt()) {
+            return;
+          }
           refreshProjectDocuments(targetProjectId);
           showUploadFinishedToast(file.name, doc);
           const docManager = docManagerRef.current;
@@ -291,20 +376,22 @@ export function useDocumentOpenActions({
           void refreshBackendDocumentChatAnchors(doc.id, { isCurrent });
         })
         .catch((error) => {
-          if (!isCurrent()) {
+          if (!isCurrent() || !isCurrentUploadAttempt()) {
             return;
           }
           logApiError("Failed to upload document", error);
           const message =
             error instanceof Error ? error.message : "Upload failed.";
-          setViewerState((current) =>
-            applyLocalUploadFailed(
-              current,
-              viewerDocumentId,
-              message,
-              file.name,
-            ),
-          );
+          const completionApplied = commitLocalUploadFailedCompletion({
+            fileName: file.name,
+            message,
+            setViewerState,
+            viewerDocumentId,
+            viewerDocumentsRef,
+          });
+          if (!completionApplied || !isCurrent() || !isCurrentUploadAttempt()) {
+            return;
+          }
           refreshProjectDocuments(targetProjectId);
           toast.error("Upload failed", {
             description: options.failureToastDescription(message),

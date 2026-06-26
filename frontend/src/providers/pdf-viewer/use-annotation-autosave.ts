@@ -19,8 +19,8 @@ import {
   applyAnnotationSaveStarted,
   applyAnnotationSaveSucceeded,
   backendDocumentIdForViewerDocument,
-  canAutosaveViewerDocumentAnnotations,
   hasPendingAnnotationSave as selectHasPendingAnnotationSave,
+  isPersistableViewerDocument,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import {
@@ -36,6 +36,7 @@ import type {
 } from "./types";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
+const ANNOTATION_SAVE_START_COMMIT_ATTEMPTS = 20;
 
 interface UseAnnotationAutosaveOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
@@ -54,36 +55,60 @@ interface UseAnnotationAutosaveOptions {
 
 interface BackendAnnotationSaveFailureOptions {
   error: unknown;
+  expectedBackendDocumentId: string;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   viewerDocumentId: string;
+}
+
+function matchesExpectedBackendDocument(
+  document: ViewerState["documents"][string] | undefined,
+  expectedBackendDocumentId: string,
+): boolean {
+  return (
+    isPersistableViewerDocument(document) &&
+    backendDocumentIdForViewerDocument(document) === expectedBackendDocumentId
+  );
 }
 
 export function reportAnnotationSaveFailure(
   options: BackendAnnotationSaveFailureOptions,
 ): void {
-  const { error, setViewerState, viewerDocumentId } = options;
+  const { error, expectedBackendDocumentId, setViewerState, viewerDocumentId } =
+    options;
   logApiError("Failed to save document annotations", error);
   const message =
     error instanceof Error ? error.message : "Annotation save failed.";
   setViewerState((current) =>
-    applyAnnotationSaveFailed(current, viewerDocumentId),
+    matchesExpectedBackendDocument(
+      current.documents[viewerDocumentId],
+      expectedBackendDocumentId,
+    )
+      ? applyAnnotationSaveFailed(current, viewerDocumentId)
+      : current,
   );
   toast.error("Annotation save failed", { description: message });
 }
 
 interface AnnotationAutosaveInvariantFailureOptions {
+  expectedBackendDocumentId: string;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   viewerDocumentId: string;
 }
 
 export function reportAnnotationAutosaveInvariantFailure({
+  expectedBackendDocumentId,
   setViewerState,
   viewerDocumentId,
 }: AnnotationAutosaveInvariantFailureOptions): void {
   const error = new Error(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
   logApiError(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR, error);
   setViewerState((current) =>
-    applyAnnotationSaveStartFailed(current, viewerDocumentId),
+    matchesExpectedBackendDocument(
+      current.documents[viewerDocumentId],
+      expectedBackendDocumentId,
+    )
+      ? applyAnnotationSaveStartFailed(current, viewerDocumentId)
+      : current,
   );
   toast.error("Annotation autosave unavailable", {
     description: ANNOTATION_AUTOSAVE_CAPABILITY_ERROR,
@@ -93,7 +118,98 @@ export function reportAnnotationAutosaveInvariantFailure({
 function shouldDeferAnnotationAutosaveForDocument(
   document: ViewerState["documents"][string] | undefined,
 ): boolean {
-  return !canAutosaveViewerDocumentAnnotations(document);
+  return !isPersistableViewerDocument(document);
+}
+
+function annotationSaveStartTransaction(
+  current: ViewerState,
+  viewerDocumentId: string,
+  expectedBackendDocumentId: string,
+): { applied: boolean; nextState: ViewerState } {
+  const document = current.documents[viewerDocumentId];
+  if (!matchesExpectedBackendDocument(document, expectedBackendDocumentId)) {
+    return { applied: false, nextState: current };
+  }
+  if (document.annotationSave.status === "saving") {
+    return {
+      applied: false,
+      nextState: applyAnnotationSaveQueued(current, viewerDocumentId),
+    };
+  }
+  return {
+    applied: true,
+    nextState: applyAnnotationSaveStarted(current, viewerDocumentId),
+  };
+}
+
+function waitForStateCommit(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function commitAnnotationSaveStartTransaction({
+  activeAnnotationSaveStartsRef,
+  expectedBackendDocumentId,
+  setViewerState,
+  viewerDocumentsRef,
+  viewerDocumentId,
+}: {
+  activeAnnotationSaveStartsRef: RefObject<Set<string>>;
+  expectedBackendDocumentId: string;
+  setViewerState: Dispatch<SetStateAction<ViewerState>>;
+  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+  viewerDocumentId: string;
+}): Promise<boolean> {
+  const before = viewerDocumentsRef.current[viewerDocumentId];
+  if (
+    !matchesExpectedBackendDocument(before, expectedBackendDocumentId) ||
+    before.annotationSave.status === "saving"
+  ) {
+    if (before?.annotationSave.status === "saving") {
+      setViewerState(
+        (current) =>
+          annotationSaveStartTransaction(
+            current,
+            viewerDocumentId,
+            expectedBackendDocumentId,
+          ).nextState,
+      );
+    }
+    return false;
+  }
+
+  setViewerState((current) => {
+    const transaction = annotationSaveStartTransaction(
+      current,
+      viewerDocumentId,
+      expectedBackendDocumentId,
+    );
+    return transaction.nextState;
+  });
+
+  const activeSaveKey = `${viewerDocumentId}:${expectedBackendDocumentId}`;
+  for (
+    let attempt = 0;
+    attempt < ANNOTATION_SAVE_START_COMMIT_ATTEMPTS;
+    attempt += 1
+  ) {
+    const after = viewerDocumentsRef.current[viewerDocumentId];
+    if (!matchesExpectedBackendDocument(after, expectedBackendDocumentId)) {
+      return false;
+    }
+    if (after.annotationSave.status === "saving") {
+      if (activeAnnotationSaveStartsRef.current.has(activeSaveKey)) {
+        return false;
+      }
+      activeAnnotationSaveStartsRef.current.add(activeSaveKey);
+      return true;
+    }
+    if (after !== before) {
+      return false;
+    }
+    await waitForStateCommit();
+  }
+
+  return false;
 }
 
 async function saveDocumentAnnotationsForAutosave({
@@ -129,11 +245,16 @@ async function saveDocumentAnnotationsForAutosave({
   );
 
   setViewerState((current) =>
-    applyAnnotationSaveSucceeded(
-      current,
-      viewerDocumentId,
-      metadata.annotation_revision,
-    ),
+    matchesExpectedBackendDocument(
+      current.documents[viewerDocumentId],
+      backendDocumentId,
+    )
+      ? applyAnnotationSaveSucceeded(
+          current,
+          viewerDocumentId,
+          metadata.annotation_revision,
+        )
+      : current,
   );
 }
 
@@ -149,6 +270,7 @@ export function useAnnotationAutosave({
   viewerDocumentsRef,
 }: UseAnnotationAutosaveOptions) {
   const autosaveTimersRef = useRef<Record<string, number>>({});
+  const activeAnnotationSaveStartsRef = useRef<Set<string>>(new Set());
 
   const clearAutosaveTimers = useCallback(() => {
     Object.values(autosaveTimersRef.current).forEach((timerId) =>
@@ -191,6 +313,15 @@ export function useAnnotationAutosave({
         return;
       }
 
+      const backendDocumentId =
+        backendDocumentIdForViewerDocument(viewerDocument);
+      if (!backendDocumentId) {
+        setViewerState((current) =>
+          applyAnnotationSaveDeferredByUpload(current, viewerDocumentId),
+        );
+        return;
+      }
+
       let capabilities: {
         annotation: AnnotationCapability;
         exportApi: ExportCapability;
@@ -206,6 +337,7 @@ export function useAnnotationAutosave({
           error.message === ANNOTATION_AUTOSAVE_CAPABILITY_ERROR
         ) {
           reportAnnotationAutosaveInvariantFailure({
+            expectedBackendDocumentId: backendDocumentId,
             setViewerState,
             viewerDocumentId,
           });
@@ -216,18 +348,17 @@ export function useAnnotationAutosave({
       }
 
       const { annotation, exportApi } = capabilities;
-      const backendDocumentId =
-        backendDocumentIdForViewerDocument(viewerDocument);
-      if (!backendDocumentId) {
-        setViewerState((current) =>
-          applyAnnotationSaveDeferredByUpload(current, viewerDocumentId),
-        );
+
+      const saveStartApplied = await commitAnnotationSaveStartTransaction({
+        activeAnnotationSaveStartsRef,
+        expectedBackendDocumentId: backendDocumentId,
+        setViewerState,
+        viewerDocumentsRef,
+        viewerDocumentId,
+      });
+      if (!saveStartApplied) {
         return;
       }
-
-      setViewerState((current) =>
-        applyAnnotationSaveStarted(current, viewerDocumentId),
-      );
 
       const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
       if (transientRefs.length) {
@@ -249,10 +380,14 @@ export function useAnnotationAutosave({
       } catch (error) {
         reportAnnotationSaveFailure({
           error,
+          expectedBackendDocumentId: backendDocumentId,
           setViewerState,
           viewerDocumentId,
         });
       } finally {
+        activeAnnotationSaveStartsRef.current.delete(
+          `${viewerDocumentId}:${backendDocumentId}`,
+        );
         if (transientRefs.length) {
           restoreDocumentHighlights(viewerDocumentId, transientRefs);
         }
@@ -276,7 +411,7 @@ export function useAnnotationAutosave({
     )) {
       if (
         document.annotationSave.status !== "queued" ||
-        !canAutosaveViewerDocumentAnnotations(document)
+        !isPersistableViewerDocument(document)
       ) {
         continue;
       }

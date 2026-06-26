@@ -17,19 +17,27 @@ interface UseViewerDocumentsOptions {
 const PAGE_RESTORE_STALE_EVENT_WINDOW_MS = 1000;
 
 export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
-  const viewerDocumentsRef = useRef<ViewerState["documents"]>({});
+  const [viewerState, setViewerStateBase] = useState<ViewerState>(() =>
+    createViewerState(),
+  );
+  const viewerDocumentsRef = useRef<ViewerState["documents"]>(
+    viewerState.documents,
+  );
   const pendingPageRestoreByDocumentRef = useRef<Record<string, number>>({});
   const ignoreNextPageOneByDocumentRef = useRef<Record<string, number>>({});
   const ignoreNextPageOneTimeoutByDocumentRef = useRef<Record<string, number>>(
     {},
   );
-  const [viewerState, setViewerStateBase] =
-    useState<ViewerState>(createViewerState());
   const [currentPageByDocument, setCurrentPageByDocument] = useState<
     Record<string, number>
   >({});
 
   const setViewerState = useCallback((update: SetStateAction<ViewerState>) => {
+    if (typeof update !== "function") {
+      viewerDocumentsRef.current = update.documents;
+      setViewerStateBase(update);
+      return;
+    }
     setViewerStateBase((current) => {
       const next = typeof update === "function" ? update(current) : update;
       viewerDocumentsRef.current = next.documents;
@@ -222,7 +230,8 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   );
 
   const resetViewerDocuments = useCallback(() => {
-    viewerDocumentsRef.current = {};
+    const emptyViewerState = createViewerState();
+    viewerDocumentsRef.current = emptyViewerState.documents;
     pendingPageRestoreByDocumentRef.current = {};
     for (const timeoutId of Object.values(
       ignoreNextPageOneTimeoutByDocumentRef.current,
@@ -232,7 +241,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
     ignoreNextPageOneByDocumentRef.current = {};
     ignoreNextPageOneTimeoutByDocumentRef.current = {};
     setCurrentPageByDocument({});
-    setViewerState(createViewerState());
+    setViewerState(emptyViewerState);
   }, [setViewerState]);
 
   return {

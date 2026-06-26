@@ -18,12 +18,10 @@ import {
   applyViewerDocumentOrder,
   backendDocumentIdForViewerDocument,
   backendDocumentIdForViewerId,
-  canAutosaveViewerDocumentAnnotations,
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   createViewerDocumentFromLoadSnapshot,
   createViewerState,
-  documentCanSendToChatContext,
   hasPendingAnnotationSave,
   isBackendDocumentOpen,
   isPersistableViewerDocument,
@@ -139,7 +137,7 @@ test("canonical constructors create valid project-backed and local sessions", ()
   assert.equal(backendDocumentIdForViewerDocument(synced), "backend-synced");
 });
 
-test("local-only documents are not persistable, autosaveable, or chat context", () => {
+test("local-only documents are not persistable", () => {
   const uploading = createLocalUploadViewerDocumentSnapshot({
     viewerId: "viewer-uploading",
     name: "Uploading.pdf",
@@ -158,11 +156,24 @@ test("local-only documents are not persistable, autosaveable, or chat context", 
   for (const document of [uploading, failed]) {
     assert.equal(backendDocumentIdForViewerDocument(document), null);
     assert.equal(isPersistableViewerDocument(document), false);
-    assert.equal(canAutosaveViewerDocumentAnnotations(document), false);
-    assert.equal(documentCanSendToChatContext(document), false);
   }
   assert.equal(localUploadCanRetry(uploading), false);
   assert.equal(localUploadCanRetry(failed), true);
+});
+
+test("local upload start creates the upload session", () => {
+  const started = applyLocalUploadStarted(
+    createViewerState(),
+    "viewer-temp",
+    "Local.pdf",
+  );
+  const document = started.documents["viewer-temp"];
+
+  assert.equal(document.source, "local-upload");
+  assert.equal(document.name, "Local.pdf");
+  assert.equal(document.status, "loaded");
+  assert.equal(document.upload.status, "uploading");
+  assert.deepEqual(document.annotationSave, { status: "idle" });
 });
 
 test("synced local uploads resolve through backend selectors", () => {
@@ -242,8 +253,6 @@ test("retrying a synced local upload clears backend identity and save state", ()
 
   assert.equal(backendDocumentIdForViewerDocument(document), null);
   assert.equal(isPersistableViewerDocument(document), false);
-  assert.equal(canAutosaveViewerDocumentAnnotations(document), false);
-  assert.equal(documentCanSendToChatContext(document), false);
   assert.deepEqual(document.annotationSave, { status: "idle" });
 });
 
@@ -268,6 +277,48 @@ test("upload failure remains locally viewable and retryable", () => {
   assert.equal(document.upload.status, "error");
   assert.equal(backendDocumentIdForViewerDocument(document), null);
   assert.equal(localUploadCanRetry(document), true);
+});
+
+test("local upload sync and failure require an existing local upload session", () => {
+  const empty = createViewerState();
+  const project = upsertViewerDocument(
+    createViewerState(),
+    createProjectViewerDocumentSnapshot({
+      id: "backend-doc",
+      name: "Project.pdf",
+      status: "loaded",
+      error: null,
+    }),
+  );
+
+  assert.throws(
+    () => applyLocalUploadSynced(empty, "viewer-temp", "backend-doc"),
+    {
+      message:
+        'Viewer state invariant violated: local upload sync for document "viewer-temp" requires an existing local upload session.',
+    },
+  );
+  assert.throws(
+    () => applyLocalUploadFailed(empty, "viewer-temp", "Upload failed."),
+    {
+      message:
+        'Viewer state invariant violated: local upload failure for document "viewer-temp" requires an existing local upload session.',
+    },
+  );
+  assert.throws(
+    () => applyLocalUploadSynced(project, "backend-doc", "backend-doc-2"),
+    {
+      message:
+        'Viewer state invariant violated: local upload sync for document "backend-doc" requires a local upload session.',
+    },
+  );
+  assert.throws(
+    () => applyLocalUploadFailed(project, "backend-doc", "Upload failed."),
+    {
+      message:
+        'Viewer state invariant violated: local upload failure for document "backend-doc" requires a local upload session.',
+    },
+  );
 });
 
 test("manager load snapshots preserve canonical session identity", () => {
@@ -300,7 +351,7 @@ test("manager load snapshots preserve canonical session identity", () => {
   });
 });
 
-test("annotation save start/success cannot move non-persistable local sessions", () => {
+test("strict annotation save transitions require a persistable document", () => {
   const localOnly = upsertViewerDocument(
     createViewerState(),
     createLocalUploadViewerDocumentSnapshot({
@@ -312,11 +363,45 @@ test("annotation save start/success cannot move non-persistable local sessions",
     }),
   );
 
-  const saving = applyAnnotationSaveStarted(localOnly, "viewer-temp");
-  const saved = applyAnnotationSaveSucceeded(saving, "viewer-temp", 1);
+  assert.throws(() => applyAnnotationSaveStarted(localOnly, "viewer-temp"), {
+    message:
+      'Viewer state invariant violated: annotation save start for document "viewer-temp" requires a persistable document.',
+  });
+  assert.throws(
+    () => applyAnnotationSaveSucceeded(localOnly, "viewer-temp", 1),
+    {
+      message:
+        'Viewer state invariant violated: annotation save success for document "viewer-temp" requires a persistable document.',
+    },
+  );
+  assert.throws(() => applyAnnotationSaveFailed(localOnly, "viewer-temp"), {
+    message:
+      'Viewer state invariant violated: annotation save failure for document "viewer-temp" requires a persistable document.',
+  });
+  assert.throws(() => applyAnnotationSaveStartFailed(localOnly, "viewer-temp"), {
+    message:
+      'Viewer state invariant violated: annotation save start failure for document "viewer-temp" requires a persistable document.',
+  });
+});
 
-  assert.deepEqual(saved.documents["viewer-temp"]?.annotationSave, {
-    status: "idle",
+test("strict annotation save transitions require an existing document", () => {
+  const empty = createViewerState();
+
+  assert.throws(() => applyAnnotationSaveStarted(empty, "missing-doc"), {
+    message:
+      'Viewer state invariant violated: annotation save start for document "missing-doc" requires an existing persistable document.',
+  });
+  assert.throws(() => applyAnnotationSaveSucceeded(empty, "missing-doc", 1), {
+    message:
+      'Viewer state invariant violated: annotation save success for document "missing-doc" requires an existing persistable document.',
+  });
+  assert.throws(() => applyAnnotationSaveFailed(empty, "missing-doc"), {
+    message:
+      'Viewer state invariant violated: annotation save failure for document "missing-doc" requires an existing persistable document.',
+  });
+  assert.throws(() => applyAnnotationSaveStartFailed(empty, "missing-doc"), {
+    message:
+      'Viewer state invariant violated: annotation save start failure for document "missing-doc" requires an existing persistable document.',
   });
 });
 

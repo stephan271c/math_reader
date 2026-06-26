@@ -9,7 +9,7 @@ import {
 } from "@/lib/chat-scope";
 import {
   activeViewerDocumentSnapshot,
-  documentCanSendToChatContext,
+  isPersistableViewerDocument,
 } from "@/lib/pdf-viewer-state";
 import { useSettingsStore } from "@/lib/settings-store";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -35,7 +35,7 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
   const currentPdfName = activeViewerDocument?.name ?? null;
   const currentPdfDocumentId =
     activeDocumentId !== null &&
-    documentCanSendToChatContext(activeViewerDocument)
+    isPersistableViewerDocument(activeViewerDocument)
       ? backendDocumentIdForViewerId(activeDocumentId)
       : null;
   const currentPdfPageNumber =
