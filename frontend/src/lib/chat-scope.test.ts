@@ -75,6 +75,35 @@ test("run context includes transient selection and model settings", () => {
   );
 });
 
+test("run context keeps unknown provider strings for backend validation", () => {
+  assert.deepEqual(
+    buildRunContext("project-1", null, null, null, {
+      agentProvider: " custom-backend-provider ",
+    }),
+    {
+      project_id: "project-1",
+      selection: null,
+      currentPdfName: null,
+      currentPdfDocumentId: null,
+      currentPdfPage: null,
+      agentModel: null,
+      agentApiKey: null,
+      agentProvider: "custom-backend-provider",
+      agentBaseUrl: null,
+      agentReasoningEffort: null,
+    },
+  );
+});
+
+test("run context normalizes blank provider strings to null", () => {
+  assert.equal(
+    buildRunContext("project-1", null, null, null, {
+      agentProvider: "   ",
+    }).agentProvider,
+    null,
+  );
+});
+
 test("pending selection keeps local identity separate from API document id", () => {
   const selection = createPendingSelection({
     identity: {

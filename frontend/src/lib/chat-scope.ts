@@ -332,7 +332,7 @@ export interface ChatRunContext {
   currentPdfPage?: CurrentPdfPageContext | null;
   agentModel: string | null;
   agentApiKey: string | null;
-  agentProvider: LiteLLMChatProvider | null;
+  agentProvider: string | null;
   agentBaseUrl: string | null;
   agentReasoningEffort: Exclude<AgentReasoningEffort, ""> | null;
 }
@@ -340,7 +340,7 @@ export interface ChatRunContext {
 export interface AgentSettingsInput {
   agentModel?: string | null;
   agentApiKey?: string | null;
-  agentProvider?: AgentProvider | string | null;
+  agentProvider?: string | null;
   agentBaseUrl?: string | null;
   agentReasoningEffort?: AgentReasoningEffort;
 }
@@ -428,11 +428,9 @@ function emptyToNull<T extends string>(value: T | "" | undefined): T | null {
   return value ? value : null;
 }
 
-function providerToNull(
-  value: AgentProvider | string | null | undefined,
-): LiteLLMChatProvider | null {
-  const trimmed = value?.trim() as AgentProvider | undefined;
-  return trimmed ? (trimmed as LiteLLMChatProvider) : null;
+function providerToNull(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : null;
 }
 
 export function buildRunContext(
