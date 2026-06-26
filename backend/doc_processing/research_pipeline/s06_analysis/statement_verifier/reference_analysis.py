@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 from doc_processing.latex_utils.references.normalization import (
@@ -23,6 +24,7 @@ from .types import (
     ReferenceSignatureCount,
     ReferenceStatementDiff,
     ReferenceSummary,
+    ResolvedReferenceData,
 )
 
 _METRIC_KEYS = (
@@ -37,6 +39,14 @@ _METRIC_KEYS = (
     "gold_mention_unavailable_total",
     "gold_link_unavailable_total",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class GoldReferencePayload:
+    mention_signatures: list[ReferenceSignature]
+    link_entries: list[tuple[str, str]]
+    mention_unavailable: int
+    link_unavailable: int
 
 
 def _empty_metrics() -> dict[str, int]:
@@ -94,7 +104,7 @@ def _link_signature_id(category: str, key: str) -> str:
 def _gold_reference_payload(
     gold_paper: GoldPaper,
     ref: dict[str, Any],
-) -> tuple[list[ReferenceSignature], list[tuple[str, str]], int, int]:
+) -> GoldReferencePayload:
     kind = _normalize_kind(ref.get("kind"))
     target_collection = str(ref.get("target_collection") or "").strip().lower()
 
@@ -119,12 +129,17 @@ def _gold_reference_payload(
                 link_entries = [
                     (_link_signature_id("equation", f"display:{display_number}"), kind)
                 ]
-                return mention_signatures, link_entries, 0, 0
+                return GoldReferencePayload(mention_signatures, link_entries, 0, 0)
             if latex_label:
                 mention_signatures = [
                     ReferenceSignature.target_equation_label(latex_label, kind=kind)
                 ]
-                return mention_signatures, [], 0, len(mention_signatures)
+                return GoldReferencePayload(
+                    mention_signatures,
+                    [],
+                    0,
+                    len(mention_signatures),
+                )
 
         display_labels = _equation_display_labels(ref)
         if display_labels:
@@ -132,7 +147,12 @@ def _gold_reference_payload(
                 ReferenceSignature.target_equation_display(label, kind=kind)
                 for label in display_labels
             ]
-            return mention_signatures, [], 0, len(mention_signatures)
+            return GoldReferencePayload(
+                mention_signatures,
+                [],
+                0,
+                len(mention_signatures),
+            )
 
         command_labels = _equation_command_labels(ref.get("raw"))
         if command_labels:
@@ -140,9 +160,14 @@ def _gold_reference_payload(
                 ReferenceSignature.target_equation_label(label, kind=kind)
                 for label in command_labels
             ]
-            return mention_signatures, [], 0, len(mention_signatures)
+            return GoldReferencePayload(
+                mention_signatures,
+                [],
+                0,
+                len(mention_signatures),
+            )
 
-        return [], [], 1, 1
+        return GoldReferencePayload([], [], 1, 1)
 
     if target_collection == "statements" and isinstance(ref.get("target_index"), int):
         statement_sig = None
@@ -162,10 +187,15 @@ def _gold_reference_payload(
                 )
         mention_signatures = [statement_sig] if statement_sig is not None else []
         link_entries = [(_link_signature_id("statement", str(target_index)), kind)]
-        return mention_signatures, link_entries, 0 if mention_signatures else 1, 0
+        return GoldReferencePayload(
+            mention_signatures,
+            link_entries,
+            0 if mention_signatures else 1,
+            0,
+        )
 
     mention_signature = ReferenceSignature.raw_presence_from_payload(ref, kind=kind)
-    return [mention_signature], [], 0, 1
+    return GoldReferencePayload([mention_signature], [], 0, 1)
 
 
 def _extract_statement_indices(ref: dict[str, Any]) -> list[int]:
@@ -414,7 +444,7 @@ def _validate_match_contracts(
 def analyze_references(
     gold_paper: GoldPaper,
     matches: list[MatchResult],
-    resolved_data: dict[str, Any] | None,
+    resolved_data: ResolvedReferenceData | None,
     unavailable_reason: str | None,
     include_diagnostics: bool,
 ) -> tuple[ReferenceAnalysisReport, dict[int, ReferenceStatementDiff]]:
@@ -431,10 +461,10 @@ def analyze_references(
         )
         return report, {}
 
-    candidate_global_to_statement = resolved_data["candidate_global_to_statement"]
-    resolved_index_to_candidate_global = resolved_data[
-        "resolved_index_to_candidate_global"
-    ]
+    candidate_global_to_statement = resolved_data.candidate_global_to_statement
+    resolved_index_to_candidate_global = (
+        resolved_data.resolved_index_to_candidate_global
+    )
 
     gold_to_llm_candidate: dict[int, int] = {}
     llm_candidate_to_gold_target: dict[int, int] = {}
@@ -463,16 +493,14 @@ def analyze_references(
         gold_link_unavailable: Counter[str] = Counter()
 
         for ref in gold_statement.references:
-            mention_signatures, link_entries, mention_unavailable, link_unavailable = (
-                _gold_reference_payload(gold_paper, ref)
-            )
-            gold_mention_signatures.extend(mention_signatures)
-            gold_link_entries.extend(link_entries)
+            payload = _gold_reference_payload(gold_paper, ref)
+            gold_mention_signatures.extend(payload.mention_signatures)
+            gold_link_entries.extend(payload.link_entries)
             kind = _normalize_kind(ref.get("kind"))
-            if mention_unavailable:
-                gold_mention_unavailable[kind] += mention_unavailable
-            if link_unavailable:
-                gold_link_unavailable[kind] += link_unavailable
+            if payload.mention_unavailable:
+                gold_mention_unavailable[kind] += payload.mention_unavailable
+            if payload.link_unavailable:
+                gold_link_unavailable[kind] += payload.link_unavailable
 
         if gold_statement.references:
             summary.statements_with_gold_refs += 1

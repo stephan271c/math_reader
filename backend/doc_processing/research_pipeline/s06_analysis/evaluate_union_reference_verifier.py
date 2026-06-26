@@ -28,13 +28,18 @@ from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_aud
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.comparable_entries import (
     expand_comparable_entries,
 )
-from .statement_verifier.io import load_candidates, load_gold_paper
+from .statement_verifier.io import (
+    build_resolved_reference_data,
+    load_candidates,
+    load_gold_paper,
+)
 from .statement_verifier.reference_analysis import analyze_references
 from .statement_verifier.types import (
     CandidateReport,
     CoverageMetrics,
     MatchResult,
     ParseabilityError,
+    ResolvedReferenceData,
 )
 
 METRIC_KEYS = (
@@ -249,40 +254,12 @@ def _resolved_data_from_union_statements(
     statements: list[dict[str, Any]],
     candidates: list[Any],
     report_path: Path,
-) -> dict[str, Any]:
-    tuple_to_candidate_global: dict[tuple[str, int], int] = {
-        (candidate.part_file, candidate.index_in_part): candidate.global_index
-        for candidate in candidates
-    }
-    candidate_global_to_statement: dict[int, dict[str, Any]] = {}
-    resolved_index_to_candidate_global: dict[int, int] = {}
-    part_tuple_to_statement: dict[tuple[str, int], dict[str, Any]] = {}
-
-    for statement in statements:
-        part_file = statement.get("part_file")
-        part_index = statement.get("part_statement_index")
-        if not isinstance(part_file, str) or not isinstance(part_index, int):
-            continue
-
-        part_key = (part_file, part_index)
-        part_tuple_to_statement[part_key] = statement
-        candidate_global = tuple_to_candidate_global.get(part_key)
-        if (
-            candidate_global is not None
-            and candidate_global not in candidate_global_to_statement
-        ):
-            candidate_global_to_statement[candidate_global] = statement
-
-        resolved_index = statement.get("index")
-        if isinstance(resolved_index, int) and candidate_global is not None:
-            resolved_index_to_candidate_global[resolved_index] = candidate_global
-
-    return {
-        "report_path": str(report_path),
-        "candidate_global_to_statement": candidate_global_to_statement,
-        "resolved_index_to_candidate_global": resolved_index_to_candidate_global,
-        "part_tuple_to_statement": part_tuple_to_statement,
-    }
+) -> ResolvedReferenceData:
+    return build_resolved_reference_data(
+        statements=statements,
+        candidates=candidates,
+        report_path=report_path,
+    )
 
 
 def _copy_resolved_references_by_index(

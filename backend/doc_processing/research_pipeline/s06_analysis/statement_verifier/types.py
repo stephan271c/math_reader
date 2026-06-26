@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Any, Literal
 
 from doc_processing.matching.types import MatchScores
@@ -151,6 +152,20 @@ class Candidate:
     part_file: str
     part_number: int
     index_in_part: int
+
+
+@dataclass(frozen=True, slots=True)
+class CandidatePosition:
+    part_file: str
+    index_in_part: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedReferenceData:
+    report_path: Path | str
+    candidate_global_to_statement: dict[int, dict[str, Any]]
+    resolved_index_to_candidate_global: dict[int, int]
+    part_position_to_statement: dict[CandidatePosition, dict[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)

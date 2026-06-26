@@ -96,7 +96,7 @@ def test_union_reference_verifier_uses_resolved_programmatic_references() -> Non
         report_path=Path("resolved_statements.json"),
     )
 
-    source_statement = resolved_data["candidate_global_to_statement"][7]
+    source_statement = resolved_data.candidate_global_to_statement[7]
     assert source_statement["part_file"] == "paper_part_001.json"
     assert source_statement["part_statement_index"] == 1
     assert source_statement["references"] == [

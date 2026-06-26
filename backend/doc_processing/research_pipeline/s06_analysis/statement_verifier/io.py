@@ -13,11 +13,13 @@ from ...llm_artifacts.discovery import iter_llm_part_json_files
 
 from .types import (
     Candidate,
+    CandidatePosition,
     GoldPaper,
     GoldStatement,
     ParseIssue,
     ParseabilityError,
     ParseWarning,
+    ResolvedReferenceData,
     canonicalize_type,
     tokenize_norm,
 )
@@ -273,7 +275,7 @@ def load_resolved_reference_data(
     llm_output_dirs: list[Path],
     candidates: list[Candidate],
     resolved_report_name: str,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[ResolvedReferenceData | None, str | None]:
     """Load resolved reference artifacts for one model directory.
 
     Returns ``(data, reason)`` where ``data`` is ``None`` when unavailable and
@@ -296,14 +298,34 @@ def load_resolved_reference_data(
     if not isinstance(statements, list):
         return None, "invalid_resolved_report_schema:statements_not_list"
 
-    tuple_to_candidate_global: dict[tuple[str, int], int] = {
-        (candidate.part_file, candidate.index_in_part): candidate.global_index
+    return (
+        build_resolved_reference_data(
+            statements=statements,
+            candidates=candidates,
+            report_path=resolved_path,
+        ),
+        None,
+    )
+
+
+def build_resolved_reference_data(
+    *,
+    statements: list[Any],
+    candidates: list[Candidate],
+    report_path: Path,
+) -> ResolvedReferenceData:
+    """Build reference lookup maps from resolved statement payloads."""
+    position_to_candidate_global: dict[CandidatePosition, int] = {
+        CandidatePosition(
+            part_file=candidate.part_file,
+            index_in_part=candidate.index_in_part,
+        ): candidate.global_index
         for candidate in candidates
     }
 
     candidate_global_to_statement: dict[int, dict[str, Any]] = {}
     resolved_index_to_candidate_global: dict[int, int] = {}
-    part_tuple_to_statement: dict[tuple[str, int], dict[str, Any]] = {}
+    part_position_to_statement: dict[CandidatePosition, dict[str, Any]] = {}
 
     for statement in statements:
         if not isinstance(statement, dict):
@@ -313,10 +335,13 @@ def load_resolved_reference_data(
         if not isinstance(part_file, str) or not isinstance(part_index, int):
             continue
 
-        part_key = (part_file, part_index)
-        part_tuple_to_statement[part_key] = statement
+        part_position = CandidatePosition(
+            part_file=part_file,
+            index_in_part=part_index,
+        )
+        part_position_to_statement[part_position] = statement
 
-        candidate_global = tuple_to_candidate_global.get(part_key)
+        candidate_global = position_to_candidate_global.get(part_position)
         if (
             candidate_global is not None
             and candidate_global not in candidate_global_to_statement
@@ -327,12 +352,9 @@ def load_resolved_reference_data(
         if isinstance(resolved_index, int) and candidate_global is not None:
             resolved_index_to_candidate_global[resolved_index] = candidate_global
 
-    return (
-        {
-            "report_path": str(resolved_path),
-            "candidate_global_to_statement": candidate_global_to_statement,
-            "resolved_index_to_candidate_global": resolved_index_to_candidate_global,
-            "part_tuple_to_statement": part_tuple_to_statement,
-        },
-        None,
+    return ResolvedReferenceData(
+        report_path=report_path,
+        candidate_global_to_statement=candidate_global_to_statement,
+        resolved_index_to_candidate_global=resolved_index_to_candidate_global,
+        part_position_to_statement=part_position_to_statement,
     )
