@@ -352,11 +352,41 @@ def test_legacy_statement_verifier_package_is_absent() -> None:
     assert_modules_unavailable({"doc_processing.statement_verifier"})
 
 
-def test_markdown_splitting_does_not_expose_legacy_section_splitter() -> None:
-    assert_module_symbols_absent(
-        "doc_processing.markdown.splitting",
-        LEGACY_MARKDOWN_SPLITTING_SYMBOLS,
-    )
+@pytest.mark.parametrize(
+    ("module_name", "symbols"),
+    [
+        pytest.param(
+            "doc_processing.markdown.splitting",
+            LEGACY_MARKDOWN_SPLITTING_SYMBOLS,
+            id="markdown-splitting-legacy-section-splitter",
+        ),
+        pytest.param(
+            "doc_processing.latex_utils.references.parsing",
+            STRUCTURED_REFERENCE_MENTION_SYMBOLS,
+            id="shared-reference-parsing-structured-mentions",
+        ),
+        pytest.param(
+            "doc_processing.references.contracts",
+            TEX_LINKING_CONTRACT_SYMBOLS,
+            id="shared-reference-contracts-tex-linking",
+        ),
+        pytest.param(
+            "doc_processing.latex_utils",
+            ("__all__", "ReferencePolicy"),
+            id="package-root-latex-utils",
+        ),
+        pytest.param(
+            "doc_processing.research_pipeline.s02_tex_extract.latex_parser",
+            ("__all__", "parse_statements"),
+            id="package-root-latex-parser",
+        ),
+    ],
+)
+def test_removed_compatibility_symbols_remain_absent(
+    module_name: str,
+    symbols: tuple[str, ...],
+) -> None:
+    assert_module_symbols_absent(module_name, symbols)
 
 
 @pytest.mark.parametrize(
@@ -388,20 +418,6 @@ def test_pipeline_does_not_bootstrap_sys_path() -> None:
     assert not violations, (
         "sys.path bootstrap is forbidden in pipeline modules:\n"
         + _render_violations(violations)
-    )
-
-
-def test_shared_reference_parsing_does_not_expose_structured_mentions() -> None:
-    assert_module_symbols_absent(
-        "doc_processing.latex_utils.references.parsing",
-        STRUCTURED_REFERENCE_MENTION_SYMBOLS,
-    )
-
-
-def test_shared_reference_contracts_do_not_expose_tex_linking_symbols() -> None:
-    assert_module_symbols_absent(
-        "doc_processing.references.contracts",
-        TEX_LINKING_CONTRACT_SYMBOLS,
     )
 
 
@@ -486,100 +502,96 @@ def test_llm_client_config_import_does_not_load_runtime_dependencies() -> None:
     }
 
 
-def test_statement_normalize_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
-    None
-):
-    probe = run_json_probe(
-        """
-        import json
-        import sys
+@pytest.mark.parametrize(
+    ("probe_code", "expected"),
+    [
+        pytest.param(
+            """
+            import json
+            import sys
 
-        from doc_processing.latex_utils.statements.normalization import normalize_statement_text
+            from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 
-        print(json.dumps({
-            "callable": callable(normalize_statement_text),
-            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
-            "rapidfuzz": "rapidfuzz" in sys.modules,
-        }, sort_keys=True))
-        """
-    )
+            print(json.dumps({
+                "callable": callable(normalize_statement_text),
+                "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+                "rapidfuzz": "rapidfuzz" in sys.modules,
+            }, sort_keys=True))
+            """,
+            {
+                "callable": True,
+                "matching_scoring": False,
+                "rapidfuzz": False,
+            },
+            id="statement-normalization",
+        ),
+        pytest.param(
+            """
+            import json
+            import sys
 
-    assert probe == {
-        "callable": True,
-        "matching_scoring": False,
-        "rapidfuzz": False,
-    }
+            from doc_processing.matching.types import MatchScores
 
+            print(json.dumps({
+                "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+                "perfect": MatchScores.perfect().composite,
+                "rapidfuzz": "rapidfuzz" in sys.modules,
+            }, sort_keys=True))
+            """,
+            {
+                "matching_scoring": False,
+                "perfect": 100.0,
+                "rapidfuzz": False,
+            },
+            id="matching-types",
+        ),
+        pytest.param(
+            """
+            import json
+            import sys
 
-def test_matching_types_import_does_not_load_matching_scoring_or_rapidfuzz() -> None:
-    probe = run_json_probe(
-        """
-        import json
-        import sys
+            import doc_processing.research_pipeline.s06_analysis.statement_verifier.report
 
-        from doc_processing.matching.types import MatchScores
+            print(json.dumps({
+                "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+                "rapidfuzz": "rapidfuzz" in sys.modules,
+            }, sort_keys=True))
+            """,
+            {
+                "matching_scoring": False,
+                "rapidfuzz": False,
+            },
+            id="statement-verifier-report",
+        ),
+        pytest.param(
+            """
+            import json
+            import sys
 
-        print(json.dumps({
-            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
-            "perfect": MatchScores.perfect().composite,
-            "rapidfuzz": "rapidfuzz" in sys.modules,
-        }, sort_keys=True))
-        """
-    )
+            from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import ThresholdConfig
 
-    assert probe == {
-        "matching_scoring": False,
-        "perfect": 100.0,
-        "rapidfuzz": False,
-    }
+            print(json.dumps({
+                "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
+                "min_composite": ThresholdConfig.from_preset().min_composite,
+                "rapidfuzz": "rapidfuzz" in sys.modules,
+            }, sort_keys=True))
+            """,
+            {
+                "matching_scoring": False,
+                "min_composite": 78.0,
+                "rapidfuzz": False,
+            },
+            id="statement-verifier-types",
+        ),
+    ],
+)
+def test_imports_do_not_load_matching_scoring_or_rapidfuzz(
+    probe_code: str,
+    expected: dict[str, object],
+) -> None:
+    probe = run_json_probe(probe_code)
 
-
-def test_statement_verifier_report_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
-    None
-):
-    probe = run_json_probe(
-        """
-        import json
-        import sys
-
-        import doc_processing.research_pipeline.s06_analysis.statement_verifier.report
-
-        print(json.dumps({
-            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
-            "rapidfuzz": "rapidfuzz" in sys.modules,
-        }, sort_keys=True))
-        """
-    )
-
-    assert probe == {
-        "matching_scoring": False,
-        "rapidfuzz": False,
-    }
-
-
-def test_statement_verifier_types_import_does_not_load_matching_scoring_or_rapidfuzz() -> (
-    None
-):
-    probe = run_json_probe(
-        """
-        import json
-        import sys
-
-        from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import ThresholdConfig
-
-        print(json.dumps({
-            "matching_scoring": "doc_processing.matching.scoring" in sys.modules,
-            "min_composite": ThresholdConfig.from_preset().min_composite,
-            "rapidfuzz": "rapidfuzz" in sys.modules,
-        }, sort_keys=True))
-        """
-    )
-
-    assert probe == {
-        "matching_scoring": False,
-        "min_composite": 78.0,
-        "rapidfuzz": False,
-    }
+    assert probe == expected
 
 
 def test_latex_parser_root_import_does_not_load_implementation_modules() -> None:
@@ -610,32 +622,4 @@ def test_latex_parser_root_import_does_not_load_implementation_modules() -> None
         "module": "doc_processing.research_pipeline.s02_tex_extract.latex_parser",
         "reference_linking": False,
         "statement_extraction": False,
-    }
-
-
-def test_package_roots_do_not_expose_compatibility_symbols() -> None:
-    probe = run_json_probe(
-        """
-        import json
-        from importlib import import_module
-
-        latex_utils = import_module("doc_processing.latex_utils")
-        latex_parser = import_module(
-            "doc_processing.research_pipeline.s02_tex_extract.latex_parser"
-        )
-
-        print(json.dumps({
-            "latex_parser_all": hasattr(latex_parser, "__all__"),
-            "latex_parser_parse": hasattr(latex_parser, "parse_statements"),
-            "latex_utils_all": hasattr(latex_utils, "__all__"),
-            "latex_utils_policy": hasattr(latex_utils, "ReferencePolicy"),
-        }, sort_keys=True))
-        """
-    )
-
-    assert probe == {
-        "latex_parser_all": False,
-        "latex_parser_parse": False,
-        "latex_utils_all": False,
-        "latex_utils_policy": False,
     }

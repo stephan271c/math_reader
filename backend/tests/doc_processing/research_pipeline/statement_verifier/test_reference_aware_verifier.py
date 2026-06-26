@@ -315,167 +315,115 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self.assertEqual(ref_summary["missing_link_total"], 1)
             self.assertEqual(ref_summary["extra_pred_link_total"], 1)
 
-    def test_reference_analysis_counts_semantic_refs_as_mention_only(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.10003"
-            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "remark",
-                        "statement": "Remark with citation.",
-                        "line_number": 1,
-                        "references": [
+    def test_reference_analysis_handles_semantic_reference_identities(self) -> None:
+        cases = [
+            (
+                "semantic-mention-only",
+                "Remark with citation.",
+                {
+                    "raw": "[AB12]",
+                    "kind": "semantic",
+                    "target_collection": None,
+                    "target_index": None,
+                },
+                {"raw": "[AB12]", "kind": "semantic"},
+                {
+                    "gold_total": 1,
+                    "found_total": 1,
+                    "gold_link_total": 0,
+                    "gold_link_unavailable_total": 1,
+                    "correct_link_total": 0,
+                },
+            ),
+            (
+                "semantic-citation-command-identity",
+                "Remark with citation.",
+                {
+                    "raw": "[haka11]",
+                    "kind": "semantic",
+                    "target_collection": None,
+                    "target_index": None,
+                },
+                {
+                    "raw": r"\cite{haka11}",
+                    "kind": "semantic",
+                    "citation": r"\cite{haka11}",
+                    "citation_items": ["haka11"],
+                },
+                {
+                    "found_total": 1,
+                    "missing_total": 0,
+                    "gold_link_unavailable_total": 1,
+                },
+            ),
+            (
+                "semantic-locator-signature",
+                "Remark with citation locator.",
+                {
+                    "raw": "[AB16, Thm. 1.6]",
+                    "kind": "semantic",
+                    "target_collection": None,
+                    "target_index": None,
+                },
+                {
+                    "raw": "Synthetic Amber-Violet counting theorem [AB16, 1.6]",
+                    "kind": "semantic",
+                    "citation_items": ["AB16"],
+                    "citation_locator": "1.6",
+                },
+                {"found_total": 1, "missing_total": 0},
+            ),
+        ]
+
+        for index, (
+            case_id,
+            statement_text,
+            gold_reference,
+            predicted_reference,
+            expected_summary,
+        ) in enumerate(cases):
+            with self.subTest(case_id=case_id):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    paper_id = f"9999.1003{index}"
+                    data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+                    statements_path = self._write_statements(
+                        data_dir,
+                        paper_id,
+                        [
                             {
-                                "raw": "[AB12]",
-                                "kind": "semantic",
-                                "target_collection": None,
-                                "target_index": None,
+                                "type": "remark",
+                                "statement": statement_text,
+                                "line_number": 1,
+                                "references": [gold_reference],
                             }
                         ],
-                    }
-                ],
-            )
-            part_file = self._write_part(
-                model_dir,
-                paper_id,
-                [{"type": "remark", "statement": "Remark with citation."}],
-            )
-            self._write_resolved(
-                model_dir,
-                [
-                    {
-                        "index": 0,
-                        "part_file": part_file.name,
-                        "part_statement_index": 0,
-                        "references": [{"raw": "[AB12]", "kind": "semantic"}],
-                    }
-                ],
-            )
-
-            report = self._verify(
-                root=root, paper_id=paper_id, statements_path=statements_path
-            )
-            ref_summary = report["reference_analysis"]["summary"]
-            self.assertEqual(ref_summary["gold_total"], 1)
-            self.assertEqual(ref_summary["found_total"], 1)
-            self.assertEqual(ref_summary["gold_link_total"], 0)
-            self.assertEqual(ref_summary["gold_link_unavailable_total"], 1)
-            self.assertEqual(ref_summary["correct_link_total"], 0)
-
-    def test_reference_analysis_normalizes_semantic_citation_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.10008"
-            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "remark",
-                        "statement": "Remark with citation.",
-                        "line_number": 1,
-                        "references": [
+                    )
+                    part_file = self._write_part(
+                        model_dir,
+                        paper_id,
+                        [{"type": "remark", "statement": statement_text}],
+                    )
+                    self._write_resolved(
+                        model_dir,
+                        [
                             {
-                                "raw": "[haka11]",
-                                "kind": "semantic",
-                                "target_collection": None,
-                                "target_index": None,
+                                "index": 0,
+                                "part_file": part_file.name,
+                                "part_statement_index": 0,
+                                "references": [predicted_reference],
                             }
                         ],
-                    }
-                ],
-            )
-            part_file = self._write_part(
-                model_dir,
-                paper_id,
-                [{"type": "remark", "statement": "Remark with citation."}],
-            )
-            self._write_resolved(
-                model_dir,
-                [
-                    {
-                        "index": 0,
-                        "part_file": part_file.name,
-                        "part_statement_index": 0,
-                        "references": [
-                            {
-                                "raw": r"\cite{haka11}",
-                                "kind": "semantic",
-                                "citation": r"\cite{haka11}",
-                                "citation_items": ["haka11"],
-                            }
-                        ],
-                    }
-                ],
-            )
+                    )
 
-            report = self._verify(
-                root=root, paper_id=paper_id, statements_path=statements_path
-            )
-            ref_summary = report["reference_analysis"]["summary"]
-            self.assertEqual(ref_summary["found_total"], 1)
-            self.assertEqual(ref_summary["missing_total"], 0)
-            self.assertEqual(ref_summary["gold_link_unavailable_total"], 1)
-
-    def test_reference_analysis_uses_semantic_locator_signature(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.10009"
-            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "remark",
-                        "statement": "Remark with citation locator.",
-                        "line_number": 1,
-                        "references": [
-                            {
-                                "raw": "[AB16, Thm. 1.6]",
-                                "kind": "semantic",
-                                "target_collection": None,
-                                "target_index": None,
-                            }
-                        ],
-                    }
-                ],
-            )
-            part_file = self._write_part(
-                model_dir,
-                paper_id,
-                [{"type": "remark", "statement": "Remark with citation locator."}],
-            )
-            self._write_resolved(
-                model_dir,
-                [
-                    {
-                        "index": 0,
-                        "part_file": part_file.name,
-                        "part_statement_index": 0,
-                        "references": [
-                            {
-                                "raw": "Synthetic Amber-Violet counting theorem [AB16, 1.6]",
-                                "kind": "semantic",
-                                "citation_items": ["AB16"],
-                                "citation_locator": "1.6",
-                            }
-                        ],
-                    }
-                ],
-            )
-
-            report = self._verify(
-                root=root, paper_id=paper_id, statements_path=statements_path
-            )
-            ref_summary = report["reference_analysis"]["summary"]
-            self.assertEqual(ref_summary["found_total"], 1)
-            self.assertEqual(ref_summary["missing_total"], 0)
+                    report = self._verify(
+                        root=root,
+                        paper_id=paper_id,
+                        statements_path=statements_path,
+                    )
+                    ref_summary = report["reference_analysis"]["summary"]
+                    for key, expected in expected_summary.items():
+                        self.assertEqual(ref_summary[key], expected)
 
     def test_reference_analysis_marks_unmatched_source_statement(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -629,190 +577,132 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self.assertEqual(theorem_diff["missing_total"], 1)
             self.assertEqual(theorem_diff["missing_link_total"], 1)
 
-    def test_reference_analysis_counts_equation_mention_and_link(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.10010"
-            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "theorem",
-                        "statement": "Theorem with equation reference.",
-                        "line_number": 1,
-                        "references": [
+    def test_reference_analysis_handles_equation_reference_links(self) -> None:
+        equation_ref = {
+            "raw": "(2.1)",
+            "kind": "absolute",
+            "target_collection": "ref_objects",
+            "target_index": 0,
+        }
+        equation_objects = [
+            {
+                "index": 0,
+                "object_type": "equation",
+                "display_number": "2.1",
+                "latex_label": "eq:main",
+            }
+        ]
+        cases = [
+            (
+                "equation-linked-statement",
+                "Theorem with equation reference.",
+                equation_ref,
+                equation_objects,
+                {
+                    "raw": "(2.1)",
+                    "kind": "absolute",
+                    "equation_link": {
+                        "status": "linked_statement",
+                        "equation_labels": ["2.1"],
+                        "linked_statement_indices": [0],
+                    },
+                },
+                {
+                    "found_total": 1,
+                    "gold_link_total": 1,
+                    "correct_link_total": 1,
+                },
+            ),
+            (
+                "equation-unresolved-link",
+                "Theorem with equation reference.",
+                equation_ref,
+                equation_objects,
+                {
+                    "raw": "(2.1)",
+                    "kind": "absolute",
+                    "equation_link": {
+                        "status": "unresolved",
+                        "equation_labels": ["2.1"],
+                    },
+                },
+                {
+                    "found_total": 1,
+                    "correct_link_total": 0,
+                    "missing_link_total": 1,
+                },
+            ),
+            (
+                "raw-equation-label-mention-only",
+                "Theorem with raw equation label.",
+                {
+                    "raw": "\\eqref{eq:foo}",
+                    "kind": "absolute",
+                    "target_collection": "statements",
+                    "target_index": 0,
+                },
+                [],
+                {"raw": "\\eqref{eq:foo}", "kind": "absolute"},
+                {
+                    "gold_total": 1,
+                    "found_total": 1,
+                    "gold_link_total": 0,
+                    "gold_link_unavailable_total": 1,
+                },
+            ),
+        ]
+
+        for index, (
+            case_id,
+            statement_text,
+            gold_reference,
+            ref_objects,
+            predicted_reference,
+            expected_summary,
+        ) in enumerate(cases):
+            with self.subTest(case_id=case_id):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    paper_id = f"9999.1004{index}"
+                    data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+                    statements_path = self._write_statements(
+                        data_dir,
+                        paper_id,
+                        [
                             {
-                                "raw": "(2.1)",
-                                "kind": "absolute",
-                                "target_collection": "ref_objects",
-                                "target_index": 0,
+                                "type": "theorem",
+                                "statement": statement_text,
+                                "line_number": 1,
+                                "references": [gold_reference],
                             }
                         ],
-                    }
-                ],
-                ref_objects=[
-                    {
-                        "index": 0,
-                        "object_type": "equation",
-                        "display_number": "2.1",
-                        "latex_label": "eq:main",
-                    }
-                ],
-            )
-            part_file = self._write_part(
-                model_dir,
-                paper_id,
-                [{"type": "theorem", "statement": "Theorem with equation reference."}],
-            )
-            self._write_resolved(
-                model_dir,
-                [
-                    {
-                        "index": 0,
-                        "part_file": part_file.name,
-                        "part_statement_index": 0,
-                        "references": [
+                        ref_objects=ref_objects,
+                    )
+                    part_file = self._write_part(
+                        model_dir,
+                        paper_id,
+                        [{"type": "theorem", "statement": statement_text}],
+                    )
+                    self._write_resolved(
+                        model_dir,
+                        [
                             {
-                                "raw": "(2.1)",
-                                "kind": "absolute",
-                                "equation_link": {
-                                    "status": "linked_statement",
-                                    "equation_labels": ["2.1"],
-                                    "linked_statement_indices": [0],
-                                },
+                                "index": 0,
+                                "part_file": part_file.name,
+                                "part_statement_index": 0,
+                                "references": [predicted_reference],
                             }
                         ],
-                    }
-                ],
-            )
+                    )
 
-            report = self._verify(
-                root=root, paper_id=paper_id, statements_path=statements_path
-            )
-            ref_summary = report["reference_analysis"]["summary"]
-            self.assertEqual(ref_summary["found_total"], 1)
-            self.assertEqual(ref_summary["gold_link_total"], 1)
-            self.assertEqual(ref_summary["correct_link_total"], 1)
-
-    def test_reference_analysis_counts_equation_mention_without_link(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.10011"
-            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "theorem",
-                        "statement": "Theorem with equation reference.",
-                        "line_number": 1,
-                        "references": [
-                            {
-                                "raw": "(2.1)",
-                                "kind": "absolute",
-                                "target_collection": "ref_objects",
-                                "target_index": 0,
-                            }
-                        ],
-                    }
-                ],
-                ref_objects=[
-                    {
-                        "index": 0,
-                        "object_type": "equation",
-                        "display_number": "2.1",
-                        "latex_label": "eq:main",
-                    }
-                ],
-            )
-            part_file = self._write_part(
-                model_dir,
-                paper_id,
-                [{"type": "theorem", "statement": "Theorem with equation reference."}],
-            )
-            self._write_resolved(
-                model_dir,
-                [
-                    {
-                        "index": 0,
-                        "part_file": part_file.name,
-                        "part_statement_index": 0,
-                        "references": [
-                            {
-                                "raw": "(2.1)",
-                                "kind": "absolute",
-                                "equation_link": {
-                                    "status": "unresolved",
-                                    "equation_labels": ["2.1"],
-                                },
-                            }
-                        ],
-                    }
-                ],
-            )
-
-            report = self._verify(
-                root=root, paper_id=paper_id, statements_path=statements_path
-            )
-            ref_summary = report["reference_analysis"]["summary"]
-            self.assertEqual(ref_summary["found_total"], 1)
-            self.assertEqual(ref_summary["correct_link_total"], 0)
-            self.assertEqual(ref_summary["missing_link_total"], 1)
-
-    def test_reference_analysis_counts_raw_equation_labels_as_mention_only(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.10012"
-            data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "theorem",
-                        "statement": "Theorem with raw equation label.",
-                        "line_number": 1,
-                        "references": [
-                            {
-                                "raw": "\\eqref{eq:foo}",
-                                "kind": "absolute",
-                                "target_collection": "statements",
-                                "target_index": 0,
-                            }
-                        ],
-                    }
-                ],
-            )
-            part_file = self._write_part(
-                model_dir,
-                paper_id,
-                [{"type": "theorem", "statement": "Theorem with raw equation label."}],
-            )
-            self._write_resolved(
-                model_dir,
-                [
-                    {
-                        "index": 0,
-                        "part_file": part_file.name,
-                        "part_statement_index": 0,
-                        "references": [{"raw": "\\eqref{eq:foo}", "kind": "absolute"}],
-                    }
-                ],
-            )
-
-            report = self._verify(
-                root=root, paper_id=paper_id, statements_path=statements_path
-            )
-            ref_summary = report["reference_analysis"]["summary"]
-            self.assertEqual(ref_summary["gold_total"], 1)
-            self.assertEqual(ref_summary["found_total"], 1)
-            self.assertEqual(ref_summary["gold_link_total"], 0)
-            self.assertEqual(ref_summary["gold_link_unavailable_total"], 1)
+                    report = self._verify(
+                        root=root,
+                        paper_id=paper_id,
+                        statements_path=statements_path,
+                    )
+                    ref_summary = report["reference_analysis"]["summary"]
+                    for key, expected in expected_summary.items():
+                        self.assertEqual(ref_summary[key], expected)
 
 
 if __name__ == "__main__":

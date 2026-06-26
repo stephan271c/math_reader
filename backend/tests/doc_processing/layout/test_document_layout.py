@@ -99,6 +99,19 @@ def test_text_layout_context_exposes_only_ocr_span_regions() -> None:
     assert not hasattr(context.region_resolver, "regions_for_text")
     assert not hasattr(context.region_resolver, "regions_for_span")
     assert not hasattr(context.region_resolver, "line_regions_for_span")
+    assert context.region_resolver.document_fragment_spans
+    assert not hasattr(
+        context.region_resolver.document_fragment_spans[0], "pdf_block_region"
+    )
+    assert not hasattr(
+        context.region_resolver.document_fragment_spans[0], "line_regions"
+    )
+    assert (
+        context.region_resolver.document_fragment_spans[0].ocr_block_region[
+            "coordinate_space"
+        ]
+        == "ocr_1000"
+    )
 
     ocr_regions = context.region_resolver.ocr_regions_for_span(0, len(markdown))
 

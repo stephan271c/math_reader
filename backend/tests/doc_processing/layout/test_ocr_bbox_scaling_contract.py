@@ -20,7 +20,6 @@ from doc_processing.layout.geometry import (
     scale_ocr_1000_bbox_to_page,
 )
 from doc_processing.layout.layout_regions import LayoutRegionResolver
-from doc_processing.layout.layout_regions import TextLayoutRegionResolver
 from doc_processing.layout.layout_region_types import block_to_ocr_region
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
@@ -222,71 +221,6 @@ def test_pdf_backed_fragment_builder_without_page_meta_does_not_use_ocr_bbox_as_
     assert fragments[0].ocr_block_region["coordinate_space"] == "ocr_1000"
     assert fragments[0].ocr_block_region["bbox_2d"] == canonical_bbox
     assert fragments[0].line_regions == ()
-    assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
-
-
-def test_text_layout_resolver_returns_ocr_regions_without_pdf_api() -> None:
-    markdown = "OCR-only theorem statement."
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [[_ocr_block(index=32, content=markdown, bbox_2d=[10, 20, 100, 40])]],
-    )
-    resolver = TextLayoutRegionResolver(
-        document_markdown=markdown,
-        bbox_index=bbox_index,
-    )
-
-    assert resolver.document_fragment_spans
-    assert not hasattr(resolver.document_fragment_spans[0], "pdf_block_region")
-    assert not hasattr(resolver.document_fragment_spans[0], "line_regions")
-    assert resolver.document_fragment_spans[0].ocr_block_region["coordinate_space"] == (
-        "ocr_1000"
-    )
-    assert not hasattr(resolver, "pdf_line_index")
-    assert not hasattr(resolver, "pdf_page_meta")
-    assert not hasattr(resolver, "regions_for_span")
-    assert not hasattr(resolver, "line_regions_for_span")
-
-    regions = resolver.ocr_regions_for_span(0, len(markdown))
-
-    assert len(regions) == 1
-    assert regions[0]["coordinate_space"] == "ocr_1000"
-    assert regions[0]["bbox_2d"] == [10, 20, 100, 40]
-
-
-def test_document_fragment_builder_scales_ocr_1000_regions_directly() -> None:
-    line_index = _build_pdf(["First line.", "Second line."])
-    markdown = "First line."
-    canonical_bbox = _bbox_as_ocr_1000_units(line_index, 0)
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [
-            [
-                _ocr_block(index=0, content=markdown, bbox_2d=canonical_bbox),
-                _ocr_block(
-                    index=1,
-                    content="Unmatched page-bottom OCR block.",
-                    bbox_2d=[850, 850, 950, 900],
-                ),
-            ]
-        ],
-    )
-
-    fragments = build_pdf_backed_document_fragment_spans(
-        markdown, bbox_index, line_index
-    )
-
-    assert fragments
-    assert fragments[0].ocr_block_region is None
-    assert fragments[0].pdf_block_region is not None
-    assert fragments[0].pdf_block_region["coordinate_space"] == "pdf_page"
-    assert fragments[0].pdf_block_region["bbox_2d"] == pytest.approx(
-        line_index.lines[0].bbox_2d.to_list(),
-        abs=0.5,
-    )
-    assert fragments[0].line_regions
-    assert fragments[0].line_regions[0]["global_line_index"] == 0
-    assert fragments[0].line_regions[0]["geometry_relation"] == "contained"
     assert bbox_index["blocks"][0]["bbox_2d"] == canonical_bbox
 
 

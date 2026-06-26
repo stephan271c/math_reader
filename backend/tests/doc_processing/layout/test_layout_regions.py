@@ -18,7 +18,6 @@ from doc_processing.layout.fragment_interpolation import line_region_from_candid
 from doc_processing.layout.fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
     build_pdf_backed_page_fragment_spans,
-    build_text_document_fragment_spans,
 )
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
@@ -203,8 +202,89 @@ def test_line_candidate_modes_are_strict_and_interpolation_is_separate() -> None
         line_match_kind_from_candidate_mode("interpolated")  # type: ignore[arg-type]
 
 
-def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
-    expected_modes = {
+@pytest.mark.parametrize(
+    (
+        "expected_mode",
+        "line_text",
+        "markdown",
+        "spatial_score",
+        "include_gapped_edge",
+    ),
+    [
+        pytest.param(
+            "full",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            20.0,
+            False,
+            id="full",
+        ),
+        pytest.param(
+            "compact_full",
+            "alphabetagammadeltaepsilonzetaetatheta",
+            "alpha beta gamma delta epsilon zeta eta theta",
+            1.0,
+            False,
+            id="compact-full",
+        ),
+        pytest.param(
+            "prefix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta gamma",
+            20.0,
+            False,
+            id="prefix",
+        ),
+        pytest.param(
+            "suffix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "theta iota kappa",
+            20.0,
+            False,
+            id="suffix",
+        ),
+        pytest.param(
+            "gapped_edge",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta gamma delta x y eta theta iota kappa",
+            20.0,
+            True,
+            id="gapped-edge",
+        ),
+        pytest.param(
+            "fuzzy_full",
+            "alpha beta gamma delta epsilon zeta eta theta kappa",
+            "alpha beta gamma delta epsilon zeta eta theta iota",
+            1.0,
+            False,
+            id="fuzzy-full",
+        ),
+        pytest.param(
+            "fuzzy_prefix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta xelta",
+            1.0,
+            False,
+            id="fuzzy-prefix",
+        ),
+        pytest.param(
+            "fuzzy_suffix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "theta iota xappa",
+            1.0,
+            False,
+            id="fuzzy-suffix",
+        ),
+    ],
+)
+def test_line_span_candidate_generation_keeps_complete_mode_contract(
+    expected_mode: str,
+    line_text: str,
+    markdown: str,
+    spatial_score: float,
+    include_gapped_edge: bool,
+) -> None:
+    allowed_modes = {
         "full",
         "compact_full",
         "prefix",
@@ -214,71 +294,11 @@ def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
         "fuzzy_prefix",
         "fuzzy_suffix",
     }
-    observed_modes: set[str] = set()
-
-    def collect_modes(
-        *,
-        line_text: str,
-        markdown: str,
-        spatial_score: float = 1.0,
-        include_gapped_edge: bool = False,
-    ) -> None:
-        candidate_line = CandidateLine(
-            line=_pdf_line(text=line_text),
-            group_index=0,
-            line_index_in_group=0,
-            spatial_score=spatial_score,
-            geometry_relation="contained",
-        )
-        token_window = TokenizedText.from_text(
-            markdown, normalize_geometry_match_text
-        ).full_window
-
-        observed_modes.update(
-            candidate.mode
-            for candidate in line_span_candidates_for_window(
-                candidate_line,
-                line_offset=0,
-                token_window=token_window,
-                include_gapped_edge=include_gapped_edge,
-            )
-        )
-
-    line_text = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
-    collect_modes(
-        line_text=line_text,
-        markdown=line_text,
-        spatial_score=20.0,
-    )
-    collect_modes(
-        line_text=line_text,
-        markdown="alpha beta gamma delta x y eta theta iota kappa",
-        spatial_score=20.0,
-        include_gapped_edge=True,
-    )
-    collect_modes(
-        line_text=line_text,
-        markdown="alpha beta gamma",
-    )
-    collect_modes(
-        line_text=line_text,
-        markdown="theta iota kappa",
-    )
-    collect_modes(
-        line_text="alphabetagammadeltaepsilonzetaetatheta",
-        markdown="alpha beta gamma delta epsilon zeta eta theta",
-    )
-
-    assert observed_modes == expected_modes
-
-
-def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
-    markdown = "alpha beta gamma delta epsilon zeta eta theta iota"
     candidate_line = CandidateLine(
-        line=_pdf_line(text="alpha beta gamma delta epsilon zeta eta theta kappa"),
+        line=_pdf_line(text=line_text),
         group_index=0,
         line_index_in_group=0,
-        spatial_score=1.0,
+        spatial_score=spatial_score,
         geometry_relation="contained",
     )
     token_window = TokenizedText.from_text(
@@ -289,20 +309,12 @@ def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
         candidate_line,
         line_offset=0,
         token_window=token_window,
+        include_gapped_edge=include_gapped_edge,
     )
     modes = {candidate.mode for candidate in candidates}
 
-    assert "fuzzy_full" in modes
-    assert modes <= {
-        "full",
-        "compact_full",
-        "prefix",
-        "suffix",
-        "gapped_edge",
-        "fuzzy_full",
-        "fuzzy_prefix",
-        "fuzzy_suffix",
-    }
+    assert expected_mode in modes
+    assert modes <= allowed_modes
 
 
 def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
@@ -1015,20 +1027,3 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     ]
     assert spanning
     assert next_cursor == len(markdown)
-
-
-def test_text_fragment_builder_returns_ocr_regions_without_pdf_fields() -> None:
-    markdown = "Fallback theorem statement."
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [[_ocr_block(index=30, content=markdown, bbox_2d=[10, 20, 100, 40])]],
-    )
-    fragments = build_text_document_fragment_spans(
-        markdown,
-        bbox_index,
-    )
-
-    assert len(fragments) == 1
-    assert not hasattr(fragments[0], "pdf_block_region")
-    assert not hasattr(fragments[0], "line_regions")
-    assert fragments[0].ocr_block_region["bbox_2d"] == [10, 20, 100, 40]

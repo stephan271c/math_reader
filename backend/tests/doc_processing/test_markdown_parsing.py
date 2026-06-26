@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.markdown.parsing import split_markdown_sentences
 
 
@@ -7,43 +9,68 @@ class TestSplitMarkdownSentences:
     def test_empty_string(self) -> None:
         assert split_markdown_sentences("") == []
 
-    def test_single_sentence(self) -> None:
-        text = "For every $n > 0$ the sequence converges."
-        spans = split_markdown_sentences(text)
-        assert len(spans) == 1
-        assert spans[0].text == text.strip()
-        assert spans[0].sentence_index == 0
-        assert spans[0].start == 0
-        assert spans[0].end == len(text)
-
-    def test_two_sentences_same_paragraph(self) -> None:
-        text = "First sentence. Second sentence."
-        spans = split_markdown_sentences(text)
-        assert len(spans) == 2
-        assert spans[0].text == "First sentence."
-        assert spans[1].text == "Second sentence."
-        assert spans[0].sentence_index == 0
-        assert spans[1].sentence_index == 1
-
-    def test_blank_line_boundary(self) -> None:
-        text = "Paragraph one.\n\nParagraph two."
-        spans = split_markdown_sentences(text)
-        assert len(spans) == 2
-        assert spans[0].text == "Paragraph one."
-        assert spans[1].text == "Paragraph two."
-
-    def test_multiple_sentences_and_paragraphs(self) -> None:
-        text = "A. B. C.\n\nD! E?"
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            pytest.param(
+                "For every $n > 0$ the sequence converges.",
+                [
+                    (
+                        "For every $n > 0$ the sequence converges.",
+                        0,
+                        len("For every $n > 0$ the sequence converges."),
+                        0,
+                    )
+                ],
+                id="single-period-sentence",
+            ),
+            pytest.param(
+                "First sentence. Second sentence.",
+                [
+                    ("First sentence.", 0, 15, 0),
+                    ("Second sentence.", 16, 32, 1),
+                ],
+                id="two-period-sentences-same-paragraph",
+            ),
+            pytest.param(
+                "Paragraph one.\n\nParagraph two.",
+                [
+                    ("Paragraph one.", 0, 14, 0),
+                    ("Paragraph two.", 16, 30, 1),
+                ],
+                id="blank-line-paragraph-boundary",
+            ),
+            pytest.param(
+                "A. B. C.\n\nD! E?",
+                [
+                    ("A.", 0, 2, 0),
+                    ("B.", 3, 5, 1),
+                    ("C.", 6, 8, 2),
+                    ("D!", 10, 12, 3),
+                    ("E?", 13, 15, 4),
+                ],
+                id="multiple-paragraph-punctuation",
+            ),
+            pytest.param(
+                "Is it? Yes! Absolutely.",
+                [
+                    ("Is it?", 0, 6, 0),
+                    ("Yes!", 7, 11, 1),
+                    ("Absolutely.", 12, 23, 2),
+                ],
+                id="question-exclamation-period",
+            ),
+        ],
+    )
+    def test_split_markdown_sentences_splits_basic_boundaries(
+        self,
+        text: str,
+        expected: list[tuple[str, int, int, int]],
+    ) -> None:
         spans = split_markdown_sentences(text)
         assert [
             (span.text, span.start, span.end, span.sentence_index) for span in spans
-        ] == [
-            ("A.", 0, 2, 0),
-            ("B.", 3, 5, 1),
-            ("C.", 6, 8, 2),
-            ("D!", 10, 12, 3),
-            ("E?", 13, 15, 4),
-        ]
+        ] == expected
 
     def test_fenced_code_not_split(self) -> None:
         text = "Before.\n\n```python\nprint('hello. world.')\n```\n\nAfter."
@@ -68,17 +95,6 @@ class TestSplitMarkdownSentences:
         spans = split_markdown_sentences(text)
         for span in spans:
             assert text[span.start : span.end] == span.text
-
-    def test_sentence_indices_sequential(self) -> None:
-        text = "A. B. C.\n\nD. E."
-        spans = split_markdown_sentences(text)
-        for i, span in enumerate(spans):
-            assert span.sentence_index == i
-
-    def test_question_and_exclamation(self) -> None:
-        text = "Is it? Yes! Absolutely."
-        spans = split_markdown_sentences(text)
-        assert len(spans) == 3
 
     def test_closing_quote_stays_with_previous_sentence(self) -> None:
         text = '"First result." Second result.'

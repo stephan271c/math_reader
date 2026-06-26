@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.latex_utils.references.parsing import (
     extract_citation_items,
     extract_citation_token,
@@ -70,29 +72,58 @@ def test_extract_locator_from_citation_group_handles_typed_and_numeric_locators(
     assert extract_locator_from_citation_group({"locator_text": "appendix"}) is None
 
 
-def test_parse_citation_command_items_supports_latex_cite_forms() -> None:
-    assert parse_citation_command_items(r"\cite{AB12, CD34}") == ["AB12", "CD34"]
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param(r"\cite{AB12, CD34}", ["AB12", "CD34"], id="basic-comma-list"),
+        pytest.param(r"\cite[see][Thm. 1]{AB12}", ["AB12"], id="optional-notes"),
+        pytest.param(r"\cite{AB12,}", ["AB12"], id="empty-and-trailing-comma"),
+        pytest.param(r"\cite{}", [], id="empty-command"),
+        pytest.param(r"\notcite{AB12}", [], id="notcite-command"),
+    ],
+)
+def test_parse_citation_command_items_handles_latex_cite_forms(
+    raw: str,
+    expected: list[str],
+) -> None:
+    assert parse_citation_command_items(raw) == expected
 
 
-def test_extract_citation_items_combines_bracket_and_command_sources() -> None:
-    assert extract_citation_items(r"See \cite{AB12}", r"\cite{AB12, CD34}") == [
-        "AB12",
-        "CD34",
-    ]
-
-
-def test_extract_citation_items_combines_brackets_and_commands_in_one_source() -> None:
-    assert extract_citation_items(r"See [AB12] and \cite{CD34}") == [
-        "AB12",
-        "CD34",
-    ]
-
-
-def test_extract_citation_items_ignores_cite_optional_note_brackets() -> None:
-    assert extract_citation_items(r"See [AB12] and \cite[see][Thm. 1]{CD34}") == [
-        "AB12",
-        "CD34",
-    ]
+@pytest.mark.parametrize(
+    ("raw", "citation", "expected"),
+    [
+        pytest.param(
+            r"See \cite{AB12}",
+            r"\cite{AB12, CD34}",
+            ["AB12", "CD34"],
+            id="raw-command-plus-citation-command",
+        ),
+        pytest.param(
+            r"See [AB12] and \cite{CD34}",
+            None,
+            ["AB12", "CD34"],
+            id="bracket-and-command-in-one-source",
+        ),
+        pytest.param(
+            r"See [AB12] and \cite[see][Thm. 1]{CD34}",
+            None,
+            ["AB12", "CD34"],
+            id="command-optional-note-brackets-ignored",
+        ),
+        pytest.param(
+            r"\cite[see][Thm. 1]{AB12}",
+            None,
+            ["AB12"],
+            id="command-only-source",
+        ),
+    ],
+)
+def test_extract_citation_items_combines_bracket_and_command_sources(
+    raw: str,
+    citation: str | None,
+    expected: list[str],
+) -> None:
+    assert extract_citation_items(raw, citation) == expected
 
 
 def test_malformed_bracket_citation_groups_are_ignored_or_best_effort() -> None:
@@ -102,11 +133,3 @@ def test_malformed_bracket_citation_groups_are_ignored_or_best_effort() -> None:
     assert parse_citation_groups("[[AB12], Thm. 1.6]") == [
         {"payload": "[AB12", "citation_items": [], "locator_text": "[AB12"}
     ]
-
-
-def test_citation_commands_ignore_empty_keys_and_optional_notes() -> None:
-    assert parse_citation_command_items(r"\cite{}") == []
-    assert parse_citation_command_items(r"\cite{AB12,}") == ["AB12"]
-    assert parse_citation_command_items(r"\cite[see][Thm. 1]{AB12}") == ["AB12"]
-    assert parse_citation_command_items(r"\notcite{AB12}") == []
-    assert extract_citation_items(r"\cite[see][Thm. 1]{AB12}") == ["AB12"]

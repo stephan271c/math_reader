@@ -116,8 +116,39 @@ async def test_send_llm_request_forwards_reasoning_params_without_thinking(
     assert captured["extra_body"] is None
 
 
-async def test_send_llm_request_preserves_openrouter_text_messages(
+@pytest.mark.parametrize(
+    ("client_kwargs", "model"),
+    [
+        pytest.param(
+            {
+                "base_url": "https://openrouter.ai/api/v1",
+                "custom_llm_provider": "openrouter",
+            },
+            "model",
+            id="openrouter-provider",
+        ),
+        pytest.param(
+            {
+                "base_url": "https://openrouter.ai/api/v1",
+                "custom_llm_provider": "openai",
+            },
+            "google/gemma",
+            id="openrouter-base-url-openai-provider",
+        ),
+        pytest.param(
+            {
+                "base_url": "https://api.novita.ai/openai/v1",
+                "custom_llm_provider": "novita",
+            },
+            "deepseek/deepseek_v3",
+            id="novita-provider",
+        ),
+    ],
+)
+async def test_send_llm_request_preserves_text_messages_for_openai_compatible_providers(
     monkeypatch: pytest.MonkeyPatch,
+    client_kwargs: dict[str, str],
+    model: str,
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -139,87 +170,9 @@ async def test_send_llm_request_preserves_openrouter_text_messages(
             RuntimeError,
         ),
     )
-    client = get_client(
-        api_key="key",
-        base_url="https://openrouter.ai/api/v1",
-        custom_llm_provider="openrouter",
-    )
+    client = get_client(api_key="key", **client_kwargs)
 
-    await send_llm_request(client, "content", "system", "model")
-
-    assert captured["messages"] == [
-        {"role": "system", "content": "system"},
-        {"role": "user", "content": "content"},
-    ]
-
-
-async def test_send_llm_request_preserves_openrouter_base_url_text_messages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_acompletion(**kwargs: Any):
-        captured.update(kwargs)
-
-        class _Completion:
-            def model_dump(self) -> dict[str, Any]:
-                return {"choices": []}
-
-        return _Completion()
-
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fake_acompletion,
-            RuntimeError,
-            RuntimeError,
-            RuntimeError,
-        ),
-    )
-    client = get_client(
-        api_key="key",
-        base_url="https://openrouter.ai/api/v1",
-        custom_llm_provider="openai",
-    )
-
-    await send_llm_request(client, "content", "system", "google/gemma")
-
-    assert captured["messages"] == [
-        {"role": "system", "content": "system"},
-        {"role": "user", "content": "content"},
-    ]
-
-
-async def test_send_llm_request_preserves_novita_text_messages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    async def fake_acompletion(**kwargs: Any):
-        captured.update(kwargs)
-
-        class _Completion:
-            def model_dump(self) -> dict[str, Any]:
-                return {"choices": []}
-
-        return _Completion()
-
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fake_acompletion,
-            RuntimeError,
-            RuntimeError,
-            RuntimeError,
-        ),
-    )
-    client = get_client(
-        api_key="key",
-        base_url="https://api.novita.ai/openai/v1",
-        custom_llm_provider="novita",
-    )
-
-    await send_llm_request(client, "content", "system", "deepseek/deepseek_v3")
+    await send_llm_request(client, "content", "system", model)
 
     assert captured["messages"] == [
         {"role": "system", "content": "system"},
@@ -547,8 +500,57 @@ async def test_send_llm_request_does_not_retry_local_completion_conversion_failu
     assert "dictionary model dump" in (observer.records[0].error_message or "")
 
 
-async def test_send_llm_request_retries_retryable_api_errors(
+@pytest.mark.parametrize(
+    (
+        "error_kind",
+        "success_at_call",
+        "max_retries",
+        "expected_sleeps",
+        "completion_payload",
+        "use_observer",
+    ),
+    [
+        pytest.param(
+            "api-error-500",
+            3,
+            3,
+            [0.5, 1.0],
+            {"choices": [], "usage": {"prompt_tokens": 1}},
+            False,
+            id="api-error-500-two-retries",
+        ),
+        pytest.param(
+            "rate-limit",
+            2,
+            2,
+            [0.5],
+            {"choices": [], "usage": {"prompt_tokens": 1}},
+            True,
+            id="rate-limit-one-retry",
+        ),
+        pytest.param(
+            "connection-error",
+            2,
+            2,
+            [0.5],
+            {
+                "id": "completion-after-retry",
+                "choices": [],
+                "usage": {"prompt_tokens": 1},
+            },
+            True,
+            id="connection-error-one-retry",
+        ),
+    ],
+)
+async def test_send_llm_request_retries_retryable_provider_errors_until_success(
     monkeypatch: pytest.MonkeyPatch,
+    error_kind: str,
+    success_at_call: int,
+    max_retries: int,
+    expected_sleeps: list[float],
+    completion_payload: dict[str, Any],
+    use_observer: bool,
 ) -> None:
     class _FakeAPIConnectionError(Exception):
         pass
@@ -559,54 +561,6 @@ async def test_send_llm_request_retries_retryable_api_errors(
             self.status_code = status_code
 
     class _FakeRateLimitError(Exception):
-        pass
-
-    calls = 0
-    sleeps: list[float] = []
-
-    async def fake_acompletion(**kwargs: Any):
-        nonlocal calls
-        calls += 1
-        if calls < 3:
-            raise _FakeAPIError("temporary provider failure", 500)
-        return {"choices": [], "usage": {"prompt_tokens": 1}}
-
-    async def fake_sleep(delay: float) -> None:
-        sleeps.append(delay)
-
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fake_acompletion,
-            _FakeAPIConnectionError,
-            _FakeAPIError,
-            _FakeRateLimitError,
-        ),
-    )
-    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 3)
-    monkeypatch.setattr("doc_processing.llm_io.litellm_client.INITIAL_RETRY_DELAY", 0.5)
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
-    )
-
-    client = get_client(api_key="key", base_url="https://example.test")
-    completion = await send_llm_request(client, "content", "system", "model")
-
-    assert completion == {"choices": [], "usage": {"prompt_tokens": 1}}
-    assert calls == 3
-    assert sleeps == [0.5, 1.0]
-
-
-async def test_send_llm_request_retries_rate_limit_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _FakeAPIConnectionError(Exception):
-        pass
-
-    class _FakeAPIError(Exception):
-        status_code = 500
-
-    class _FakeRateLimitError(Exception):
         def __init__(self, message: str) -> None:
             super().__init__(message)
             self.response = type(
@@ -615,16 +569,20 @@ async def test_send_llm_request_retries_rate_limit_errors(
                 {"headers": {"retry-after": "2"}},
             )()
 
-    observer = _UsageObserver()
     calls = 0
     sleeps: list[float] = []
+    observer = _UsageObserver() if use_observer else None
 
     async def fake_acompletion(**kwargs: Any):
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls >= success_at_call:
+            return completion_payload
+        if error_kind == "api-error-500":
+            raise _FakeAPIError("temporary provider failure", 500)
+        if error_kind == "rate-limit":
             raise _FakeRateLimitError("too many requests")
-        return {"choices": [], "usage": {"prompt_tokens": 1}}
+        raise _FakeAPIConnectionError("temporary connection failure")
 
     async def fake_sleep(delay: float) -> None:
         sleeps.append(delay)
@@ -638,7 +596,7 @@ async def test_send_llm_request_retries_rate_limit_errors(
             _FakeRateLimitError,
         ),
     )
-    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 2)
+    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", max_retries)
     monkeypatch.setattr("doc_processing.llm_io.litellm_client.INITIAL_RETRY_DELAY", 0.5)
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
@@ -653,77 +611,13 @@ async def test_send_llm_request_retries_rate_limit_errors(
         usage_observer=observer,
     )
 
-    assert completion == {"choices": [], "usage": {"prompt_tokens": 1}}
-    assert calls == 2
-    assert sleeps == [0.5]
-    assert len(observer.records) == 1
-    assert observer.records[0].success is True
-
-
-async def test_send_llm_request_recovers_after_api_connection_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _FakeAPIConnectionError(Exception):
-        pass
-
-    class _FakeAPIError(Exception):
-        status_code = 500
-
-    class _FakeRateLimitError(Exception):
-        pass
-
-    observer = _UsageObserver()
-    calls = 0
-    sleeps: list[float] = []
-
-    async def fake_acompletion(**kwargs: Any):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise _FakeAPIConnectionError("temporary connection failure")
-        return {
-            "id": "completion-after-retry",
-            "choices": [],
-            "usage": {"prompt_tokens": 1},
-        }
-
-    async def fake_sleep(delay: float) -> None:
-        sleeps.append(delay)
-
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fake_acompletion,
-            _FakeAPIConnectionError,
-            _FakeAPIError,
-            _FakeRateLimitError,
-        ),
-    )
-    monkeypatch.setattr("doc_processing.llm_io.litellm_client.MAX_RETRIES", 2)
-    monkeypatch.setattr("doc_processing.llm_io.litellm_client.INITIAL_RETRY_DELAY", 0.5)
-    monkeypatch.setattr(
-        "doc_processing.llm_io.litellm_client.asyncio.sleep", fake_sleep
-    )
-
-    client = get_client(api_key="key", base_url="https://example.test")
-    completion = await send_llm_request(
-        client,
-        "content",
-        "system",
-        "model",
-        usage_observer=observer,
-    )
-
-    assert completion == {
-        "id": "completion-after-retry",
-        "choices": [],
-        "usage": {"prompt_tokens": 1},
-    }
-    assert calls == 2
-    assert sleeps == [0.5]
-    assert len(observer.records) == 1
-    assert observer.records[0].success is True
-    assert observer.records[0].error_type is None
+    assert completion == completion_payload
+    assert calls == success_at_call
+    assert sleeps == expected_sleeps
+    if observer is not None:
+        assert len(observer.records) == 1
+        assert observer.records[0].success is True
+        assert observer.records[0].error_type is None
 
 
 async def test_send_llm_request_does_not_retry_non_retryable_api_error(
