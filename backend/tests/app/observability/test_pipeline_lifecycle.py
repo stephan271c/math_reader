@@ -36,6 +36,34 @@ def _request(
     )
 
 
+@pytest.mark.parametrize(
+    ("error_type", "error_message", "expected"),
+    [
+        (None, None, "rag task failed."),
+        ("RuntimeError", None, "rag task failed. RuntimeError"),
+        (None, "pipeline failed", "rag task failed. pipeline failed"),
+        (
+            "RuntimeError",
+            "pipeline failed",
+            "rag task failed. RuntimeError: pipeline failed",
+        ),
+    ],
+)
+def test_log_message_formats_error_detail_consistently(
+    error_type: str | None,
+    error_message: str | None,
+    expected: str,
+) -> None:
+    assert (
+        pipeline._log_message(
+            message="rag task failed.",
+            error_type=error_type,
+            error_message=error_message,
+        )
+        == expected
+    )
+
+
 @pytest.mark.parametrize("parent_request_id", [None])
 def test_pipeline_task_headers_omits_absent_parent_request_id(
     parent_request_id,

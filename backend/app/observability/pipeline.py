@@ -421,8 +421,7 @@ def _log_message(
     error_type: str | None,
     error_message: str | None,
 ) -> str:
-    if not error_type and not error_message:
+    if error_type is None and error_message is None:
         return message
-    if error_type and error_message:
-        return f"{message} {error_type}: {error_message}"
-    return f"{message} {error_type or error_message}"
+    detail = ": ".join(part for part in (error_type, error_message) if part)
+    return f"{message} {detail}"
