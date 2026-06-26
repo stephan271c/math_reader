@@ -21,7 +21,11 @@ from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.service import StatementIndexService
-from doc_processing.selection.resolution import MatchedBlocksByPage, SelectionOffsets
+from doc_processing.selection.resolution import (
+    MatchedBlocksByPage,
+    SelectionOffsets,
+    SelectionResolutionMethod,
+)
 
 _STATEMENT_EXPANSION_THRESHOLD = 0.5
 StatementPart = Literal["statement", "proof"]
@@ -82,6 +86,79 @@ class _ScoredStatement:
     expanded_offsets: SelectionOffsets
 
 
+@dataclass(frozen=True, slots=True)
+class _StatementExpansionResult:
+    text: str
+    offsets: SelectionOffsets
+    line_regions: list[AppLineRegion]
+    matched_page_indices: list[int]
+    matched_blocks_by_page: list[MatchedBlocksByPage]
+    resolved_pages: list[SelectionResolvedPage] | None
+    expanded_statement_indices: list[int]
+    expanded_statement_names: list[str]
+    threshold: float
+    resolution_method: SelectionResolutionMethod
+
+    @classmethod
+    def from_matches(
+        cls,
+        *,
+        result: ResolvedSelectionDraft,
+        markdown_text: str,
+        expanded: list[_ScoredStatement],
+        threshold: float,
+    ) -> _StatementExpansionResult:
+        ranges: list[tuple[int, int]] = []
+        invalid_indices: list[int] = []
+        for item in expanded:
+            if not item.expanded_offsets.has_valid_span:
+                invalid_indices.append(item.statement.statement_index)
+                continue
+            ranges.append(
+                (
+                    cast(int, item.expanded_offsets.start),
+                    cast(int, item.expanded_offsets.end),
+                )
+            )
+
+        if invalid_indices:
+            raise DocumentSelectionInvariantError(
+                "Statement expansion received accepted statements without valid "
+                f"expanded offsets: {invalid_indices}."
+            )
+        if not ranges:
+            raise DocumentSelectionInvariantError(
+                "Statement expansion received accepted statements without valid "
+                "expanded offsets."
+            )
+
+        expand_start = min(start for start, _end in ranges)
+        expand_end = max(end for _start, end in ranges)
+        offsets = SelectionOffsets(start=expand_start, end=expand_end)
+        line_regions = _merge_line_regions(item.statement for item in expanded)
+        matched_page_indices, matched_blocks_by_page, resolved_pages = (
+            _statement_expansion_geometry_projection(line_regions)
+        )
+        return cls(
+            text=markdown_text[expand_start:expand_end].strip(),
+            offsets=offsets,
+            line_regions=line_regions,
+            matched_page_indices=matched_page_indices,
+            matched_blocks_by_page=matched_blocks_by_page,
+            resolved_pages=resolved_pages,
+            expanded_statement_indices=[
+                item.statement.statement_index for item in expanded
+            ],
+            expanded_statement_names=_statement_names(
+                item.statement for item in expanded
+            ),
+            threshold=threshold,
+            resolution_method=statement_expanded_resolution_method(
+                result.resolution_method
+            ),
+        )
+
+
 async def add_statement_context_to_selection(
     *,
     document_id: UUID,
@@ -129,10 +206,7 @@ async def add_statement_context_to_selection(
     }
 
     expanded = [
-        item
-        for item in scored
-        if item.coverage >= _STATEMENT_EXPANSION_THRESHOLD
-        and item.expanded_offsets.has_valid_span
+        item for item in scored if item.coverage >= _STATEMENT_EXPANSION_THRESHOLD
     ]
     result = _apply_statement_expansion(
         result=result,
@@ -175,44 +249,27 @@ def _apply_statement_expansion(
     if not expanded:
         return result
 
-    ranges = [
-        (cast(int, item.expanded_offsets.start), cast(int, item.expanded_offsets.end))
-        for item in expanded
-        if item.expanded_offsets.has_valid_span
-    ]
-    if not ranges:
-        raise DocumentSelectionInvariantError(
-            "Statement expansion received accepted statements without valid "
-            "expanded offsets."
-        )
-    if len(ranges) != len(expanded):
-        invalid_indices = [
-            item.statement.statement_index
-            for item in expanded
-            if not item.expanded_offsets.has_valid_span
-        ]
-        raise DocumentSelectionInvariantError(
-            "Statement expansion received accepted statements without valid "
-            f"expanded offsets: {invalid_indices}."
-        )
-
-    expand_start = min(start for start, _end in ranges)
-    expand_end = max(end for _start, end in ranges)
-    expanded_text = markdown_text[expand_start:expand_end].strip()
-    expanded_offsets = SelectionOffsets(start=expand_start, end=expand_end)
-    line_regions = _merge_line_regions(item.statement for item in expanded)
-    matched_page_indices, matched_blocks_by_page, resolved_pages = (
-        _statement_expansion_geometry_projection(line_regions)
+    expansion = _StatementExpansionResult.from_matches(
+        result=result,
+        markdown_text=markdown_text,
+        expanded=expanded,
+        threshold=_STATEMENT_EXPANSION_THRESHOLD,
     )
-    expanded_statement_indices = [item.statement.statement_index for item in expanded]
-    resolution_method = statement_expanded_resolution_method(result.resolution_method)
+    return _apply_statement_expansion_result(result=result, expansion=expansion)
+
+
+def _apply_statement_expansion_result(
+    *,
+    result: ResolvedSelectionDraft,
+    expansion: _StatementExpansionResult,
+) -> ResolvedSelectionDraft:
     debug_metrics = (
         result.debug_metrics.with_selection_state(
-            text=expanded_text,
-            offsets=expanded_offsets,
-            final_resolution_method=resolution_method,
+            text=expansion.text,
+            offsets=expansion.offsets,
+            final_resolution_method=expansion.resolution_method,
             statement_expanded=True,
-            expanded_statement_indices=expanded_statement_indices,
+            expanded_statement_indices=expansion.expanded_statement_indices,
         )
         if result.debug_metrics
         else None
@@ -220,22 +277,20 @@ def _apply_statement_expansion(
 
     return replace(
         result,
-        text=expanded_text,
-        source_offsets=expanded_offsets,
-        line_regions=line_regions,
-        matched_page_indices=matched_page_indices,
-        matched_blocks_by_page=matched_blocks_by_page,
-        resolved_pages=resolved_pages,
+        text=expansion.text,
+        source_offsets=expansion.offsets,
+        line_regions=expansion.line_regions,
+        matched_page_indices=expansion.matched_page_indices,
+        matched_blocks_by_page=expansion.matched_blocks_by_page,
+        resolved_pages=expansion.resolved_pages,
         selection_expansion=SelectionExpansionDraft(
             original_offsets=result.source_offsets,
-            expanded_offsets=expanded_offsets,
-            threshold=_STATEMENT_EXPANSION_THRESHOLD,
-            expanded_statement_indices=expanded_statement_indices,
-            expanded_statement_names=_statement_names(
-                item.statement for item in expanded
-            ),
+            expanded_offsets=expansion.offsets,
+            threshold=expansion.threshold,
+            expanded_statement_indices=expansion.expanded_statement_indices,
+            expanded_statement_names=expansion.expanded_statement_names,
         ),
-        resolution_method=resolution_method,
+        resolution_method=expansion.resolution_method,
         debug_metrics=debug_metrics,
     )
 

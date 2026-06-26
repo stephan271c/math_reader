@@ -133,7 +133,7 @@ async def _seed_statement_row(
         await session.commit()
 
 
-async def test_statement_context_treats_fully_absent_offsets_as_non_expanding(
+async def test_statement_context_rejects_accepted_line_match_without_offsets(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -158,34 +158,30 @@ async def test_statement_context_treats_fully_absent_offsets_as_non_expanding(
     )
 
     async with session_factory() as session:
-        result = await add_statement_context_to_selection(
-            document_id=document_id,
-            markdown_text=markdown,
-            result=ResolvedSelectionDraft.from_resolution_result(
+        with pytest.raises(DocumentSelectionInvariantError, match="expanded offsets"):
+            await add_statement_context_to_selection(
                 document_id=document_id,
-                result=selection_resolution_result(
-                    text="line selection",
-                    line_regions=(
-                        SelectionLineRegion(
-                            page_index=0,
-                            block_index=0,
-                            line_index=0,
-                            global_line_index=0,
-                            bbox_2d=(0, 0, 100, 20),
-                            text_excerpt=markdown,
+                markdown_text=markdown,
+                result=ResolvedSelectionDraft.from_resolution_result(
+                    document_id=document_id,
+                    result=selection_resolution_result(
+                        text="line selection",
+                        line_regions=(
+                            SelectionLineRegion(
+                                page_index=0,
+                                block_index=0,
+                                line_index=0,
+                                global_line_index=0,
+                                bbox_2d=(0, 0, 100, 20),
+                                text_excerpt=markdown,
+                            ),
                         ),
+                        matched_page_indices=(0,),
+                        selected_page_indices=(0,),
                     ),
-                    matched_page_indices=(0,),
-                    selected_page_indices=(0,),
                 ),
-            ),
-            session=session,
-        )
-    result = _selection_payload(result)
-
-    assert result["text"] == "line selection"
-    assert result["statements"][0]["matched_parts"] == ["statement"]
-    assert result["selection_expansion"] is None
+                session=session,
+            )
 
 
 async def test_statement_context_keeps_independent_proof_offsets(
@@ -463,6 +459,54 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
         )
 
 
+def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() -> None:
+    document_id = uuid4()
+    markdown = "Intro. Lemma 1. First claim. Gap text. Lemma 2. Second claim. Tail."
+    first_start = markdown.index("Lemma 1")
+    first_end = markdown.index(" Gap text")
+    second_start = markdown.index("Lemma 2")
+    second_end = markdown.index(" Tail")
+    original = ResolvedSelectionDraft.from_resolution_result(
+        document_id=document_id,
+        result=selection_resolution_result(
+            text="First claim",
+            source_offsets=SelectionOffsets(start=first_start, end=first_end),
+        ),
+    )
+
+    result = _apply_statement_expansion(
+        result=original,
+        markdown_text=markdown,
+        expanded=[
+            _ScoredStatement(
+                statement=_statement_record(
+                    statement_index=1,
+                    markdown_start_offset=first_start,
+                    markdown_end_offset=first_end,
+                ),
+                coverage=1.0,
+                matched_parts=["statement"],
+                expanded_offsets=SelectionOffsets(start=first_start, end=first_end),
+            ),
+            _ScoredStatement(
+                statement=_statement_record(
+                    statement_index=2,
+                    markdown_start_offset=second_start,
+                    markdown_end_offset=second_end,
+                ),
+                coverage=1.0,
+                matched_parts=["statement"],
+                expanded_offsets=SelectionOffsets(start=second_start, end=second_end),
+            ),
+        ],
+    )
+    payload = _selection_payload(result)
+
+    assert payload["text"] == markdown[first_start:second_end].strip()
+    assert payload["source_offsets"] == {"start": first_start, "end": second_end}
+    assert payload["selection_expansion"]["expanded_statement_indices"] == [1, 2]
+
+
 async def _seed_statement_document(
     session_factory,
     *,
@@ -629,6 +673,13 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
     assert result["statements"][0]["name"] == "Lemma 6"
     assert result["statements"][0]["matched_parts"] == ["statement"]
     assert result["statements"][0]["coverage"] < 0.5
+    assert result["debug_metrics"]["resolved_text_length"] == len(
+        statement[:selected_end]
+    )
+    assert result["debug_metrics"]["final_resolution_method"] == "alignment"
+    assert result["debug_metrics"]["has_source_offsets"] is True
+    assert result["debug_metrics"]["statement_expanded"] is False
+    assert "expanded_statement_indices" not in result["debug_metrics"]
     assert result["statements"][0]["markdown_location"] == {
         "start_line": 1,
         "end_line": 1,
@@ -756,6 +807,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     ]
     assert result["matched_blocks_by_page"] == [{"page_index": 0, "block_indices": [1]}]
     assert result["matched_page_indices"] == [0]
+    assert result["resolution_method"] == "alignment_statement_expanded"
     assert result["resolved_pages"] == [
         {
             "page_index": 0,
@@ -768,6 +820,11 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     ]
     assert result["debug_metrics"]["statement_expanded"] is True
     assert result["debug_metrics"]["expanded_statement_indices"] == [7]
+    assert result["debug_metrics"]["final_resolution_method"] == (
+        "alignment_statement_expanded"
+    )
+    assert result["debug_metrics"]["resolved_text_length"] == len(markdown)
+    assert result["debug_metrics"]["has_source_offsets"] is True
 
 
 async def test_statement_context_bbox_fallback_requires_page_and_overlap_threshold(
