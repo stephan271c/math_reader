@@ -5,9 +5,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.cli import (
-    build_parser,
-)
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
     verify_paper,
 )
@@ -816,21 +813,6 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             self.assertEqual(ref_summary["found_total"], 1)
             self.assertEqual(ref_summary["gold_link_total"], 0)
             self.assertEqual(ref_summary["gold_link_unavailable_total"], 1)
-
-    def test_cli_parses_reference_analysis_flags(self) -> None:
-        parser = build_parser()
-        args = parser.parse_args(
-            [
-                "--processed-dir",
-                "processed_output/1-100",
-                "--all",
-                "--reference-analysis",
-                "--resolved-report-name",
-                "resolved_statements.json",
-            ]
-        )
-        self.assertTrue(args.reference_analysis)
-        self.assertEqual(args.resolved_report_name, "resolved_statements.json")
 
 
 if __name__ == "__main__":

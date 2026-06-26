@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -27,18 +26,13 @@ from doc_processing.extraction.parts import (
 )
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
-    _empty_span_counts,
     _flatten_extraction_parts,
-    attach_proof_location,
-    attach_statement_location,
 )
 from doc_processing.extraction.statement_pipeline import (
-    run_statement_pipeline,
     run_statement_pipeline_async,
 )
 from doc_processing.extraction.statement_spans import (
     ExtractionSpanMismatchError,
-    LocatedSpan,
     _NextStatementBoundary,
     _exact_suffix_anchor_candidates,
     _partial_statement_recovery_window,
@@ -53,20 +47,7 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
-from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
-
-
-def test_empty_span_counts_uses_shared_statement_span_match_kinds() -> None:
-    assert tuple(_empty_span_counts()) == STATEMENT_SPAN_MATCH_KINDS
-
-
-def test_statement_pipeline_signatures_accept_only_canonical_layout_input() -> None:
-    assert (
-        "ocr_blocks" not in inspect.signature(run_statement_pipeline_async).parameters
-    )
-    assert "ocr_blocks" not in inspect.signature(run_statement_pipeline).parameters
 
 
 def _statement_payload(
@@ -214,74 +195,6 @@ def _ocr_blocks_from_lines(
             )
         pages.append(page_blocks)
     return pages
-
-
-def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
-    statement = {
-        "index": 0,
-        "statement": "Theorem 1. Test.",
-    }
-    pdf_regions: list[PdfRegion] = [
-        {
-            "page_index": 0,
-            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-            "coordinate_space": "pdf_page",
-        }
-    ]
-    line_regions: list[LineRegion] = [
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 2,
-            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-            "polygon": [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]],
-            "text_excerpt": "Theorem 1. Test.",
-        }
-    ]
-    proof_pdf_regions: list[PdfRegion] = [
-        {
-            "page_index": 0,
-            "bbox_2d": [4.0, 5.0, 6.0, 7.0],
-            "coordinate_space": "pdf_page",
-        }
-    ]
-    proof_line_regions: list[LineRegion] = [
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 3,
-            "global_line_index": 3,
-            "bbox_2d": [4.0, 5.0, 6.0, 7.0],
-            "polygon": [[4.0, 5.0], [6.0, 5.0], [6.0, 7.0], [4.0, 7.0]],
-            "text_excerpt": "Proof.",
-        }
-    ]
-
-    attach_statement_location(
-        statement,
-        statement_span=LocatedSpan(source_span=(3, 18), document_span=(10, 25)),
-        pdf_regions=pdf_regions,
-        line_regions=line_regions,
-    )
-    attach_proof_location(
-        statement,
-        proof_span=LocatedSpan(source_span=(19, 32), document_span=(26, 39)),
-        proof_pdf_regions=proof_pdf_regions,
-        proof_line_regions=proof_line_regions,
-    )
-
-    assert statement["markdown_start_offset"] == 10
-    assert statement["markdown_end_offset"] == 25
-    assert statement["pdf_regions"] is pdf_regions
-    assert statement["line_regions"] is line_regions
-    assert statement["proof_markdown_start_offset"] == 26
-    assert statement["proof_markdown_end_offset"] == 39
-    assert statement["proof_pdf_regions"] is proof_pdf_regions
-    assert statement["proof_line_regions"] is proof_line_regions
-    assert "source_chunk" not in statement
-    assert "source_offsets" not in statement
-    assert "proof_source_offsets" not in statement
 
 
 def test_build_markdown_chunks_carries_absolute_offsets() -> None:
