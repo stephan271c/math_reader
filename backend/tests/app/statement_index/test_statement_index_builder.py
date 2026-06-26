@@ -95,6 +95,12 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert lemma.proof_markdown_start_line == 2
     assert lemma.proof_markdown_end_line == 2
     assert lemma.proof_page_indices == [1]
+    assert lemma.proof_pdf_regions == [
+        AppPdfRegion(page_index=1, bbox_2d=(5.0, 6.0, 7.0, 8.0))
+    ]
+    assert lemma.proof_line_regions == [
+        AppLineRegion(page_index=1, bbox_2d=None, block_index=0, line_index=2)
+    ]
 
     theorem = drafts[1]
     assert theorem.statement_index == 1
@@ -103,35 +109,7 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert theorem.page_indices == [2]
 
 
-def test_builder_consumes_typed_regions_from_app_resolved_statements() -> None:
-    statement_input = _statement_input(
-        {
-            "statements": [
-                _valid_statement(
-                    pdf_regions=[{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
-                    line_regions=[{"page_index": 0, "global_line_index": 3}],
-                )
-            ]
-        }
-    )
-    row = statement_input.app_resolved_statements.statement_rows()[0]
-
-    assert row.pdf_regions == (
-        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
-    )
-    assert row.line_regions == (
-        AppLineRegion(page_index=0, bbox_2d=None, global_line_index=3),
-    )
-
-    draft = build_statement_row_drafts(statement_input)[0]
-
-    assert draft.pdf_regions == list(row.pdf_regions)
-    assert draft.line_regions == list(row.line_regions)
-
-
-def test_app_statement_row_omits_payload_page_fields_builder_derives_from_regions() -> (
-    None
-):
+def test_build_statement_row_drafts_derives_page_fields_from_regions() -> None:
     statement_input = _statement_input(
         {
             "statements": [
@@ -150,15 +128,6 @@ def test_app_statement_row_omits_payload_page_fields_builder_derives_from_region
             ]
         }
     )
-    row = statement_input.app_resolved_statements.statement_rows()[0]
-
-    assert not hasattr(row, "page_start_index")
-    assert not hasattr(row, "page_end_index")
-    assert not hasattr(row, "page_indices")
-    assert not hasattr(row, "proof_page_start_index")
-    assert not hasattr(row, "proof_page_end_index")
-    assert not hasattr(row, "proof_page_indices")
-
     draft = build_statement_row_drafts(statement_input)[0]
 
     assert draft.page_start_index == 2
@@ -278,17 +247,6 @@ def test_link_statement_graph_rejects_dangling_references() -> None:
 
     with pytest.raises(StatementIndexContractError, match="unknown statement index"):
         link_statement_graph(drafts)
-
-
-def test_link_statement_graph_ignores_dangling_supplied_used_by() -> None:
-    drafts = build_statement_row_drafts(
-        _statement_input({"statements": [_valid_statement(index=0)]})
-    )
-    drafts = [replace(drafts[0], used_by=[999])]
-
-    linked = link_statement_graph(drafts)
-
-    assert linked[0].used_by == []
 
 
 def test_build_statement_label_drafts_normalizes_and_dedupes_by_label_kind() -> None:

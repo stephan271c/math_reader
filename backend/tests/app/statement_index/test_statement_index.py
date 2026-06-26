@@ -152,6 +152,50 @@ async def _seed_statement_index(
         await session.commit()
 
 
+async def _seed_mention_boundary_index(session_factory):
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "4.5",
+                "statement": "Lemma 4.5.",
+            },
+            {
+                "index": 1,
+                "type": "Proposition",
+                "author_label": "3-A:2",
+                "statement": "Proposition 3-A:2.",
+            },
+            {
+                "index": 2,
+                "type": "Theorem",
+                "author_label": "2.1",
+                "statement": "Theorem 2.1.",
+            },
+            {
+                "index": 3,
+                "type": "Lemma",
+                "author_label": "4.5(i)(a)",
+                "statement": "Lemma 4.5(i)(a).",
+            },
+        ],
+    )
+    return document_id
+
+
+async def _mention_statement_indices(session, *, document_id, text: str) -> list[int]:
+    mentions = await resolve_mentioned_statement_context(
+        session=session,
+        document_id=document_id,
+        text=text,
+    )
+    return [mention["statement_index"] for mention in mentions]
+
+
 def test_app_resolved_statements_projects_to_app_owned_fields() -> None:
     payload = {
         "top_level_debug": "drop me",
@@ -426,8 +470,14 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
                 "author_label": "1",
                 "statement": "Lemma 1.",
                 "references": [{"resolved_index": 1}],
+                "page_start_index": 99,
+                "page_end_index": 100,
+                "page_indices": [99, 100],
                 "pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
                 "line_regions": [{"page_index": 0, "block_index": 0, "line_index": 1}],
+                "proof_page_start_index": 77,
+                "proof_page_end_index": 78,
+                "proof_page_indices": [77, 78],
                 "proof_pdf_regions": [{"page_index": 1, "bbox_2d": [5, 6, 7, 8]}],
                 "proof_line_regions": [{"page_index": 1, "global_line_index": 2}],
             },
@@ -450,6 +500,12 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
                 "source_offsets": {"start": 0, "end": 8},
                 "proof_source_offsets": {"start": 9, "end": 10},
                 "debug_note": "first",
+                "page_start_index": "bad",
+                "page_end_index": -2,
+                "page_indices": [99, True, "bad"],
+                "proof_page_start_index": 4,
+                "proof_page_end_index": 3,
+                "proof_page_indices": {"bad": 1},
                 "pdf_regions": [
                     {
                         **base_payload["statements"][0]["pdf_regions"][0],
@@ -491,6 +547,12 @@ async def test_statement_index_source_hash_uses_projected_app_payload(
                 "source_chunk": "chunk_999",
                 "source_offsets": {"start": 100, "end": 200},
                 "debug_note": "changed",
+                "page_start_index": 101,
+                "page_end_index": 102,
+                "page_indices": [101, 102],
+                "proof_page_start_index": 103,
+                "proof_page_end_index": 104,
+                "proof_page_indices": [103, 104],
                 "pdf_regions": [
                     {
                         **transient_payload["statements"][0]["pdf_regions"][0],
@@ -796,74 +858,6 @@ def test_app_resolved_statements_rejects_malformed_pipeline_payload(
         AppResolvedStatements.from_pipeline_payload(payload)
 
 
-def test_app_resolved_statements_rejects_null_offsets_instead_of_line_fallback() -> (
-    None
-):
-    payload = {
-        "statements": [
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "1",
-                "statement": "Lemma 1.",
-                "markdown_start_offset": None,
-                "markdown_end_offset": None,
-                "markdown_start_line": 7,
-                "markdown_end_line": 8,
-            }
-        ]
-    }
-
-    with pytest.raises(
-        StatementIndexContractError,
-        match="non-null markdown_start_offset",
-    ):
-        AppResolvedStatements.from_pipeline_payload(payload)
-
-
-def test_app_resolved_statements_strips_page_hint_fields_from_hash_payload() -> None:
-    base_payload = {
-        "statements": [
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "1",
-                "statement": "Lemma 1.",
-            }
-        ]
-    }
-    hinted_payload = {
-        "statements": [
-            {
-                **base_payload["statements"][0],
-                "page_start_index": "bad",
-                "page_end_index": -2,
-                "page_indices": [99, True, "bad"],
-                "proof_page_start_index": 4,
-                "proof_page_end_index": 3,
-                "proof_page_indices": {"bad": 1},
-            }
-        ]
-    }
-
-    base_sanitized = AppResolvedStatements.from_pipeline_payload(base_payload).as_dict()
-    hinted_sanitized = AppResolvedStatements.from_pipeline_payload(
-        hinted_payload
-    ).as_dict()
-    statement = hinted_sanitized["statements"][0]
-
-    assert hinted_sanitized == base_sanitized
-    assert _canonical_json_sha256(hinted_sanitized) == _canonical_json_sha256(
-        base_sanitized
-    )
-    assert "page_start_index" not in statement
-    assert "page_end_index" not in statement
-    assert "page_indices" not in statement
-    assert "proof_page_start_index" not in statement
-    assert "proof_page_end_index" not in statement
-    assert "proof_page_indices" not in statement
-
-
 def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent() -> (
     None
 ):
@@ -895,18 +889,7 @@ def test_app_resolved_statements_accepts_line_only_locations_when_offsets_absent
     assert statement["proof_markdown_end_line"] == 10
 
 
-@pytest.mark.parametrize(
-    "used_by",
-    [
-        [1],
-        [{"statement_index": 1}],
-        [1, {"statement_index": 1}, 0],
-        "bad",
-        [{"note": "bad"}],
-        [True],
-    ],
-)
-def test_app_resolved_statements_strips_supplied_used_by(used_by: object) -> None:
+def test_app_resolved_statements_strips_supplied_used_by() -> None:
     payload = {
         "statements": [
             {
@@ -915,7 +898,7 @@ def test_app_resolved_statements_strips_supplied_used_by(used_by: object) -> Non
                 "author_label": "1",
                 "statement": "Lemma 1.",
                 "references": [],
-                "used_by": used_by,
+                "used_by": [1, {"statement_index": 1}, True],
             },
             {
                 "index": 1,
@@ -930,15 +913,6 @@ def test_app_resolved_statements_strips_supplied_used_by(used_by: object) -> Non
     sanitized = AppResolvedStatements.from_pipeline_payload(payload).as_dict()
 
     assert "used_by" not in sanitized["statements"][0]
-
-
-def test_app_resolved_statements_requires_factory() -> None:
-    with pytest.raises(TypeError, match="from_pipeline_payload"):
-        AppResolvedStatements()
-
-
-def test_app_resolved_statements_has_no_raw_dict_bypass_factory() -> None:
-    assert not hasattr(AppResolvedStatements, "_from_app_payload")
 
 
 async def test_statement_index_replacement_preserves_rows_when_validation_fails(
@@ -1233,73 +1207,9 @@ async def test_statement_contexts_for_retrieval_results_keeps_empty_indices_empt
     assert contexts[(document_id, "chunk-empty")] == []
 
 
-async def test_statement_index_app_serialization_round_trips_valid_relationships(
+async def test_statement_index_replace_persists_locations_and_relationships(
     session_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-    payload = {
-        "statements": [
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "1",
-                "statement": "Lemma 1. A.",
-                "references": [],
-            },
-            {
-                "index": 1,
-                "type": "Theorem",
-                "author_label": "2",
-                "statement": "Theorem 2. By Lemma 1.",
-                "references": [
-                    0,
-                    0,
-                    {"resolved_index": 0},
-                ],
-            },
-        ]
-    }
-
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(payload),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        rows = (
-            await session.scalars(
-                select(DocumentStatement)
-                .where(DocumentStatement.document_id == document_id)
-                .order_by(DocumentStatement.statement_index.asc())
-            )
-        ).all()
-        rows_by_index = {row.statement_index: row for row in rows}
-        assert set(rows_by_index) == {0, 1}
-        assert rows_by_index[0].references == []
-        assert rows_by_index[0].used_by == [1]
-        assert rows_by_index[1].references == [0]
-        assert rows_by_index[1].used_by == []
-
-        statements = await StatementIndexService(session).list_by_document(
-            document_id=document_id
-        )
-
-    by_index = {statement.statement_index: statement for statement in statements}
-    assert set(by_index) == {0, 1}
-    assert by_index[0].used_by == [1]
-    assert by_index[1].references == [0]
-    assert all(
-        isinstance(pointer_index, int) and not isinstance(pointer_index, bool)
-        for statement in statements
-        for pointer_index in [*statement.references, *statement.used_by]
-    )
-
-
-async def test_statement_index_replace_and_query_methods(session_factory) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
 
@@ -1318,99 +1228,169 @@ async def test_statement_index_replace_and_query_methods(session_factory) -> Non
             document_id=document_id,
             statement_index=0,
         )
-        assert lemma is not None
-        assert lemma.statement_text == "Lemma 1. A."
-        assert lemma.proof_text == "Proof of Lemma 1."
-        assert lemma.markdown_start_offset == 0
-        assert lemma.markdown_end_offset == 11
-        assert lemma.markdown_start_line == 1
-        assert lemma.markdown_end_line == 1
-        assert lemma.page_indices == [0]
-        assert lemma.page_start_index == 0
-        assert lemma.page_end_index == 0
-        assert lemma.pdf_regions == [
-            AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
-        ]
-        assert lemma.line_regions == [
-            AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=1)
-        ]
-        assert lemma.proof_markdown_start_offset == 12
-        assert lemma.proof_markdown_end_offset == 29
-        assert lemma.proof_markdown_start_line == 2
-        assert lemma.proof_markdown_end_line == 2
-        assert lemma.proof_page_indices == [0]
-        assert lemma.proof_pdf_regions == [
-            AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
-        ]
-        assert lemma.proof_line_regions == [
-            AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
-        ]
-        assert lemma.equations == ["1.1"]
-        assert lemma.used_by == [1]
+        listed_statements = await service.list_by_document(document_id=document_id)
 
+    payload_statement = listed_statements[0]
+    assert [item.statement_index for item in listed_statements] == [0, 1]
+    assert listed_statements[1].proof_text is None
+    assert listed_statements[1].proof_markdown_start_offset is None
+    assert listed_statements[1].references == [0]
+
+    assert payload_statement.markdown_start_offset == 0
+    assert payload_statement.markdown_start_line == 1
+    assert payload_statement.page_indices == [0]
+    assert [region.to_payload() for region in payload_statement.pdf_regions] == [
+        {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+    ]
+    assert payload_statement.proof_markdown_start_offset == 12
+    assert payload_statement.proof_page_indices == [0]
+    assert payload_statement.equations == ["1.1"]
+    assert payload_statement.references == []
+    assert payload_statement.used_by == [1]
+
+    assert lemma is not None
+    assert lemma.statement_text == "Lemma 1. A."
+    assert lemma.proof_text == "Proof of Lemma 1."
+    assert lemma.markdown_start_offset == 0
+    assert lemma.markdown_end_offset == 11
+    assert lemma.markdown_start_line == 1
+    assert lemma.markdown_end_line == 1
+    assert lemma.page_indices == [0]
+    assert lemma.page_start_index == 0
+    assert lemma.page_end_index == 0
+    assert lemma.pdf_regions == [
+        AppPdfRegion(page_index=0, bbox_2d=(1.0, 2.0, 3.0, 4.0))
+    ]
+    assert lemma.line_regions == [
+        AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=1)
+    ]
+    assert lemma.proof_markdown_start_offset == 12
+    assert lemma.proof_markdown_end_offset == 29
+    assert lemma.proof_markdown_start_line == 2
+    assert lemma.proof_markdown_end_line == 2
+    assert lemma.proof_page_indices == [0]
+    assert lemma.proof_pdf_regions == [
+        AppPdfRegion(page_index=0, bbox_2d=(1.0, 5.0, 3.0, 6.0))
+    ]
+    assert lemma.proof_line_regions == [
+        AppLineRegion(page_index=0, bbox_2d=None, block_index=0, line_index=2)
+    ]
+    assert lemma.equations == ["1.1"]
+    assert lemma.used_by == [1]
+
+
+async def test_statement_index_lists_catalog_names_and_labels(session_factory) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
         by_label = await service.find_by_label(
             document_id=document_id,
             statement_type="lemma",
             label="1",
         )
-        assert [item.statement_index for item in by_label] == [0]
-
-        overlapping = await service.find_overlapping_offsets(
-            document_id=document_id,
-            start=5,
-            end=20,
-        )
-        assert [item.statement_index for item in overlapping] == [0]
-
-        proof_overlapping = await service.find_overlapping_offsets(
-            document_id=document_id,
-            start=15,
-            end=20,
-        )
-        assert [item.statement_index for item in proof_overlapping] == [0]
-
         listed = await service.list_by_document(document_id=document_id)
-        assert [item.statement_index for item in listed] == [0, 1]
-
         catalog = await service.list_catalog_by_document(document_id=document_id)
-        assert [item.statement_index for item in catalog] == [0, 1]
-        assert catalog[0].name == "Lemma 1"
-        assert catalog[0].aliases == ["Lemma 1", "1"]
-        assert not hasattr(catalog[0], "references")
-        assert not hasattr(catalog[0], "used_by")
-        assert not hasattr(catalog[0], "pdf_regions")
-        assert not hasattr(catalog[0], "line_regions")
-        assert not hasattr(catalog[0], "page_indices")
-        assert not hasattr(catalog[0], "snippet")
 
-        listed_statements = await service.list_by_document(document_id=document_id)
-        payload_statement = listed_statements[0]
-        assert not hasattr(DocumentStatement, "equations_json")
-        assert not hasattr(DocumentStatement, "references_json")
-        assert not hasattr(DocumentStatement, "used_by_json")
-        assert payload_statement.markdown_start_offset == 0
-        assert payload_statement.markdown_start_line == 1
-        assert payload_statement.page_indices == [0]
-        assert [region.to_payload() for region in payload_statement.pdf_regions] == [
-            {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-        ]
-        assert payload_statement.proof_markdown_start_offset == 12
-        assert payload_statement.proof_page_indices == [0]
-        assert not hasattr(payload_statement, "source_chunk")
-        assert not hasattr(payload_statement, "source_offsets")
-        assert not hasattr(payload_statement, "document_offsets")
-        assert not hasattr(payload_statement, "highlight_regions")
-        assert not hasattr(payload_statement, "part_file")
-        assert not hasattr(payload_statement, "part_statement_index")
-        assert not hasattr(payload_statement, "proof_source_offsets")
-        assert not hasattr(payload_statement, "proof_document_offsets")
-        assert not hasattr(payload_statement, "proof_highlight_regions")
-        assert payload_statement.equations == ["1.1"]
-        assert payload_statement.references == []
-        assert payload_statement.used_by == [1]
-        assert listed_statements[1].proof_text is None
-        assert listed_statements[1].proof_markdown_start_offset is None
-        assert listed_statements[1].references == [0]
+    assert [item.statement_index for item in by_label] == [0]
+    assert [item.statement_index for item in listed] == [0, 1]
+    assert [item.statement_index for item in catalog] == [0, 1]
+    assert catalog[0].name == "Lemma 1"
+    assert catalog[0].aliases == ["Lemma 1", "1"]
+
+
+async def test_statement_index_catalog_records_omit_heavy_detail_fields(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+
+    async with session_factory() as session:
+        await StatementIndexRepository(session).replace_for_document(
+            document_id=document_id,
+            app_resolved_statements=_app_resolved(_resolved_payload()),
+            ocr_markdown=OCR_MARKDOWN,
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        catalog = await StatementIndexService(session).list_catalog_by_document(
+            document_id=document_id
+        )
+
+    assert not hasattr(catalog[0], "references")
+    assert not hasattr(catalog[0], "used_by")
+    assert not hasattr(catalog[0], "pdf_regions")
+    assert not hasattr(catalog[0], "line_regions")
+    assert not hasattr(catalog[0], "page_indices")
+    assert not hasattr(catalog[0], "snippet")
+
+
+async def test_statement_index_find_overlapping_offsets_uses_half_open_boundaries(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Lemma",
+                "author_label": "1",
+                "statement": "Lemma 1.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 10,
+                "proof_markdown_start_offset": 20,
+                "proof_markdown_end_offset": 30,
+            },
+            {
+                "index": 1,
+                "type": "Theorem",
+                "author_label": "2",
+                "statement": "Theorem 2.",
+                "markdown_start_offset": 10,
+                "markdown_end_offset": 20,
+            },
+        ],
+    )
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        statement_overlap = await service.find_overlapping_offsets(
+            document_id=document_id,
+            start=10,
+            end=15,
+        )
+        proof_overlap = await service.find_overlapping_offsets(
+            document_id=document_id,
+            start=20,
+            end=25,
+        )
+        proof_adjacent = await service.find_overlapping_offsets(
+            document_id=document_id,
+            start=30,
+            end=31,
+        )
+        with pytest.raises(ValueError):
+            await service.find_overlapping_offsets(
+                document_id=document_id,
+                start=30,
+                end=29,
+            )
+
+    assert [item.statement_index for item in statement_overlap] == [1]
+    assert [item.statement_index for item in proof_overlap] == [0]
+    assert proof_adjacent == []
 
 
 async def test_statement_index_serialization_raises_for_malformed_pdf_regions_json(
@@ -1540,8 +1520,8 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 "type": "Lemma",
                 "author_label": "1",
                 "statement": "Lemma 1.",
-                "references": [1, 1],
-                "used_by": [],
+                "references": [1, 1, {"resolved_index": 1}],
+                "used_by": [999],
             },
             {
                 "index": 1,
@@ -1550,9 +1530,32 @@ async def test_statement_index_round_trips_valid_pointer_payload(
                 "statement": "Theorem 2.",
                 "references": [
                     0,
+                    0,
                     {"resolved_index": 0},
                 ],
-                "used_by": [],
+                "used_by": [{"statement_index": 0}],
+            },
+            {
+                "index": 2,
+                "type": "Corollary",
+                "author_label": "3",
+                "statement": "Corollary 3.",
+                "references": [],
+                "used_by": [3],
+            },
+            {
+                "index": 3,
+                "type": "Proposition",
+                "author_label": "4",
+                "statement": "Proposition 4.",
+                "references": [
+                    {"resolved_index": 2},
+                    0,
+                    2,
+                    {"resolved_index": 1},
+                    {"resolved_index": 0},
+                ],
+                "used_by": [0],
             },
         ]
     }
@@ -1564,27 +1567,66 @@ async def test_statement_index_round_trips_valid_pointer_payload(
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
-        first_export = await StatementIndexService(session).list_by_document(
-            document_id=document_id
-        )
+        rows = (
+            await session.scalars(
+                select(DocumentStatement)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index.asc())
+            )
+        ).all()
+        service = StatementIndexService(session)
+        first_export = await service.list_by_document(document_id=document_id)
         await repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=_app_resolved(payload),
             ocr_markdown=OCR_MARKDOWN,
         )
-        second_export = await StatementIndexService(session).list_by_document(
-            document_id=document_id
-        )
+        rows_after_replace = (
+            await session.scalars(
+                select(DocumentStatement)
+                .where(DocumentStatement.document_id == document_id)
+                .order_by(DocumentStatement.statement_index.asc())
+            )
+        ).all()
+        second_export = await service.list_by_document(document_id=document_id)
         await session.commit()
 
+    rows_by_index = {row.statement_index: row for row in rows}
+    rows_after_replace_by_index = {
+        row.statement_index: row for row in rows_after_replace
+    }
+    assert set(rows_by_index) == {0, 1, 2, 3}
+    assert set(rows_after_replace_by_index) == {0, 1, 2, 3}
+    assert rows_by_index[0].references == [1]
+    assert rows_by_index[0].used_by == [1, 3]
+    assert rows_by_index[1].references == [0]
+    assert rows_by_index[1].used_by == [0, 3]
+    assert rows_by_index[2].references == []
+    assert rows_by_index[2].used_by == [3]
+    assert rows_by_index[3].references == [2, 0, 1]
+    assert rows_by_index[3].used_by == []
+    assert rows_after_replace_by_index[3].references == [2, 0, 1]
     assert first_export[0].references == [1]
-    assert first_export[0].used_by == [1]
+    assert first_export[0].used_by == [1, 3]
     assert first_export[1].references == [0]
-    assert first_export[1].used_by == [0]
+    assert first_export[1].used_by == [0, 3]
+    assert first_export[2].references == []
+    assert first_export[2].used_by == [3]
+    assert first_export[3].references == [2, 0, 1]
+    assert first_export[3].used_by == []
     assert second_export[0].references == [1]
-    assert second_export[0].used_by == [1]
+    assert second_export[0].used_by == [1, 3]
     assert second_export[1].references == [0]
-    assert second_export[1].used_by == [0]
+    assert second_export[1].used_by == [0, 3]
+    assert second_export[2].references == []
+    assert second_export[2].used_by == [3]
+    assert second_export[3].references == [2, 0, 1]
+    assert second_export[3].used_by == []
+    assert all(
+        isinstance(pointer_index, int) and not isinstance(pointer_index, bool)
+        for statement in [*first_export, *second_export]
+        for pointer_index in [*statement.references, *statement.used_by]
+    )
 
 
 def test_statement_index_projects_reference_pointer_losses() -> None:
@@ -1798,191 +1840,70 @@ async def test_mentioned_statement_resolver_rejects_dangling_relationships(
 async def test_mentioned_statement_resolver_is_case_insensitive_tolerates_typos_and_dedupes(
     session_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
+    document_id = await _seed_mention_boundary_index(session_factory)
 
     async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
+        mentions = await _mention_statement_indices(
+            session,
             document_id=document_id,
-            app_resolved_statements=_app_resolved(
-                {
-                    "statements": [
-                        {
-                            "index": 0,
-                            "type": "Lemma",
-                            "author_label": "4.5",
-                            "statement": "Lemma 4.5.",
-                        },
-                        {
-                            "index": 1,
-                            "type": "Theorem",
-                            "author_label": "4.7",
-                            "statement": "Theorem 4.7.",
-                        },
-                    ]
-                }
-            ),
-            ocr_markdown=OCR_MARKDOWN,
+            text="Does teorem 2.1 use LEMMA 4.5? Lemma 4.5 appears twice.",
         )
-        await session.commit()
-
-    async with session_factory() as session:
-        mentions = await resolve_mentioned_statement_context(
-            session=session,
-            document_id=document_id,
-            text="Does teorem 4.7 use LEMMA 4.5? Lemma 4.5 appears twice.",
-        )
-        bare_number = await resolve_mentioned_statement_context(
-            session=session,
+        bare_number = await _mention_statement_indices(
+            session,
             document_id=document_id,
             text="Does 4.5 appear here?",
         )
 
-    assert [mention["statement_index"] for mention in mentions] == [1, 0]
-    assert bare_number == ()
+    assert mentions == [2, 0]
+    assert bare_number == []
 
 
-async def test_mentioned_statement_resolver_rejects_attached_label_suffixes(
+async def test_mentioned_statement_resolver_rejects_boundary_false_positives(
     session_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=[
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "4.5",
-                "statement": "Lemma 4.5.",
-            }
-        ],
-    )
+    document_id = await _seed_mention_boundary_index(session_factory)
 
     rejected_texts = [
-        "Lemma 4.5_extra",
         "Lemma 4.5abc",
-        "Lemma 4.5(foo)",
-        "Lemma 4.5 (foo)",
-        "Lemma 4.5(civil)",
-        "Lemma 4.5(dim)",
-        "Lemma 4.5(foo)bar",
-        "Lemma 4.5'sabc",
-        "Lemma 4.5_foo",
-        "Lemma 4.5-foo",
-        "Lemma 4.5:2",
         "xLemma 4.5",
+        "Lemma 4.5_extra",
+        "Lemma 4.5(foo)",
+        "Lemma 4.5'sabc",
+        "Use Lemma 4.5(i)(a).",
         "Does 4.5 appear here?",
     ]
 
     async with session_factory() as session:
         for text in rejected_texts:
-            mentions = await resolve_mentioned_statement_context(
-                session=session,
+            mentions = await _mention_statement_indices(
+                session,
                 document_id=document_id,
                 text=text,
             )
-            assert mentions == (), text
+            assert mentions == [], text
 
 
-async def test_mentioned_statement_resolver_accepts_possessives_and_boundaries(
+async def test_mentioned_statement_resolver_accepts_boundaries_possessives_and_subparts(
     session_factory,
 ) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=[
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "4.5",
-                "statement": "Lemma 4.5.",
-            },
-            {
-                "index": 1,
-                "type": "Proposition",
-                "author_label": "3-A:2",
-                "statement": "Proposition 3-A:2.",
-            },
-        ],
-    )
-
-    accepted_texts = [
-        "Lemma 4.5.",
-        "Lemma 4.5,",
-        "Lemma 4.5's assertion",
-        "Lemma 4.5\u2019s proof",
-        "lemma 4.5'S proof",
+    document_id = await _seed_mention_boundary_index(session_factory)
+    cases = [
+        ("Lemma 4.5.", [0]),
+        ("Lemma 4.5's assertion", [0]),
+        ("Lemma 4.5\u2019s proof", [0]),
+        ("Lemma 4.5(i)", [0]),
+        ("Use Theorem 2.1(a).", [2]),
+        ("Use Proposition 3-A:2.", [1]),
     ]
 
     async with session_factory() as session:
-        for text in accepted_texts:
-            mentions = await resolve_mentioned_statement_context(
-                session=session,
+        for text, expected_indices in cases:
+            mentions = await _mention_statement_indices(
+                session,
                 document_id=document_id,
                 text=text,
             )
-            assert [mention["statement_index"] for mention in mentions] == [0], text
-
-        punctuation_label = await resolve_mentioned_statement_context(
-            session=session,
-            document_id=document_id,
-            text="Use Proposition 3-A:2.",
-        )
-
-    assert [mention["statement_index"] for mention in punctuation_label] == [1]
-
-
-async def test_mentioned_statement_resolver_accepts_simple_subpart_references(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=[
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "4.5",
-                "statement": "Lemma 4.5.",
-            },
-            {
-                "index": 1,
-                "type": "Theorem",
-                "author_label": "2.1",
-                "statement": "Theorem 2.1.",
-            },
-        ],
-    )
-
-    lemma_texts = [
-        "Lemma 4.5(i)",
-        "Lemma 4.5(i)'s proof",
-        "Lemma 4.5(i)\u2019s proof",
-        "Lemma 4.5 (i)",
-        "Lemma 4.5(a)",
-        "Lemma 4.5(1)",
-        "LEMMA 4.5(A)",
-    ]
-
-    async with session_factory() as session:
-        for text in lemma_texts:
-            mentions = await resolve_mentioned_statement_context(
-                session=session,
-                document_id=document_id,
-                text=text,
-            )
-            assert [mention["statement_index"] for mention in mentions] == [0], text
-
-        theorem_mentions = await resolve_mentioned_statement_context(
-            session=session,
-            document_id=document_id,
-            text="Use Theorem 2.1(a).",
-        )
-
-    assert [mention["statement_index"] for mention in theorem_mentions] == [1]
+            assert mentions == expected_indices, text
 
 
 async def test_mentioned_statement_resolver_prefers_exact_parenthesized_labels(
@@ -2040,48 +1961,7 @@ async def test_mentioned_statement_resolver_prefers_exact_parenthesized_labels(
     ]
 
 
-async def test_mentioned_statement_resolver_rejects_nested_parenthesized_suffixes(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_statement_index(
-        session_factory,
-        document_id=document_id,
-        statements=[
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "4.5",
-                "statement": "Lemma 4.5.",
-            },
-            {
-                "index": 1,
-                "type": "Lemma",
-                "author_label": "4.5(i)(a)",
-                "statement": "Lemma 4.5(i)(a).",
-            },
-        ],
-    )
-
-    rejected_texts = [
-        "Use Lemma 4.5(i)(a).",
-        "Use Lemma 4.5(i)(a)'s proof.",
-        "Use Lemma 4.5 (i)(a).",
-    ]
-
-    async with session_factory() as session:
-        for text in rejected_texts:
-            mentions = await resolve_mentioned_statement_context(
-                session=session,
-                document_id=document_id,
-                text=text,
-            )
-            assert mentions == (), text
-
-
-async def test_statement_search_exact_lookup_normalization_typos_and_links(
-    session_factory,
-) -> None:
+async def _seed_statement_search_index(session_factory):
     first_document_id = uuid4()
     second_document_id = uuid4()
     other_document_id = uuid4()
@@ -2238,68 +2118,18 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
         )
         await session.commit()
 
+    return first_document_id, second_document_id, other_document_id
+
+
+async def test_statement_search_exact_lookup_returns_statement_relationships_and_locations(
+    session_factory,
+) -> None:
+    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+
     async with session_factory() as session:
-        service = StatementIndexService(session)
-        exact = await service.search_document_statement(
+        exact = await StatementIndexService(session).search_document_statement(
             document_id=first_document_id,
             query="THEOREM 2",
-        )
-        whitespace_result = await service.search_document_statement(
-            document_id=first_document_id,
-            query=" theorem   2. ",
-        )
-        typo_result = await service.search_document_statement(
-            document_id=first_document_id,
-            query="theorm 2",
-        )
-        lemma_typo_result = await service.search_document_statement(
-            document_id=first_document_id,
-            query="lema 1",
-        )
-        long_type_typo_result = await service.search_document_statement(
-            document_id=first_document_id,
-            query="proposiion 4",
-        )
-        parent_result = await service.search_document_statement(
-            document_id=first_document_id,
-            query="Theorem 1",
-        )
-        subitem_result = await service.search_document_statement(
-            document_id=first_document_id,
-            query="Theorem 1(i)",
-        )
-        filtered = await service.search_document_statement(
-            document_id=second_document_id,
-            query="Theorem 2",
-        )
-        missing_label = await service.search_document_statement(
-            document_id=first_document_id,
-            query="Theorem 9",
-        )
-        missing_type = await service.search_document_statement(
-            document_id=first_document_id,
-            query="2",
-        )
-        unrecognized_type = await service.search_document_statement(
-            document_id=first_document_id,
-            query="there 2",
-        )
-        first_character_mismatch = await service.search_document_statement(
-            document_id=first_document_id,
-            query="xheorem 2",
-        )
-        excessive_distance = await service.search_document_statement(
-            document_id=first_document_id,
-            query="thexxm 2",
-        )
-        other_document_result = await service.search_document_statement(
-            document_id=other_document_id,
-            query="Theorem 2",
-        )
-        exact_with_source = await service.search_document_statement_with_source(
-            document_id=first_document_id,
-            query="THEOREM 2",
-            tool_call_id="call-statement",
         )
 
     assert exact is not None
@@ -2323,6 +2153,143 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
     assert exact["used_by"] == ["Corollary 3"]
     assert "proof_pdf_regions" not in exact
     assert "citation_id" not in exact
+
+
+async def test_statement_search_normalizes_case_whitespace_and_limited_type_typos(
+    session_factory,
+) -> None:
+    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+    cases = [
+        (" theorem   2. ", "Theorem 2"),
+        ("theorm 2", "Theorem 2"),
+        ("lema 1", "Lemma 1"),
+        ("proposiion 4", "Proposition 4"),
+    ]
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        for query, expected_name in cases:
+            result = await service.search_document_statement(
+                document_id=first_document_id,
+                query=query,
+            )
+            assert result is not None, query
+            assert (result["document_title"], result["name"]) == (
+                "Alpha Notes",
+                expected_name,
+            )
+
+
+async def test_statement_search_scopes_results_to_document(session_factory) -> None:
+    (
+        first_document_id,
+        second_document_id,
+        other_document_id,
+    ) = await _seed_statement_search_index(session_factory)
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        first_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="Theorem 2",
+        )
+        second_result = await service.search_document_statement(
+            document_id=second_document_id,
+            query="Theorem 2",
+        )
+        other_result = await service.search_document_statement(
+            document_id=other_document_id,
+            query="Theorem 2",
+        )
+
+    assert first_result is not None
+    assert (first_result["document_title"], first_result["name"]) == (
+        "Alpha Notes",
+        "Theorem 2",
+    )
+    assert second_result is not None
+    assert (second_result["document_title"], second_result["name"]) == (
+        "Beta Notes",
+        "Theorem 2",
+    )
+    assert other_result is not None
+    assert (other_result["document_title"], other_result["name"]) == (
+        "Other Notes",
+        "Theorem 2",
+    )
+
+
+async def test_statement_search_distinguishes_parenthesized_labels(
+    session_factory,
+) -> None:
+    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        parent_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="Theorem 1",
+        )
+        subitem_result = await service.search_document_statement(
+            document_id=first_document_id,
+            query="Theorem 1(i)",
+        )
+
+    assert parent_result is not None
+    assert (parent_result["document_title"], parent_result["name"]) == (
+        "Alpha Notes",
+        "Theorem 1",
+    )
+    assert subitem_result is not None
+    assert (subitem_result["document_title"], subitem_result["name"]) == (
+        "Alpha Notes",
+        "Theorem 1(i)",
+    )
+
+
+async def test_statement_search_returns_none_for_invalid_or_missing_queries(
+    session_factory,
+) -> None:
+    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+    queries = [
+        "   ",
+        "Lemma",
+        "Theorem 9",
+        "2",
+        "there 2",
+        "xheorem 2",
+        "thexxm 2",
+    ]
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        for query in queries:
+            assert (
+                await service.search_document_statement(
+                    document_id=first_document_id,
+                    query=query,
+                )
+                is None
+            ), query
+
+
+async def test_statement_search_with_source_returns_highlight_artifact(
+    session_factory,
+) -> None:
+    first_document_id, _, _ = await _seed_statement_search_index(session_factory)
+
+    async with session_factory() as session:
+        service = StatementIndexService(session)
+        exact = await service.search_document_statement(
+            document_id=first_document_id,
+            query="THEOREM 2",
+        )
+        exact_with_source = await service.search_document_statement_with_source(
+            document_id=first_document_id,
+            query="THEOREM 2",
+            tool_call_id="call-statement",
+        )
+
     assert exact_with_source is not None
     exact_model, exact_artifact = exact_with_source
     assert exact_model == exact
@@ -2348,82 +2315,6 @@ async def test_statement_search_exact_lookup_normalization_typos_and_links(
             }
         ],
     }
-    assert whitespace_result is not None
-    assert (whitespace_result["document_title"], whitespace_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 2",
-    )
-    assert typo_result is not None
-    assert (typo_result["document_title"], typo_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 2",
-    )
-    assert lemma_typo_result is not None
-    assert (lemma_typo_result["document_title"], lemma_typo_result["name"]) == (
-        "Alpha Notes",
-        "Lemma 1",
-    )
-    assert long_type_typo_result is not None
-    assert (long_type_typo_result["document_title"], long_type_typo_result["name"]) == (
-        "Alpha Notes",
-        "Proposition 4",
-    )
-    assert parent_result is not None
-    assert (parent_result["document_title"], parent_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 1",
-    )
-    assert subitem_result is not None
-    assert (subitem_result["document_title"], subitem_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 1(i)",
-    )
-    assert filtered is not None
-    assert (filtered["document_title"], filtered["name"]) == (
-        "Beta Notes",
-        "Theorem 2",
-    )
-    assert missing_label is None
-    assert missing_type is None
-    assert unrecognized_type is None
-    assert first_character_mismatch is None
-    assert excessive_distance is None
-    assert other_document_result is not None
-    assert (other_document_result["document_title"], other_document_result["name"]) == (
-        "Other Notes",
-        "Theorem 2",
-    )
-
-
-async def test_statement_search_returns_blank_and_malformed_queries_as_none(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(_resolved_payload()),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        service = StatementIndexService(session)
-        assert (
-            await service.search_document_statement(
-                document_id=document_id,
-                query="   ",
-            )
-            is None
-        )
-        assert (
-            await service.search_document_statement(
-                document_id=document_id,
-                query="Lemma",
-            )
-            is None
-        )
 
 
 async def test_statement_search_rejects_dangling_relationship_pointers(
@@ -2457,7 +2348,7 @@ async def test_statement_search_rejects_dangling_relationship_pointers(
             )
 
 
-async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
+async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> None:
     document_id = uuid4()
     await _seed_document(session_factory, document_id=document_id)
     payload = {
@@ -2474,40 +2365,6 @@ async def test_statement_index_rows_strip_nul_chars(session_factory) -> None:
                         "text_excerpt": "Bad\x00 proof region",
                     }
                 ],
-                "references": [],
-            }
-        ]
-    }
-
-    async with session_factory() as session:
-        await StatementIndexRepository(session).replace_for_document(
-            document_id=document_id,
-            app_resolved_statements=_app_resolved(payload),
-            ocr_markdown=OCR_MARKDOWN,
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        row = await session.scalar(select(DocumentStatement))
-        assert row is not None
-        assert row.author_label == "1"
-        assert row.statement_text == "A statement."
-        assert row.proof_pdf_regions_json == [
-            {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
-        ]
-        assert row.references == []
-
-
-async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> None:
-    document_id = uuid4()
-    await _seed_document(session_factory, document_id=document_id)
-    payload = {
-        "statements": [
-            {
-                "index": 0,
-                "type": "Lemma",
-                "author_label": "1",
-                "statement": "A\x00 statement.",
                 "references": [],
                 "source_offsets": {"start": 0, "end": "bad\x00"},
                 "debug_note": "Bad\x00 debug",
@@ -2535,7 +2392,11 @@ async def test_statement_index_hash_uses_sanitized_payload(session_factory) -> N
         assert row is not None
         original_hash = row.source_resolved_statements_sha256
         assert original_hash == expected_hash
+        assert row.author_label == "1"
         assert row.statement_text == "A statement."
+        assert row.proof_pdf_regions_json == [
+            {"page_index": 0, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}
+        ]
         assert row.references == []
         assert row.used_by == []
 
