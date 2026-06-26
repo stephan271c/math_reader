@@ -1,0 +1,198 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  citationHighlightTargetsFromStatementSearchSource,
+  citationTargetFromStatementDetail,
+  citationTargetsFromMessageParts,
+} from "@/lib/chat-citation-targets";
+
+const compactRetrievalOutput = [
+  {
+    document_id: "doc-1",
+    document_title: "Alpha Notes",
+    chunk_id: "chunk_001",
+    citation_id: "doc-1:chunk:chunk_001",
+    score: 0.1,
+    text: "Chunk one text",
+    markdown_location: {
+      start_line: 10,
+      end_line: 12,
+      start_offset: 100,
+      end_offset: 200,
+    },
+    statements: [
+      {
+        name: "Theorem 4.5",
+        statement_type: "Theorem",
+        author_label: "4.5",
+        system_number: "T4.5",
+        reference_names: ["Lemma 4.1"],
+        used_by_names: [],
+        markdown_location: { start_line: 11, end_line: 12 },
+      },
+    ],
+  },
+];
+
+const ragSourcesPart = {
+  type: "data-rag-sources",
+  id: "call-rag",
+  data: {
+    toolCallId: "call-rag",
+    sources: [
+      {
+        sourceId: "doc-1:chunk:chunk_001",
+        sourceRef: "chunk_001",
+        documentId: "doc-1",
+        documentRef: "D1",
+        documentTitle: "Alpha Notes",
+        chunkId: "chunk_001",
+        citationId: "doc-1:chunk:chunk_001",
+        title: "Alpha Notes",
+        pageIndices: [0],
+        markdownStartLine: 10,
+        markdownEndLine: 12,
+        line_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+        pdf_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+        snippet: "Chunk one text",
+      },
+    ],
+  },
+};
+
+test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "tool-retrieve_project_context",
+      state: "output-available",
+      output: compactRetrievalOutput,
+    },
+    ragSourcesPart,
+  ]);
+
+  assert.deepEqual(
+    targets.map((target) => target.id),
+    ["doc-1:chunk:chunk_001"],
+  );
+  assert.deepEqual(targets[0], {
+    id: "doc-1:chunk:chunk_001",
+    kind: "chunk",
+    label: "chunk_001",
+    documentId: "doc-1",
+    documentRef: "D1",
+    documentTitle: "Alpha Notes",
+    chunkId: "chunk_001",
+    sourceRef: "chunk_001",
+    pageIndices: [0],
+    markdownStartLine: 10,
+    markdownEndLine: 12,
+    regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+    snippet: "Chunk one text",
+  });
+});
+
+test("citationTargetsFromMessageParts ignores compact RAG tool output geometry", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "tool-retrieve_project_context",
+      state: "output-available",
+      output: compactRetrievalOutput,
+    },
+  ]);
+
+  assert.deepEqual(targets, []);
+});
+
+test("citationTargetsFromMessageParts ignores retrieve_project_context output without data part", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "tool-retrieve_project_context",
+      state: "output-available",
+      output: compactRetrievalOutput,
+    },
+  ]);
+
+  assert.deepEqual(targets, []);
+});
+
+test("statement search highlight targets share decoded region/page helpers", () => {
+  const targets = citationHighlightTargetsFromStatementSearchSource({
+    toolCallId: "call-statement",
+    document_id: "doc-1",
+    document_title: "Alpha Notes",
+    statement_index: 4,
+    name: "Lemma 4.4",
+    targets: [
+      {
+        kind: "statement",
+        label: "Highlight statement",
+        page_indices: [2],
+        line_regions: [],
+        pdf_regions: [],
+      },
+      {
+        kind: "proof",
+        label: "Highlight proof",
+        page_indices: [],
+        line_regions: [
+          {
+            page_index: 3,
+            bbox_2d: null,
+            global_line_index: 10,
+          },
+        ],
+        pdf_regions: [],
+      },
+    ],
+  });
+
+  assert.deepEqual(targets, [
+    {
+      documentId: "doc-1",
+      label: "Highlight statement",
+      regions: [],
+      pageIndices: [2],
+    },
+    {
+      documentId: "doc-1",
+      label: "Highlight proof",
+      regions: [],
+      pageIndices: [3],
+    },
+  ]);
+});
+
+test("statement detail does not hydrate statement target geometry from proof", () => {
+  const target = citationTargetFromStatementDetail({
+    document_id: "doc-current",
+    document_title: "Current Notes",
+    statement_index: 4,
+    name: "Theorem 4.5",
+    statement_type: "Theorem",
+    author_label: "4.5",
+    system_number: "T4.5",
+    aliases: ["Theorem 4.5", "4.5", "T4.5"],
+    statement_text: "Theorem 4.5. A useful result.",
+    proof_text: "Proof.",
+    references: [],
+    used_by: [],
+    page_indices: [],
+    pdf_regions: [],
+    line_regions: [],
+    markdown_start_line: null,
+    markdown_end_line: null,
+    proof_page_indices: [2],
+    proof_pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
+    proof_line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+    proof_markdown_start_line: 12,
+    proof_markdown_end_line: 14,
+  });
+
+  assert.equal(target.id, "doc-current:statement:4");
+  assert.equal(target.documentTitle, "Current Notes");
+  assert.deepEqual(target.pageIndices, []);
+  assert.deepEqual(target.regions, []);
+  assert.equal(target.markdownStartLine, null);
+  assert.equal(target.markdownEndLine, null);
+});

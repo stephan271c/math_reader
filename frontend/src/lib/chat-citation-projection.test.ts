@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { buildAssistantCitationProjection } from "@/lib/chat-citation-projection";
+import {
+  messageWithRagSources,
+  multiChunkTargets,
+} from "@/lib/chat-citation-test-fixtures";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
@@ -137,5 +141,144 @@ test("assistant citation projection ignores raw retrieve_project_context output 
   const projection = buildAssistantCitationProjection(message);
 
   assert.deepEqual(projection.citationTargets, []);
+  assert.equal(projection.sourceRow, null);
+});
+
+test("explicit source token for chunk 1 leaves chunks 2 and 3 in other sources row", () => {
+  const targets = multiChunkTargets;
+  const projection = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "This follows from [source:doc-1:chunk:chunk_001].",
+      targets,
+    ),
+  );
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
+  );
+  assert.equal(projection.sourceRow?.label, "Other sources");
+  assert.deepEqual(
+    projection.sourceRow?.buttons.map((button) => ({
+      id: button.target.id,
+      label: button.label,
+    })),
+    [
+      { id: "doc-1:chunk:chunk_002", label: "2" },
+      { id: "doc-1:chunk:chunk_003", label: "3" },
+    ],
+  );
+});
+
+test("grouped source token renders separate chunk citation links and fallback row", () => {
+  const targets = multiChunkTargets;
+  const projection = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "This follows from [source:chunk_001, chunk_002].",
+      targets,
+    ),
+  );
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "This follows from [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), [Alpha Notes (chunk 2)](citation:doc-1%3Achunk%3Achunk_002).",
+  );
+  assert.equal(projection.sourceRow?.label, "Other sources");
+  assert.deepEqual(
+    projection.sourceRow?.buttons.map((button) => ({
+      id: button.target.id,
+      label: button.label,
+    })),
+    [{ id: "doc-1:chunk:chunk_003", label: "3" }],
+  );
+});
+
+test("assistant citation projection uses one index for markdown and source rows", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-1",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-rag-sources",
+        id: "call-rag",
+        data: {
+          toolCallId: "call-rag",
+          sources: [
+            {
+              sourceId: "doc-1:chunk:chunk_001",
+              sourceRef: "chunk_001",
+              documentId: "doc-1",
+              documentRef: "D1",
+              documentTitle: "Alpha Notes",
+              chunkId: "chunk_001",
+              citationId: "doc-1:chunk:chunk_001",
+              title: "Alpha Notes",
+              pageIndices: [0],
+              markdownStartLine: 10,
+              markdownEndLine: 12,
+              line_regions: [],
+              pdf_regions: [],
+              snippet: "Chunk one text",
+            },
+            {
+              sourceId: "doc-1:chunk:chunk_002",
+              sourceRef: "chunk_002",
+              documentId: "doc-1",
+              documentRef: "D1",
+              documentTitle: "Alpha Notes",
+              chunkId: "chunk_002",
+              citationId: "doc-1:chunk:chunk_002",
+              title: "Alpha Notes",
+              pageIndices: [1],
+              markdownStartLine: 20,
+              markdownEndLine: 22,
+              line_regions: [],
+              pdf_regions: [],
+              snippet: "Chunk two text",
+            },
+          ],
+        },
+      },
+      {
+        type: "text",
+        text: "Use [source:chunk_001].",
+        state: "done",
+      },
+    ],
+  };
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Use [Alpha Notes (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
+  );
+  assert.equal(projection.sourceRow?.label, "Other sources");
+  assert.deepEqual(
+    projection.sourceRow?.buttons.map((button) => ({
+      id: button.target.id,
+      label: button.label,
+      title: button.title,
+    })),
+    [
+      {
+        id: "doc-1:chunk:chunk_002",
+        label: "2",
+        title: "Chunk two text",
+      },
+    ],
+  );
+});
+
+test("explicit source tokens for all chunks render no fallback row", () => {
+  const targets = multiChunkTargets;
+  const projection = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "[source:doc-1:chunk:chunk_001] [source:doc-1:chunk:chunk_002] [source:doc-1:chunk:chunk_003]",
+      targets,
+    ),
+  );
+
   assert.equal(projection.sourceRow, null);
 });
