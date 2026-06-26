@@ -245,6 +245,10 @@ class VerifyGoldSetTests(unittest.TestCase):
             ("pass", "pass"),
         )
 
+    def test_summarize_matches_rejects_unknown_match_result(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unknown match result"):
+            summarize_matches([self._mk_match("matced")])  # type: ignore[arg-type]
+
     def test_resolve_report_path_supports_processed_root_and_bucket_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -534,7 +538,7 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["gold_total"], 0)
             self.assertEqual(report["summary"]["output_total"], 0)
 
-    def test_no_output_files_and_nonempty_gold_fails(self) -> None:
+    def test_missing_llm_output_directory_fails_fast(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paper_id = "9999.00007"
@@ -554,16 +558,18 @@ class VerifyGoldSetTests(unittest.TestCase):
             )
             # No llm_output files created.
 
-            report = verify_paper(
-                paper_id=paper_id,
-                statements_path=statements_path,
-                processed_dir=root / "processed_output",
-                cfg=ThresholdConfig.from_preset("balanced"),
-                lookahead=120,
-                report_name="verification_report.json",
+            with self.assertRaises(ParseabilityError) as ctx:
+                verify_paper(
+                    paper_id=paper_id,
+                    statements_path=statements_path,
+                    processed_dir=root / "processed_output",
+                    cfg=ThresholdConfig.from_preset("balanced"),
+                    lookahead=120,
+                    report_name="verification_report.json",
+                )
+            self.assertIn(
+                "Missing llm_output directory", ctx.exception.errors[0]["error"]
             )
-            self.assertEqual(report["status"], "fail")
-            self.assertEqual(report["summary"]["missing"], 1)
 
     def test_processed_dir_accepts_bucket_or_root_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1114,6 +1120,60 @@ class VerifyGoldSetTests(unittest.TestCase):
                 load_gold_paper(statements_path)
 
             self.assertIn("statements[1].references", ctx.exception.errors[0]["error"])
+
+    def test_gold_top_level_payload_must_be_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "statements.json"
+            path.write_text("[]", encoding="utf-8")
+
+            with self.assertRaises(ParseabilityError) as ctx:
+                load_gold_paper(path)
+
+            self.assertIn(
+                "top-level payload must be a mapping",
+                ctx.exception.errors[0]["error"],
+            )
+
+    def test_gold_statements_field_is_required(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "statements.json"
+            path.write_text("{}", encoding="utf-8")
+
+            with self.assertRaises(ParseabilityError) as ctx:
+                load_gold_paper(path)
+
+            self.assertIn(
+                "missing top-level statements field",
+                ctx.exception.errors[0]["error"],
+            )
+
+    def test_gold_statements_field_must_be_list(self) -> None:
+        invalid_payloads = (
+            {"statements": None},
+            {"statements": {}},
+        )
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    path = Path(tmpdir) / "statements.json"
+                    path.write_text(json.dumps(payload), encoding="utf-8")
+
+                    with self.assertRaises(ParseabilityError) as ctx:
+                        load_gold_paper(path)
+
+                    self.assertIn(
+                        "statements must be a list",
+                        ctx.exception.errors[0]["error"],
+                    )
+
+    def test_gold_explicit_empty_statements_list_is_valid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "statements.json"
+            path.write_text('{"statements": []}', encoding="utf-8")
+
+            gold_paper = load_gold_paper(path)
+
+            self.assertEqual(gold_paper.statements, ())
 
     def test_gold_references_non_mapping_item_raises_parseability_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -95,9 +95,20 @@ def _load_optional_mapping_list(
 
 def load_gold_paper(path: Path) -> GoldPaper:
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, Mapping):
+        raise _gold_schema_error(path, "top-level payload must be a mapping")
+    if "statements" not in data:
+        raise _gold_schema_error(path, "missing top-level statements field")
+
+    raw_statements = data["statements"]
+    if not isinstance(raw_statements, list):
+        raise _gold_schema_error(path, "statements must be a list")
+
     statements: list[GoldStatement] = []
 
-    for idx, item in enumerate(data.get("statements", []), start=1):
+    for idx, item in enumerate(raw_statements, start=1):
+        if not isinstance(item, Mapping):
+            raise _gold_schema_error(path, f"statements[{idx}] must be a mapping")
         statement_text = item.get("statement")
         if not isinstance(statement_text, str) or not statement_text.strip():
             raise ParseabilityError(

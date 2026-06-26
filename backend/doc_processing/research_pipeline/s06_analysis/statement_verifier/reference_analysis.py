@@ -391,6 +391,26 @@ def _build_statement_diff(
     )
 
 
+def _validate_match_contracts(
+    gold_paper: GoldPaper, matches: list[MatchResult]
+) -> None:
+    gold_total = len(gold_paper.statements)
+    for match in matches:
+        if match.gold_index < 1 or match.gold_index > gold_total:
+            raise ValueError(
+                f"Match gold_index out of range: {match.gold_index} "
+                f"(valid range: 1..{gold_total})"
+            )
+        if (
+            match.result in ("matched", "covered")
+            and match.best_same_type_candidate is None
+        ):
+            raise ValueError(
+                "Matched or covered result requires best_same_type_candidate "
+                f"for gold_index={match.gold_index}"
+            )
+
+
 def analyze_references(
     gold_paper: GoldPaper,
     matches: list[MatchResult],
@@ -398,6 +418,8 @@ def analyze_references(
     unavailable_reason: str | None,
     include_diagnostics: bool,
 ) -> tuple[ReferenceAnalysisReport, dict[int, ReferenceStatementDiff]]:
+    _validate_match_contracts(gold_paper, matches)
+
     if resolved_data is None:
         report = ReferenceAnalysisReport(
             enabled=True,

@@ -5,7 +5,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from ...llm_artifacts.model_paths import find_llm_model_dir, find_llm_output_dir
+from ...llm_artifacts.model_paths import (
+    find_llm_output_dir,
+    find_paper_dir,
+    sanitize_model_name,
+)
 
 from .io import (
     load_candidates,
@@ -66,21 +70,39 @@ def verify_paper(
 
     gold_paper = load_gold_paper(statements_path)
     gold = list(gold_paper.statements)
+    llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
+    if llm_output_dir is None:
+        paper_dir = find_paper_dir(processed_dir, paper_id)
+        expected_dir = (
+            paper_dir / "llm_output"
+            if paper_dir is not None
+            else processed_dir / paper_id / "llm_output"
+        )
+        raise ParseabilityError(
+            [
+                {
+                    "file": str(expected_dir),
+                    "error": (
+                        f"Missing llm_output directory for {paper_id}: {expected_dir}"
+                    ),
+                }
+            ]
+        )
+
     if model:
-        model_dir = find_llm_model_dir(processed_dir, paper_id, model)
-        if model_dir is None:
+        model_dir = llm_output_dir / sanitize_model_name(model)
+        if not model_dir.is_dir():
             raise ParseabilityError(
                 [
                     {
-                        "file": str(processed_dir),
+                        "file": str(llm_output_dir),
                         "error": f"Model directory {model} not found for {paper_id}",
                     }
                 ]
             )
         llm_output_dirs = [model_dir]
     else:
-        llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
-        llm_output_dirs = [llm_output_dir] if llm_output_dir is not None else []
+        llm_output_dirs = [llm_output_dir]
 
     candidates, parse_errors, file_count, parse_warnings = load_candidates(
         llm_output_dirs

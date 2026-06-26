@@ -82,7 +82,9 @@ def summarize_matches(
     }
 
     for item in matches:
-        for key in buckets.get(item.result, []):
+        if item.result not in buckets:
+            raise ValueError(f"Unknown match result: {item.result!r}")
+        for key in buckets[item.result]:
             setattr(summary, key, getattr(summary, key) + 1)
 
     summary.unmatched_total = summary.gold_total - summary.matched_total

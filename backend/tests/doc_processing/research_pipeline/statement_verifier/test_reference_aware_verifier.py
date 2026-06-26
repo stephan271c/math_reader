@@ -11,7 +11,14 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.cli import
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
     verify_paper,
 )
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.reference_analysis import (
+    analyze_references,
+)
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
+    CandidateReport,
+    GoldPaper,
+    GoldStatement,
+    MatchResult,
     ThresholdConfig,
 )
 
@@ -72,6 +79,107 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             model="GLM-5",
             reference_analysis=True,
         )
+
+    def _gold_paper(self) -> GoldPaper:
+        return GoldPaper(
+            statements=(
+                GoldStatement(
+                    index=1,
+                    statement_type="theorem",
+                    content_raw="Theorem statement.",
+                    content_norm="theorem statement",
+                    tokens=frozenset({"theorem", "statement"}),
+                    norm_len=len("theorem statement"),
+                    label=None,
+                    line_number=1,
+                    references=(),
+                ),
+            ),
+            ref_objects=(),
+        )
+
+    def _candidate_report(self) -> CandidateReport:
+        return CandidateReport(
+            part_file="9999.10000_part_001.json",
+            part_number=1,
+            index_in_part=0,
+            global_index=0,
+            type="theorem",
+            excerpt="Theorem statement.",
+            metrics={},
+        )
+
+    def _match(
+        self,
+        *,
+        gold_index: int = 1,
+        result: str = "matched",
+        candidate: CandidateReport | None = None,
+        attach_candidate: bool = True,
+    ) -> MatchResult:
+        match_quality = "exact" if result == "matched" else "none"
+        if result == "covered":
+            match_quality = "covered"
+        best_same_type_candidate = candidate
+        if (
+            best_same_type_candidate is None
+            and attach_candidate
+            and result
+            in (
+                "matched",
+                "covered",
+            )
+        ):
+            best_same_type_candidate = self._candidate_report()
+        return MatchResult(
+            gold_index=gold_index,
+            gold_type="theorem",
+            gold_label=None,
+            gold_line_number=1,
+            gold_excerpt="Theorem statement.",
+            result=result,  # type: ignore[arg-type]
+            reason="test",
+            match_quality=match_quality,  # type: ignore[arg-type]
+            coverage_metrics=None,
+            recovered_out_of_window=False,
+            best_same_type_candidate=best_same_type_candidate,
+            best_cross_type_candidate=None,
+        )
+
+    def test_reference_analysis_rejects_out_of_range_gold_index(self) -> None:
+        gold_paper = self._gold_paper()
+        for gold_index in (0, 2):
+            with self.subTest(gold_index=gold_index):
+                with self.assertRaisesRegex(ValueError, "gold_index out of range"):
+                    analyze_references(
+                        gold_paper=gold_paper,
+                        matches=[self._match(gold_index=gold_index, result="missing")],
+                        resolved_data=None,
+                        unavailable_reason="missing_resolved_report",
+                        include_diagnostics=True,
+                    )
+
+    def test_reference_analysis_rejects_matched_without_same_type_candidate(
+        self,
+    ) -> None:
+        gold_paper = self._gold_paper()
+        for result in ("matched", "covered"):
+            with self.subTest(result=result):
+                with self.assertRaisesRegex(
+                    ValueError, "requires best_same_type_candidate"
+                ):
+                    analyze_references(
+                        gold_paper=gold_paper,
+                        matches=[
+                            self._match(
+                                result=result,
+                                attach_candidate=False,
+                            )
+                        ],
+                        resolved_data=None,
+                        unavailable_reason="missing_resolved_report",
+                        include_diagnostics=True,
+                    )
 
     def test_reference_analysis_counts_statement_mention_and_link_separately(
         self,
