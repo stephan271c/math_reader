@@ -2,16 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  apiRoutes,
-  buildApiPath,
-  buildDocumentPdfUrl,
   buildEditChatMessageStreamUrl,
   buildRerunChatMessageStreamUrl,
   buildStreamChatRunUrl,
-  type ApiRoutePathParams,
 } from "./api-routes";
 import type { GetDocumentStatementDetailData } from "./api-client/types.gen";
-import { matchApiRoute } from "../../tests/fixtures/api-routes";
+import {
+  apiRoutes,
+  buildApiPath,
+  matchApiRoute,
+  type ApiRoutePathParams,
+} from "../../tests/fixtures/api-routes";
 import type { MockApiContext } from "../../tests/fixtures/api-core";
 
 type Assert<T extends true> = T;
@@ -101,20 +102,5 @@ test("chat stream route builders produce contract URLs", () => {
       thread_id: "thread-1",
     }),
     "http://api.test/api/v1/chat/threads/thread-1/messages/human-1/edit/stream",
-  );
-});
-
-test("document PDF route builder produces an encoded contract URL", () => {
-  assert.equal(
-    buildDocumentPdfUrl("http://api.test", {
-      document_id: "123e4567-e89b-12d3-a456-426614174000",
-    }),
-    "http://api.test/api/v1/documents/123e4567-e89b-12d3-a456-426614174000/pdf",
-  );
-  assert.equal(
-    buildDocumentPdfUrl("http://api.test", {
-      document_id: "doc/../metadata",
-    }),
-    "http://api.test/api/v1/documents/doc%2F..%2Fmetadata/pdf",
   );
 });

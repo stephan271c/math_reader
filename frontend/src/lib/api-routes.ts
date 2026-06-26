@@ -1,274 +1,43 @@
 import { createClient } from "./api-client/client";
 import type {
-  CreateDocumentChatAnchorData,
-  CreateProjectChatThreadData,
-  CreateProjectData,
-  DeleteDocumentChatAnchorData,
-  DeleteProjectChatThreadData,
-  DeleteProjectData,
   EditChatMessageStreamData,
-  GetDocumentPdfData,
-  GetDocumentStatementDetailData,
-  ListChatThreadMessagesData,
-  ListDocumentChatAnchorsData,
-  ListDocumentStatementCatalogData,
-  ListProjectChatThreadsData,
-  ListProjectDocumentsData,
-  ListProjectsData,
   RerunChatMessageStreamData,
-  ResetAnnotatedDocumentPdfData,
-  ResolveDocumentSelectionData,
-  ResumeDocumentStatementsData,
-  RetryDocumentOcrData,
-  SaveAnnotatedDocumentPdfData,
   StreamChatRunData,
-  UpdateProjectData,
-  UploadProjectDocumentData,
 } from "./api-client/types.gen";
 
-export type ApiMethod = "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
-
-type ApiOperationData = {
-  path?: Record<string, unknown>;
-  url: string;
-};
-
-type OperationPath<TData extends ApiOperationData> = TData extends {
-  path: infer TPath;
-}
-  ? TPath
-  : never;
-
-type CamelCase<TValue extends string> =
-  TValue extends `${infer Head}_${infer Tail}`
-    ? `${Head}${Capitalize<CamelCase<Tail>>}`
-    : TValue;
-
-type RoutePathParamMap<TData extends ApiOperationData> = [
-  OperationPath<TData>,
-] extends [never]
-  ? Readonly<Record<never, string>>
-  : Readonly<{
-      [ParamName in keyof OperationPath<TData> & string]: CamelCase<ParamName>;
-    }>;
-
-type AnyRoutePathParamMap = Readonly<Record<string, string>>;
-
-type ExactRoutePathParamMap<
-  TData extends ApiOperationData,
-  TPathParams extends RoutePathParamMap<TData>,
-> = TPathParams &
-  Record<Exclude<keyof TPathParams, keyof RoutePathParamMap<TData>>, never>;
-
-export type ApiRoute<
-  TData extends ApiOperationData = ApiOperationData,
-  TPathParams extends AnyRoutePathParamMap = AnyRoutePathParamMap,
-> = {
-  readonly method: ApiMethod;
-  readonly pathParams: TPathParams;
-  readonly url: TData["url"];
-};
-
-export type ApiRouteData<TRoute extends ApiRoute> =
-  TRoute extends ApiRoute<infer TData, infer _TPathParams> ? TData : never;
-
-export type ApiRoutePathParams<TRoute extends ApiRoute> = {
-  -readonly [ParamName in keyof TRoute["pathParams"] as TRoute["pathParams"][ParamName] &
-    string]: string;
-};
-
-type BuildPathArgs<TData extends ApiOperationData> = [
-  OperationPath<TData>,
-] extends [never]
-  ? [path?: never]
-  : [path: OperationPath<TData>];
-
-function route<TData extends ApiOperationData>(
-  method: ApiMethod,
-  url: TData["url"],
-) {
-  return <const TPathParams extends RoutePathParamMap<TData>>(
-    pathParams: ExactRoutePathParamMap<TData, TPathParams>,
-  ): ApiRoute<TData, TPathParams> => ({
-    method,
-    pathParams,
-    url,
-  });
-}
-
-function sharedUrl<
-  TFirst extends ApiOperationData,
-  TSecond extends ApiOperationData,
->(url: TFirst["url"] & TSecond["url"]): TFirst["url"] & TSecond["url"] {
-  return url;
-}
-
-const projectsUrl = sharedUrl<ListProjectsData, CreateProjectData>(
-  "/api/v1/projects",
-);
-const projectUrl = sharedUrl<UpdateProjectData, DeleteProjectData>(
-  "/api/v1/projects/{project_id}",
-);
-const documentChatAnchorsUrl = sharedUrl<
-  ListDocumentChatAnchorsData,
-  CreateDocumentChatAnchorData
->("/api/v1/documents/{document_id}/chat-anchors");
-const documentPdfAnnotatedUrl = sharedUrl<
-  SaveAnnotatedDocumentPdfData,
-  ResetAnnotatedDocumentPdfData
->("/api/v1/documents/{document_id}/pdf/annotated");
-const projectChatThreadsUrl = sharedUrl<
-  ListProjectChatThreadsData,
-  CreateProjectChatThreadData
->("/api/v1/projects/{project_id}/chat/threads");
-
-export const apiRoutes = {
-  createDocumentChatAnchor: route<CreateDocumentChatAnchorData>(
-    "POST",
-    documentChatAnchorsUrl,
-  )({ document_id: "documentId" }),
-  createProject: route<CreateProjectData>("POST", projectsUrl)({}),
-  createProjectChatThread: route<CreateProjectChatThreadData>(
-    "POST",
-    projectChatThreadsUrl,
-  )({ project_id: "projectId" }),
-  deleteDocumentChatAnchor: route<DeleteDocumentChatAnchorData>(
-    "DELETE",
-    "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}",
-  )({ document_id: "documentId", anchor_id: "anchorId" }),
-  deleteProject: route<DeleteProjectData>(
-    "DELETE",
-    projectUrl,
-  )({
-    project_id: "projectId",
-  }),
-  deleteProjectChatThread: route<DeleteProjectChatThreadData>(
-    "DELETE",
-    "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
-  )({ project_id: "projectId", thread_id: "threadId" }),
-  editChatMessageStream: route<EditChatMessageStreamData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
-  )({ thread_id: "threadId", human_message_id: "humanMessageId" }),
-  getDocumentPdf: route<GetDocumentPdfData>(
-    "GET",
-    "/api/v1/documents/{document_id}/pdf",
-  )({ document_id: "documentId" }),
-  getDocumentStatementDetail: route<GetDocumentStatementDetailData>(
-    "GET",
-    "/api/v1/documents/{document_id}/statements/{statement_index}",
-  )({ document_id: "documentId", statement_index: "statementIndex" }),
-  listChatThreadMessages: route<ListChatThreadMessagesData>(
-    "GET",
-    "/api/v1/chat/threads/{thread_id}/messages",
-  )({ thread_id: "threadId" }),
-  listDocumentChatAnchors: route<ListDocumentChatAnchorsData>(
-    "GET",
-    documentChatAnchorsUrl,
-  )({ document_id: "documentId" }),
-  listDocumentStatementCatalog: route<ListDocumentStatementCatalogData>(
-    "GET",
-    "/api/v1/documents/{document_id}/statement-catalog",
-  )({ document_id: "documentId" }),
-  listProjectChatThreads: route<ListProjectChatThreadsData>(
-    "GET",
-    projectChatThreadsUrl,
-  )({ project_id: "projectId" }),
-  listProjectDocuments: route<ListProjectDocumentsData>(
-    "GET",
-    "/api/v1/projects/{project_id}/documents",
-  )({ project_id: "projectId" }),
-  listProjects: route<ListProjectsData>("GET", projectsUrl)({}),
-  rerunChatMessageStream: route<RerunChatMessageStreamData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
-  )({ thread_id: "threadId", assistant_message_id: "assistantMessageId" }),
-  resetAnnotatedDocumentPdf: route<ResetAnnotatedDocumentPdfData>(
-    "DELETE",
-    documentPdfAnnotatedUrl,
-  )({ document_id: "documentId" }),
-  resolveDocumentSelection: route<ResolveDocumentSelectionData>(
-    "POST",
-    "/api/v1/documents/{document_id}/selection/resolve",
-  )({ document_id: "documentId" }),
-  resumeDocumentStatements: route<ResumeDocumentStatementsData>(
-    "POST",
-    "/api/v1/documents/{document_id}/statements/resume",
-  )({ document_id: "documentId" }),
-  retryDocumentOcr: route<RetryDocumentOcrData>(
-    "POST",
-    "/api/v1/documents/{document_id}/ocr/retry",
-  )({ document_id: "documentId" }),
-  saveAnnotatedDocumentPdf: route<SaveAnnotatedDocumentPdfData>(
-    "PUT",
-    documentPdfAnnotatedUrl,
-  )({ document_id: "documentId" }),
-  streamChatRun: route<StreamChatRunData>(
-    "POST",
-    "/api/v1/chat/threads/{thread_id}/runs/stream",
-  )({ thread_id: "threadId" }),
-  updateProject: route<UpdateProjectData>(
-    "PATCH",
-    projectUrl,
-  )({
-    project_id: "projectId",
-  }),
-  uploadProjectDocument: route<UploadProjectDocumentData>(
-    "POST",
-    "/api/v1/projects/{project_id}/documents/upload",
-  )({ project_id: "projectId" }),
-} as const;
-
-function buildUrl<TRoute extends ApiRoute>(
-  baseUrl: string | undefined,
-  route: TRoute,
-  path: OperationPath<ApiRouteData<TRoute>> | undefined,
-): string {
-  return createClient({ baseUrl }).buildUrl({
-    ...(path === undefined ? {} : { path: path as Record<string, unknown> }),
-    url: route.url,
-  });
-}
-
-export function buildApiPath<TRoute extends ApiRoute>(
-  route: TRoute,
-  ...args: BuildPathArgs<ApiRouteData<TRoute>>
-): string {
-  return buildUrl(undefined, route, args[0]);
-}
-
-export function buildApiUrl<TRoute extends ApiRoute>(
-  baseUrl: string,
-  route: TRoute,
-  ...args: BuildPathArgs<ApiRouteData<TRoute>>
-): string {
-  return buildUrl(baseUrl, route, args[0]);
-}
-
-export function buildDocumentPdfUrl(
-  apiUrl: string,
-  path: GetDocumentPdfData["path"],
-): string {
-  return buildApiUrl(apiUrl, apiRoutes.getDocumentPdf, path);
-}
+const streamChatRunUrl: StreamChatRunData["url"] =
+  "/api/v1/chat/threads/{thread_id}/runs/stream";
+const rerunChatMessageStreamUrl: RerunChatMessageStreamData["url"] =
+  "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream";
+const editChatMessageStreamUrl: EditChatMessageStreamData["url"] =
+  "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream";
 
 export function buildStreamChatRunUrl(
   apiUrl: string,
   path: StreamChatRunData["path"],
 ): string {
-  return buildApiUrl(apiUrl, apiRoutes.streamChatRun, path);
+  return createClient({ baseUrl: apiUrl }).buildUrl({
+    path,
+    url: streamChatRunUrl,
+  });
 }
 
 export function buildRerunChatMessageStreamUrl(
   apiUrl: string,
   path: RerunChatMessageStreamData["path"],
 ): string {
-  return buildApiUrl(apiUrl, apiRoutes.rerunChatMessageStream, path);
+  return createClient({ baseUrl: apiUrl }).buildUrl({
+    path,
+    url: rerunChatMessageStreamUrl,
+  });
 }
 
 export function buildEditChatMessageStreamUrl(
   apiUrl: string,
   path: EditChatMessageStreamData["path"],
 ): string {
-  return buildApiUrl(apiUrl, apiRoutes.editChatMessageStream, path);
+  return createClient({ baseUrl: apiUrl }).buildUrl({
+    path,
+    url: editChatMessageStreamUrl,
+  });
 }

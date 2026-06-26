@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server";
 
-import { buildDocumentPdfUrl } from "@/lib/api-routes";
 import { DEFAULT_API_URL } from "@/lib/chat-config";
 import { withMockFetch } from "@/lib/test-fetch";
 
@@ -22,6 +21,10 @@ function context(documentId = VALID_UUID): {
   return {
     params: Promise.resolve({ documentId }),
   };
+}
+
+function expectedDocumentPdfUrl(documentId: string): string {
+  return `${DEFAULT_API_URL}/api/v1/documents/${documentId}/pdf`;
 }
 
 function forbidSuccessBuffering(response: Response): Response {
@@ -61,10 +64,7 @@ test("GET ignores caller-controlled apiUrl when proxying PDF requests", async ()
       assert.equal(response.status, 200);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].cache, "no-store");
-      assert.equal(
-        calls[0].url,
-        buildDocumentPdfUrl(DEFAULT_API_URL, { document_id: VALID_UUID }),
-      );
+      assert.equal(calls[0].url, expectedDocumentPdfUrl(VALID_UUID));
     },
   );
 });
@@ -105,11 +105,7 @@ test("GET accepts UUID-format document IDs without requiring v4 casing", async (
       const response = await GET(request(), context(nonV4UppercaseUuid));
 
       assert.equal(response.status, 200);
-      assert.deepEqual(calls, [
-        buildDocumentPdfUrl(DEFAULT_API_URL, {
-          document_id: nonV4UppercaseUuid,
-        }),
-      ]);
+      assert.deepEqual(calls, [expectedDocumentPdfUrl(nonV4UppercaseUuid)]);
     },
   );
 });
@@ -186,6 +182,21 @@ test("GET preserves non-OK upstream status, content type, and text body", async 
       assert.equal(response.status, 404);
       assert.equal(response.headers.get("content-type"), "application/json");
       assert.equal(await response.text(), '{"detail":"missing"}');
+    },
+  );
+});
+
+test("GET returns a proxy error response when upstream fetch rejects", async () => {
+  await withMockFetch(
+    async () => {
+      throw new TypeError("network unavailable");
+    },
+    async () => {
+      const response = await GET(request(), context());
+
+      assert.equal(response.status, 502);
+      assert.equal(response.headers.get("content-type"), "text/plain");
+      assert.equal(await response.text(), "Failed to fetch document PDF.");
     },
   );
 });

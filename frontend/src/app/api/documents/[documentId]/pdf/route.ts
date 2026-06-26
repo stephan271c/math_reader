@@ -1,10 +1,25 @@
 import { NextRequest } from "next/server";
 
-import { buildDocumentPdfUrl } from "@/lib/api-routes";
+import { createClient } from "@/lib/api-client/client";
+import type { GetDocumentPdfData } from "@/lib/api-client/types.gen";
 import { DEFAULT_API_URL } from "@/lib/chat-config";
 
 const UUID_FORMAT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const documentPdfRouteTemplate: GetDocumentPdfData["url"] =
+  "/api/v1/documents/{document_id}/pdf";
+
+function buildDocumentPdfUpstreamUrl(
+  apiUrl: string,
+  documentId: string,
+): string {
+  const path: GetDocumentPdfData["path"] = { document_id: documentId };
+
+  return createClient({ baseUrl: apiUrl }).buildUrl({
+    path,
+    url: documentPdfRouteTemplate,
+  });
+}
 
 export async function GET(
   _request: NextRequest,
@@ -21,13 +36,21 @@ export async function GET(
     });
   }
 
-  const upstreamUrl = buildDocumentPdfUrl(DEFAULT_API_URL, {
-    document_id: documentId,
-  });
+  const upstreamUrl = buildDocumentPdfUpstreamUrl(DEFAULT_API_URL, documentId);
 
-  const upstreamResponse = await fetch(upstreamUrl, {
-    cache: "no-store",
-  });
+  let upstreamResponse: Response;
+  try {
+    upstreamResponse = await fetch(upstreamUrl, {
+      cache: "no-store",
+    });
+  } catch {
+    return new Response("Failed to fetch document PDF.", {
+      status: 502,
+      headers: {
+        "content-type": "text/plain",
+      },
+    });
+  }
 
   if (!upstreamResponse.ok) {
     return new Response(await upstreamResponse.text(), {
