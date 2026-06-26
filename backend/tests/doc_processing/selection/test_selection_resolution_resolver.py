@@ -107,6 +107,60 @@ def test_resolve_from_alignment_index_stitches_mapped_and_unmapped_lines():
     assert result.resolution_method == "alignment_mixed"
 
 
+def test_resolve_from_alignment_index_orders_selected_mapped_lines_across_pages():
+    markdown = "Page zero line.\nPage one line."
+    page_one_start = markdown.index("Page one")
+    alignment = alignment_page(
+        [
+            alignment_line(
+                "Page one line.",
+                page_index=1,
+                global_line_index=10,
+                block_index=1,
+                markdown_fragments=[
+                    mapped_fragment(
+                        "Page one line.",
+                        start=page_one_start,
+                        end=len(markdown),
+                        sentence_indices=[1],
+                    )
+                ],
+            ),
+            alignment_line(
+                "Page zero line.",
+                page_index=0,
+                global_line_index=20,
+                markdown_fragments=[
+                    mapped_fragment(
+                        "Page zero line.",
+                        start=0,
+                        end=len("Page zero line."),
+                        sentence_indices=[0],
+                    )
+                ],
+            ),
+        ]
+    )
+
+    result = resolve_from_alignment_index(
+        alignment=alignment,
+        pages=selection_geometry(
+            selection_page(page_index=1, rects=[rect(x1=100, y1=20)]),
+            selection_page(page_index=0, rects=[rect(x1=100, y1=20)]),
+        ),
+        raw_text="Page zero line. Page one line.",
+        markdown_text=markdown,
+    )
+
+    assert result is not None
+    assert result.text == "Page zero line. Page one line."
+    assert result.matched_page_indices == (0, 1)
+    assert [
+        (region.page_index, region.global_line_index) for region in result.line_regions
+    ] == [(0, 20), (1, 10)]
+    assert result.resolution_method == "alignment"
+
+
 def test_resolve_from_alignment_index_returns_raw_lines_when_no_lines_are_mapped():
     alignment = alignment_page(
         [

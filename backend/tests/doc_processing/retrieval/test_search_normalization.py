@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from doc_processing.retrieval.search_normalization import (
     normalize_search_query,
     normalize_search_text,
@@ -64,6 +66,23 @@ def test_websearch_query_preserves_phrases_negation_and_or() -> None:
     assert normalize_websearch_query("alpha -beta") == "alpha -beta"
     assert normalize_websearch_query("alpha OR beta") == "alpha OR beta"
     assert normalize_websearch_query("alpha or beta") == "alpha OR beta"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("operator theory", "operator theory"),
+        ("alpha-beta", "alpha beta"),
+        ("alpha - beta", "alpha beta"),
+        ("alpha -beta", "alpha -beta"),
+        ('-"quoted phrase"', '-"quoted phrase"'),
+    ],
+)
+def test_websearch_query_recognizes_or_and_hyphen_only_at_operator_boundaries(
+    query: str,
+    expected: str,
+) -> None:
+    assert normalize_websearch_query(query) == expected
 
 
 def test_websearch_query_normalizes_math_inside_preserved_syntax() -> None:

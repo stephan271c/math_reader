@@ -55,6 +55,14 @@ def test_get_client_maps_non_zai_reasoning_effort_to_litellm_params() -> None:
     assert client.model_kwargs == {"reasoning_effort": "high", "drop_params": True}
 
 
+def test_get_client_rejects_unsupported_reasoning_effort() -> None:
+    with pytest.raises(
+        ValueError,
+        match="Unsupported reasoning effort: 'extreme'",
+    ):
+        get_client(api_key="key", reasoning_effort="extreme")
+
+
 @pytest.mark.parametrize(
     ("reasoning_effort", "expected_thinking"),
     [
@@ -76,6 +84,21 @@ def test_get_client_maps_zai_reasoning_to_thinking(
     )
 
     assert client.extra_body == {"thinking": expected_thinking}
+    assert client.model_kwargs is None
+
+
+@pytest.mark.parametrize("custom_llm_provider", ["openai", "openai_like"])
+def test_get_client_routes_zai_base_url_to_thinking_payload_for_openai_compatible_provider(
+    custom_llm_provider: str,
+) -> None:
+    client = get_client(
+        api_key="key",
+        base_url="https://api.z.ai/api/paas/v4/",
+        custom_llm_provider=custom_llm_provider,
+        reasoning_effort="none",
+    )
+
+    assert client.extra_body == {"thinking": {"type": "disabled"}}
     assert client.model_kwargs is None
 
 

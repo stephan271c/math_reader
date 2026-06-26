@@ -50,6 +50,22 @@ def test_strict_full_text_span_matches_case_insensitive_whitespace_content() -> 
     assert match.strategy == "compact_whitespace"
 
 
+def test_strict_full_text_span_reports_case_insensitive_direct_strategy() -> None:
+    markdown = "Header\nIF F IS SMOOTH, THEN F VANISHES.\nFooter"
+
+    match = find_strict_full_text_span_match(
+        markdown,
+        "If f is smooth, then f vanishes.",
+    )
+
+    assert match is not None
+    assert match.span == (7, 39)
+    assert markdown[match.span[0] : match.span[1]] == (
+        "IF F IS SMOOTH, THEN F VANISHES."
+    )
+    assert match.strategy == "case_insensitive_direct"
+
+
 @pytest.mark.parametrize(
     "windowed",
     [

@@ -338,7 +338,7 @@ def _is_negation_start(text: str, index: int) -> bool:
     before = text[index - 1] if index > 0 else " "
     if before and not before.isspace():
         return False
-    return _skip_spaces(text, index + 1) < len(text)
+    return index + 1 < len(text) and not text[index + 1].isspace()
 
 
 def _consume_quoted_phrase(text: str, index: int) -> tuple[str, int]:

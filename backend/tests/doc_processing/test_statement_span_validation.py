@@ -75,6 +75,24 @@ def test_classify_statement_span_text_rejects_materially_different_span() -> Non
     assert result.token_recall is not None
 
 
+def test_classify_statement_span_offsets_accepts_valid_exact_slice() -> None:
+    document_markdown = "Intro.\nLemma 1. Let x be fixed.\n\nFooter."
+    statement_text = "Lemma 1. Let x be fixed."
+    start = document_markdown.index("Lemma 1")
+    end = start + len(statement_text)
+
+    result = classify_statement_span_offsets(
+        document_markdown=document_markdown,
+        statement_text=statement_text,
+        start=start,
+        end=end,
+    )
+
+    assert result.kind == "exact"
+    assert result.accepted is True
+    assert result.span_length == len(statement_text)
+
+
 @pytest.mark.parametrize(
     ("start", "end"),
     [

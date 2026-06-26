@@ -510,6 +510,64 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                 )
             )
 
+    def test_reference_analysis_soft_fails_when_resolved_report_is_malformed(
+        self,
+    ) -> None:
+        cases = [
+            (
+                "invalid-json",
+                "{",
+                "startswith",
+                "invalid_resolved_report_json:",
+            ),
+            (
+                "statements-not-list",
+                json.dumps({"statements": "bad"}),
+                "equals",
+                "invalid_resolved_report_schema:statements_not_list",
+            ),
+        ]
+        for case_id, resolved_text, assertion, expected_reason in cases:
+            with self.subTest(case_id=case_id):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    paper_id = "9999.10015"
+                    data_dir, model_dir = self._paper_paths(root, "1-100", paper_id)
+                    statements_path = self._write_statements(
+                        data_dir,
+                        paper_id,
+                        [
+                            {
+                                "type": "theorem",
+                                "statement": "Simple theorem.",
+                                "line_number": 1,
+                                "references": [],
+                            }
+                        ],
+                    )
+                    self._write_part(
+                        model_dir,
+                        paper_id,
+                        [{"type": "theorem", "statement": "Simple theorem."}],
+                    )
+                    (model_dir / "resolved_statements.json").write_text(
+                        resolved_text,
+                        encoding="utf-8",
+                    )
+
+                    report = self._verify(
+                        root=root, paper_id=paper_id, statements_path=statements_path
+                    )
+
+                    self.assertEqual(
+                        report["reference_analysis"]["status"], "unavailable"
+                    )
+                    reason = report["reference_analysis"]["reason"]
+                    if assertion == "startswith":
+                        self.assertTrue(reason.startswith(expected_reason))
+                    else:
+                        self.assertEqual(reason, expected_reason)
+
     def test_reference_analysis_marks_missing_resolved_statement_tuple(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)

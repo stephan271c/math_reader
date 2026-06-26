@@ -174,11 +174,14 @@ def _coerce_reasoning(reasoning: Any) -> list[Any]:
     return []
 
 
-def _parse_response_json(raw_text: str) -> list[Any]:
-    extracted_json = extract_json_from_text(raw_text)
-    if extracted_json is None:
-        raise ValueError("Could not extract valid JSON from response text")
-    parsed = json.loads(extracted_json)
+def _first_provider_completion_choice(completion: dict[str, Any]) -> dict[str, Any]:
+    choices = completion.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return choices[0]
+    return {}
+
+
+def _response_data_from_parsed_json(parsed: Any) -> list[Any]:
     if isinstance(parsed, list):
         return parsed
     if not isinstance(parsed, dict):
@@ -197,6 +200,13 @@ def _parse_response_json(raw_text: str) -> list[Any]:
     return response
 
 
+def _parse_response_json(raw_text: str) -> list[Any]:
+    extracted_json = extract_json_from_text(raw_text)
+    if extracted_json is None:
+        raise ValueError("Could not extract valid JSON from response text")
+    return _response_data_from_parsed_json(json.loads(extracted_json))
+
+
 def extract_response_text(payload: dict[str, Any]) -> str | None:
     """Extract response text from a live provider completion object."""
     if not isinstance(payload, dict):
@@ -208,6 +218,43 @@ def extract_response_text(payload: dict[str, Any]) -> str | None:
     if not isinstance(message, dict):
         return None
     return _message_content_to_text(message.get("content"))
+
+
+def parse_provider_completion_payload(completion: dict[str, Any]) -> dict[str, Any]:
+    """Parse a provider completion into metadata and raw response JSON."""
+    if not isinstance(completion, dict):
+        raise ValueError("'raw_completion' must be a provider completion object")
+
+    raw_response_text = extract_response_text(completion)
+    if not isinstance(raw_response_text, str):
+        raise ValueError("Could not extract valid JSON from completion message content")
+
+    extracted_json = extract_json_from_text(raw_response_text)
+    if extracted_json is None:
+        raise ValueError("Could not extract valid JSON from response text")
+    parsed = json.loads(extracted_json)
+
+    first_choice = _first_provider_completion_choice(completion)
+    raw_message = first_choice.get("message")
+    message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else {}
+
+    raw_model = completion.get("model")
+    model = raw_model if isinstance(raw_model, str) else ""
+    usage = completion.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    raw_finish_reason = first_choice.get("finish_reason")
+    finish_reason = raw_finish_reason if isinstance(raw_finish_reason, str) else None
+    reasoning = _coerce_reasoning(message.get("reasoning_content"))
+
+    return {
+        "model": model,
+        "usage": usage,
+        "finish_reason": finish_reason,
+        "reasoning": reasoning,
+        "raw_response_chars": len(raw_response_text),
+        "response": parsed,
+    }
 
 
 def safe_provider_completion_summary(completion: Any) -> dict[str, Any]:
@@ -274,8 +321,6 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Payload must be a dictionary")
 
     response_data: list[Any]
-    raw_response_text: str | None = None
-
     raw_completion = payload.get("raw_completion")
     if raw_completion is not None:
         source_file = payload.get("source_file", "")
@@ -292,35 +337,19 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("'raw_completion' must be a provider completion object")
         completion = raw_completion
 
-        choices = completion.get("choices")
-        first_choice: dict[str, Any] = (
-            choices[0]
-            if isinstance(choices, list) and choices and isinstance(choices[0], dict)
-            else {}
+        parsed_completion = parse_provider_completion_payload(completion)
+        response_data = _response_data_from_parsed_json(
+            parsed_completion.get("response")
         )
-        raw_message = first_choice.get("message")
-        message: dict[str, Any] = raw_message if isinstance(raw_message, dict) else {}
-
-        extracted_text = _message_content_to_text(message.get("content"))
-        if not isinstance(extracted_text, str):
-            raise ValueError(
-                "Could not extract valid JSON from completion message content"
-            )
-        raw_response_text = extracted_text
-        response_data = _parse_response_json(extracted_text)
 
         if not isinstance(model, str) or not model:
-            raw_model = completion.get("model")
-            model = raw_model if isinstance(raw_model, str) else ""
+            model = parsed_completion["model"]
         if usage is None:
-            usage = completion.get("usage")
+            usage = parsed_completion["usage"]
         if not isinstance(finish_reason, str):
-            choice_finish = first_choice.get("finish_reason")
-            finish_reason = choice_finish if isinstance(choice_finish, str) else None
+            finish_reason = parsed_completion["finish_reason"]
         if reasoning in (None, [], ""):
-            reasoning_content = message.get("reasoning_content")
-            if isinstance(reasoning_content, str) and reasoning_content.strip():
-                reasoning = reasoning_content
+            reasoning = parsed_completion["reasoning"]
 
         if not isinstance(model, str):
             model = ""
@@ -331,7 +360,7 @@ def normalize_llm_payload(payload: dict[str, Any]) -> dict[str, Any]:
         reasoning_list = _coerce_reasoning(reasoning)
 
         if raw_response_chars is _MISSING:
-            normalized_raw_chars = len(raw_response_text)
+            normalized_raw_chars = parsed_completion["raw_response_chars"]
         elif type(raw_response_chars) is int:
             normalized_raw_chars = raw_response_chars
         else:
