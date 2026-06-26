@@ -8,6 +8,7 @@ import { NavigationSidebar } from "@/components/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/components/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/components/workspace/use-resizable-workspace-layout";
+import { activeViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
@@ -56,9 +57,7 @@ export function ReaderWorkspace() {
     () => projects.find((project) => project.id === projectId),
     [projectId, projects],
   );
-  const activeDocument = viewerState.activeDocumentId
-    ? (viewerState.documents?.[viewerState.activeDocumentId] ?? null)
-    : null;
+  const activeDocument = activeViewerDocumentSnapshot(viewerState);
 
   const setOverlayPortalRef = useCallback((element: HTMLDivElement | null) => {
     setOverlayPortalContainer(element);

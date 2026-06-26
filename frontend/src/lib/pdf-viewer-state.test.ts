@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  activeViewerDocumentSnapshot,
   applyAnnotationChanged,
   applyAnnotationSaveDeferredByUpload,
   applyAnnotationSaveFailed,
@@ -66,6 +67,39 @@ test("applyViewerClosedDocument removes closed documents and clears active docum
   assert.deepEqual(next.openDocumentIds, ["doc-1"]);
   assert.equal(next.activeDocumentId, null);
   assert.equal(next.documents["doc-2"], undefined);
+});
+
+test("activeViewerDocumentSnapshot returns null without an active document", () => {
+  assert.equal(activeViewerDocumentSnapshot(createViewerState()), null);
+});
+
+test("activeViewerDocumentSnapshot returns the active document snapshot", () => {
+  const document = createProjectViewerDocumentSnapshot({
+    id: "doc-1",
+    name: "Paper",
+    status: "loaded",
+    error: null,
+  });
+  const state = applyViewerActiveDocument(
+    upsertViewerDocument(createViewerState(), document),
+    "doc-1",
+  );
+
+  assert.equal(activeViewerDocumentSnapshot(state), document);
+});
+
+test("activeViewerDocumentSnapshot throws when the active snapshot is missing", () => {
+  assert.throws(
+    () =>
+      activeViewerDocumentSnapshot({
+        activeDocumentId: "doc-1",
+        documents: {},
+      }),
+    {
+      message:
+        'Viewer state invariant violated: active document "doc-1" has no document snapshot.',
+    },
+  );
 });
 
 test("canonical constructors create valid project-backed and local sessions", () => {

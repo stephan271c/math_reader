@@ -295,6 +295,22 @@ export function createViewerDocumentFromLoadSnapshot(
   return createProjectViewerDocumentSnapshot(document);
 }
 
+export function activeViewerDocumentSnapshot(
+  state: Pick<ViewerState, "activeDocumentId" | "documents">,
+): ViewerDocumentSnapshot | null {
+  if (state.activeDocumentId === null) {
+    return null;
+  }
+
+  const document = state.documents[state.activeDocumentId];
+  if (!document) {
+    throw new Error(
+      `Viewer state invariant violated: active document "${state.activeDocumentId}" has no document snapshot.`,
+    );
+  }
+  return document;
+}
+
 export function backendDocumentIdForViewerDocument(
   document: ViewerDocumentSession | null | undefined,
 ): string | null {

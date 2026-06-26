@@ -7,7 +7,10 @@ import {
   type AgentSettingsInput,
   type PendingSelection,
 } from "@/lib/chat-scope";
-import { documentCanSendToChatContext } from "@/lib/pdf-viewer-state";
+import {
+  activeViewerDocumentSnapshot,
+  documentCanSendToChatContext,
+} from "@/lib/pdf-viewer-state";
 import { useSettingsStore } from "@/lib/settings-store";
 import { usePdfViewer } from "@/providers/PdfViewer";
 
@@ -27,20 +30,18 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
   const { viewerState, currentPageByDocument, backendDocumentIdForViewerId } =
     usePdfViewer();
 
-  const currentPdfName = viewerState.activeDocumentId
-    ? (viewerState.documents[viewerState.activeDocumentId]?.name ?? null)
-    : null;
-  const activeViewerDocument = viewerState.activeDocumentId
-    ? viewerState.documents[viewerState.activeDocumentId]
-    : null;
+  const activeViewerDocument = activeViewerDocumentSnapshot(viewerState);
+  const activeDocumentId = viewerState.activeDocumentId;
+  const currentPdfName = activeViewerDocument?.name ?? null;
   const currentPdfDocumentId =
-    viewerState.activeDocumentId &&
+    activeDocumentId !== null &&
     documentCanSendToChatContext(activeViewerDocument)
-      ? backendDocumentIdForViewerId(viewerState.activeDocumentId)
+      ? backendDocumentIdForViewerId(activeDocumentId)
       : null;
-  const currentPdfPageNumber = viewerState.activeDocumentId
-    ? (currentPageByDocument[viewerState.activeDocumentId] ?? null)
-    : null;
+  const currentPdfPageNumber =
+    activeDocumentId !== null
+      ? (currentPageByDocument[activeDocumentId] ?? null)
+      : null;
   const currentPdfPage = useMemo(
     () =>
       currentPdfDocumentId && currentPdfPageNumber
