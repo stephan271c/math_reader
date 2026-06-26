@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  type Dispatch,
   type FormEvent,
   type KeyboardEvent,
   useCallback,
@@ -8,9 +9,11 @@ import {
   useRef,
 } from "react";
 
-import type {
-  ProjectSwitcherProject,
-  ProjectSwitcherRenameState,
+import {
+  normalizeProjectNameDraft,
+  type ProjectSwitcherAction,
+  type ProjectSwitcherProject,
+  type ProjectSwitcherRenameState,
 } from "@/components/navigation/project-switcher-state";
 
 type SubmitRenameMutation = (
@@ -19,36 +22,31 @@ type SubmitRenameMutation = (
 
 export function useProjectSwitcherRenameFlow({
   activeProject,
-  cancelRename,
-  completeRename,
   deletePending,
+  dispatch,
   loading,
   renameState,
-  setRenameName,
-  startRename,
   submitRenameMutation,
 }: {
   activeProject: ProjectSwitcherProject | null;
-  cancelRename: () => void;
-  completeRename: () => void;
   deletePending: boolean;
+  dispatch: Dispatch<ProjectSwitcherAction>;
   loading: boolean;
   renameState: ProjectSwitcherRenameState | null;
-  setRenameName: (name: string) => void;
-  startRename: (project: ProjectSwitcherProject) => void;
   submitRenameMutation: SubmitRenameMutation;
 }) {
   const projectNameInputRef = useRef<HTMLInputElement>(null);
   const ignoreProjectRenameBlurRef = useRef(false);
+  const renameProjectId = renameState?.project.id;
 
   useEffect(() => {
-    if (!renameState) return;
+    if (!renameProjectId) return;
     ignoreProjectRenameBlurRef.current = false;
     window.requestAnimationFrame(() => {
       projectNameInputRef.current?.focus();
       projectNameInputRef.current?.select();
     });
-  }, [renameState?.project.id]);
+  }, [renameProjectId]);
 
   const resetRenameBlurIgnore = useCallback(() => {
     ignoreProjectRenameBlurRef.current = false;
@@ -69,19 +67,22 @@ export function useProjectSwitcherRenameFlow({
   const startRenameFlow = useCallback(() => {
     if (!activeProject || loading || deletePending) return;
     resetRenameBlurIgnore();
-    startRename(activeProject);
+    dispatch({
+      project: activeProject,
+      type: "showRename",
+    });
   }, [
     activeProject,
     deletePending,
+    dispatch,
     loading,
     resetRenameBlurIgnore,
-    startRename,
   ]);
 
   const cancelRenameDraft = useCallback(() => {
     ignoreNextRenameBlur();
-    cancelRename();
-  }, [cancelRename, ignoreNextRenameBlur]);
+    dispatch({ type: "cancelEditableMode" });
+  }, [dispatch, ignoreNextRenameBlur]);
 
   const submitRenameDraft = useCallback(
     async (draft: ProjectSwitcherRenameState) => {
@@ -90,8 +91,8 @@ export function useProjectSwitcherRenameFlow({
         return;
       }
 
-      const name = draft.name.trim();
-      if (!name || name === draft.project.name) {
+      const name = normalizeProjectNameDraft(draft.name);
+      if (!name || name === normalizeProjectNameDraft(draft.project.name)) {
         cancelRenameDraft();
         return;
       }
@@ -99,7 +100,7 @@ export function useProjectSwitcherRenameFlow({
       const renamed = await submitRenameMutation(draft);
       if (renamed) {
         ignoreNextRenameBlur();
-        completeRename();
+        dispatch({ type: "completeRename" });
         return;
       }
 
@@ -107,7 +108,7 @@ export function useProjectSwitcherRenameFlow({
     },
     [
       cancelRenameDraft,
-      completeRename,
+      dispatch,
       ignoreNextRenameBlur,
       resetRenameBlurIgnore,
       submitRenameMutation,
@@ -144,7 +145,9 @@ export function useProjectSwitcherRenameFlow({
     handleRenameKeyDown,
     handleRenameSubmit,
     inputRef: projectNameInputRef,
-    onNameChange: setRenameName,
+    onNameChange: (name: string) => {
+      dispatch({ name, type: "setRenameName" });
+    },
     startRename: startRenameFlow,
   };
 }

@@ -59,6 +59,11 @@ export const initialProjectSwitcherState: ProjectSwitcherState = {
   type: "select",
 };
 
+export function normalizeProjectNameDraft(value: string): string | null {
+  const name = value.trim();
+  return name || null;
+}
+
 function requiredProjectCreationState(
   draft?: ProjectSwitcherCreateState,
 ): ProjectSwitcherState {

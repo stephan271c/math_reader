@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useRef } from "react";
+import { type Dispatch, useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
 
 import {
+  normalizeProjectNameDraft,
   projectDeletionLeavesWorkspaceEmpty,
+  type ProjectSwitcherAction,
   type ProjectSwitcherCreateState,
   type ProjectSwitcherDeleteState,
   type ProjectSwitcherProject,
@@ -13,39 +15,22 @@ import {
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 
-type CreateMutationActions = {
-  submitCreateFailed: () => void;
-  submitCreateStarted: () => void;
-  submitCreateSucceeded: () => void;
-};
-
-type RenameMutationActions = {
-  submitRenameFailed: () => void;
-  submitRenameStarted: () => void;
-};
-
-type DeleteMutationActions = {
-  confirmDeleteFailed: () => void;
-  confirmDeleteStarted: () => void;
-  confirmDeleteSucceeded: (workspaceRequiresProject: boolean) => void;
-};
-
 export function useProjectSwitcherCreateMutation({
-  actions,
   createProject,
+  dispatch,
 }: {
-  actions: CreateMutationActions;
   createProject: (name: string) => Promise<ProjectRead>;
+  dispatch: Dispatch<ProjectSwitcherAction>;
 }) {
   return useCallback(
     async (createState: ProjectSwitcherCreateState) => {
-      const name = createState.name.trim();
+      const name = normalizeProjectNameDraft(createState.name);
       if (!name || createState.pending) return;
 
-      actions.submitCreateStarted();
+      dispatch({ type: "beginCreatePending" });
       try {
         await createProject(name);
-        actions.submitCreateSucceeded();
+        dispatch({ type: "completeCreate" });
       } catch (error) {
         logApiError("Failed to create project", error);
         const message =
@@ -53,28 +38,31 @@ export function useProjectSwitcherCreateMutation({
         toast.error("Could not create project", {
           description: message,
         });
-        actions.submitCreateFailed();
+        dispatch({ type: "finishCreatePending" });
       }
     },
-    [actions, createProject],
+    [createProject, dispatch],
   );
 }
 
 export function useProjectSwitcherRenameMutation({
-  actions,
+  dispatch,
   renameProject,
 }: {
-  actions: RenameMutationActions;
+  dispatch: Dispatch<ProjectSwitcherAction>;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
 }) {
   return useCallback(
     async (renameState: ProjectSwitcherRenameState): Promise<boolean> => {
-      const name = renameState.name.trim();
+      const name = normalizeProjectNameDraft(renameState.name);
       if (renameState.pending) {
         return false;
       }
+      if (!name) {
+        return false;
+      }
 
-      actions.submitRenameStarted();
+      dispatch({ type: "beginRenamePending" });
       try {
         await renameProject(renameState.project.id, name);
         return true;
@@ -85,39 +73,45 @@ export function useProjectSwitcherRenameMutation({
         toast.error("Could not rename project", {
           description: message,
         });
-        actions.submitRenameFailed();
+        dispatch({ type: "finishMutationPending" });
         return false;
       }
     },
-    [actions, renameProject],
+    [dispatch, renameProject],
   );
 }
 
 export function useProjectSwitcherDeleteMutation({
-  actions,
   deleteProject,
+  dispatch,
   projects,
 }: {
-  actions: DeleteMutationActions;
   deleteProject: (projectId: string) => Promise<void>;
+  dispatch: Dispatch<ProjectSwitcherAction>;
   projects: ProjectSwitcherProject[];
 }) {
   const projectsRef = useRef(projects);
-  projectsRef.current = projects;
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   return useCallback(
     async (deleteState: ProjectSwitcherDeleteState) => {
       if (deleteState.pending) return;
 
       const targetProject = deleteState.project;
-      actions.confirmDeleteStarted();
+      dispatch({ type: "beginDeletePending" });
       try {
         await deleteProject(targetProject.id);
         const workspaceRequiresProject = projectDeletionLeavesWorkspaceEmpty(
           projectsRef.current,
           targetProject.id,
         );
-        actions.confirmDeleteSucceeded(workspaceRequiresProject);
+        dispatch({
+          type: "completeDelete",
+          workspaceRequiresProject,
+        });
         toast.success("Project deleted", {
           description: "The project and its project threads were removed.",
         });
@@ -128,9 +122,9 @@ export function useProjectSwitcherDeleteMutation({
         toast.error("Could not delete project", {
           description: message,
         });
-        actions.confirmDeleteFailed();
+        dispatch({ type: "finishMutationPending" });
       }
     },
-    [actions, deleteProject],
+    [deleteProject, dispatch],
   );
 }

@@ -130,10 +130,6 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     }
   };
 
-  const handleDeleteProject = async (targetProjectId: string) => {
-    await deleteProject(targetProjectId);
-  };
-
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
       {mode === "threads" ? (
@@ -165,7 +161,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
             <ProjectSwitcher
               activeProject={activeProject}
               createProject={createProject}
-              deleteProject={handleDeleteProject}
+              deleteProject={deleteProject}
               loading={loading}
               projectId={projectId}
               projects={projects}

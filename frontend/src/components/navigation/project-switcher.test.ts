@@ -455,6 +455,27 @@ test("manual create invokes createProject with the trimmed name", async () => {
   );
 });
 
+test("whitespace-only create submit does not call createProject", async () => {
+  const view = renderProjectSwitcherHarness({
+    initialProjectId: alpha.id,
+    initialProjects: [alpha],
+  });
+
+  await view.user.click(view.getByRole("button", { name: "New project" }));
+  await view.user.type(
+    projectNameInput(view.getByLabelText("Current Project")),
+    "   ",
+  );
+  const createButton = view.getByRole("button", { name: "Create project" });
+  assert.ok(createButton instanceof HTMLButtonElement);
+  assert.equal(createButton.disabled, true);
+
+  await view.user.keyboard("[Enter]");
+
+  assert.deepEqual(view.log.createdNames, []);
+  assert.ok(projectNameInput(view.getByLabelText("Current Project")));
+});
+
 test("project selection invokes setProjectId with the selected project id", async () => {
   const view = renderProjectSwitcherHarness({
     initialProjectId: alpha.id,
@@ -579,7 +600,7 @@ test("rename failure followed by blur is not swallowed", async () => {
   });
 });
 
-test("unchanged rename submit exits without backend call or stale blur state", async () => {
+test("normalized unchanged rename submit exits without backend call or stale blur state", async () => {
   const view = renderProjectSwitcherHarness({
     initialProjectId: alpha.id,
     initialProjects: [alpha],
@@ -588,6 +609,11 @@ test("unchanged rename submit exits without backend call or stale blur state", a
   await view.user.click(
     view.getByRole("button", { name: "Rename project Alpha" }),
   );
+  const unchangedInput = projectNameInput(
+    view.getByLabelText("Current Project"),
+  );
+  await view.user.clear(unchangedInput);
+  await view.user.type(unchangedInput, "  Alpha  ");
   await view.user.keyboard("[Enter]");
 
   await waitFor(() => {
@@ -610,7 +636,7 @@ test("unchanged rename submit exits without backend call or stale blur state", a
   });
 });
 
-test("blank rename submit exits without backend call", async () => {
+test("whitespace-only rename submit exits without backend call", async () => {
   const view = renderProjectSwitcherHarness({
     initialProjectId: alpha.id,
     initialProjects: [alpha],
@@ -621,6 +647,7 @@ test("blank rename submit exits without backend call", async () => {
   );
   const input = projectNameInput(view.getByLabelText("Current Project"));
   await view.user.clear(input);
+  await view.user.type(input, "   ");
   await view.user.keyboard("[Enter]");
 
   await waitFor(() => {
