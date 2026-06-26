@@ -2,11 +2,11 @@
 
 import "./markdown-styles.css";
 
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
-import { FC, lazy, memo, Suspense, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useMemo, useState, type FC } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { CitationButton } from "@/components/thread/citation-button";
@@ -132,8 +132,29 @@ function decodeCitationHref(href: string | undefined): string | null {
   }
 }
 
-const defaultComponents: any = {
-  h1: ({ className, ...props }: { className?: string }) => (
+const codeRenderer = (({ className, children, node: _node, ...props }) => {
+  const match = /language-(\w+)/.exec(className || "");
+
+  if (match) {
+    const language = match[1];
+    const code = String(children).replace(/\n$/, "");
+
+    return (
+      <FencedCodeBlock language={language} className={className}>
+        {code}
+      </FencedCodeBlock>
+    );
+  }
+
+  return (
+    <code className={cn("rounded font-semibold", className)} {...props}>
+      {children}
+    </code>
+  );
+}) satisfies Components["code"];
+
+const defaultComponents = {
+  h1: ({ className, node: _node, ...props }) => (
     <h1
       className={cn(
         "mb-8 scroll-m-20 text-4xl font-extrabold tracking-tight last:mb-0",
@@ -142,7 +163,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  h2: ({ className, ...props }: { className?: string }) => (
+  h2: ({ className, node: _node, ...props }) => (
     <h2
       className={cn(
         "mb-4 mt-8 scroll-m-20 text-3xl font-semibold tracking-tight first:mt-0 last:mb-0",
@@ -151,7 +172,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  h3: ({ className, ...props }: { className?: string }) => (
+  h3: ({ className, node: _node, ...props }) => (
     <h3
       className={cn(
         "mb-4 mt-6 scroll-m-20 text-2xl font-semibold tracking-tight first:mt-0 last:mb-0",
@@ -160,7 +181,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  h4: ({ className, ...props }: { className?: string }) => (
+  h4: ({ className, node: _node, ...props }) => (
     <h4
       className={cn(
         "mb-4 mt-6 scroll-m-20 text-xl font-semibold tracking-tight first:mt-0 last:mb-0",
@@ -169,7 +190,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  h5: ({ className, ...props }: { className?: string }) => (
+  h5: ({ className, node: _node, ...props }) => (
     <h5
       className={cn(
         "my-4 text-lg font-semibold first:mt-0 last:mb-0",
@@ -178,49 +199,40 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  h6: ({ className, ...props }: { className?: string }) => (
+  h6: ({ className, node: _node, ...props }) => (
     <h6
       className={cn("my-4 font-semibold first:mt-0 last:mb-0", className)}
       {...props}
     />
   ),
-  p: ({ className, ...props }: { className?: string }) => (
+  p: ({ className, node: _node, ...props }) => (
     <p
       className={cn("mb-5 mt-5 leading-7 first:mt-0 last:mb-0", className)}
       {...props}
     />
   ),
-  a: ({ className, ...props }: { className?: string }) => (
-    <a
-      className={cn(
-        "text-primary font-medium underline underline-offset-4",
-        className,
-      )}
-      {...props}
-    />
-  ),
-  blockquote: ({ className, ...props }: { className?: string }) => (
+  blockquote: ({ className, node: _node, ...props }) => (
     <blockquote
       className={cn("max-w-full border-l-2 pl-6 italic", className)}
       {...props}
     />
   ),
-  ul: ({ className, ...props }: { className?: string }) => (
+  ul: ({ className, node: _node, ...props }) => (
     <ul
       className={cn("my-5 ml-6 list-disc [&>li]:mt-2", className)}
       {...props}
     />
   ),
-  ol: ({ className, ...props }: { className?: string }) => (
+  ol: ({ className, node: _node, ...props }) => (
     <ol
       className={cn("my-5 ml-6 list-decimal [&>li]:mt-2", className)}
       {...props}
     />
   ),
-  hr: ({ className, ...props }: { className?: string }) => (
+  hr: ({ className, node: _node, ...props }) => (
     <hr className={cn("my-5 border-b", className)} {...props} />
   ),
-  table: ({ className, ...props }: { className?: string }) => (
+  table: ({ className, node: _node, ...props }) => (
     <table
       className={cn(
         "my-5 w-full max-w-full border-separate border-spacing-0 overflow-y-auto",
@@ -229,7 +241,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  th: ({ className, ...props }: { className?: string }) => (
+  th: ({ className, node: _node, ...props }) => (
     <th
       className={cn(
         "bg-muted px-4 py-2 text-left font-bold first:rounded-tl-lg last:rounded-tr-lg [&[align=center]]:text-center [&[align=right]]:text-right",
@@ -238,7 +250,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  td: ({ className, ...props }: { className?: string }) => (
+  td: ({ className, node: _node, ...props }) => (
     <td
       className={cn(
         "border-b border-l px-4 py-2 text-left last:border-r [&[align=center]]:text-center [&[align=right]]:text-right",
@@ -247,7 +259,7 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  tr: ({ className, ...props }: { className?: string }) => (
+  tr: ({ className, node: _node, ...props }) => (
     <tr
       className={cn(
         "m-0 border-b p-0 first:border-t [&:last-child>td:first-child]:rounded-bl-lg [&:last-child>td:last-child]:rounded-br-lg",
@@ -256,13 +268,13 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  sup: ({ className, ...props }: { className?: string }) => (
+  sup: ({ className, node: _node, ...props }) => (
     <sup
       className={cn("[&>a]:text-xs [&>a]:no-underline", className)}
       {...props}
     />
   ),
-  pre: ({ className, ...props }: { className?: string }) => (
+  pre: ({ className, node: _node, ...props }) => (
     <pre
       className={cn(
         "max-w-full overflow-x-auto rounded-lg bg-black text-white",
@@ -271,34 +283,8 @@ const defaultComponents: any = {
       {...props}
     />
   ),
-  code: ({
-    className,
-    children,
-    ...props
-  }: {
-    className?: string;
-    children: React.ReactNode;
-  }) => {
-    const match = /language-(\w+)/.exec(className || "");
-
-    if (match) {
-      const language = match[1];
-      const code = String(children).replace(/\n$/, "");
-
-      return (
-        <FencedCodeBlock language={language} className={className}>
-          {code}
-        </FencedCodeBlock>
-      );
-    }
-
-    return (
-      <code className={cn("rounded font-semibold", className)} {...props}>
-        {children}
-      </code>
-    );
-  },
-};
+  code: codeRenderer,
+} satisfies Components;
 
 const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   children,
@@ -313,18 +299,15 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
       new Map(citationTargets.map((target) => [target.id, target] as const)),
     [citationTargets],
   );
-  const components = useMemo(
-    () => ({
+  const components = useMemo<Components>(() => {
+    const dynamicComponents = {
       ...defaultComponents,
       a: ({
         className,
         href,
         children: linkChildren,
+        node: _node,
         ...props
-      }: {
-        className?: string;
-        href?: string;
-        children?: React.ReactNode;
       }) => {
         if (suppressLinksAndImages) {
           return <span className={className}>{linkChildren}</span>;
@@ -346,27 +329,35 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
             </CitationButton>
           );
         }
-        return defaultComponents.a({
-          className,
-          href,
-          children: linkChildren,
-          ...props,
-        });
+        return (
+          <a
+            className={cn(
+              "text-primary font-medium underline underline-offset-4",
+              className,
+            )}
+            href={href}
+            {...props}
+          >
+            {linkChildren}
+          </a>
+        );
       },
-      ...(suppressLinksAndImages
-        ? {
-            img: ({ alt }: { alt?: string }) =>
-              alt ? <span>{alt}</span> : null,
-          }
-        : {}),
-    }),
-    [
-      citationTargetById,
-      onCitationClick,
-      selectedCitationId,
-      suppressLinksAndImages,
-    ],
-  );
+    } satisfies Components;
+
+    if (!suppressLinksAndImages) {
+      return dynamicComponents;
+    }
+
+    return {
+      ...dynamicComponents,
+      img: ({ alt, node: _node }) => (alt ? <span>{alt}</span> : null),
+    } satisfies Components;
+  }, [
+    citationTargetById,
+    onCitationClick,
+    selectedCitationId,
+    suppressLinksAndImages,
+  ]);
 
   return (
     <div className={cn("markdown-content min-w-0 max-w-full", className)}>
