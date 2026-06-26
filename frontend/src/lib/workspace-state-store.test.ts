@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
 import {
@@ -7,7 +7,22 @@ import {
   normalizeProjectWorkspaceState,
   projectWorkspaceContentEquals,
   pruneWorkspaceProjectsState,
+  useWorkspaceStateStore,
 } from "./workspace-state-store";
+
+const PROJECT_WORKSPACE = {
+  openDocumentIds: ["doc-1"],
+  activeDocumentId: "doc-1",
+  pageByDocumentId: { "doc-1": 3 },
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+
+beforeEach(() => {
+  useWorkspaceStateStore.setState({
+    activeProjectId: null,
+    projects: {},
+  });
+});
 
 test("workspace migration handles missing or invalid state", () => {
   assert.deepEqual(normalizeWorkspaceState(null), {
@@ -18,6 +33,25 @@ test("workspace migration handles missing or invalid state", () => {
     activeProjectId: null,
     projects: {},
   });
+});
+
+test("workspace migration trims valid project IDs and drops blank project keys", () => {
+  assert.deepEqual(
+    normalizeWorkspaceState({
+      activeProjectId: " project-1 ",
+      projects: {
+        " project-1 ": PROJECT_WORKSPACE,
+        "": PROJECT_WORKSPACE,
+        "   ": PROJECT_WORKSPACE,
+      },
+    }),
+    {
+      activeProjectId: "project-1",
+      projects: {
+        "project-1": PROJECT_WORKSPACE,
+      },
+    },
+  );
 });
 
 test("workspace state drops invalid page numbers", () => {
@@ -34,6 +68,63 @@ test("workspace state drops invalid page numbers", () => {
     }).pageByDocumentId,
     { "doc-1": 3 },
   );
+});
+
+test("scoped workspace mutators reject blank project IDs", () => {
+  for (const projectId of ["", "   "]) {
+    assert.throws(
+      () =>
+        useWorkspaceStateStore
+          .getState()
+          .setProjectWorkspace(projectId, PROJECT_WORKSPACE),
+      /Project workspace ID is required/,
+    );
+    assert.throws(
+      () =>
+        useWorkspaceStateStore
+          .getState()
+          .patchProjectWorkspace(projectId, PROJECT_WORKSPACE),
+      /Project workspace ID is required/,
+    );
+    assert.throws(
+      () =>
+        useWorkspaceStateStore.getState().removeProjectWorkspace(projectId),
+      /Project workspace ID is required/,
+    );
+  }
+});
+
+test("scoped workspace mutators trim valid project IDs", () => {
+  useWorkspaceStateStore
+    .getState()
+    .setProjectWorkspace(" project-1 ", PROJECT_WORKSPACE);
+
+  assert.deepEqual(useWorkspaceStateStore.getState().projects, {
+    "project-1": PROJECT_WORKSPACE,
+  });
+
+  useWorkspaceStateStore.getState().patchProjectWorkspace(" project-1 ", {
+    activeDocumentId: null,
+  });
+
+  assert.equal(
+    useWorkspaceStateStore.getState().projects["project-1"]?.activeDocumentId,
+    null,
+  );
+
+  useWorkspaceStateStore.getState().removeProjectWorkspace(" project-1 ");
+
+  assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
+});
+
+test("active project can still be cleared with null", () => {
+  useWorkspaceStateStore.getState().setActiveProjectId(" project-1 ");
+
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, "project-1");
+
+  useWorkspaceStateStore.getState().setActiveProjectId(null);
+
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
 });
 
 test("project pruning removes stale project entries", () => {

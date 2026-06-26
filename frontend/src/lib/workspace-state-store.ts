@@ -40,6 +40,13 @@ function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function requireProjectWorkspaceId(projectId: string): string {
+  if (!hasText(projectId)) {
+    throw new Error("Project workspace ID is required.");
+  }
+  return projectId.trim();
+}
+
 function uniqueTextValues(values: unknown): string[] {
   if (!Array.isArray(values)) {
     return [];
@@ -225,10 +232,9 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         set(() => ({
           activeProjectId: hasText(projectId) ? projectId.trim() : null,
         })),
-      setProjectWorkspace: (projectId, workspace) =>
+      setProjectWorkspace: (projectId, workspace) => {
+        const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
-          if (!hasText(projectId)) return state;
-          const trimmedProjectId = projectId.trim();
           const nextWorkspace = normalizeProjectWorkspaceState(workspace);
           const currentWorkspace = state.projects[trimmedProjectId];
           if (
@@ -243,11 +249,11 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
               [trimmedProjectId]: nextWorkspace,
             },
           };
-        }),
-      patchProjectWorkspace: (projectId, patch) =>
+        });
+      },
+      patchProjectWorkspace: (projectId, patch) => {
+        const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
-          if (!hasText(projectId)) return state;
-          const trimmedProjectId = projectId.trim();
           const current =
             state.projects[trimmedProjectId] ?? EMPTY_PROJECT_WORKSPACE;
           const nextWorkspace = normalizeProjectWorkspaceState({
@@ -263,11 +269,11 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
               [trimmedProjectId]: nextWorkspace,
             },
           };
-        }),
-      removeProjectWorkspace: (projectId) =>
+        });
+      },
+      removeProjectWorkspace: (projectId) => {
+        const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
-          if (!hasText(projectId)) return state;
-          const trimmedProjectId = projectId.trim();
           const projects = { ...state.projects };
           delete projects[trimmedProjectId];
           return {
@@ -277,7 +283,8 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
                 : state.activeProjectId,
             projects,
           };
-        }),
+        });
+      },
       pruneProjects: (validProjectIds) =>
         set((state) => pruneWorkspaceProjectsState(state, validProjectIds)),
     }),
