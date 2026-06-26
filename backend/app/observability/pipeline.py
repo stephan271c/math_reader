@@ -30,7 +30,6 @@ from app.observability.timing import duration_ms_since
 logger = logging.getLogger(__name__)
 
 PARENT_REQUEST_ID_HEADER = "parent_request_id"
-_MISSING = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,14 +53,6 @@ class PipelineTaskOutcome(StrEnum):
     SKIPPED = "skipped"
 
 
-def _pipeline_task_outcome_status(
-    outcome: PipelineTaskOutcome,
-) -> PipelineTaskOutcome:
-    if isinstance(outcome, PipelineTaskOutcome):
-        return outcome
-    raise TypeError("Pipeline lifecycle operation must return PipelineTaskOutcome.")
-
-
 def validate_optional_parent_request_id(parent_request_id: object) -> str | None:
     if parent_request_id is None:
         return None
@@ -79,14 +70,13 @@ def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
     return {PARENT_REQUEST_ID_HEADER: validated_parent_request_id}
 
 
-def ensure_no_running_event_loop_for_sync_enqueue(function_name: str) -> None:
+def ensure_no_running_event_loop(function_name: str, *, hint: str) -> None:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return
     raise RuntimeError(
-        f"{function_name}() cannot be used inside a running event loop; "
-        "use the async enqueue helper instead."
+        f"{function_name}() cannot be used inside a running event loop; {hint}"
     )
 
 
@@ -99,30 +89,37 @@ def celery_task_id(celery_request: object | None) -> str | None:
     return task_id
 
 
+def _require_celery_id(
+    value: object,
+    *,
+    field_label: str,
+    empty_message: str,
+) -> str:
+    if value is None:
+        raise ValueError(empty_message)
+    if not isinstance(value, str):
+        raise TypeError(f"{field_label} must be a string.")
+    if value.strip() == "":
+        raise ValueError(empty_message)
+    return value
+
+
 def require_celery_task_id(celery_result: object) -> str:
-    task_id = getattr(celery_result, "id", _MISSING)
-    if task_id is _MISSING or task_id is None:
-        raise ValueError("Celery dispatch result id must be a non-empty string.")
-    if not isinstance(task_id, str):
-        raise TypeError("Celery dispatch result id must be a string.")
-    if task_id.strip() == "":
-        raise ValueError("Celery dispatch result id must be a non-empty string.")
-    return task_id
+    return _require_celery_id(
+        getattr(celery_result, "id", None),
+        field_label="Celery dispatch result id",
+        empty_message="Celery dispatch result id must be a non-empty string.",
+    )
 
 
 def require_celery_request_id(celery_request: object | None) -> str:
-    task_id = getattr(celery_request, "id", _MISSING)
-    if task_id is _MISSING or task_id is None:
-        raise ValueError(
+    return _require_celery_id(
+        getattr(celery_request, "id", None),
+        field_label="Celery request id",
+        empty_message=(
             "Celery request id is required for pipeline lifecycle observability."
-        )
-    if not isinstance(task_id, str):
-        raise TypeError("Celery request id must be a string.")
-    if task_id.strip() == "":
-        raise ValueError(
-            "Celery request id is required for pipeline lifecycle observability."
-        )
-    return task_id
+        ),
+    )
 
 
 class PipelineTaskDispatcher:
@@ -185,10 +182,12 @@ class PipelineTaskDispatcher:
         document_id: UUID | str,
         args: list[Any],
         parent_request_id: str | None,
-        function_name: str,
         settings: Settings | None = None,
     ) -> EnqueuedPipelineTask:
-        ensure_no_running_event_loop_for_sync_enqueue(function_name)
+        ensure_no_running_event_loop(
+            "dispatch_and_record_sync",
+            hint="use the async enqueue helper instead.",
+        )
         dispatch = self.dispatch(
             spec=spec,
             document_id=document_id,
@@ -206,11 +205,9 @@ class PipelineTaskDispatcher:
 
 
 def celery_retry_attempt(celery_request: object | None) -> int | None:
-    retries = getattr(celery_request, "retries", _MISSING)
-    if retries is _MISSING:
+    retries = getattr(celery_request, "retries", None)
+    if retries is None:
         return None
-    if isinstance(retries, bool):
-        raise TypeError("Celery retry attempt must be an int when present.")
     if isinstance(retries, int):
         return retries
     raise TypeError("Celery retry attempt must be an int when present.")
@@ -253,7 +250,7 @@ async def run_pipeline_task_lifecycle(
     )
     try:
         outcome = await operation(correlation)
-        status = _pipeline_task_outcome_status(outcome)
+        status = outcome
     except Exception as exc:
         await record_pipeline_lifecycle_event(
             pipeline_phase=pipeline_phase,
@@ -370,23 +367,19 @@ def record_pipeline_enqueue_event(
     retry_attempt: int | None = None,
     settings: Settings | None = None,
 ) -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(
-            async_record_pipeline_enqueue_event(
-                pipeline_phase=pipeline_phase,
-                document_id=document_id,
-                celery_task_id=celery_task_id,
-                parent_request_id=parent_request_id,
-                retry_attempt=retry_attempt,
-                settings=settings,
-            )
+    ensure_no_running_event_loop(
+        "record_pipeline_enqueue_event",
+        hint="await async_record_pipeline_enqueue_event() instead.",
+    )
+    asyncio.run(
+        async_record_pipeline_enqueue_event(
+            pipeline_phase=pipeline_phase,
+            document_id=document_id,
+            celery_task_id=celery_task_id,
+            parent_request_id=parent_request_id,
+            retry_attempt=retry_attempt,
+            settings=settings,
         )
-        return
-    raise RuntimeError(
-        "record_pipeline_enqueue_event() cannot be used inside a running event loop; "
-        "await async_record_pipeline_enqueue_event() instead."
     )
 
 
@@ -412,8 +405,6 @@ async def _record_pipeline_event_record(
 
 
 def _log_correlation(correlation: CorrelationSnapshot) -> dict[str, Any]:
-    if not isinstance(correlation, CorrelationSnapshot):
-        raise TypeError("correlation must be a CorrelationSnapshot.")
     return correlation.to_logger_extra(
         allowed_fields=(
             "document_id",

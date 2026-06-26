@@ -26,7 +26,7 @@ from tests.app.apply_async_capture import ApplyAsyncCapture
 def _request(
     *,
     task_id: str = "celery-task-id",
-    retries: int = 2,
+    retries: int | None = 2,
     parent_request_id: str = "req_parent",
 ) -> SimpleNamespace:
     return SimpleNamespace(
@@ -66,15 +66,23 @@ def test_celery_task_id_rejects_malformed_values() -> None:
         pipeline.celery_task_id(SimpleNamespace(id=123))
 
 
-def test_celery_retry_attempt_returns_none_for_missing_retries() -> None:
-    assert pipeline.celery_retry_attempt(SimpleNamespace()) is None
+@pytest.mark.parametrize(
+    "celery_request",
+    [SimpleNamespace(), SimpleNamespace(retries=None)],
+)
+def test_celery_retry_attempt_returns_none_for_absent_retries(
+    celery_request,
+) -> None:
+    assert pipeline.celery_retry_attempt(celery_request) is None
 
 
-def test_celery_retry_attempt_returns_present_integer() -> None:
-    assert pipeline.celery_retry_attempt(SimpleNamespace(retries=0)) == 0
+@pytest.mark.parametrize("retries", [0, True])
+def test_celery_retry_attempt_returns_present_integer(retries) -> None:
+    # Celery types retries as int; bool is intentionally accepted as an int subclass.
+    assert pipeline.celery_retry_attempt(SimpleNamespace(retries=retries)) == retries
 
 
-@pytest.mark.parametrize("retries", ["1", None, True])
+@pytest.mark.parametrize("retries", ["1"])
 def test_celery_retry_attempt_rejects_malformed_present_values(retries) -> None:
     with pytest.raises(TypeError, match="retry attempt"):
         pipeline.celery_retry_attempt(SimpleNamespace(retries=retries))
@@ -105,11 +113,6 @@ def test_celery_parent_request_id_rejects_empty_header_values(
 
     with pytest.raises(ValueError, match="parent_request_id"):
         pipeline.celery_parent_request_id(request)
-
-
-def test_log_correlation_requires_correlation_snapshot() -> None:
-    with pytest.raises(TypeError, match="CorrelationSnapshot"):
-        pipeline._log_correlation({"document_id": uuid4()})
 
 
 async def _events_for_document(session_factory, document_id: UUID):
@@ -333,7 +336,7 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
 
 
 @pytest.mark.parametrize(
-    ("enqueue", "task_path", "helper_name"),
+    ("enqueue", "task_path"),
     [
         (
             lambda document_id: pipeline_dispatch.enqueue_document_ocr(
@@ -342,7 +345,6 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 parent_request_id=None,
             ),
             pipeline_tasks.process_document_ocr_task,
-            "enqueue_document_ocr",
         ),
         (
             lambda document_id: pipeline_dispatch.enqueue_document_statements(
@@ -351,7 +353,6 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 parent_request_id=None,
             ),
             pipeline_tasks.process_document_statements_task,
-            "enqueue_document_statements",
         ),
         (
             lambda document_id: pipeline_dispatch.enqueue_document_rag(
@@ -359,7 +360,6 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 parent_request_id=None,
             ),
             pipeline_tasks.process_document_rag_task,
-            "enqueue_document_rag",
         ),
     ],
 )
@@ -367,7 +367,6 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
     monkeypatch,
     enqueue,
     task_path,
-    helper_name,
 ) -> None:
     calls: list[str] = []
     apply_async = ApplyAsyncCapture()
@@ -382,7 +381,7 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
         enqueue(uuid4())
 
     message = str(exc_info.value)
-    assert helper_name in message
+    assert "dispatch_and_record_sync" in message
     assert "async enqueue helper" in message
     assert apply_async.calls + calls == []
 
@@ -703,31 +702,6 @@ async def test_lifecycle_records_started_and_skipped_events(session_factory) -> 
     }
 
 
-async def test_lifecycle_rejects_none_outcome_records_failed_and_propagates(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    request = _request(task_id="invalid-none-outcome-task", retries=0)
-
-    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
-        return None  # type: ignore[return-value]
-
-    with pytest.raises(TypeError, match="Pipeline lifecycle operation"):
-        await run_pipeline_task_lifecycle(
-            document_id=document_id,
-            pipeline_phase="ocr",
-            celery_request=request,
-            operation=operation,
-        )
-
-    events = await _events_for_document(session_factory, document_id)
-    statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "failed"}
-    assert statuses["failed"].level == "error"
-    assert statuses["failed"].error_type == "TypeError"
-    assert "Pipeline lifecycle operation" in statuses["failed"].error_message
-
-
 async def test_lifecycle_completed_duration_contract_failure_propagates(
     monkeypatch,
 ) -> None:
@@ -758,33 +732,6 @@ async def test_lifecycle_completed_duration_contract_failure_propagates(
         )
 
     assert recorded_statuses == ["started"]
-
-
-async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    request = _request(task_id="invalid-outcome-task", retries=1)
-
-    async def operation(
-        _correlation: CorrelationSnapshot,
-    ) -> PipelineTaskOutcome | None:
-        return "skipped"  # type: ignore[return-value]
-
-    with pytest.raises(TypeError, match="Pipeline lifecycle operation"):
-        await run_pipeline_task_lifecycle(
-            document_id=document_id,
-            pipeline_phase="rag",
-            celery_request=request,
-            operation=operation,
-        )
-
-    events = await _events_for_document(session_factory, document_id)
-    statuses = {event.status: event for event in events}
-    assert set(statuses) == {"started", "failed"}
-    assert statuses["failed"].level == "error"
-    assert statuses["failed"].error_type == "TypeError"
-    assert "Pipeline lifecycle operation" in statuses["failed"].error_message
 
 
 @pytest.mark.parametrize(

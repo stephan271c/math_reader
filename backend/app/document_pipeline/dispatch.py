@@ -69,7 +69,6 @@ def enqueue_document_ocr(
         document_id=document_id,
         args=[str(document_id), task_arg],
         parent_request_id=parent_request_id,
-        function_name="enqueue_document_ocr",
         settings=settings,
     )
 
@@ -116,7 +115,6 @@ def enqueue_document_statements(
         document_id=document_id,
         args=_document_statements_args(document_id, task_arg, force_refresh),
         parent_request_id=parent_request_id,
-        function_name="enqueue_document_statements",
         settings=settings,
     )
 
@@ -156,7 +154,6 @@ def enqueue_document_rag(
         document_id=document_id,
         args=[str(document_id)],
         parent_request_id=parent_request_id,
-        function_name="enqueue_document_rag",
         settings=settings,
     )
 
