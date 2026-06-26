@@ -4,8 +4,11 @@ import ast
 import importlib
 import importlib.util
 import inspect
+from collections.abc import Iterator
 from pathlib import Path
 
+
+BACKEND_ROOT = Path(__file__).parents[3]
 
 DELETED_PACKAGE_SUFFIXES = (
     "models",
@@ -71,79 +74,147 @@ DOCUMENT_NAMESPACE_PACKAGES = {
         "chat_anchors",
         "documents",
     },
-    "app.documents.selection": {"resolution"},
+    "app.documents.selection": {
+        "resolution",
+        "response_drafts",
+        "statement_expansion",
+    },
     "app.documents.serialization": {"documents", "statements"},
 }
 
 
-def test_deleted_package_import_paths_are_absent() -> None:
-    root = Path(__file__).parents[3]
+def iter_python_sources() -> Iterator[Path]:
     current_file = Path(__file__).resolve()
-    deleted_prefixes = tuple(f"app.{suffix}." for suffix in DELETED_PACKAGE_SUFFIXES)
-
-    for search_root in (root / "app", root / "tests" / "app"):
+    for search_root in (BACKEND_ROOT / "app", BACKEND_ROOT / "tests" / "app"):
         for path in search_root.rglob("*.py"):
-            if path.resolve() == current_file:
-                continue
-            text = path.read_text(encoding="utf-8")
-            stale_imports = [prefix for prefix in deleted_prefixes if prefix in text]
-            assert stale_imports == [], (
-                f"{path} contains stale imports: {stale_imports}"
-            )
+            if path.resolve() != current_file:
+                yield path
 
 
-def test_removed_document_flat_modules_are_absent() -> None:
-    for module_name in REMOVED_DOCUMENT_FLAT_MODULES:
-        assert importlib.util.find_spec(f"app.documents.{module_name}") is None
+def iter_import_references(path: Path) -> Iterator[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name
+        elif isinstance(node, ast.ImportFrom):
+            module_name = _import_from_module_name(path, node)
+            if module_name is not None:
+                yield module_name
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                if module_name is None:
+                    yield alias.name
+                else:
+                    yield f"{module_name}.{alias.name}"
 
 
-def test_removed_document_flat_import_paths_are_absent() -> None:
-    root = Path(__file__).parents[3]
-    current_file = Path(__file__).resolve()
-    removed_module_names = set(REMOVED_DOCUMENT_FLAT_MODULES)
-    removed_modules = {
+def assert_no_import_references(
+    forbidden: set[str] | tuple[str, ...],
+    *,
+    message: str,
+) -> None:
+    forbidden_refs = set(forbidden)
+    stale_imports: list[tuple[Path, str]] = []
+    for path in iter_python_sources():
+        for reference in iter_import_references(path):
+            if any(
+                reference == forbidden_ref or reference.startswith(f"{forbidden_ref}.")
+                for forbidden_ref in forbidden_refs
+            ):
+                stale_imports.append((path, reference))
+
+    assert stale_imports == [], message
+
+
+def disallowed_document_namespace_imports() -> list[str]:
+    disallowed_imports: list[str] = []
+    for path in iter_python_sources():
+        for reference in iter_import_references(path):
+            for (
+                package_name,
+                allowed_child_names,
+            ) in DOCUMENT_NAMESPACE_PACKAGES.items():
+                package_prefix = f"{package_name}."
+                if not reference.startswith(package_prefix):
+                    continue
+
+                child_segment = reference.removeprefix(package_prefix).split(".", 1)[0]
+                if child_segment not in allowed_child_names:
+                    relative_path = path.relative_to(BACKEND_ROOT)
+                    disallowed_imports.append(
+                        f"{relative_path}: {reference} imports disallowed "
+                        f"{package_name} child segment {child_segment!r}"
+                    )
+
+    return disallowed_imports
+
+
+def _import_from_module_name(path: Path, node: ast.ImportFrom) -> str | None:
+    if node.level == 0:
+        return node.module
+
+    current_package = _module_path(path)
+    if path.name != "__init__.py":
+        current_package = current_package.rsplit(".", 1)[0]
+
+    parts = current_package.split(".")
+    if node.level > 1:
+        parts = parts[: -(node.level - 1)]
+    if node.module:
+        parts.extend(node.module.split("."))
+    return ".".join(part for part in parts if part)
+
+
+def _module_path(path: Path) -> str:
+    relative = path.relative_to(BACKEND_ROOT).with_suffix("")
+    if relative.name == "__init__":
+        relative = relative.parent
+    return ".".join(relative.parts)
+
+
+def test_legacy_compatibility_shims_are_absent() -> None:
+    removed_document_modules = {
         f"app.documents.{module_name}" for module_name in REMOVED_DOCUMENT_FLAT_MODULES
     }
+    for module_name in removed_document_modules:
+        assert importlib.util.find_spec(module_name) is None
 
-    for search_root in (root / "app", root / "tests" / "app"):
-        for path in search_root.rglob("*.py"):
-            if path.resolve() == current_file:
-                continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            stale_imports: list[str] = []
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom):
-                    if node.module in removed_modules:
-                        stale_imports.append(node.module)
-                    elif node.module == "app.documents":
-                        stale_imports.extend(
-                            f"app.documents.{alias.name}"
-                            for alias in node.names
-                            if alias.name in removed_module_names
-                        )
-                    elif node.module in DOCUMENT_NAMESPACE_PACKAGES:
-                        stale_imports.extend(
-                            f"{node.module}.{alias.name}"
-                            for alias in node.names
-                            if alias.name
-                            not in DOCUMENT_NAMESPACE_PACKAGES[node.module]
-                        )
-                elif isinstance(node, ast.Import):
-                    stale_imports.extend(
-                        alias.name
-                        for alias in node.names
-                        if alias.name in removed_modules
-                        or any(
-                            alias.name.startswith(f"{module_name}.")
-                            for module_name in removed_modules
-                        )
-                    )
-            assert stale_imports == [], (
-                f"{path} contains stale document imports: {stale_imports}"
-            )
+    assert_no_import_references(
+        {f"app.{suffix}" for suffix in DELETED_PACKAGE_SUFFIXES},
+        message="Source contains stale imports for removed app package paths.",
+    )
+    assert_no_import_references(
+        removed_document_modules,
+        message="Source contains stale imports for removed document flat modules.",
+    )
+
+    tool_package = importlib.import_module("app.chat.agent.tool")
+    assert "__all__" not in vars(tool_package)
+    assert "build_pdf_chat_tools" not in vars(tool_package)
+
+    runtime_module = importlib.import_module("app.chat.agent.runtime")
+    assert "PDF_CHAT_CHECKPOINT_NS" not in vars(runtime_module)
+    assert "pdf_chat_agent_config" not in vars(runtime_module)
+
+    assert importlib.util.find_spec("app.chat.agent.webapp") is None
 
 
-def test_document_namespace_packages_do_not_reexport_symbols() -> None:
+def test_document_namespace_imports_use_allowed_child_modules() -> None:
+    assert disallowed_document_namespace_imports() == []
+
+
+def test_domain_namespace_packages_do_not_reexport_symbols() -> None:
+    for module_name in DOMAIN_ROOTS:
+        module = importlib.import_module(module_name)
+        assert "__all__" not in vars(module)
+
+    for module_name, exported_names in PACKAGE_ROOT_EXPORTS.items():
+        module = importlib.import_module(module_name)
+        leaked_names = exported_names & vars(module).keys()
+        assert leaked_names == set()
+
     for package_name, child_module_names in DOCUMENT_NAMESPACE_PACKAGES.items():
         package = importlib.import_module(package_name)
         assert "__all__" not in vars(package)
@@ -157,31 +228,6 @@ def test_document_namespace_packages_do_not_reexport_symbols() -> None:
             }
             leaked_names = child_public_names & vars(package).keys()
             assert leaked_names == set()
-
-
-def test_domain_package_roots_do_not_reexport_symbols() -> None:
-    for module_name in DOMAIN_ROOTS:
-        module = importlib.import_module(module_name)
-        assert "__all__" not in vars(module)
-
-    for module_name, exported_names in PACKAGE_ROOT_EXPORTS.items():
-        module = importlib.import_module(module_name)
-        leaked_names = exported_names & vars(module).keys()
-        assert leaked_names == set()
-
-
-def test_chat_agent_compatibility_shims_are_absent() -> None:
-    tool_package = importlib.import_module("app.chat.agent.tool")
-
-    assert "__all__" not in vars(tool_package)
-    assert "build_pdf_chat_tools" not in vars(tool_package)
-
-    runtime_module = importlib.import_module("app.chat.agent.runtime")
-    assert "PDF_CHAT_CHECKPOINT_NS" not in vars(runtime_module)
-    assert "pdf_chat_agent_config" not in vars(runtime_module)
-
-    deleted_webapp_module = ".".join(("app", "chat", "agent", "webapp"))
-    assert importlib.util.find_spec(deleted_webapp_module) is None
 
 
 def test_key_services_are_importable_from_concrete_modules() -> None:

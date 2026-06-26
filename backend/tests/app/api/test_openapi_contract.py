@@ -1,18 +1,82 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+
+import pytest
+
+from app.core.config import Settings
+from app.main import create_app
+
+
+HTTP_METHODS = {"delete", "get", "patch", "post", "put"}
+ERROR_RESPONSE_REF = {"$ref": "#/components/schemas/ErrorResponse"}
+SHARED_ERROR_STATUS_CODES = {"400", "404", "409", "415", "422", "500", "503"}
+ERROR_RESPONSE_OMISSION_EXCEPTIONS: dict[tuple[str, str], dict[str, str]] = {}
+
+
+@pytest.fixture(scope="module")
+def openapi_schema() -> dict:
+    app = create_app(
+        Settings(
+            _env_file=None,
+            ocr_enabled=False,
+            ocr_manage_container=False,
+            pdf_chat_test_mode="echo",
+        )
+    )
+    return app.openapi()
+
 
 def _operation(schema: dict, path: str, method: str) -> dict:
     return schema["paths"][path][method]
 
 
-def test_openapi_uses_stable_operation_ids(app) -> None:
-    schema = app.openapi()
+def _schema_properties(schema: dict, schema_name: str) -> dict:
+    return schema["components"]["schemas"][schema_name]["properties"]
 
+
+def _schema_candidates(schema_fragment: dict) -> list[dict]:
+    candidates = schema_fragment.get("anyOf", [schema_fragment])
+    return [candidate for candidate in candidates if isinstance(candidate, dict)]
+
+
+def _assert_selection_offset_range(schema_fragment: dict) -> None:
+    candidates = _schema_candidates(schema_fragment)
+    assert any(
+        "SelectionOffsetRange" in str(candidate.get("$ref", ""))
+        for candidate in candidates
+    )
+    assert not any(
+        candidate.get("additionalProperties") is True for candidate in candidates
+    )
+
+
+def _assert_non_negative_sentence_indices(schema_fragment: dict) -> None:
+    array_candidates = [
+        candidate
+        for candidate in _schema_candidates(schema_fragment)
+        if candidate.get("type") == "array"
+    ]
+    assert len(array_candidates) == 1
+    sentence_indices = array_candidates[0]
+    assert sentence_indices["items"]["type"] == "integer"
+    assert sentence_indices["items"]["minimum"] == 0
+
+
+def _operations(schema: dict) -> Iterator[tuple[str, str, dict]]:
+    for path, path_item in schema["paths"].items():
+        for method, operation in path_item.items():
+            if method in HTTP_METHODS:
+                yield method, path, operation
+
+
+def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     expected = {
         ("post", "/api/v1/projects"): "createProject",
         ("get", "/api/v1/projects"): "listProjects",
         ("get", "/api/v1/projects/{project_id}"): "getProject",
         ("patch", "/api/v1/projects/{project_id}"): "updateProject",
+        ("delete", "/api/v1/projects/{project_id}"): "deleteProject",
         ("get", "/api/v1/projects/{project_id}/documents"): "listProjectDocuments",
         (
             "post",
@@ -58,6 +122,18 @@ def test_openapi_uses_stable_operation_ids(app) -> None:
             "delete",
             "/api/v1/documents/{document_id}/chat-anchors/{anchor_id}",
         ): "deleteDocumentChatAnchor",
+        (
+            "post",
+            "/api/v1/documents/{document_id}/statements/resume",
+        ): "resumeDocumentStatements",
+        (
+            "get",
+            "/api/v1/documents/{document_id}/statement-catalog",
+        ): "listDocumentStatementCatalog",
+        (
+            "get",
+            "/api/v1/documents/{document_id}/statements/{statement_index}",
+        ): "getDocumentStatementDetail",
         ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
         (
             "post",
@@ -86,14 +162,18 @@ def test_openapi_uses_stable_operation_ids(app) -> None:
         ): "getObservabilityUsageSummary",
     }
 
-    for (method, path), operation_id in expected.items():
-        assert _operation(schema, path, method)["operationId"] == operation_id
+    actual = {
+        (method, path): operation["operationId"]
+        for method, path, operation in _operations(openapi_schema)
+    }
+
+    assert actual == expected
+    assert len(actual) == 34
 
 
-def test_openapi_documents_binary_pdf_response(app) -> None:
-    schema = app.openapi()
+def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
     content = _operation(
-        schema,
+        openapi_schema,
         "/api/v1/documents/{document_id}/pdf",
         "get",
     )["responses"]["200"]["content"]
@@ -105,15 +185,14 @@ def test_openapi_documents_binary_pdf_response(app) -> None:
     }
 
     original_content = _operation(
-        schema,
+        openapi_schema,
         "/api/v1/documents/{document_id}/pdf/original",
         "get",
     )["responses"]["200"]["content"]
     assert original_content == content
 
 
-def test_openapi_documents_chat_stream_responses(app) -> None:
-    schema = app.openapi()
+def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
     paths = [
         "/api/v1/chat/threads/{thread_id}/runs/stream",
         "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
@@ -121,62 +200,51 @@ def test_openapi_documents_chat_stream_responses(app) -> None:
     ]
 
     for path in paths:
-        content = _operation(schema, path, "post")["responses"]["200"]["content"]
+        content = _operation(openapi_schema, path, "post")["responses"]["200"][
+            "content"
+        ]
         assert set(content) == {"text/event-stream"}
         assert content["text/event-stream"]["schema"] == {"type": "string"}
 
 
-def _references_selection_offset_range(schema_fragment: dict) -> bool:
-    candidates = schema_fragment.get("anyOf", [schema_fragment])
-    return any(
-        isinstance(candidate, dict)
-        and "SelectionOffsetRange" in str(candidate.get("$ref", ""))
-        for candidate in candidates
+@pytest.mark.parametrize(
+    ("schema_name", "field_name"),
+    [
+        ("DocumentChatAnchorCreate", "source_offsets"),
+        ("DocumentChatAnchorRead", "source_offsets"),
+        ("ActiveSelectionRequest", "source_offsets"),
+    ],
+)
+def test_openapi_selection_source_offsets_use_typed_schema(
+    openapi_schema: dict,
+    schema_name: str,
+    field_name: str,
+) -> None:
+    _assert_selection_offset_range(
+        _schema_properties(openapi_schema, schema_name)[field_name]
     )
 
 
-def test_openapi_chat_anchor_source_offsets_use_typed_schema(app) -> None:
-    schema = app.openapi()
-
-    for schema_name in ("DocumentChatAnchorCreate", "DocumentChatAnchorRead"):
-        source_offsets = schema["components"]["schemas"][schema_name]["properties"][
-            "source_offsets"
-        ]
-        assert _references_selection_offset_range(source_offsets)
-        assert not any(
-            candidate.get("additionalProperties") is True
-            for candidate in source_offsets.get("anyOf", [source_offsets])
-            if isinstance(candidate, dict)
-        )
-
-
-def test_openapi_active_selection_exposes_resolved_selection_fields(app) -> None:
-    schema = app.openapi()
-    properties = schema["components"]["schemas"]["ActiveSelectionRequest"]["properties"]
-
-    assert _references_selection_offset_range(properties["source_offsets"])
-    sentence_indices = properties["sentence_indices"]["anyOf"][0]
-    assert sentence_indices["type"] == "array"
-    assert sentence_indices["items"]["type"] == "integer"
-    assert sentence_indices["items"]["minimum"] == 0
-
-
-def test_openapi_document_chat_anchor_sentence_indices_are_non_negative_integers(
-    app,
+@pytest.mark.parametrize(
+    ("schema_name", "field_name"),
+    [
+        ("DocumentChatAnchorCreate", "sentence_indices"),
+        ("DocumentChatAnchorRead", "sentence_indices"),
+        ("ActiveSelectionRequest", "sentence_indices"),
+    ],
+)
+def test_openapi_selection_sentence_indices_are_non_negative_integers(
+    openapi_schema: dict,
+    schema_name: str,
+    field_name: str,
 ) -> None:
-    schema = app.openapi()
-
-    for schema_name in ("DocumentChatAnchorCreate", "DocumentChatAnchorRead"):
-        properties = schema["components"]["schemas"][schema_name]["properties"]
-        sentence_indices = properties["sentence_indices"]["anyOf"][0]
-        assert sentence_indices["type"] == "array"
-        assert sentence_indices["items"]["type"] == "integer"
-        assert sentence_indices["items"]["minimum"] == 0
+    _assert_non_negative_sentence_indices(
+        _schema_properties(openapi_schema, schema_name)[field_name]
+    )
 
 
-def test_openapi_chat_message_metadata_remains_extensible(app) -> None:
-    schema = app.openapi()
-    metadata_json = schema["components"]["schemas"]["ChatMessageRead"]["properties"][
+def test_openapi_chat_message_metadata_remains_extensible(openapi_schema: dict) -> None:
+    metadata_json = _schema_properties(openapi_schema, "ChatMessageRead")[
         "metadata_json"
     ]
 
@@ -184,19 +252,17 @@ def test_openapi_chat_message_metadata_remains_extensible(app) -> None:
     assert object_schema == {"additionalProperties": True, "type": "object"}
 
 
-def test_openapi_declares_shared_error_response_schema(app) -> None:
-    schema = app.openapi()
+def test_openapi_declares_shared_error_response_schema(openapi_schema: dict) -> None:
+    assert "ErrorResponse" in openapi_schema["components"]["schemas"]
 
-    assert "ErrorResponse" in schema["components"]["schemas"]
-    responses = _operation(schema, "/api/v1/projects/{project_id}", "get")["responses"]
-    for status_code in ("404", "409", "415", "422", "500", "503"):
-        content = responses[status_code]["content"]["application/json"]
-        assert content["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
+    for method, path, operation in _operations(openapi_schema):
+        responses = operation["responses"]
+        allowed_omissions = set(
+            ERROR_RESPONSE_OMISSION_EXCEPTIONS.get((method, path), {})
+        )
+        missing = SHARED_ERROR_STATUS_CODES - responses.keys() - allowed_omissions
+        assert missing == set(), (method, path, missing)
 
-    annotated_pdf_responses = _operation(
-        schema,
-        "/api/v1/documents/{document_id}/pdf/annotated",
-        "put",
-    )["responses"]
-    content = annotated_pdf_responses["415"]["content"]["application/json"]
-    assert content["schema"] == {"$ref": "#/components/schemas/ErrorResponse"}
+        for status_code in sorted(SHARED_ERROR_STATUS_CODES & responses.keys()):
+            content = responses[status_code]["content"]["application/json"]
+            assert content["schema"] == ERROR_RESPONSE_REF, (method, path, status_code)

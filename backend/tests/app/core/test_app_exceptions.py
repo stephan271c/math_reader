@@ -98,16 +98,27 @@ async def test_http_exception_handler_returns_not_found_error_response(client) -
 
 
 async def test_http_exception_handler_returns_method_not_allowed_error_response(
+    app,
     client,
 ) -> None:
-    response = await client.put("/api/v1/projects")
+    @app.get("/method-not-allowed-test")
+    async def method_not_allowed_test() -> dict[str, bool]:
+        return {"ok": True}
+
+    response = await client.post(
+        "/method-not-allowed-test",
+        headers={"X-Request-ID": "req_405"},
+    )
 
     assert response.status_code == 405
-    assert response.headers["allow"]
+    assert set(response.headers["allow"].split(", ")) >= {"GET"}
     error = _error(response)
-    assert error["code"] == "http_method_not_allowed"
-    assert error["message"] == "Method Not Allowed"
-    assert error["details"] == {}
+    assert error == {
+        "code": "http_method_not_allowed",
+        "message": "Method Not Allowed",
+        "details": {},
+        "request_id": "req_405",
+    }
 
 
 async def test_unexpected_exception_handler_returns_safe_error(app) -> None:
