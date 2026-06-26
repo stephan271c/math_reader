@@ -145,6 +145,4 @@ def resolve_report_path(
     output_path = default_report_path(
         processed_dir, paper_id, report_name, bucket=bucket
     )
-    output_dir = output_path.parent
-    output_dir.mkdir(parents=True, exist_ok=True)
     return output_path

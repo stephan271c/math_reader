@@ -362,6 +362,34 @@ class VerifyGoldSetTests(unittest.TestCase):
                 expected,
             )
 
+    def test_resolve_report_path_does_not_create_default_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            statements_path = (
+                root / "data" / "201-300" / "2012.40009" / "statements.json"
+            )
+            statements_path.parent.mkdir(parents=True, exist_ok=True)
+            statements_path.write_text('{"statements": []}', encoding="utf-8")
+
+            report_path = resolve_report_path(
+                "2012.40009",
+                statements_path,
+                root / "processed_output",
+                [],
+                "verification_report.json",
+            )
+
+            self.assertEqual(
+                report_path,
+                root
+                / "processed_output"
+                / "201-300"
+                / "2012.40009"
+                / "llm_output"
+                / "verification_report.json",
+            )
+            self.assertFalse(report_path.parent.exists())
+
     def test_gold_statement_and_proof_schema_matches_on_statement_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -615,6 +643,27 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["gold_total"], 0)
             self.assertEqual(report["summary"]["output_total"], 0)
+
+    def test_verify_paper_creates_report_parent_before_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            paper_id = "9999.00006b"
+            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
+            statements_path = self._write_statements(data_dir, paper_id, [])
+            self._write_llm_part(llm_output_dir, paper_id, 1, [])
+
+            report = verify_paper(
+                paper_id=paper_id,
+                statements_path=statements_path,
+                processed_dir=root / "processed_output",
+                cfg=ThresholdConfig.from_preset("balanced"),
+                lookahead=120,
+                report_name="nested/verification_report.json",
+            )
+
+            report_path = llm_output_dir / "nested" / "verification_report.json"
+            self.assertEqual(report["report_path"], str(report_path))
+            self.assertTrue(report_path.is_file())
 
     def test_missing_llm_output_directory_fails_fast(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1761,6 +1810,37 @@ class VerifyGoldSetTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--processed-dir", result.stderr)
+
+    def test_cli_missing_paper_id_statements_returns_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            data_dir = root / "data"
+            processed_dir = root / "processed_output"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            processed_dir.mkdir(parents=True, exist_ok=True)
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "doc_processing.research_pipeline.s06_analysis.run_verify_gold_set",
+                    "--paper-id",
+                    "9999.40404",
+                    "--data-dir",
+                    str(data_dir),
+                    "--processed-dir",
+                    str(processed_dir),
+                ],
+                cwd=Path(__file__).resolve().parents[4],
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(
+                "Error: statements.json not found for paper 9999.40404",
+                result.stdout,
+            )
 
     def test_compare_paper_exact_match_is_stable_with_hopeless_long_candidates(
         self,

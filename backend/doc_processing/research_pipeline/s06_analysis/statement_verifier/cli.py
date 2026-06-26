@@ -70,13 +70,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def collect_paper_ids(args: argparse.Namespace) -> list[tuple[str, Path]]:
+def collect_paper_ids(
+    args: argparse.Namespace,
+) -> tuple[list[tuple[str, Path]], str | None]:
     pairs: list[tuple[str, Path]] = []
     if args.paper_id:
         statements_path = find_statements_file(args.paper_id, args.data_dir)
         if statements_path is None:
-            raise SystemExit(
-                f"Error: statements.json not found for paper {args.paper_id}"
+            return (
+                pairs,
+                f"Error: statements.json not found for paper {args.paper_id}",
             )
         pairs.append((args.paper_id, statements_path))
 
@@ -84,7 +87,7 @@ def collect_paper_ids(args: argparse.Namespace) -> list[tuple[str, Path]]:
         for statements_path in find_all_statements_files(args.data_dir):
             pairs.append((statements_path.parent.name, statements_path))
 
-    return pairs
+    return pairs, None
 
 
 def main() -> int:
@@ -125,10 +128,9 @@ def main() -> int:
         "resolved_report_name": args.resolved_report_name,
     }
 
-    try:
-        papers = collect_paper_ids(args)
-    except SystemExit as exc:
-        print(exc)
+    papers, selection_error = collect_paper_ids(args)
+    if selection_error is not None:
+        print(selection_error)
         return 1
 
     reports: list[dict[str, Any]] = []

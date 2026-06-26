@@ -307,38 +307,6 @@ def _signature_counts(
     ]
 
 
-def _increment_metric(
-    kind_metrics: dict[str, dict[str, int]], kind: str, field_name: str, value: int
-) -> None:
-    kind_metrics.setdefault(kind, _empty_metrics())
-    kind_metrics[kind][field_name] += value
-
-
-def _update_mention_kind_metrics(
-    kind_metrics: dict[str, dict[str, int]],
-    counter: Counter[str],
-    signature_by_id: dict[str, ReferenceSignature],
-    field_name: str,
-) -> None:
-    for sig_id, value in counter.items():
-        signature = signature_by_id.get(sig_id)
-        if signature is None:
-            continue
-        _increment_metric(kind_metrics, signature.kind or "unknown", field_name, value)
-
-
-def _update_link_kind_metrics(
-    kind_metrics: dict[str, dict[str, int]],
-    counter: Counter[str],
-    kind_by_id: dict[str, str],
-    field_name: str,
-) -> None:
-    for sig_id, value in counter.items():
-        _increment_metric(
-            kind_metrics, kind_by_id.get(sig_id, "unknown"), field_name, value
-        )
-
-
 def _build_statement_diff(
     *,
     gold_mention_signatures: list[ReferenceSignature],
@@ -375,28 +343,41 @@ def _build_statement_diff(
     extra_link_counter = predicted_link_counter - gold_link_counter
 
     by_kind: dict[str, dict[str, int]] = {}
-    _update_mention_kind_metrics(by_kind, gold_counter, signature_by_id, "gold_total")
-    _update_mention_kind_metrics(by_kind, found_counter, signature_by_id, "found_total")
-    _update_mention_kind_metrics(
-        by_kind, missing_counter, signature_by_id, "missing_total"
+
+    def add_kind_metric(kind: str, field_name: str, value: int) -> None:
+        by_kind.setdefault(kind or "unknown", _empty_metrics())
+        by_kind[kind or "unknown"][field_name] += value
+
+    mention_metric_sources = (
+        (gold_counter, "gold_total"),
+        (found_counter, "found_total"),
+        (missing_counter, "missing_total"),
+        (extra_counter, "extra_total"),
     )
-    _update_mention_kind_metrics(by_kind, extra_counter, signature_by_id, "extra_total")
-    _update_link_kind_metrics(
-        by_kind, gold_link_counter, link_kind_by_id, "gold_link_total"
+    for counter, field_name in mention_metric_sources:
+        for sig_id, value in counter.items():
+            signature = signature_by_id.get(sig_id)
+            if signature is None:
+                continue
+            add_kind_metric(signature.kind or "unknown", field_name, value)
+
+    link_metric_sources = (
+        (gold_link_counter, "gold_link_total"),
+        (correct_link_counter, "correct_link_total"),
+        (missing_link_counter, "missing_link_total"),
+        (extra_link_counter, "extra_pred_link_total"),
     )
-    _update_link_kind_metrics(
-        by_kind, correct_link_counter, link_kind_by_id, "correct_link_total"
+    for counter, field_name in link_metric_sources:
+        for sig_id, value in counter.items():
+            add_kind_metric(link_kind_by_id.get(sig_id, "unknown"), field_name, value)
+
+    unavailable_metric_sources = (
+        (gold_mention_unavailable, "gold_mention_unavailable_total"),
+        (gold_link_unavailable, "gold_link_unavailable_total"),
     )
-    _update_link_kind_metrics(
-        by_kind, missing_link_counter, link_kind_by_id, "missing_link_total"
-    )
-    _update_link_kind_metrics(
-        by_kind, extra_link_counter, link_kind_by_id, "extra_pred_link_total"
-    )
-    for kind, value in gold_mention_unavailable.items():
-        _increment_metric(by_kind, kind, "gold_mention_unavailable_total", value)
-    for kind, value in gold_link_unavailable.items():
-        _increment_metric(by_kind, kind, "gold_link_unavailable_total", value)
+    for counter, field_name in unavailable_metric_sources:
+        for kind, value in counter.items():
+            add_kind_metric(kind, field_name, value)
 
     return ReferenceStatementDiff(
         status="ok",
