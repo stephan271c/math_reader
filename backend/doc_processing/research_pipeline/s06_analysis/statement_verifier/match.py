@@ -331,7 +331,7 @@ def compare_paper(
         results.append(entry)
 
     if reorder_recovery_enabled:
-        reorder_recovery(
+        results = reorder_recovery(
             results,
             gold_statements,
             candidates,

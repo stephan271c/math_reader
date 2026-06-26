@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from doc_processing.matching.scoring import CompositeWeights
 
 from .match_status import is_full_match
@@ -66,18 +68,19 @@ def reorder_recovery(
     by_type: dict[str, list[int]],
     *,
     composite_weights: CompositeWeights | None = None,
-) -> None:
+) -> list[MatchResult]:
     """Second pass: bipartite matching for remaining missing statements."""
+    updated_results = list(results)
     missing_positions = [
         idx for idx, result in enumerate(results) if result.result == "missing"
     ]
     if not missing_positions:
-        return
+        return updated_results
 
     gold_by_index = {gold.index: gold for gold in gold_statements}
     available_candidates = [idx for idx in range(len(candidates)) if idx not in used]
     if not available_candidates:
-        return
+        return updated_results
 
     local_of = {
         candidate_idx: local_idx
@@ -122,7 +125,7 @@ def reorder_recovery(
         edge_data.append(edge_map)
 
     if not any(adjacency):
-        return
+        return updated_results
 
     matching = hopcroft_karp(adjacency, len(available_candidates))
     for left, right in enumerate(matching):
@@ -136,10 +139,14 @@ def reorder_recovery(
         position = missing_positions[left]
         used.add(scored.index)
 
-        result = results[position]
-        result.result = "matched"
-        result.reason = "matched_second_pass_reorder"
-        result.match_quality = "exact"
-        result.recovered_out_of_window = False
-        result.best_same_type_candidate = scored_to_candidate_report(scored)
-        result.coverage_metrics = build_coverage_metrics(scored, cfg)
+        updated_results[position] = replace(
+            results[position],
+            result="matched",
+            reason="matched_second_pass_reorder",
+            match_quality="exact",
+            recovered_out_of_window=False,
+            best_same_type_candidate=scored_to_candidate_report(scored),
+            coverage_metrics=build_coverage_metrics(scored, cfg),
+        )
+
+    return updated_results

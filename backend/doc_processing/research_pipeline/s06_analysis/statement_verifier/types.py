@@ -325,7 +325,7 @@ class ReferenceAnalysisReport:
         }
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class MatchResult:
     gold_index: int
     gold_type: str
@@ -340,6 +340,31 @@ class MatchResult:
     best_same_type_candidate: CandidateReport | None
     best_cross_type_candidate: CandidateReport | None
     reference_comparison: ReferenceStatementDiff | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            self.result in ("matched", "covered")
+            and self.best_same_type_candidate is None
+        ):
+            raise ValueError(
+                f"{self.result!r} MatchResult requires best_same_type_candidate"
+            )
+        if self.result == "matched" and self.match_quality != "exact":
+            raise ValueError("'matched' MatchResult requires match_quality='exact'")
+        if self.result == "covered":
+            if self.match_quality != "covered":
+                raise ValueError(
+                    "'covered' MatchResult requires match_quality='covered'"
+                )
+            if self.coverage_metrics is None:
+                raise ValueError("'covered' MatchResult requires coverage_metrics")
+        if (
+            self.result in ("missing", "truncated_like", "type_mismatch")
+            and self.match_quality != "none"
+        ):
+            raise ValueError(
+                f"{self.result!r} MatchResult requires match_quality='none'"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {

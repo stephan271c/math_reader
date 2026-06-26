@@ -20,6 +20,9 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.io import 
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.match import (
     compare_paper,
 )
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.recovery import (
+    reorder_recovery,
+)
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_eval import (
     LoadedPaper,
@@ -38,6 +41,8 @@ from doc_processing.matching.scoring import (
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
+    CandidateReport,
+    CoverageMetrics,
     GoldStatement,
     MatchResult,
     tokenize_norm,
@@ -103,7 +108,29 @@ class VerifyGoldSetTests(unittest.TestCase):
             index_in_part=idx,
         )
 
+    def _candidate_report(self) -> CandidateReport:
+        return CandidateReport(
+            part_file="part_001.json",
+            part_number=1,
+            index_in_part=0,
+            global_index=0,
+            type="definition",
+            excerpt="alpha beta gamma",
+            metrics={},
+        )
+
+    def _coverage_metrics(self) -> CoverageMetrics:
+        return CoverageMetrics(
+            token_recall=1.0,
+            token_precision=1.0,
+            accepted_by="coverage_tier",
+        )
+
     def _mk_match(self, result: str, match_quality: str = "none") -> MatchResult:
+        best_same_type_candidate = (
+            self._candidate_report() if result in ("matched", "covered") else None
+        )
+        coverage_metrics = self._coverage_metrics() if result == "covered" else None
         return MatchResult(
             gold_index=1,
             gold_type="definition",
@@ -113,11 +140,62 @@ class VerifyGoldSetTests(unittest.TestCase):
             result=result,
             reason=f"test_{result}",
             match_quality=match_quality,
-            coverage_metrics=None,
+            coverage_metrics=coverage_metrics,
             recovered_out_of_window=False,
-            best_same_type_candidate=None,
+            best_same_type_candidate=best_same_type_candidate,
             best_cross_type_candidate=None,
         )
+
+    def test_match_result_rejects_matched_without_same_type_candidate(self) -> None:
+        with self.assertRaisesRegex(ValueError, "requires best_same_type_candidate"):
+            MatchResult(
+                gold_index=1,
+                gold_type="definition",
+                gold_label=None,
+                gold_line_number=1,
+                gold_excerpt="alpha beta gamma",
+                result="matched",
+                reason="test",
+                match_quality="exact",
+                coverage_metrics=None,
+                recovered_out_of_window=False,
+                best_same_type_candidate=None,
+                best_cross_type_candidate=None,
+            )
+
+    def test_match_result_rejects_covered_without_coverage_metrics(self) -> None:
+        with self.assertRaisesRegex(ValueError, "requires coverage_metrics"):
+            MatchResult(
+                gold_index=1,
+                gold_type="definition",
+                gold_label=None,
+                gold_line_number=1,
+                gold_excerpt="alpha beta gamma",
+                result="covered",
+                reason="test",
+                match_quality="covered",
+                coverage_metrics=None,
+                recovered_out_of_window=False,
+                best_same_type_candidate=self._candidate_report(),
+                best_cross_type_candidate=None,
+            )
+
+    def test_match_result_rejects_missing_with_non_none_match_quality(self) -> None:
+        with self.assertRaisesRegex(ValueError, "requires match_quality='none'"):
+            MatchResult(
+                gold_index=1,
+                gold_type="definition",
+                gold_label=None,
+                gold_line_number=1,
+                gold_excerpt="alpha beta gamma",
+                result="missing",
+                reason="test",
+                match_quality="exact",
+                coverage_metrics=None,
+                recovered_out_of_window=False,
+                best_same_type_candidate=None,
+                best_cross_type_candidate=None,
+            )
 
     def test_equivalent_theorem_formatting_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1435,6 +1513,44 @@ class VerifyGoldSetTests(unittest.TestCase):
                 )
             )
             self.assertTrue(with_recovery["config"]["reorder_recovery"])
+
+    def test_reorder_recovery_replaces_entries_without_mutating_originals(
+        self,
+    ) -> None:
+        gold = self._mk_gold(1, "theorem", "alpha beta gamma delta epsilon")
+        candidate = self._mk_candidate(0, "theorem", "alpha beta gamma delta epsilon")
+        original = MatchResult(
+            gold_index=1,
+            gold_type="theorem",
+            gold_label=None,
+            gold_line_number=None,
+            gold_excerpt="alpha beta gamma delta epsilon",
+            result="missing",
+            reason="no_acceptable_same_type_match",
+            match_quality="none",
+            coverage_metrics=None,
+            recovered_out_of_window=False,
+            best_same_type_candidate=None,
+            best_cross_type_candidate=None,
+        )
+        results = [original]
+
+        updated = reorder_recovery(
+            results,
+            [gold],
+            [candidate],
+            ThresholdConfig.from_preset("balanced"),
+            set(),
+            {"theorem": [0]},
+        )
+
+        self.assertIs(results[0], original)
+        self.assertEqual(original.result, "missing")
+        self.assertIsNot(updated[0], original)
+        self.assertEqual(updated[0].result, "matched")
+        self.assertEqual(updated[0].reason, "matched_second_pass_reorder")
+        self.assertEqual(updated[0].match_quality, "exact")
+        self.assertIsNotNone(updated[0].best_same_type_candidate)
 
     def test_report_json_includes_report_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

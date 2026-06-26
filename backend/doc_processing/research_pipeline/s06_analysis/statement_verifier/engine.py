@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -135,8 +136,13 @@ def verify_paper(
             unavailable_reason=unavailable_reason,
             include_diagnostics=config.include_diagnostics,
         )
-        for match in matches:
-            match.reference_comparison = per_statement_ref_diff.get(match.gold_index)
+        matches = [
+            replace(
+                match,
+                reference_comparison=per_statement_ref_diff.get(match.gold_index),
+            )
+            for match in matches
+        ]
     else:
         reference_analysis = ReferenceAnalysisReport(
             enabled=False,

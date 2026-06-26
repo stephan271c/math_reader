@@ -16,6 +16,7 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.reference_
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     CandidateReport,
+    CoverageMetrics,
     GoldPaper,
     GoldStatement,
     MatchResult,
@@ -109,6 +110,13 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             metrics={},
         )
 
+    def _coverage_metrics(self) -> CoverageMetrics:
+        return CoverageMetrics(
+            token_recall=1.0,
+            token_precision=1.0,
+            accepted_by="coverage_tier",
+        )
+
     def _match(
         self,
         *,
@@ -120,6 +128,7 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
         match_quality = "exact" if result == "matched" else "none"
         if result == "covered":
             match_quality = "covered"
+        coverage_metrics = self._coverage_metrics() if result == "covered" else None
         best_same_type_candidate = candidate
         if (
             best_same_type_candidate is None
@@ -140,7 +149,7 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             result=result,  # type: ignore[arg-type]
             reason="test",
             match_quality=match_quality,  # type: ignore[arg-type]
-            coverage_metrics=None,
+            coverage_metrics=coverage_metrics,
             recovered_out_of_window=False,
             best_same_type_candidate=best_same_type_candidate,
             best_cross_type_candidate=None,
@@ -159,26 +168,29 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                         include_diagnostics=True,
                     )
 
-    def test_reference_analysis_rejects_matched_without_same_type_candidate(
+    def test_match_result_rejects_matched_without_same_type_candidate(
         self,
     ) -> None:
-        gold_paper = self._gold_paper()
         for result in ("matched", "covered"):
             with self.subTest(result=result):
                 with self.assertRaisesRegex(
                     ValueError, "requires best_same_type_candidate"
                 ):
-                    analyze_references(
-                        gold_paper=gold_paper,
-                        matches=[
-                            self._match(
-                                result=result,
-                                attach_candidate=False,
-                            )
-                        ],
-                        resolved_data=None,
-                        unavailable_reason="missing_resolved_report",
-                        include_diagnostics=True,
+                    MatchResult(
+                        gold_index=1,
+                        gold_type="theorem",
+                        gold_label=None,
+                        gold_line_number=1,
+                        gold_excerpt="Theorem statement.",
+                        result=result,  # type: ignore[arg-type]
+                        reason="test",
+                        match_quality="exact" if result == "matched" else "covered",
+                        coverage_metrics=self._coverage_metrics()
+                        if result == "covered"
+                        else None,
+                        recovered_out_of_window=False,
+                        best_same_type_candidate=None,
+                        best_cross_type_candidate=None,
                     )
 
     def test_reference_analysis_counts_statement_mention_and_link_separately(
