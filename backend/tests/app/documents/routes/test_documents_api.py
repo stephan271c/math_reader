@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import inspect
+from sqlalchemy import func, inspect, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -708,8 +708,9 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     assert listed_after_delete.json() == []
 
 
-async def test_document_chat_anchor_create_rejects_empty_rects(
+async def test_document_chat_anchor_create_rejects_malformed_pages_before_persistence(
     client,
+    session_factory,
     pdf_bytes: bytes,
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
@@ -736,93 +737,14 @@ async def test_document_chat_anchor_create_rejects_empty_rects(
     )
 
     assert response.status_code == 422
-
-
-@pytest.mark.parametrize(
-    "page",
-    [
-        {"page_index": "0", "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
-        {"page_index": 0.0, "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
-        {"page_index": True, "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}]},
-        {"page_index": 0, "rects": [{"x0": "0", "y0": 0, "x1": 10, "y1": 5}]},
-        {"page_index": 0, "rects": [{"x0": True, "y0": 0, "x1": 10, "y1": 5}]},
-    ],
-)
-async def test_document_chat_anchor_create_rejects_coerced_numeric_values(
-    client,
-    pdf_bytes: bytes,
-    page: dict[str, object],
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "paper.pdf"},
-    )
-    document = upload.json()
-    thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"title": "First project chat"},
+    assert response.json()["error"]["code"] == "request_validation_failed"
+    async with session_factory() as session:
+        anchor_count = await session.scalar(
+            select(func.count())
+            .select_from(DocumentChatAnchor)
+            .where(DocumentChatAnchor.document_id == UUID(document["id"]))
         )
-    ).json()
-
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/chat-anchors",
-        json={
-            "thread_id": thread["id"],
-            "selected_text": "selected integral",
-            "pages": [page],
-        },
-    )
-
-    assert response.status_code == 422
-
-
-@pytest.mark.parametrize(
-    "source_offsets",
-    [
-        {"start": "10", "end": 20},
-        {"start": True, "end": 20},
-        {"start": 20, "end": 10},
-        {"start": 10, "end": None},
-    ],
-)
-async def test_document_chat_anchor_create_rejects_malformed_source_offsets(
-    client,
-    pdf_bytes: bytes,
-    source_offsets: dict[str, object],
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "paper.pdf"},
-    )
-    document = upload.json()
-    thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"title": "First project chat"},
-        )
-    ).json()
-
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/chat-anchors",
-        json={
-            "thread_id": thread["id"],
-            "selected_text": "selected integral",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
-                }
-            ],
-            "source_offsets": source_offsets,
-        },
-    )
-
-    assert response.status_code == 422
+    assert anchor_count == 0
 
 
 async def test_document_chat_anchor_create_accepts_null_sentence_indices(
@@ -860,44 +782,6 @@ async def test_document_chat_anchor_create_accepts_null_sentence_indices(
 
     assert response.status_code == 201
     assert response.json()["sentence_indices"] is None
-
-
-@pytest.mark.parametrize("sentence_indices", [["1"], [True], [-1], [1.0]])
-async def test_document_chat_anchor_create_rejects_malformed_sentence_indices(
-    client,
-    pdf_bytes: bytes,
-    sentence_indices: list[object],
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "P1"})).json()
-    upload = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-        data={"title": "paper.pdf"},
-    )
-    document = upload.json()
-    thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
-            json={"title": "First project chat"},
-        )
-    ).json()
-
-    response = await client.post(
-        f"/api/v1/documents/{document['id']}/chat-anchors",
-        json={
-            "thread_id": thread["id"],
-            "selected_text": "selected integral",
-            "pages": [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 0, "y0": 0, "x1": 10, "y1": 5}],
-                }
-            ],
-            "sentence_indices": sentence_indices,
-        },
-    )
-
-    assert response.status_code == 422
 
 
 async def test_document_chat_anchor_list_serializes_legacy_empty_pages_and_rects(

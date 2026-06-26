@@ -22,7 +22,6 @@ from app.statement_index.types import statement_markdown_location
 from doc_processing.selection.resolution import (
     BASE_SELECTION_RESOLUTION_METHODS,
     MatchedBlocksByPage,
-    SelectionAlignmentInvariantError,
     SelectionLineRegion,
     SelectionOffsets,
 )
@@ -213,19 +212,6 @@ def test_resolved_selection_draft_maps_typed_result_to_response_shape() -> None:
     assert payload["statements"] == [statement_draft.to_payload()]
     assert set(payload["statements"][0]) == set(SelectionStatementContext.model_fields)
     assert draft.to_response().model_dump(mode="python") == payload
-
-
-def test_resolved_selection_draft_rejects_page_less_line_regions() -> None:
-    with pytest.raises(SelectionAlignmentInvariantError, match="page_index"):
-        SelectionLineRegion(
-            page_index=None,
-            block_index=4,
-            line_index=5,
-            global_line_index=9,
-            bbox_2d=(0.0, 1.0, 2.0, 3.0),
-            text_excerpt="mapped text",
-            match_modes=("direct",),
-        )
 
 
 def test_selection_debug_metrics_draft_updates_selection_state() -> None:

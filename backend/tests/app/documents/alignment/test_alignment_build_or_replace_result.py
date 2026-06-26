@@ -7,50 +7,48 @@ import pytest
 from app.documents.alignment.service import AlignmentBuildOrReplaceResult
 
 
-def test_alignment_build_or_replace_result_accepts_noop_result() -> None:
-    result = AlignmentBuildOrReplaceResult(cache_replaced=False, page_count=0)
+@pytest.mark.parametrize(
+    ("cache_replaced", "page_count", "expected_has_pages", "expected_bool"),
+    [
+        (False, 0, False, False),
+        (True, 1, True, True),
+    ],
+)
+def test_alignment_build_or_replace_result_accepts_valid_results(
+    cache_replaced: bool,
+    page_count: int,
+    expected_has_pages: bool,
+    expected_bool: bool,
+) -> None:
+    result = AlignmentBuildOrReplaceResult(
+        cache_replaced=cache_replaced,
+        page_count=page_count,
+    )
 
-    assert result.cache_replaced is False
-    assert result.page_count == 0
-    assert result.has_pages is False
-    assert bool(result) is False
+    assert result.cache_replaced is cache_replaced
+    assert result.page_count == page_count
+    assert result.has_pages is expected_has_pages
+    assert bool(result) is expected_bool
 
 
-def test_alignment_build_or_replace_result_accepts_replaced_result() -> None:
-    result = AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
-
-    assert result.cache_replaced is True
-    assert result.page_count == 1
-    assert result.has_pages is True
-    assert bool(result) is True
-
-
-def test_alignment_build_or_replace_result_rejects_zero_page_replacement() -> None:
-    cache_replaced = True
-    page_count = 0
-
-    with pytest.raises(ValueError, match="cache_replaced=True requires page_count > 0"):
+@pytest.mark.parametrize(
+    ("cache_replaced", "page_count", "expected_exception", "match"),
+    [
+        (True, 0, ValueError, "cache_replaced=True requires page_count > 0"),
+        (True, -1, ValueError, "page_count must be non-negative"),
+        (False, 1, ValueError, "cache_replaced=False requires page_count == 0"),
+        (True, 1.0, TypeError, "page_count must be an integer"),
+        (True, True, TypeError, "page_count must be an integer"),
+    ],
+)
+def test_alignment_build_or_replace_result_rejects_invalid_results(
+    cache_replaced: bool,
+    page_count: object,
+    expected_exception: type[Exception],
+    match: str,
+) -> None:
+    with pytest.raises(expected_exception, match=match):
         AlignmentBuildOrReplaceResult(
             cache_replaced=cache_replaced,
-            page_count=page_count,
+            page_count=page_count,  # type: ignore[arg-type]
         )
-
-
-def test_alignment_build_or_replace_result_rejects_negative_page_count() -> None:
-    with pytest.raises(ValueError, match="page_count must be non-negative"):
-        AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=-1)
-
-
-def test_alignment_build_or_replace_result_rejects_noop_with_pages() -> None:
-    with pytest.raises(
-        ValueError, match="cache_replaced=False requires page_count == 0"
-    ):
-        AlignmentBuildOrReplaceResult(cache_replaced=False, page_count=1)
-
-
-@pytest.mark.parametrize("page_count", [1.0, True])
-def test_alignment_build_or_replace_result_rejects_non_integer_page_count(
-    page_count: object,
-) -> None:
-    with pytest.raises(TypeError, match="page_count must be an integer"):
-        AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=page_count)

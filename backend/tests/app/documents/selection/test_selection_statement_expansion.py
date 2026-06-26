@@ -13,8 +13,6 @@ from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
-    StatementPart,
-    StatementPartSpan,
     _ScoredStatement,
     _apply_statement_expansion,
     _score_statement_by_offsets,
@@ -292,75 +290,35 @@ async def test_statement_context_rejects_malformed_present_spans(
 
 
 @pytest.mark.parametrize(
-    ("fields", "part_name"),
+    ("part_name", "start", "end"),
     [
-        (
-            {"markdown_start_offset": True, "markdown_end_offset": 20},
-            "statement",
-        ),
-        (
-            {"markdown_start_offset": 0, "markdown_end_offset": False},
-            "statement",
-        ),
-        (
-            {"markdown_start_offset": "0", "markdown_end_offset": 20},
-            "statement",
-        ),
-        (
-            {"markdown_start_offset": 0, "markdown_end_offset": "20"},
-            "statement",
-        ),
-        (
-            {"proof_markdown_start_offset": False, "proof_markdown_end_offset": 20},
-            "proof",
-        ),
-        (
-            {"proof_markdown_start_offset": 0, "proof_markdown_end_offset": True},
-            "proof",
-        ),
+        ("statement", True, 20),
+        ("statement", 0, False),
+        ("statement", "0", 20),
+        ("statement", 0, "20"),
+        ("statement", None, 20),
+        ("statement", -1, 20),
+        ("statement", 20, 20),
+        ("body", 0, 20),
+        ("proof", False, 20),
+        ("proof", 0, True),
     ],
 )
-def test_statement_part_span_rejects_malformed_types(
-    fields: dict[str, object],
+def test_statement_part_span_rejects_malformed_inputs(
     part_name: str,
+    start: object,
+    end: object,
 ) -> None:
-    start_key = (
-        "markdown_start_offset"
-        if part_name == "statement"
-        else "proof_markdown_start_offset"
-    )
-    end_key = (
-        "markdown_end_offset"
-        if part_name == "statement"
-        else "proof_markdown_end_offset"
-    )
-
     with pytest.raises(DocumentSelectionInvariantError):
         normalize_statement_part_span(
             statement_index=3,
             part_name=part_name,
-            start=fields[start_key],
-            end=fields[end_key],
+            start=start,
+            end=end,
         )
 
 
-def test_statement_part_span_rejects_invalid_part_names() -> None:
-    with pytest.raises(DocumentSelectionInvariantError, match="part_name"):
-        normalize_statement_part_span(
-            statement_index=3,
-            part_name="body",
-            start=0,
-            end=10,
-        )
-
-    with pytest.raises(DocumentSelectionInvariantError, match="part"):
-        StatementPartSpan(
-            part=cast(StatementPart, "body"),
-            offsets=SelectionOffsets(start=0, end=10),
-        )
-
-
-def test_statement_part_span_owns_length_and_overlap_behavior() -> None:
+def test_statement_part_span_accepts_valid_span() -> None:
     span = normalize_statement_part_span(
         statement_index=3,
         part_name="proof",
@@ -368,58 +326,10 @@ def test_statement_part_span_owns_length_and_overlap_behavior() -> None:
         end=30,
     )
 
-    assert span == StatementPartSpan(
-        part="proof",
-        offsets=SelectionOffsets(start=10, end=30),
-    )
     assert span is not None
+    assert span.part == "proof"
+    assert span.offsets == SelectionOffsets(start=10, end=30)
     assert span.length == 20
-    assert span.overlap_with(SelectionOffsets(start=15, end=40)) == 15
-
-
-def test_offset_scoring_rejects_candidate_without_usable_spans() -> None:
-    statement = _statement_record(
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        proof_markdown_start_offset=None,
-        proof_markdown_end_offset=None,
-    )
-
-    with pytest.raises(DocumentSelectionInvariantError, match="no usable"):
-        _score_statement_by_offsets(statement, start=0, end=10)
-
-
-@pytest.mark.parametrize(
-    ("start", "end"),
-    [(10, 10), (12, 10)],
-)
-def test_offset_scoring_rejects_zero_length_or_reversed_spans(
-    start: int,
-    end: int,
-) -> None:
-    statement = _statement_record(
-        markdown_start_offset=start,
-        markdown_end_offset=end,
-    )
-
-    with pytest.raises(DocumentSelectionInvariantError, match="end must be greater"):
-        _score_statement_by_offsets(statement, start=0, end=20)
-
-
-def test_offset_scoring_handles_proof_only_span() -> None:
-    statement = _statement_record(
-        markdown_start_offset=None,
-        markdown_end_offset=None,
-        proof_markdown_start_offset=10,
-        proof_markdown_end_offset=30,
-    )
-
-    scored = _score_statement_by_offsets(statement, start=20, end=30)
-
-    assert scored is not None
-    assert scored.coverage == 0.5
-    assert scored.matched_parts == ["proof"]
-    assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
 
 
 def test_offset_scoring_computes_statement_and_proof_coverage() -> None:

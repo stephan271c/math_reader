@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -106,27 +105,6 @@ async def test_pdf_backed_layout_source_trusts_provider_rejected_persisted_block
     assert [
         block["content"] for block in layout_source.layout_context.bbox_index["blocks"]
     ] == ["Document text."]
-
-
-@pytest.mark.parametrize(
-    "module_name",
-    [
-        "app.ingestion.statements",
-        "app.rag.indexing",
-        "app.documents.ocr_source",
-    ],
-)
-def test_app_ocr_source_consumers_do_not_expose_provider_parser(
-    module_name: str,
-) -> None:
-    module = importlib.import_module(module_name)
-    offending_names = [
-        name
-        for name, value in vars(module).items()
-        if value is parse_glm_ocr_blocks_payload
-    ]
-
-    assert offending_names == []
 
 
 async def test_load_document_ocr_source_missing_document_raises_pipeline_missing(

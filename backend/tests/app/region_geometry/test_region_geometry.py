@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from app.region_geometry import (
@@ -51,104 +53,152 @@ def test_app_region_normalizers_accept_explicit_empty_lists() -> None:
     assert normalize_line_regions_for_app([]) == []
 
 
+@pytest.mark.parametrize(
+    ("field_name", "normalizer", "valid_payload"),
+    [
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+        ),
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "global_line_index": 7},
+        ),
+    ],
+)
 @pytest.mark.parametrize("value", [None, {}, "bad", ({"page_index": 0},)])
-def test_pdf_region_normalizer_rejects_non_list_inputs(value: object) -> None:
-    with pytest.raises(RegionGeometryContractError, match="pdf_regions must be a list"):
-        normalize_pdf_regions_for_app(value)
-
-
-@pytest.mark.parametrize("value", [None, {}, "bad", ({"page_index": 0},)])
-def test_line_region_normalizer_rejects_non_list_inputs(value: object) -> None:
+def test_app_region_normalizers_reject_non_list_inputs(
+    field_name: str,
+    normalizer: Callable[[object], object],
+    valid_payload: dict[str, object],
+    value: object,
+) -> None:
+    del valid_payload
     with pytest.raises(
-        RegionGeometryContractError, match="line_regions must be a list"
+        RegionGeometryContractError,
+        match=f"{field_name} must be a list",
     ):
-        normalize_line_regions_for_app(value)
+        normalizer(value)
 
 
+@pytest.mark.parametrize(
+    ("field_name", "normalizer", "valid_payload"),
+    [
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+        ),
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "global_line_index": 7},
+        ),
+    ],
+)
 @pytest.mark.parametrize("item", ["bad", 1, None])
-def test_pdf_region_normalizer_rejects_non_mapping_members(item: object) -> None:
-    with pytest.raises(RegionGeometryContractError, match=r"pdf_regions\[0\]"):
-        normalize_pdf_regions_for_app([item])
-
-
-@pytest.mark.parametrize("item", ["bad", 1, None])
-def test_line_region_normalizer_rejects_non_mapping_members(item: object) -> None:
-    with pytest.raises(RegionGeometryContractError, match=r"line_regions\[0\]"):
-        normalize_line_regions_for_app([item])
+def test_app_region_normalizers_reject_non_mapping_members(
+    field_name: str,
+    normalizer: Callable[[object], object],
+    valid_payload: dict[str, object],
+    item: object,
+) -> None:
+    del valid_payload
+    with pytest.raises(RegionGeometryContractError, match=rf"{field_name}\[0\]"):
+        normalizer([item])
 
 
 @pytest.mark.parametrize(
-    "region",
+    ("field_name", "normalizer", "valid_payload"),
     [
-        {"bbox_2d": [1, 2, 3, 4]},
-        {"page_index": -1, "bbox_2d": [1, 2, 3, 4]},
-        {"page_index": True, "bbox_2d": [1, 2, 3, 4]},
-        {"page_index": "0", "bbox_2d": [1, 2, 3, 4]},
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+        ),
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "global_line_index": 7},
+        ),
     ],
 )
-def test_pdf_region_normalizer_rejects_invalid_page_index(
+@pytest.mark.parametrize(
+    "page_index",
+    [None, -1, True, "0"],
+)
+def test_app_region_normalizers_reject_invalid_page_index(
+    field_name: str,
+    normalizer: Callable[[object], object],
+    valid_payload: dict[str, object],
+    page_index: object,
+) -> None:
+    region = dict(valid_payload)
+    if page_index is None:
+        region.pop("page_index")
+    else:
+        region["page_index"] = page_index
+
+    with pytest.raises(
+        RegionGeometryContractError,
+        match=rf"{field_name}\[0\].page_index",
+    ):
+        normalizer([region])
+
+
+@pytest.mark.parametrize(
+    ("field_name", "normalizer", "valid_payload"),
+    [
+        (
+            "pdf_regions",
+            normalize_pdf_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+        ),
+        (
+            "line_regions",
+            normalize_line_regions_for_app,
+            {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "bbox_2d",
+    [
+        [1, 2, 3],
+        [1, 2, 3, True],
+        "bad",
+        [1, 2, 3, float("nan")],
+        [1, 2, 3, float("inf")],
+        [1, 2, 3, float("-inf")],
+        [4, 1, 3, 2],
+        [1, 4, 2, 3],
+    ],
+)
+def test_app_region_normalizers_reject_invalid_bbox(
+    field_name: str,
+    normalizer: Callable[[object], object],
+    valid_payload: dict[str, object],
+    bbox_2d: object,
+) -> None:
+    region = {**valid_payload, "bbox_2d": bbox_2d}
+
+    with pytest.raises(
+        RegionGeometryContractError,
+        match=rf"{field_name}\[0\].bbox_2d",
+    ):
+        normalizer([region])
+
+
+@pytest.mark.parametrize(
+    "region", [{"page_index": 0}, {"page_index": 0, "bbox_2d": None}]
+)
+def test_pdf_region_normalizer_rejects_missing_required_bbox(
     region: dict[str, object],
 ) -> None:
-    with pytest.raises(RegionGeometryContractError, match="page_index"):
+    with pytest.raises(RegionGeometryContractError, match="pdf_regions\\[0\\].bbox_2d"):
         normalize_pdf_regions_for_app([region])
-
-
-@pytest.mark.parametrize(
-    "region",
-    [
-        {"page_index": 0},
-        {"page_index": 0, "bbox_2d": None},
-        {"page_index": 0, "bbox_2d": [1, 2, 3]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, True]},
-        {"page_index": 0, "bbox_2d": "bad"},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("nan")]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("inf")]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("-inf")]},
-        {"page_index": 0, "bbox_2d": [4, 1, 3, 2]},
-        {"page_index": 0, "bbox_2d": [1, 4, 2, 3]},
-    ],
-)
-def test_pdf_region_normalizer_rejects_invalid_bbox(
-    region: dict[str, object],
-) -> None:
-    with pytest.raises(RegionGeometryContractError, match="bbox_2d"):
-        normalize_pdf_regions_for_app([region])
-
-
-@pytest.mark.parametrize(
-    "region",
-    [
-        {"global_line_index": 7},
-        {"page_index": -1, "global_line_index": 7},
-        {"page_index": True, "global_line_index": 7},
-        {"page_index": "0", "global_line_index": 7},
-    ],
-)
-def test_line_region_normalizer_rejects_invalid_page_index(
-    region: dict[str, object],
-) -> None:
-    with pytest.raises(RegionGeometryContractError, match="page_index"):
-        normalize_line_regions_for_app([region])
-
-
-@pytest.mark.parametrize(
-    "region",
-    [
-        {"page_index": 0, "bbox_2d": [1, 2, 3]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, True]},
-        {"page_index": 0, "bbox_2d": "bad"},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("nan")]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("inf")]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("-inf")]},
-        {"page_index": 0, "bbox_2d": [4, 1, 3, 2]},
-        {"page_index": 0, "bbox_2d": [1, 4, 2, 3]},
-    ],
-)
-def test_line_region_normalizer_rejects_invalid_bbox(
-    region: dict[str, object],
-) -> None:
-    with pytest.raises(RegionGeometryContractError, match="bbox_2d"):
-        normalize_line_regions_for_app([region])
 
 
 @pytest.mark.parametrize(
@@ -191,7 +241,33 @@ def test_line_region_normalizer_rejects_invalid_identity_indices(
 def test_page_indices_from_app_regions_reads_typed_region_page_indices() -> None:
     assert page_indices_from_app_regions(
         [
-            AppPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
+            AppPdfRegion(page_index=3, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
+            AppPdfRegion(page_index=1, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
         ],
-        [AppLineRegion(page_index=0, bbox_2d=None, global_line_index=7)],
-    ) == [0, 2]
+        [
+            AppLineRegion(page_index=1, bbox_2d=None, global_line_index=7),
+            AppLineRegion(page_index=2, bbox_2d=None, global_line_index=8),
+        ],
+        [],
+    ) == [1, 2, 3]
+
+
+def test_app_line_region_identity_key_matches_dedupe_contract() -> None:
+    assert AppLineRegion(
+        page_index=1,
+        bbox_2d=None,
+        global_line_index=7,
+    ).identity_key == ("global", 1, 7)
+    assert AppLineRegion(
+        page_index=2,
+        bbox_2d=None,
+        block_index=3,
+        line_index=4,
+    ).identity_key == ("block", 2, 3, 4)
+    assert (
+        AppLineRegion(
+            page_index=3,
+            bbox_2d=(1.0, 2.0, 3.0, 4.0),
+        ).identity_key
+        is None
+    )

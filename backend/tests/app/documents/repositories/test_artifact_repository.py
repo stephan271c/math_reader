@@ -93,25 +93,12 @@ def test_require_ocr_source_artifact_accepts_empty_blocks_payload_with_source_pd
     assert require_ocr_source_artifact(artifact, document_id=uuid4()) is artifact
 
 
-@pytest.mark.parametrize(
-    "artifact",
-    [
-        None,
-        DocumentArtifact(document_id=uuid4(), ocr_markdown=None),
-        DocumentArtifact(document_id=uuid4(), ocr_markdown=123),  # type: ignore[arg-type]
-        DocumentArtifact(document_id=uuid4(), ocr_markdown=""),
-        DocumentArtifact(document_id=uuid4(), ocr_markdown=" \n\t"),
-    ],
-)
-async def test_get_required_ocr_markdown_artifact_rejects_missing_markdown(
+async def test_get_required_ocr_markdown_artifact_rejects_missing_persisted_row(
     session_factory,
-    artifact: DocumentArtifact | None,
 ) -> None:
-    document_id = artifact.document_id if artifact is not None else uuid4()
+    document_id = uuid4()
     async with session_factory() as session:
         session.add(_document(document_id))
-        if artifact is not None:
-            session.add(artifact)
         await session.flush()
 
         with pytest.raises(ValueError, match="OCR markdown"):
@@ -120,27 +107,36 @@ async def test_get_required_ocr_markdown_artifact_rejects_missing_markdown(
             ).get_required_ocr_markdown_artifact(document_id)
 
 
-async def test_get_required_ocr_source_artifact_rejects_missing_blocks(
+async def test_get_required_ocr_source_artifact_returns_persisted_artifact(
     session_factory,
 ) -> None:
     document_id = uuid4()
+    source_pdf = b"%PDF-1.4 source"
+    ocr_blocks = [[{"text": "OCR block"}]]
     async with session_factory() as session:
         session.add(_document(document_id))
         session.add(
             DocumentArtifact(
                 document_id=document_id,
                 ocr_markdown="OCR markdown",
+                ocr_blocks_json=ocr_blocks,
+                source_pdf=source_pdf,
             )
         )
         await session.flush()
+        session.expunge_all()
 
-        with pytest.raises(ValueError, match="OCR blocks available"):
-            await DocumentArtifactRepository(session).get_required_ocr_source_artifact(
-                document_id
-            )
+        artifact = await DocumentArtifactRepository(
+            session
+        ).get_required_ocr_source_artifact(document_id)
+
+    assert artifact.document_id == document_id
+    assert artifact.ocr_markdown == "OCR markdown"
+    assert artifact.ocr_blocks_json == ocr_blocks
+    assert artifact.source_pdf == source_pdf
 
 
-async def test_get_required_ocr_source_artifact_rejects_missing_source_pdf(
+async def test_get_required_ocr_source_artifact_delegates_required_source_validation(
     session_factory,
 ) -> None:
     document_id = uuid4()

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import func, select
 
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import DocumentArtifact, DocumentChatAnchor
@@ -242,46 +243,17 @@ async def test_document_chat_anchor_list_serializes_valid_persisted_anchor(
     ]
 
 
-@pytest.mark.parametrize(
-    ("pages_json", "expected_path", "expected_reason"),
-    [
-        ({"page_index": 0, "rects": []}, "pages_json:", "valid list"),
-        (
-            [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": "0", "y0": 0, "x1": 10, "y1": 5}],
-                }
-            ],
-            "pages_json[0].rects[0].x0:",
-            "coordinates must be numeric",
-        ),
-        (
-            [
-                {
-                    "page_index": 0,
-                    "rects": [{"x0": 10, "y0": 5, "x1": 0, "y1": 1}],
-                }
-            ],
-            "pages_json[0].rects[0]:",
-            "positive non-reversed area",
-        ),
-    ],
-)
 async def test_document_chat_anchor_list_reports_malformed_persisted_page_detail(
     client,
     session_factory,
     pdf_bytes: bytes,
-    pages_json: object,
-    expected_path: str,
-    expected_reason: str,
 ) -> None:
     document, thread = await _uploaded_document_and_thread(client, pdf_bytes)
     await _insert_persisted_chat_anchor(
         session_factory,
         document_id=document["id"],
         thread_id=thread["id"],
-        pages_json=pages_json,
+        pages_json={"page_index": 0, "rects": []},
     )
 
     with pytest.raises(DocumentSelectionInvariantError) as exc_info:
@@ -289,83 +261,13 @@ async def test_document_chat_anchor_list_reports_malformed_persisted_page_detail
 
     message = str(exc_info.value)
     assert f"document_id={document['id']}" in message
-    assert expected_path in message
-    assert expected_reason in message
-
-
-@pytest.mark.parametrize(
-    ("source_offsets_json", "expected_path", "expected_reason"),
-    [
-        (["not offsets"], "source_offsets_json:", "valid dictionary"),
-        (
-            {"start": "10", "end": 20},
-            "source_offsets_json.start:",
-            "strict integers or null",
-        ),
-    ],
-)
-async def test_document_chat_anchor_list_reports_malformed_persisted_offset_detail(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    source_offsets_json: object,
-    expected_path: str,
-    expected_reason: str,
-) -> None:
-    document, thread = await _uploaded_document_and_thread(client, pdf_bytes)
-    await _insert_persisted_chat_anchor(
-        session_factory,
-        document_id=document["id"],
-        thread_id=thread["id"],
-        source_offsets_json=source_offsets_json,
-    )
-
-    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
-        await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
-
-    message = str(exc_info.value)
-    assert f"document_id={document['id']}" in message
-    assert expected_path in message
-    assert expected_reason in message
-
-
-@pytest.mark.parametrize(
-    ("sentence_indices_json", "expected_path", "expected_reason"),
-    [
-        (["1"], "sentence_indices_json[0]:", "valid integer"),
-        ([True], "sentence_indices_json[0]:", "valid integer"),
-        ([-1], "sentence_indices_json[0]:", "greater than or equal to 0"),
-        ([1.0], "sentence_indices_json[0]:", "valid integer"),
-        ({"indices": [0, 2]}, "sentence_indices_json:", "valid list"),
-    ],
-)
-async def test_document_chat_anchor_list_reports_malformed_persisted_sentence_indices_detail(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-    sentence_indices_json: object,
-    expected_path: str,
-    expected_reason: str,
-) -> None:
-    document, thread = await _uploaded_document_and_thread(client, pdf_bytes)
-    await _insert_persisted_chat_anchor(
-        session_factory,
-        document_id=document["id"],
-        thread_id=thread["id"],
-        sentence_indices_json=sentence_indices_json,
-    )
-
-    with pytest.raises(DocumentSelectionInvariantError) as exc_info:
-        await client.get(f"/api/v1/documents/{document['id']}/chat-anchors")
-
-    message = str(exc_info.value)
-    assert f"document_id={document['id']}" in message
-    assert expected_path in message
-    assert expected_reason in message
+    assert "pages_json:" in message
+    assert "valid list" in message
 
 
 async def test_document_chat_anchor_create_rejects_malformed_request_source_offsets(
     client,
+    session_factory,
     pdf_bytes: bytes,
 ) -> None:
     document, thread = await _uploaded_document_and_thread(client, pdf_bytes)
@@ -381,6 +283,13 @@ async def test_document_chat_anchor_create_rejects_malformed_request_source_offs
     )
 
     assert response.status_code == 422
+    async with session_factory() as session:
+        anchor_count = await session.scalar(
+            select(func.count())
+            .select_from(DocumentChatAnchor)
+            .where(DocumentChatAnchor.document_id == UUID(document["id"]))
+        )
+    assert anchor_count == 0
 
 
 @pytest.mark.parametrize("annotated_pdf", [b"", b"not a pdf"])

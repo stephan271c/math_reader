@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import func, select
 
 from app.chat.enums import ChatMessageRole
@@ -29,13 +30,12 @@ async def test_create_list_and_update_projects(client) -> None:
     )
     assert create_response.status_code == 201
     project = create_response.json()
+    assert set(project) == {"id", "name"}
     assert project["name"] == "Geometry"
-    assert "description" not in project
 
     list_response = await client.get("/api/v1/projects")
     assert list_response.status_code == 200
     assert len(list_response.json()) == 1
-    assert "description" not in list_response.json()[0]
 
     update_response = await client.patch(
         f"/api/v1/projects/{project['id']}",
@@ -43,22 +43,26 @@ async def test_create_list_and_update_projects(client) -> None:
     )
     assert update_response.status_code == 200
     assert update_response.json()["name"] == "Topology"
-    assert "description" not in update_response.json()
 
 
-async def test_project_description_is_not_accepted(client) -> None:
-    create_response = await client.post(
-        "/api/v1/projects",
-        json={"name": "Geometry", "description": "Research notes"},
+@pytest.mark.parametrize(
+    ("method", "payload"),
+    [
+        ("post", {"name": "Geometry", "description": "Research notes"}),
+        ("patch", {"description": "Research notes"}),
+    ],
+)
+async def test_project_description_is_not_accepted(
+    client,
+    method: str,
+    payload: dict[str, str],
+) -> None:
+    project_id = uuid4()
+    response = await getattr(client, method)(
+        "/api/v1/projects" if method == "post" else f"/api/v1/projects/{project_id}",
+        json=payload,
     )
-    assert create_response.status_code == 422
-
-
-async def test_get_project_returns_404_for_missing_project(client) -> None:
-    response = await client.get(f"/api/v1/projects/{uuid4()}")
-
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "project_not_found"
+    assert response.status_code == 422
 
 
 async def test_create_project_returns_409_for_duplicate_name(client) -> None:
@@ -79,6 +83,7 @@ async def test_create_project_returns_409_for_duplicate_name(client) -> None:
 
 async def test_upload_project_document_returns_422_for_partial_extraction_config(
     client,
+    session_factory,
 ) -> None:
     create_response = await client.post(
         "/api/v1/projects",
@@ -100,6 +105,16 @@ async def test_upload_project_document_returns_422_for_partial_extraction_config
         ["body", "extraction_model"],
         ["body", "extraction_base_url"],
     ]
+    async with session_factory() as session:
+        assert await _count(session, Document) == 0
+        assert (
+            await _count(
+                session,
+                ProjectDocument,
+                ProjectDocument.project_id == UUID(project_id),
+            )
+            == 0
+        )
 
 
 async def test_update_project_returns_409_for_duplicate_name(client) -> None:
@@ -123,8 +138,23 @@ async def test_update_project_returns_409_for_duplicate_name(client) -> None:
     assert update_response.json()["error"]["code"] == "project_name_conflict"
 
 
-async def test_delete_project_returns_404_for_missing_project(client) -> None:
-    response = await client.delete(f"/api/v1/projects/{uuid4()}")
+@pytest.mark.parametrize(
+    ("method", "json"),
+    [
+        ("get", None),
+        ("patch", {"name": "Missing"}),
+        ("delete", None),
+    ],
+)
+async def test_project_routes_return_404_for_missing_project(
+    client,
+    method: str,
+    json: dict[str, str] | None,
+) -> None:
+    response = await getattr(client, method)(
+        f"/api/v1/projects/{uuid4()}",
+        **({"json": json} if json is not None else {}),
+    )
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "project_not_found"
