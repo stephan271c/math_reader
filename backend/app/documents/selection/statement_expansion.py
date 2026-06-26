@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Literal, cast
@@ -27,7 +28,8 @@ from doc_processing.selection.resolution import (
     SelectionResolutionMethod,
 )
 
-_STATEMENT_EXPANSION_THRESHOLD = 0.5
+_OFFSET_STATEMENT_EXPANSION_THRESHOLD = 0.5
+_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD = 0.5
 StatementPart = Literal["statement", "proof"]
 _STATEMENT_PARTS: tuple[StatementPart, ...] = ("statement", "proof")
 
@@ -79,11 +81,41 @@ class StatementPartSpan:
 
 
 @dataclass(frozen=True, slots=True)
-class _ScoredStatement:
+class StatementSelectionMatch:
     statement: StatementIndexRecord
     coverage: float
-    matched_parts: list[str]
+    matched_parts: tuple[StatementPart, ...]
     expanded_offsets: SelectionOffsets
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.coverage) or not 0.0 <= self.coverage <= 1.0:
+            raise DocumentSelectionInvariantError(
+                "Statement selection match coverage must be between 0.0 and 1.0; "
+                f"got {self.coverage!r}."
+            )
+        if not isinstance(self.matched_parts, tuple):
+            raise DocumentSelectionInvariantError(
+                "Statement selection match matched_parts must be an immutable tuple."
+            )
+        unknown_parts = [
+            part for part in self.matched_parts if part not in _STATEMENT_PARTS
+        ]
+        if unknown_parts:
+            raise DocumentSelectionInvariantError(
+                "Statement selection match matched_parts must contain only "
+                f"'statement' or 'proof'; got {unknown_parts!r}."
+            )
+
+    @property
+    def has_overlap(self) -> bool:
+        return self.coverage > 0
+
+    @property
+    def matched_part_names(self) -> list[str]:
+        return list(self.matched_parts)
+
+    def can_expand(self, threshold: float) -> bool:
+        return self.coverage >= threshold and self.expanded_offsets.has_valid_span
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +137,7 @@ class _StatementExpansionResult:
         *,
         result: ResolvedSelectionDraft,
         markdown_text: str,
-        expanded: list[_ScoredStatement],
+        expanded: list[StatementSelectionMatch],
         threshold: float,
     ) -> _StatementExpansionResult:
         ranges: list[tuple[int, int]] = []
@@ -170,6 +202,7 @@ async def add_statement_context_to_selection(
     end = result.source_offsets.end
 
     if isinstance(start, int) and isinstance(end, int) and start < end:
+        expansion_threshold = _OFFSET_STATEMENT_EXPANSION_THRESHOLD
         service = StatementIndexService(session)
         candidates = await service.find_overlapping_offsets(
             document_id=document_id,
@@ -181,6 +214,7 @@ async def add_statement_context_to_selection(
             for statement in candidates
         ]
     else:
+        expansion_threshold = _LINE_REGION_STATEMENT_EXPANSION_THRESHOLD
         line_regions = result.line_regions
         if not line_regions:
             return result.with_updated_debug_metrics()
@@ -194,7 +228,7 @@ async def add_statement_context_to_selection(
             for statement in candidates
         ]
 
-    scored = [item for item in scored if item is not None and item.coverage > 0]
+    scored = [item for item in scored if item is not None and item.has_overlap]
     if not scored:
         return result.with_updated_debug_metrics()
 
@@ -205,13 +239,12 @@ async def add_statement_context_to_selection(
         if statement.name
     }
 
-    expanded = [
-        item for item in scored if item.coverage >= _STATEMENT_EXPANSION_THRESHOLD
-    ]
+    expanded = [item for item in scored if item.can_expand(expansion_threshold)]
     result = _apply_statement_expansion(
         result=result,
         markdown_text=markdown_text,
         expanded=expanded,
+        threshold=expansion_threshold,
     )
 
     return replace(
@@ -232,7 +265,7 @@ async def add_statement_context_to_selection(
                     source_statement=item.statement,
                     field_name="used_by",
                 ),
-                matched_parts=item.matched_parts,
+                matched_parts=item.matched_part_names,
                 coverage=item.coverage,
             )
             for item in scored
@@ -244,7 +277,8 @@ def _apply_statement_expansion(
     *,
     result: ResolvedSelectionDraft,
     markdown_text: str,
-    expanded: list[_ScoredStatement],
+    expanded: list[StatementSelectionMatch],
+    threshold: float,
 ) -> ResolvedSelectionDraft:
     if not expanded:
         return result
@@ -253,7 +287,7 @@ def _apply_statement_expansion(
         result=result,
         markdown_text=markdown_text,
         expanded=expanded,
-        threshold=_STATEMENT_EXPANSION_THRESHOLD,
+        threshold=threshold,
     )
     return _apply_statement_expansion_result(result=result, expansion=expansion)
 
@@ -419,7 +453,7 @@ def _score_statement_by_offsets(
     *,
     start: int,
     end: int,
-) -> _ScoredStatement | None:
+) -> StatementSelectionMatch | None:
     spans = _statement_part_spans(statement)
     if not spans:
         raise DocumentSelectionInvariantError(
@@ -428,7 +462,7 @@ def _score_statement_by_offsets(
         )
     covered = 0
     selected_offsets = SelectionOffsets(start=start, end=end)
-    matched_parts: list[str] = []
+    matched_parts: list[StatementPart] = []
     for span in spans:
         overlap = span.overlap_with(selected_offsets)
         covered += overlap
@@ -440,10 +474,10 @@ def _score_statement_by_offsets(
             "Statement index overlap candidate has no positive statement/proof "
             f"markdown span length for statement_index={statement.statement_index}."
         )
-    return _ScoredStatement(
+    return StatementSelectionMatch(
         statement=statement,
         coverage=covered / total,
-        matched_parts=matched_parts,
+        matched_parts=tuple(matched_parts),
         expanded_offsets=_expanded_offsets(spans),
     )
 
@@ -452,7 +486,7 @@ def _score_statement_by_line_regions(
     statement: StatementIndexRecord,
     *,
     selection_line_regions: list[AppLineRegion],
-) -> _ScoredStatement | None:
+) -> StatementSelectionMatch | None:
     spans = _statement_part_spans(statement)
     statement_regions = statement.line_regions
     proof_regions = statement.proof_line_regions
@@ -460,9 +494,13 @@ def _score_statement_by_line_regions(
     if not all_regions:
         return None
 
-    matched_parts: list[str] = []
+    matched_parts: list[StatementPart] = []
     covered = 0
-    for part, regions in (("statement", statement_regions), ("proof", proof_regions)):
+    statement_parts: tuple[
+        tuple[StatementPart, list[AppLineRegion]],
+        tuple[StatementPart, list[AppLineRegion]],
+    ] = (("statement", statement_regions), ("proof", proof_regions))
+    for part, regions in statement_parts:
         if any(
             _line_regions_overlap(selection_region, statement_region)
             for selection_region in selection_line_regions
@@ -478,10 +516,10 @@ def _score_statement_by_line_regions(
             )
         )
 
-    return _ScoredStatement(
+    return StatementSelectionMatch(
         statement=statement,
         coverage=covered / len(all_regions),
-        matched_parts=matched_parts,
+        matched_parts=tuple(matched_parts),
         expanded_offsets=_expanded_offsets(spans),
     )
 

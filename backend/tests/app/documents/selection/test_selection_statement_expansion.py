@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 
+import app.documents.selection.statement_expansion as statement_expansion
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
@@ -15,7 +16,7 @@ from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
     StatementPart,
     StatementPartSpan,
-    _ScoredStatement,
+    StatementSelectionMatch,
     _apply_statement_expansion,
     _score_statement_by_offsets,
     add_statement_context_to_selection,
@@ -133,7 +134,7 @@ async def _seed_statement_row(
         await session.commit()
 
 
-async def test_statement_context_rejects_accepted_line_match_without_offsets(
+async def test_statement_context_includes_line_match_without_expandable_offsets(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -158,30 +159,37 @@ async def test_statement_context_rejects_accepted_line_match_without_offsets(
     )
 
     async with session_factory() as session:
-        with pytest.raises(DocumentSelectionInvariantError, match="expanded offsets"):
-            await add_statement_context_to_selection(
+        result = await add_statement_context_to_selection(
+            document_id=document_id,
+            markdown_text=markdown,
+            result=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
-                markdown_text=markdown,
-                result=ResolvedSelectionDraft.from_resolution_result(
-                    document_id=document_id,
-                    result=selection_resolution_result(
-                        text="line selection",
-                        line_regions=(
-                            SelectionLineRegion(
-                                page_index=0,
-                                block_index=0,
-                                line_index=0,
-                                global_line_index=0,
-                                bbox_2d=(0, 0, 100, 20),
-                                text_excerpt=markdown,
-                            ),
+                result=selection_resolution_result(
+                    text="line selection",
+                    line_regions=(
+                        SelectionLineRegion(
+                            page_index=0,
+                            block_index=0,
+                            line_index=0,
+                            global_line_index=0,
+                            bbox_2d=(0, 0, 100, 20),
+                            text_excerpt=markdown,
                         ),
-                        matched_page_indices=(0,),
-                        selected_page_indices=(0,),
                     ),
+                    matched_page_indices=(0,),
+                    selected_page_indices=(0,),
                 ),
-                session=session,
-            )
+            ),
+            session=session,
+        )
+    result = _selection_payload(result)
+
+    assert result["text"] == "line selection"
+    assert result["source_offsets"] == {"start": None, "end": None}
+    assert result["selection_expansion"] is None
+    assert result["statements"][0]["statement_index"] == 3
+    assert result["statements"][0]["matched_parts"] == ["statement"]
+    assert result["statements"][0]["coverage"] == 1.0
 
 
 async def test_statement_context_keeps_independent_proof_offsets(
@@ -414,7 +422,8 @@ def test_offset_scoring_handles_proof_only_span() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
-    assert scored.matched_parts == ["proof"]
+    assert scored.matched_parts == ("proof",)
+    assert scored.matched_part_names == ["proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
 
 
@@ -430,8 +439,43 @@ def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
-    assert scored.matched_parts == ["statement", "proof"]
+    assert scored.matched_parts == ("statement", "proof")
+    assert scored.matched_part_names == ["statement", "proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
+    assert scored.has_overlap is True
+    assert scored.can_expand(0.5) is True
+    assert scored.can_expand(0.6) is False
+
+
+@pytest.mark.parametrize("coverage", [-0.01, 1.01, float("nan"), float("inf")])
+def test_statement_selection_match_rejects_invalid_coverage(coverage: float) -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="coverage"):
+        StatementSelectionMatch(
+            statement=_statement_record(),
+            coverage=coverage,
+            matched_parts=("statement",),
+            expanded_offsets=SelectionOffsets(start=0, end=20),
+        )
+
+
+def test_statement_selection_match_rejects_unknown_parts() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="matched_parts"):
+        StatementSelectionMatch(
+            statement=_statement_record(),
+            coverage=1.0,
+            matched_parts=cast(tuple[StatementPart, ...], ("body",)),
+            expanded_offsets=SelectionOffsets(start=0, end=20),
+        )
+
+
+def test_statement_selection_match_rejects_mutable_matched_parts() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="immutable tuple"):
+        StatementSelectionMatch(
+            statement=_statement_record(),
+            coverage=1.0,
+            matched_parts=cast(tuple[StatementPart, ...], ["statement"]),
+            expanded_offsets=SelectionOffsets(start=0, end=20),
+        )
 
 
 def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() -> None:
@@ -444,10 +488,10 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
         ),
     )
     statement = _statement_record()
-    accepted_without_offsets = _ScoredStatement(
+    accepted_without_offsets = StatementSelectionMatch(
         statement=statement,
         coverage=1.0,
-        matched_parts=["statement"],
+        matched_parts=("statement",),
         expanded_offsets=SelectionOffsets(start=None, end=None),
     )
 
@@ -456,6 +500,7 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
             result=original,
             markdown_text="Lemma. A statement.",
             expanded=[accepted_without_offsets],
+            threshold=0.5,
         )
 
 
@@ -478,27 +523,28 @@ def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() 
         result=original,
         markdown_text=markdown,
         expanded=[
-            _ScoredStatement(
+            StatementSelectionMatch(
                 statement=_statement_record(
                     statement_index=1,
                     markdown_start_offset=first_start,
                     markdown_end_offset=first_end,
                 ),
                 coverage=1.0,
-                matched_parts=["statement"],
+                matched_parts=("statement",),
                 expanded_offsets=SelectionOffsets(start=first_start, end=first_end),
             ),
-            _ScoredStatement(
+            StatementSelectionMatch(
                 statement=_statement_record(
                     statement_index=2,
                     markdown_start_offset=second_start,
                     markdown_end_offset=second_end,
                 ),
                 coverage=1.0,
-                matched_parts=["statement"],
+                matched_parts=("statement",),
                 expanded_offsets=SelectionOffsets(start=second_start, end=second_end),
             ),
         ],
+        threshold=0.5,
     )
     payload = _selection_payload(result)
 
@@ -544,10 +590,22 @@ async def _seed_statement_document(
 
 async def test_statement_context_expands_statement_without_proof(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Corollary 5. A standalone statement with no proof metadata."
     selected_end = int(len(statement) * 0.6)
+    offset_threshold = selected_end / len(statement)
+    monkeypatch.setattr(
+        statement_expansion,
+        "_OFFSET_STATEMENT_EXPANSION_THRESHOLD",
+        offset_threshold,
+    )
+    monkeypatch.setattr(
+        statement_expansion,
+        "_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD",
+        1.0,
+    )
     await _seed_statement_document(
         session_factory,
         document_id=document_id,
@@ -596,6 +654,7 @@ async def test_statement_context_expands_statement_without_proof(
     assert result["text"] == statement
     assert result["source_offsets"] == {"start": 0, "end": len(statement)}
     assert result["selection_expansion"]["expanded_statement_indices"] == [5]
+    assert result["selection_expansion"]["threshold"] == offset_threshold
     assert result["statements"][0]["name"] == "Corollary 5"
 
 
@@ -696,11 +755,22 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
 
 async def test_statement_context_scores_line_regions_and_expands_deduped_regions(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Lemma 7. A statement selected by line geometry."
     proof = "Proof. The proof line is selected too."
     markdown = f"{statement}\n{proof}"
+    monkeypatch.setattr(
+        statement_expansion,
+        "_OFFSET_STATEMENT_EXPANSION_THRESHOLD",
+        1.0,
+    )
+    monkeypatch.setattr(
+        statement_expansion,
+        "_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD",
+        0.49,
+    )
     await _seed_statement_document(
         session_factory,
         document_id=document_id,
@@ -796,7 +866,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     assert result["selection_expansion"] == {
         "original_offsets": {"start": None, "end": None},
         "expanded_offsets": {"start": 0, "end": len(markdown)},
-        "threshold": 0.5,
+        "threshold": 0.49,
         "expanded_statement_indices": [7],
         "expanded_statement_names": ["Lemma 7"],
     }
