@@ -6,11 +6,7 @@ import { useCallback, useMemo, useState } from "react";
 import { ChatPanel } from "@/components/chat-panel";
 import { NavigationSidebar } from "@/components/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
-import { DesktopWorkspaceShell } from "@/components/workspace/desktop-workspace-shell";
-import {
-  MobileWorkspaceHeader,
-  MobileWorkspaceSheets,
-} from "@/components/workspace/mobile-workspace-shell";
+import { ReaderWorkspaceShell } from "@/components/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/components/workspace/use-resizable-workspace-layout";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -82,35 +78,25 @@ export function ReaderWorkspace() {
         )}
         style={{ gridTemplateColumns }}
       >
-        <MobileWorkspaceHeader
+        <ReaderWorkspaceShell
           activeDocumentLabel={activeDocumentLabel}
           activeProjectLabel={activeProjectLabel}
-          onOpenChat={() => setChatMobileOpen(true)}
-          onOpenNavigation={() => setLeftMobileOpen(true)}
-        />
-
-        <DesktopWorkspaceShell
           center={<PdfViewerCenter />}
-          chatPanel={<ChatPanel />}
-          leftPanelCollapsed={leftPanelCollapsed}
-          navigation={<NavigationSidebar />}
-          resizingTarget={resizingTarget}
-          onAdjustLeftPanelWidth={adjustLeftPanelWidth}
-          onAdjustRightPanelWidth={adjustRightPanelWidth}
-          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
-          onExpandNavigation={() => setLeftPanelCollapsed(false)}
-          onStartResize={startResize}
-        />
-
-        <MobileWorkspaceSheets
           chat={<ChatPanel />}
-          chatOpen={chatMobileOpen}
+          chatMobileOpen={chatMobileOpen}
+          leftPanelCollapsed={leftPanelCollapsed}
           navigation={
             <NavigationSidebar onNavigate={() => setLeftMobileOpen(false)} />
           }
-          navigationOpen={leftMobileOpen}
-          onChatOpenChange={setChatMobileOpen}
-          onNavigationOpenChange={setLeftMobileOpen}
+          navigationMobileOpen={leftMobileOpen}
+          resizingTarget={resizingTarget}
+          onAdjustLeftPanelWidth={adjustLeftPanelWidth}
+          onAdjustRightPanelWidth={adjustRightPanelWidth}
+          onChatMobileOpenChange={setChatMobileOpen}
+          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
+          onExpandNavigation={() => setLeftPanelCollapsed(false)}
+          onNavigationMobileOpenChange={setLeftMobileOpen}
+          onStartResize={startResize}
         />
 
         <div ref={setOverlayPortalRef} className="contents" />
