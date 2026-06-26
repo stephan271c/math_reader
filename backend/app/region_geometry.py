@@ -24,6 +24,21 @@ class RegionGeometryContractError(ValueError):
     """Raised when region payloads violate the app geometry contract."""
 
 
+def bbox_overlap_ratio(left: BBox2D, right: BBox2D) -> float:
+    lx0, ly0, lx1, ly1 = left
+    rx0, ry0, rx1, ry1 = right
+    ix0 = max(lx0, rx0)
+    iy0 = max(ly0, ry0)
+    ix1 = min(lx1, rx1)
+    iy1 = min(ly1, ry1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    intersection = (ix1 - ix0) * (iy1 - iy0)
+    left_area = max((lx1 - lx0) * (ly1 - ly0), 1e-6)
+    right_area = max((rx1 - rx0) * (ry1 - ry0), 1e-6)
+    return intersection / min(left_area, right_area)
+
+
 @dataclass(frozen=True, slots=True)
 class AppPdfRegion:
     page_index: int

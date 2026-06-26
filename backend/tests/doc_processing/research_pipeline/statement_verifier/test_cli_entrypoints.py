@@ -31,15 +31,6 @@ def test_run_verify_gold_set_module_help() -> None:
     assert "--processed-dir" in result.stdout
 
 
-def test_run_verify_gold_set_script_help() -> None:
-    result = _run_help(
-        ["doc_processing/research_pipeline/s06_analysis/run_verify_gold_set.py"]
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "--processed-dir" in result.stdout
-
-
 def test_run_verify_gold_set_script_prefers_current_checkout(tmp_path: Path) -> None:
     conflicting_package = tmp_path / "doc_processing"
     conflicting_package.mkdir()

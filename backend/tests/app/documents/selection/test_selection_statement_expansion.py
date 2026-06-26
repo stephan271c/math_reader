@@ -8,12 +8,14 @@ from uuid import uuid4
 
 import pytest
 
+import app.documents.selection.statement_expansion as statement_expansion
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
-    _ScoredStatement,
+    StatementPart,
+    StatementSelectionMatch,
     _apply_statement_expansion,
     _score_statement_by_offsets,
     add_statement_context_to_selection,
@@ -131,7 +133,7 @@ async def _seed_statement_row(
         await session.commit()
 
 
-async def test_statement_context_treats_fully_absent_offsets_as_non_expanding(
+async def test_statement_context_includes_line_match_without_expandable_offsets(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -182,8 +184,11 @@ async def test_statement_context_treats_fully_absent_offsets_as_non_expanding(
     result = _selection_payload(result)
 
     assert result["text"] == "line selection"
-    assert result["statements"][0]["matched_parts"] == ["statement"]
+    assert result["source_offsets"] == {"start": None, "end": None}
     assert result["selection_expansion"] is None
+    assert result["statements"][0]["statement_index"] == 3
+    assert result["statements"][0]["matched_parts"] == ["statement"]
+    assert result["statements"][0]["coverage"] == 1.0
 
 
 async def test_statement_context_keeps_independent_proof_offsets(
@@ -330,6 +335,53 @@ def test_statement_part_span_accepts_valid_span() -> None:
     assert span.part == "proof"
     assert span.offsets == SelectionOffsets(start=10, end=30)
     assert span.length == 20
+    assert span.overlap_with(SelectionOffsets(start=15, end=40)) == 15
+
+
+def test_offset_scoring_rejects_candidate_without_usable_spans() -> None:
+    statement = _statement_record(
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        proof_markdown_start_offset=None,
+        proof_markdown_end_offset=None,
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError, match="no usable"):
+        _score_statement_by_offsets(statement, start=0, end=10)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [(10, 10), (12, 10)],
+)
+def test_offset_scoring_rejects_zero_length_or_reversed_spans(
+    start: int,
+    end: int,
+) -> None:
+    statement = _statement_record(
+        markdown_start_offset=start,
+        markdown_end_offset=end,
+    )
+
+    with pytest.raises(DocumentSelectionInvariantError, match="end must be greater"):
+        _score_statement_by_offsets(statement, start=0, end=20)
+
+
+def test_offset_scoring_handles_proof_only_span() -> None:
+    statement = _statement_record(
+        markdown_start_offset=None,
+        markdown_end_offset=None,
+        proof_markdown_start_offset=10,
+        proof_markdown_end_offset=30,
+    )
+
+    scored = _score_statement_by_offsets(statement, start=20, end=30)
+
+    assert scored is not None
+    assert scored.coverage == 0.5
+    assert scored.matched_parts == ("proof",)
+    assert scored.matched_part_names == ["proof"]
+    assert scored.expanded_offsets == SelectionOffsets(start=10, end=30)
 
 
 def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
@@ -344,8 +396,43 @@ def test_offset_scoring_computes_statement_and_proof_coverage() -> None:
 
     assert scored is not None
     assert scored.coverage == 0.5
-    assert scored.matched_parts == ["statement", "proof"]
+    assert scored.matched_parts == ("statement", "proof")
+    assert scored.matched_part_names == ["statement", "proof"]
     assert scored.expanded_offsets == SelectionOffsets(start=0, end=50)
+    assert scored.has_overlap is True
+    assert scored.can_expand(0.5) is True
+    assert scored.can_expand(0.6) is False
+
+
+@pytest.mark.parametrize("coverage", [-0.01, 1.01, float("nan"), float("inf")])
+def test_statement_selection_match_rejects_invalid_coverage(coverage: float) -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="coverage"):
+        StatementSelectionMatch(
+            statement=_statement_record(),
+            coverage=coverage,
+            matched_parts=("statement",),
+            expanded_offsets=SelectionOffsets(start=0, end=20),
+        )
+
+
+def test_statement_selection_match_rejects_unknown_parts() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="matched_parts"):
+        StatementSelectionMatch(
+            statement=_statement_record(),
+            coverage=1.0,
+            matched_parts=cast(tuple[StatementPart, ...], ("body",)),
+            expanded_offsets=SelectionOffsets(start=0, end=20),
+        )
+
+
+def test_statement_selection_match_rejects_mutable_matched_parts() -> None:
+    with pytest.raises(DocumentSelectionInvariantError, match="immutable tuple"):
+        StatementSelectionMatch(
+            statement=_statement_record(),
+            coverage=1.0,
+            matched_parts=cast(tuple[StatementPart, ...], ["statement"]),
+            expanded_offsets=SelectionOffsets(start=0, end=20),
+        )
 
 
 def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() -> None:
@@ -358,10 +445,10 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
         ),
     )
     statement = _statement_record()
-    accepted_without_offsets = _ScoredStatement(
+    accepted_without_offsets = StatementSelectionMatch(
         statement=statement,
         coverage=1.0,
-        matched_parts=["statement"],
+        matched_parts=("statement",),
         expanded_offsets=SelectionOffsets(start=None, end=None),
     )
 
@@ -370,7 +457,57 @@ def test_apply_statement_expansion_rejects_accepted_candidate_without_offsets() 
             result=original,
             markdown_text="Lemma. A statement.",
             expanded=[accepted_without_offsets],
+            threshold=0.5,
         )
+
+
+def test_apply_statement_expansion_preserves_broad_slice_for_disjoint_matches() -> None:
+    document_id = uuid4()
+    markdown = "Intro. Lemma 1. First claim. Gap text. Lemma 2. Second claim. Tail."
+    first_start = markdown.index("Lemma 1")
+    first_end = markdown.index(" Gap text")
+    second_start = markdown.index("Lemma 2")
+    second_end = markdown.index(" Tail")
+    original = ResolvedSelectionDraft.from_resolution_result(
+        document_id=document_id,
+        result=selection_resolution_result(
+            text="First claim",
+            source_offsets=SelectionOffsets(start=first_start, end=first_end),
+        ),
+    )
+
+    result = _apply_statement_expansion(
+        result=original,
+        markdown_text=markdown,
+        expanded=[
+            StatementSelectionMatch(
+                statement=_statement_record(
+                    statement_index=1,
+                    markdown_start_offset=first_start,
+                    markdown_end_offset=first_end,
+                ),
+                coverage=1.0,
+                matched_parts=("statement",),
+                expanded_offsets=SelectionOffsets(start=first_start, end=first_end),
+            ),
+            StatementSelectionMatch(
+                statement=_statement_record(
+                    statement_index=2,
+                    markdown_start_offset=second_start,
+                    markdown_end_offset=second_end,
+                ),
+                coverage=1.0,
+                matched_parts=("statement",),
+                expanded_offsets=SelectionOffsets(start=second_start, end=second_end),
+            ),
+        ],
+        threshold=0.5,
+    )
+    payload = _selection_payload(result)
+
+    assert payload["text"] == markdown[first_start:second_end].strip()
+    assert payload["source_offsets"] == {"start": first_start, "end": second_end}
+    assert payload["selection_expansion"]["expanded_statement_indices"] == [1, 2]
 
 
 async def _seed_statement_document(
@@ -410,10 +547,22 @@ async def _seed_statement_document(
 
 async def test_statement_context_expands_statement_without_proof(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Corollary 5. A standalone statement with no proof metadata."
     selected_end = int(len(statement) * 0.6)
+    offset_threshold = selected_end / len(statement)
+    monkeypatch.setattr(
+        statement_expansion,
+        "_OFFSET_STATEMENT_EXPANSION_THRESHOLD",
+        offset_threshold,
+    )
+    monkeypatch.setattr(
+        statement_expansion,
+        "_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD",
+        1.0,
+    )
     await _seed_statement_document(
         session_factory,
         document_id=document_id,
@@ -462,6 +611,7 @@ async def test_statement_context_expands_statement_without_proof(
     assert result["text"] == statement
     assert result["source_offsets"] == {"start": 0, "end": len(statement)}
     assert result["selection_expansion"]["expanded_statement_indices"] == [5]
+    assert result["selection_expansion"]["threshold"] == offset_threshold
     assert result["statements"][0]["name"] == "Corollary 5"
 
 
@@ -539,6 +689,13 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
     assert result["statements"][0]["name"] == "Lemma 6"
     assert result["statements"][0]["matched_parts"] == ["statement"]
     assert result["statements"][0]["coverage"] < 0.5
+    assert result["debug_metrics"]["resolved_text_length"] == len(
+        statement[:selected_end]
+    )
+    assert result["debug_metrics"]["final_resolution_method"] == "alignment"
+    assert result["debug_metrics"]["has_source_offsets"] is True
+    assert result["debug_metrics"]["statement_expanded"] is False
+    assert "expanded_statement_indices" not in result["debug_metrics"]
     assert result["statements"][0]["markdown_location"] == {
         "start_line": 1,
         "end_line": 1,
@@ -555,11 +712,22 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
 
 async def test_statement_context_scores_line_regions_and_expands_deduped_regions(
     session_factory,
+    monkeypatch,
 ) -> None:
     document_id = uuid4()
     statement = "Lemma 7. A statement selected by line geometry."
     proof = "Proof. The proof line is selected too."
     markdown = f"{statement}\n{proof}"
+    monkeypatch.setattr(
+        statement_expansion,
+        "_OFFSET_STATEMENT_EXPANSION_THRESHOLD",
+        1.0,
+    )
+    monkeypatch.setattr(
+        statement_expansion,
+        "_LINE_REGION_STATEMENT_EXPANSION_THRESHOLD",
+        0.49,
+    )
     await _seed_statement_document(
         session_factory,
         document_id=document_id,
@@ -655,7 +823,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     assert result["selection_expansion"] == {
         "original_offsets": {"start": None, "end": None},
         "expanded_offsets": {"start": 0, "end": len(markdown)},
-        "threshold": 0.5,
+        "threshold": 0.49,
         "expanded_statement_indices": [7],
         "expanded_statement_names": ["Lemma 7"],
     }
@@ -666,6 +834,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     ]
     assert result["matched_blocks_by_page"] == [{"page_index": 0, "block_indices": [1]}]
     assert result["matched_page_indices"] == [0]
+    assert result["resolution_method"] == "alignment_statement_expanded"
     assert result["resolved_pages"] == [
         {
             "page_index": 0,
@@ -678,6 +847,11 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
     ]
     assert result["debug_metrics"]["statement_expanded"] is True
     assert result["debug_metrics"]["expanded_statement_indices"] == [7]
+    assert result["debug_metrics"]["final_resolution_method"] == (
+        "alignment_statement_expanded"
+    )
+    assert result["debug_metrics"]["resolved_text_length"] == len(markdown)
+    assert result["debug_metrics"]["has_source_offsets"] is True
 
 
 async def test_statement_context_bbox_fallback_requires_page_and_overlap_threshold(

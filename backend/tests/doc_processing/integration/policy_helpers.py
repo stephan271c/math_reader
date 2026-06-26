@@ -129,6 +129,31 @@ def _matches_module(
     return name == module or (allow_submodules and name.startswith(module + "."))
 
 
+def _path_module_parts(path: Path, *, relative_to: Path) -> tuple[str, ...]:
+    relative_path = path.relative_to(relative_to).with_suffix("")
+    parts = relative_path.parts
+    if parts[-1] == "__init__":
+        return parts[:-1]
+    return parts
+
+
+def _resolve_relative_import_from(
+    path: Path,
+    node: ast.ImportFrom,
+    *,
+    relative_to: Path,
+) -> str | None:
+    module_parts = _path_module_parts(path, relative_to=relative_to)
+    package_parts = module_parts if path.stem == "__init__" else module_parts[:-1]
+    if node.level > len(package_parts):
+        return None
+
+    base_parts = package_parts[: len(package_parts) - node.level + 1]
+    if node.module:
+        base_parts += tuple(node.module.split("."))
+    return ".".join(base_parts)
+
+
 def _allowance_matches_path(
     allowance: AllowedImport,
     path: Path,
@@ -221,6 +246,7 @@ def collect_forbidden_imports(
     *,
     relative_to: Path,
     allowed_imports: tuple[AllowedImport, ...] = (),
+    resolve_relative_imports: bool = False,
 ) -> list[ImportViolation]:
     violations: list[ImportViolation] = []
 
@@ -252,19 +278,28 @@ def collect_forbidden_imports(
                         )
             if isinstance(node, ast.ImportFrom):
                 if node.level > 0:
-                    continue
-                if any(
-                    _allowance_matches_import_from(
-                        allowance,
+                    if not resolve_relative_imports:
+                        continue
+                    module = _resolve_relative_import_from(
                         path,
                         node,
                         relative_to=relative_to,
                     )
-                    for allowance in allowed_imports
-                ):
-                    continue
+                    if module is None:
+                        continue
+                else:
+                    if any(
+                        _allowance_matches_import_from(
+                            allowance,
+                            path,
+                            node,
+                            relative_to=relative_to,
+                        )
+                        for allowance in allowed_imports
+                    ):
+                        continue
+                    module = node.module or ""
 
-                module = node.module or ""
                 imported_names = {module}
                 if module:
                     imported_names.update(

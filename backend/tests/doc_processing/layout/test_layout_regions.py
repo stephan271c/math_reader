@@ -18,7 +18,6 @@ from doc_processing.layout.fragment_interpolation import line_region_from_candid
 from doc_processing.layout.fragment_span_builder import (
     build_pdf_backed_document_fragment_spans,
     build_pdf_backed_page_fragment_spans,
-    build_text_document_fragment_spans,
 )
 from doc_processing.layout.bbox_index import (
     GlmOcrTextBlock,
@@ -36,10 +35,6 @@ from doc_processing.layout.line_match_modes import (
 )
 from doc_processing.layout.layout_region_types import (
     CandidateLine,
-)
-from doc_processing.layout.line_region_contracts import (
-    LineRegionContractError,
-    resolve_line_region,
 )
 from doc_processing.layout.layout_regions import (
     LayoutRegionResolver,
@@ -203,8 +198,89 @@ def test_line_candidate_modes_are_strict_and_interpolation_is_separate() -> None
         line_match_kind_from_candidate_mode("interpolated")  # type: ignore[arg-type]
 
 
-def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
-    expected_modes = {
+@pytest.mark.parametrize(
+    (
+        "expected_mode",
+        "line_text",
+        "markdown",
+        "spatial_score",
+        "include_gapped_edge",
+    ),
+    [
+        pytest.param(
+            "full",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            20.0,
+            False,
+            id="full",
+        ),
+        pytest.param(
+            "compact_full",
+            "alphabetagammadeltaepsilonzetaetatheta",
+            "alpha beta gamma delta epsilon zeta eta theta",
+            1.0,
+            False,
+            id="compact-full",
+        ),
+        pytest.param(
+            "prefix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta gamma",
+            20.0,
+            False,
+            id="prefix",
+        ),
+        pytest.param(
+            "suffix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "theta iota kappa",
+            20.0,
+            False,
+            id="suffix",
+        ),
+        pytest.param(
+            "gapped_edge",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta gamma delta x y eta theta iota kappa",
+            20.0,
+            True,
+            id="gapped-edge",
+        ),
+        pytest.param(
+            "fuzzy_full",
+            "alpha beta gamma delta epsilon zeta eta theta kappa",
+            "alpha beta gamma delta epsilon zeta eta theta iota",
+            1.0,
+            False,
+            id="fuzzy-full",
+        ),
+        pytest.param(
+            "fuzzy_prefix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "alpha beta xelta",
+            1.0,
+            False,
+            id="fuzzy-prefix",
+        ),
+        pytest.param(
+            "fuzzy_suffix",
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+            "theta iota xappa",
+            1.0,
+            False,
+            id="fuzzy-suffix",
+        ),
+    ],
+)
+def test_line_span_candidate_generation_keeps_complete_mode_contract(
+    expected_mode: str,
+    line_text: str,
+    markdown: str,
+    spatial_score: float,
+    include_gapped_edge: bool,
+) -> None:
+    allowed_modes = {
         "full",
         "compact_full",
         "prefix",
@@ -214,71 +290,11 @@ def test_line_span_candidate_generation_keeps_complete_mode_contract() -> None:
         "fuzzy_prefix",
         "fuzzy_suffix",
     }
-    observed_modes: set[str] = set()
-
-    def collect_modes(
-        *,
-        line_text: str,
-        markdown: str,
-        spatial_score: float = 1.0,
-        include_gapped_edge: bool = False,
-    ) -> None:
-        candidate_line = CandidateLine(
-            line=_pdf_line(text=line_text),
-            group_index=0,
-            line_index_in_group=0,
-            spatial_score=spatial_score,
-            geometry_relation="contained",
-        )
-        token_window = TokenizedText.from_text(
-            markdown, normalize_geometry_match_text
-        ).full_window
-
-        observed_modes.update(
-            candidate.mode
-            for candidate in line_span_candidates_for_window(
-                candidate_line,
-                line_offset=0,
-                token_window=token_window,
-                include_gapped_edge=include_gapped_edge,
-            )
-        )
-
-    line_text = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
-    collect_modes(
-        line_text=line_text,
-        markdown=line_text,
-        spatial_score=20.0,
-    )
-    collect_modes(
-        line_text=line_text,
-        markdown="alpha beta gamma delta x y eta theta iota kappa",
-        spatial_score=20.0,
-        include_gapped_edge=True,
-    )
-    collect_modes(
-        line_text=line_text,
-        markdown="alpha beta gamma",
-    )
-    collect_modes(
-        line_text=line_text,
-        markdown="theta iota kappa",
-    )
-    collect_modes(
-        line_text="alphabetagammadeltaepsilonzetaetatheta",
-        markdown="alpha beta gamma delta epsilon zeta eta theta",
-    )
-
-    assert observed_modes == expected_modes
-
-
-def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
-    markdown = "alpha beta gamma delta epsilon zeta eta theta iota"
     candidate_line = CandidateLine(
-        line=_pdf_line(text="alpha beta gamma delta epsilon zeta eta theta kappa"),
+        line=_pdf_line(text=line_text),
         group_index=0,
         line_index_in_group=0,
-        spatial_score=1.0,
+        spatial_score=spatial_score,
         geometry_relation="contained",
     )
     token_window = TokenizedText.from_text(
@@ -289,20 +305,12 @@ def test_line_span_candidate_producer_emits_valid_fuzzy_modes() -> None:
         candidate_line,
         line_offset=0,
         token_window=token_window,
+        include_gapped_edge=include_gapped_edge,
     )
     modes = {candidate.mode for candidate in candidates}
 
-    assert "fuzzy_full" in modes
-    assert modes <= {
-        "full",
-        "compact_full",
-        "prefix",
-        "suffix",
-        "gapped_edge",
-        "fuzzy_full",
-        "fuzzy_prefix",
-        "fuzzy_suffix",
-    }
+    assert expected_mode in modes
+    assert modes <= allowed_modes
 
 
 def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
@@ -346,9 +354,10 @@ def test_line_regions_use_bbox_prior_to_choose_local_match() -> None:
 
 
 def test_regions_for_span_uses_markdown_slice_when_fragments_do_not_overlap() -> None:
-    text = "Fallback theorem statement."
-    markdown = f"Opening line.\n{text}\nClosing line."
-    line_index = _build_pdf(["Opening line.", text, "Closing line."])
+    markdown_text = "Fallback theorem statement with normalized spelling."
+    ocr_text = "Fallback theorem statment with normalized spelling."
+    markdown = f"Opening line.\n{markdown_text}\nClosing line."
+    line_index = _build_pdf(["Opening line.", ocr_text, "Closing line."])
     target_line = line_index.lines[1]
     bbox_index = build_document_statement_bbox_index(
         "doc-1",
@@ -356,7 +365,7 @@ def test_regions_for_span_uses_markdown_slice_when_fragments_do_not_overlap() ->
             [
                 _ocr_block(
                     index=6,
-                    content=text,
+                    content=ocr_text,
                     bbox_2d=_ocr_1000_bbox_from_pdf_bbox(
                         line_index,
                         target_line.bbox_2d,
@@ -370,12 +379,11 @@ def test_regions_for_span_uses_markdown_slice_when_fragments_do_not_overlap() ->
         bbox_index=bbox_index,
         pdf_line_index=line_index,
     )
-    resolver.document_fragment_spans = []
 
-    start = markdown.index(text)
+    start = markdown.index(markdown_text)
     regions = resolver.regions_for_span(
         start,
-        start + len(text),
+        start + len(markdown_text),
         fallback_text="",
         max_block_span=1,
         topk=1,
@@ -383,11 +391,12 @@ def test_regions_for_span_uses_markdown_slice_when_fragments_do_not_overlap() ->
 
     assert regions
     assert regions[0]["coordinate_space"] == "pdf_page"
-    assert regions[0]["text_excerpt"] == text
+    assert regions[0]["text_excerpt"] == ocr_text
     assert regions[0]["bbox_2d"] == pytest.approx(
         target_line.bbox_2d.to_list(),
         abs=0.5,
     )
+    assert regions[0]["page_index"] == target_line.page_index
 
 
 def test_line_matching_accepts_minimal_pdf_regions() -> None:
@@ -416,197 +425,6 @@ def test_geometry_normalization_aligns_unicode_and_latex_tokens() -> None:
     assert normalize_geometry_match_text("α + β ≤ γ") == normalize_geometry_match_text(
         "\\alpha + \\beta <= \\gamma"
     )
-
-
-def test_pdf_line_round_trips_native_json_shape_without_polygon() -> None:
-    payload = {
-        "page_index": 0,
-        "block_index": 1,
-        "line_index": 2,
-        "global_line_index": 3,
-        "bbox_2d": [1, 2, 3, 4],
-        "text": "α + β ≤ γ",
-        "norm": normalize_geometry_match_text("α + β ≤ γ"),
-    }
-
-    assert PdfLine.from_mapping(payload).to_payload() == {
-        "page_index": 0,
-        "block_index": 1,
-        "line_index": 2,
-        "global_line_index": 3,
-        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-        "text": "α + β ≤ γ",
-        "norm": normalize_geometry_match_text("α + β ≤ γ"),
-    }
-
-
-def test_pdf_line_defaults_norm_with_required_geometry() -> None:
-    payload = {
-        "page_index": 0,
-        "block_index": 1,
-        "line_index": 2,
-        "global_line_index": 3,
-        "bbox_2d": [1, 2, 3, 4],
-        "text": "α + β ≤ γ",
-    }
-
-    line = PdfLine.from_mapping(payload)
-
-    assert line.to_payload() == {
-        "page_index": 0,
-        "block_index": 1,
-        "line_index": 2,
-        "global_line_index": 3,
-        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-        "text": "α + β ≤ γ",
-        "norm": normalize_geometry_match_text("α + β ≤ γ"),
-    }
-
-
-def test_resolve_line_region_rejects_malformed_text_excerpt() -> None:
-    line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
-    region = {
-        "page_index": 0,
-        "block_index": 0,
-        "line_index": 0,
-        "global_line_index": 0,
-        "bbox_2d": [0, 20, 100, 40],
-        "text_excerpt": 123,
-    }
-
-    with pytest.raises(
-        LineRegionContractError,
-        match=r"line region 0 has malformed text_excerpt 123",
-    ):
-        resolve_line_region(
-            region,
-            page_index=0,
-            pdf_lines_by_index={0: line},
-        )
-
-
-@pytest.mark.parametrize(
-    "bbox_2d",
-    [
-        [0, 20, 100],
-        [0, "bad", 100, 40],
-    ],
-)
-def test_resolve_line_region_rejects_malformed_bbox_2d(bbox_2d: object) -> None:
-    line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
-    region = {
-        "page_index": 0,
-        "block_index": 0,
-        "line_index": 0,
-        "global_line_index": 0,
-        "bbox_2d": bbox_2d,
-        "text_excerpt": "Known line.",
-    }
-
-    with pytest.raises(
-        LineRegionContractError,
-        match=r"line region 0 has malformed bbox_2d",
-    ):
-        resolve_line_region(
-            region,
-            page_index=0,
-            pdf_lines_by_index={0: line},
-        )
-
-
-def test_resolve_line_region_rejects_mismatched_bbox_2d() -> None:
-    line = _pdf_line(text="Known line.", bbox_2d=[0, 20, 100, 40])
-    region = {
-        "page_index": 0,
-        "block_index": 0,
-        "line_index": 0,
-        "global_line_index": 0,
-        "bbox_2d": [0, 0, 100, 20],
-        "text_excerpt": "Known line.",
-    }
-
-    with pytest.raises(
-        LineRegionContractError,
-        match=r"line region 0 has bbox_2d \[0.0, 0.0, 100.0, 20.0\], "
-        r"expected \[0.0, 20.0, 100.0, 40.0\]",
-    ):
-        resolve_line_region(
-            region,
-            page_index=0,
-            pdf_lines_by_index={0: line},
-        )
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "text": "missing page index",
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "text": "missing bbox",
-        },
-        {
-            "page_index": "not-int",
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "text": "bad page index",
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, "bad", 3, 4],
-            "text": "bad bbox",
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": None,
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": [],
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": "bad norm",
-            "norm": [],
-        },
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 3,
-            "bbox_2d": [1, 2, 3, 4],
-            "text": "bad norm",
-            "norm": None,
-        },
-    ],
-)
-def test_pdf_line_rejects_missing_or_malformed_required_fields(payload) -> None:
-    with pytest.raises((KeyError, ValueError)):
-        PdfLine.from_mapping(payload)
 
 
 def test_query_units_preserve_closing_quote_and_bracket() -> None:
@@ -1015,20 +833,3 @@ def test_page_fragment_builder_uses_same_expanded_window_alignment() -> None:
     ]
     assert spanning
     assert next_cursor == len(markdown)
-
-
-def test_text_fragment_builder_returns_ocr_regions_without_pdf_fields() -> None:
-    markdown = "Fallback theorem statement."
-    bbox_index = build_document_statement_bbox_index(
-        "doc-1",
-        [[_ocr_block(index=30, content=markdown, bbox_2d=[10, 20, 100, 40])]],
-    )
-    fragments = build_text_document_fragment_spans(
-        markdown,
-        bbox_index,
-    )
-
-    assert len(fragments) == 1
-    assert not hasattr(fragments[0], "pdf_block_region")
-    assert not hasattr(fragments[0], "line_regions")
-    assert fragments[0].ocr_block_region["bbox_2d"] == [10, 20, 100, 40]

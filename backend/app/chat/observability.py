@@ -52,8 +52,7 @@ class ChatObservabilityRecorder:
         *,
         correlation: CorrelationSnapshot,
     ) -> None:
-        self.session_factory = session_factory
-        self.settings = settings
+        self.observability_service = ObservabilityService(session_factory, settings)
         self.correlation = correlation
 
     async def record_model_success(
@@ -71,7 +70,7 @@ class ChatObservabilityRecorder:
             getattr(message, "response_metadata", None)
         )
         cost, cost_source = response_metadata_cost(raw_response_metadata)
-        await self._record_llm_usage_record(
+        await self.observability_service.record_llm_usage_record(
             LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=True,
@@ -97,7 +96,7 @@ class ChatObservabilityRecorder:
         duration_ms: int,
         exc: BaseException,
     ) -> None:
-        await self._record_llm_usage_record(
+        await self.observability_service.record_llm_usage_record(
             LlmUsageRecord(
                 operation=CHAT_LLM_OPERATION,
                 success=False,
@@ -115,12 +114,6 @@ class ChatObservabilityRecorder:
 
     def _llm_correlation(self, llm_call_id: str) -> CorrelationSnapshot:
         return self.correlation.merge(llm_call_id=llm_call_id)
-
-    async def _record_llm_usage_record(self, record: LlmUsageRecord) -> None:
-        await ObservabilityService(
-            self.session_factory,
-            self.settings,
-        ).record_llm_usage_record(record)
 
 
 async def record_chat_stream_timing(

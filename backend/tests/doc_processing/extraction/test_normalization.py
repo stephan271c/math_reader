@@ -116,6 +116,15 @@ def test_normalized_extraction_completion_preserves_artifact_shape() -> None:
     }
 
 
+def test_normalized_extraction_completion_accepts_response_object() -> None:
+    normalized = normalize_extraction_completion(
+        Path("chunk.md"),
+        _completion({"response": [_statement()]}),
+    )
+
+    assert normalized["response"] == [_statement()]
+
+
 def test_as_normalized_extraction_payload_accepts_canonical_payload() -> None:
     payload = _normalized_payload()
 
@@ -150,6 +159,46 @@ def test_as_normalized_extraction_payload_rejects_raw_completion() -> None:
         as_normalized_extraction_payload(
             {"source_file": "chunk_001.md", "raw_completion": _completion([])}
         )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param({"statements": [_statement()]}, id="statements-wrapper"),
+        pytest.param({"results": [_statement()]}, id="results-wrapper"),
+    ],
+)
+def test_normalized_extraction_completion_rejects_legacy_response_wrappers(
+    response: dict[str, Any],
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"legacy wrapper key.*expected a list response",
+    ):
+        normalize_extraction_completion(Path("chunk.md"), _completion(response))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(
+            {"response": [_statement()], "statements": [_statement()]},
+            id="response-and-statements",
+        ),
+        pytest.param(
+            {"response": [_statement()], "results": [_statement()]},
+            id="response-and-results",
+        ),
+    ],
+)
+def test_normalized_extraction_completion_rejects_hybrid_legacy_wrappers(
+    response: dict[str, Any],
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"legacy wrapper key.*expected a list response",
+    ):
+        normalize_extraction_completion(Path("chunk.md"), _completion(response))
 
 
 @pytest.mark.parametrize(

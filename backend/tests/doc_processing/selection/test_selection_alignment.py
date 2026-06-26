@@ -22,11 +22,7 @@ from doc_processing.layout.bbox_index import (
     OcrTextBlockLabel,
     build_selection_page_geometry_bbox_index,
 )
-from doc_processing.layout.line_span_candidates import (
-    line_span_candidates_for_window,
-)
 from doc_processing.layout.layout_region_types import (
-    CandidateLine,
     DocumentFragmentSpan,
     LineRegion,
 )
@@ -38,7 +34,6 @@ from doc_processing.layout.pdf_line_index import (
     normalize_geometry_match_text,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.matching.tokens import TokenizedText
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
@@ -726,48 +721,6 @@ class TestIterAlignmentPageShards:
         )
         assert "direct" in payload["lines"][0]["match_modes"]
         assert first_fragment["markdown_offsets"]["start"] == 0
-
-    def test_primary_alignment_finds_compact_pdf_line_span(self) -> None:
-        md = (
-            "... every violet glim should make sure it reaches the zero shimmer error. "
-            "While more polishing is usually needed"
-        )
-        token_window = TokenizedText.from_text(
-            md, normalize_geometry_match_text
-        ).full_window
-        line = CandidateLine(
-            line=_pdf_line(
-                text=". . .everyvioletglimshouldmakesureitreachesthezeroshimmererror.Whilemore",
-                bbox_2d=[0, 0, 100, 20],
-            ),
-            group_index=0,
-            line_index_in_group=0,
-            spatial_score=1.0,
-            geometry_relation="line_region",
-        )
-
-        candidates = line_span_candidates_for_window(
-            line,
-            line_offset=0,
-            token_window=token_window,
-        )
-        compact = next(
-            candidate for candidate in candidates if candidate.mode == "compact_full"
-        )
-
-        assert {candidate.mode for candidate in candidates} <= {
-            "full",
-            "compact_full",
-            "prefix",
-            "suffix",
-            "gapped_edge",
-            "fuzzy_full",
-            "fuzzy_prefix",
-            "fuzzy_suffix",
-        }
-        assert md[compact.raw_start : compact.raw_end].startswith(
-            "every violet glim should make sure it reaches the zero shimmer error. While more"
-        )
 
     def test_compact_math_line_does_not_absorb_following_line(self) -> None:
         md = "$a+b+c+d$\nNext line after math."

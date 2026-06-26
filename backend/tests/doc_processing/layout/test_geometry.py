@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from typing import get_type_hints
-
-from doc_processing.layout import geometry
 from doc_processing.layout.geometry import line_regions_within_page_ratio
 from doc_processing.layout.pdf_line_index import PdfLineIndex, PdfPageMeta
 
@@ -12,14 +9,6 @@ def _pdf_line_index(*, page_height: float = 400.0) -> PdfLineIndex:
         pages=[PdfPageMeta(page_index=0, width=300.0, height=page_height)],
         lines=[],
     )
-
-
-def test_line_regions_within_page_ratio_requires_pdf_line_index_type() -> None:
-    ratio_hints = get_type_hints(line_regions_within_page_ratio)
-    height_hints = get_type_hints(geometry._page_heights_by_index)
-
-    assert ratio_hints["pdf_line_index"] is PdfLineIndex
-    assert height_hints["pdf_line_index"] is PdfLineIndex
 
 
 def test_line_regions_within_page_ratio_uses_pdf_page_height() -> None:
@@ -39,6 +28,31 @@ def test_line_regions_within_page_ratio_uses_pdf_page_height() -> None:
         pdf_line_index=_pdf_line_index(page_height=400.0),
         line_regions=line_regions,
         max_page_ratio=0.10,
+    )
+
+
+def test_line_regions_within_page_ratio_counts_multi_page_extent() -> None:
+    pdf_line_index = PdfLineIndex(
+        pages=[
+            PdfPageMeta(page_index=0, width=100.0, height=100.0),
+            PdfPageMeta(page_index=1, width=100.0, height=100.0),
+        ],
+        lines=[],
+    )
+    line_regions = [
+        {"page_index": 0, "bbox_2d": [0.0, 80.0, 100.0, 95.0]},
+        {"page_index": 1, "bbox_2d": [0.0, 0.0, 100.0, 30.0]},
+    ]
+
+    assert line_regions_within_page_ratio(
+        pdf_line_index=pdf_line_index,
+        line_regions=line_regions,
+        max_page_ratio=0.50,
+    )
+    assert not line_regions_within_page_ratio(
+        pdf_line_index=pdf_line_index,
+        line_regions=line_regions,
+        max_page_ratio=0.49,
     )
 
 

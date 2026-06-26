@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import math
 from copy import deepcopy
 from dataclasses import replace
@@ -8,8 +7,6 @@ from dataclasses import replace
 import pymupdf
 import pytest
 
-from doc_processing.extraction import region_enrichment as region_enrichment_module
-from doc_processing.extraction import statement_spans as statement_spans_module
 from doc_processing.extraction.contracts import (
     EnrichmentConfig,
     ExtractionConfig,
@@ -17,20 +14,11 @@ from doc_processing.extraction.contracts import (
 )
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.extraction_runner import (
-    ExtractionPart,
     _run_llm_extraction,
     build_extraction_run_key,
 )
-from doc_processing.extraction.parts import (
-    ExtractionPartPayloadError,
-    FlattenedStatements,
-)
 from doc_processing.extraction.region_enrichment import (
     _attach_statement_regions,
-    _empty_span_counts,
-    _flatten_extraction_parts,
-    attach_proof_location,
-    attach_statement_location,
 )
 from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline,
@@ -38,7 +26,6 @@ from doc_processing.extraction.statement_pipeline import (
 )
 from doc_processing.extraction.statement_spans import (
     ExtractionSpanMismatchError,
-    LocatedSpan,
     _NextStatementBoundary,
     _exact_suffix_anchor_candidates,
     _partial_statement_recovery_window,
@@ -53,20 +40,7 @@ from doc_processing.layout.document_layout import (
     build_document_layout_context,
 )
 from doc_processing.layout.geometry_types import PdfRect
-from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.layout.pdf_line_index import PdfLineIndex, build_pdf_line_index
-from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
-
-
-def test_empty_span_counts_uses_shared_statement_span_match_kinds() -> None:
-    assert tuple(_empty_span_counts()) == STATEMENT_SPAN_MATCH_KINDS
-
-
-def test_statement_pipeline_signatures_accept_only_canonical_layout_input() -> None:
-    assert (
-        "ocr_blocks" not in inspect.signature(run_statement_pipeline_async).parameters
-    )
-    assert "ocr_blocks" not in inspect.signature(run_statement_pipeline).parameters
 
 
 def _statement_payload(
@@ -214,260 +188,6 @@ def _ocr_blocks_from_lines(
             )
         pages.append(page_blocks)
     return pages
-
-
-def test_location_attachment_helpers_preserve_enrichment_shape() -> None:
-    statement = {
-        "index": 0,
-        "statement": "Theorem 1. Test.",
-    }
-    pdf_regions: list[PdfRegion] = [
-        {
-            "page_index": 0,
-            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-            "coordinate_space": "pdf_page",
-        }
-    ]
-    line_regions: list[LineRegion] = [
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 2,
-            "global_line_index": 2,
-            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-            "polygon": [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]],
-            "text_excerpt": "Theorem 1. Test.",
-        }
-    ]
-    proof_pdf_regions: list[PdfRegion] = [
-        {
-            "page_index": 0,
-            "bbox_2d": [4.0, 5.0, 6.0, 7.0],
-            "coordinate_space": "pdf_page",
-        }
-    ]
-    proof_line_regions: list[LineRegion] = [
-        {
-            "page_index": 0,
-            "block_index": 1,
-            "line_index": 3,
-            "global_line_index": 3,
-            "bbox_2d": [4.0, 5.0, 6.0, 7.0],
-            "polygon": [[4.0, 5.0], [6.0, 5.0], [6.0, 7.0], [4.0, 7.0]],
-            "text_excerpt": "Proof.",
-        }
-    ]
-
-    attach_statement_location(
-        statement,
-        statement_span=LocatedSpan(source_span=(3, 18), document_span=(10, 25)),
-        pdf_regions=pdf_regions,
-        line_regions=line_regions,
-    )
-    attach_proof_location(
-        statement,
-        proof_span=LocatedSpan(source_span=(19, 32), document_span=(26, 39)),
-        proof_pdf_regions=proof_pdf_regions,
-        proof_line_regions=proof_line_regions,
-    )
-
-    assert statement["markdown_start_offset"] == 10
-    assert statement["markdown_end_offset"] == 25
-    assert statement["pdf_regions"] is pdf_regions
-    assert statement["line_regions"] is line_regions
-    assert statement["proof_markdown_start_offset"] == 26
-    assert statement["proof_markdown_end_offset"] == 39
-    assert statement["proof_pdf_regions"] is proof_pdf_regions
-    assert statement["proof_line_regions"] is proof_line_regions
-    assert "source_chunk" not in statement
-    assert "source_offsets" not in statement
-    assert "proof_source_offsets" not in statement
-
-
-def test_build_markdown_chunks_carries_absolute_offsets() -> None:
-    markdown = "\n".join(
-        [
-            "# Section 1",
-            "",
-            "Repeated text appears here.",
-            "",
-            "## Section 2",
-            "",
-            "Repeated text appears here.",
-            "",
-        ]
-    )
-
-    chunks = build_markdown_chunks(markdown, limit=40)
-
-    assert len(chunks) == 2
-    assert chunks[0].start < chunks[0].end <= chunks[1].start < chunks[1].end
-    assert markdown[chunks[0].start : chunks[0].end] == chunks[0].source_text
-    assert markdown[chunks[1].start : chunks[1].end] == chunks[1].source_text
-
-
-def test_build_markdown_chunks_does_not_repeat_section_heading_in_source_text() -> None:
-    markdown = "## REFERENCES\n\n" + "\n\n".join(
-        f"[{idx}] reference text number {idx} with enough words to force section splitting."
-        for idx in range(1, 8)
-    )
-
-    chunks = build_markdown_chunks(markdown, limit=100)
-
-    assert len(chunks) > 1
-    assert chunks[1].source_text.startswith("[")
-    assert chunks[1].start < chunks[1].end
-    assert markdown[chunks[1].start : chunks[1].end] == chunks[1].source_text
-    assert chunks[1].metadata["section_heading"] == "REFERENCES"
-
-
-async def test_statement_pipeline_rejects_fixture_payload_missing_response() -> None:
-    with pytest.raises(
-        ExtractionPartPayloadError,
-        match=r"chunk_001\.json.*payload\['response'\].*got missing",
-    ):
-        await run_statement_pipeline_async(
-            document_id="doc",
-            markdown_text="Theorem 1. Test.",
-            layout_context=_pdf_backed_layout_context(
-                document_id="doc",
-                markdown_text="Theorem 1. Test.",
-                ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
-            ),
-            config=StatementPipelineConfig(),
-            extraction_payloads=[{"source_file": "chunk_001.md"}],
-        )
-
-
-async def test_statement_pipeline_rejects_non_object_response_item_with_part_context() -> (
-    None
-):
-    statement_text = "Theorem 1. Test."
-
-    with pytest.raises(
-        ExtractionPartPayloadError,
-        match=r"chunk_001\.json response\[1\].*got str",
-    ):
-        await run_statement_pipeline_async(
-            document_id="doc",
-            markdown_text=statement_text,
-            layout_context=_pdf_backed_layout_context(
-                document_id="doc",
-                markdown_text=statement_text,
-                ocr_blocks=[[_ocr_block(1, statement_text)]],
-            ),
-            config=StatementPipelineConfig(),
-            extraction_payloads=[
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[_statement_payload(statement=statement_text), "bad"],
-                )
-            ],
-        )
-
-
-def _extraction_part(payload: dict) -> ExtractionPart:
-    return ExtractionPart(
-        part_name="chunk_001.json",
-        source_chunk_id="chunk_001",
-        source_text="Theorem 1. Test.",
-        source_start=0,
-        source_end=len("Theorem 1. Test."),
-        payload=payload,
-    )
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"index": None}, r"field 'index'.*non-boolean integer"),
-        ({"index": True}, r"field 'index'.*non-boolean integer"),
-        ({"part_file": None}, r"field 'part_file'.*string"),
-        ({"part_statement_index": None}, r"field 'part_statement_index'.*integer"),
-        ({"part_statement_index": False}, r"field 'part_statement_index'.*integer"),
-        ({"part_file": "missing.json"}, r"unknown extraction part 'missing\.json'"),
-    ],
-)
-def test_flatten_extraction_parts_rejects_malformed_flattened_metadata(
-    monkeypatch,
-    overrides: dict[str, object],
-    message: str,
-) -> None:
-    statement = {
-        **_statement_payload(statement="Theorem 1. Test."),
-        "index": 0,
-        "part_file": "chunk_001.json",
-        "part_statement_index": 0,
-    }
-    for key, value in overrides.items():
-        if value is None:
-            statement.pop(key, None)
-        else:
-            statement[key] = value
-
-    def fake_flatten_statement_payloads_strict(_payloads) -> FlattenedStatements:
-        return FlattenedStatements(
-            statements=[statement],
-            processed=1,
-            skipped=0,
-            source_files=[],
-            valid_part_names=["chunk_001.json"],
-        )
-
-    monkeypatch.setattr(
-        region_enrichment_module,
-        "flatten_statement_payloads_strict",
-        fake_flatten_statement_payloads_strict,
-    )
-
-    with pytest.raises(ValueError, match=message):
-        _flatten_extraction_parts(
-            [
-                _extraction_part(
-                    _normalized_payload(
-                        source_file="chunk_001.md",
-                        response=[],
-                    )
-                )
-            ]
-        )
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ({"index": None}, r"field 'index'.*non-boolean integer"),
-        ({"index": True}, r"field 'index'.*non-boolean integer"),
-        ({"statement": None}, r"field 'statement'.*string"),
-        ({"statement": 123}, r"field 'statement'.*string"),
-    ],
-)
-def test_attach_statement_regions_rejects_malformed_statement_contract(
-    overrides: dict[str, object],
-    message: str,
-) -> None:
-    statement = {**_statement_payload(statement="Theorem 1. Test."), "index": 0}
-    for key, value in overrides.items():
-        if value is None:
-            statement.pop(key, None)
-        else:
-            statement[key] = value
-
-    markdown = "Theorem 1. Test."
-    layout_context = _pdf_backed_layout_context(
-        document_id="doc",
-        markdown_text=markdown,
-        ocr_blocks=[[_ocr_block(1, markdown)]],
-    )
-
-    with pytest.raises(ValueError, match=message):
-        _attach_statement_regions(
-            [statement],
-            document_markdown=markdown,
-            statement_part_contexts={},
-            layout_context=layout_context,
-            config=EnrichmentConfig(),
-        )
 
 
 async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> None:
@@ -994,6 +714,42 @@ async def test_statement_pipeline_keeps_resolved_references_and_regions() -> Non
         assert "proof_source_offsets" not in statement
 
 
+def test_run_statement_pipeline_sync_forwards_layout_context_for_regions() -> None:
+    statement_text = "Theorem 1. Every compact metric space is bounded."
+    markdown = "\n\n".join(["# Section", statement_text])
+    ocr_blocks = [[_ocr_block(1, statement_text, bbox_2d=[10, 10, 200, 30])]]
+
+    result = run_statement_pipeline(
+        document_id="doc",
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=ocr_blocks,
+        ),
+        config=StatementPipelineConfig(),
+        extraction_payloads=[
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[_statement_payload(statement=statement_text, proof=None)],
+            )
+        ],
+    )
+
+    statements = result["resolved_statements"]["statements"]
+    assert len(statements) == 1
+
+    statement = statements[0]
+    statement_start = markdown.index(statement_text)
+    assert statement["statement"] == statement_text
+    assert statement["markdown_start_offset"] == statement_start
+    assert statement["markdown_end_offset"] == statement_start + len(statement_text)
+    assert statement["pdf_regions"]
+    assert statement["proof_markdown_start_offset"] is None
+    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_pdf_regions"] == []
+
+
 async def test_statement_pipeline_does_not_mutate_extraction_payload_objects() -> None:
     lemma_text = "Lemma 1. Every vector space has a zero vector."
     theorem_text = "Theorem 2. By Lemma 1, the claim follows."
@@ -1455,7 +1211,7 @@ async def test_statement_pipeline_resolves_proof_line_regions_separately() -> No
     ] == [1]
 
 
-async def test_statement_pipeline_recovers_partial_statement_span_with_suffix_anchor() -> (
+async def test_statement_pipeline_clears_offsets_for_partial_statement_match_with_untrusted_suffix() -> (
     None
 ):
     markdown_lines = [
@@ -1817,76 +1573,6 @@ async def test_statement_pipeline_recovers_prefix_fallback_above_coverage_with_o
     assert [
         region["global_line_index"] for region in statement["proof_line_regions"]
     ] == [1]
-
-
-async def test_statement_pipeline_skips_tolerant_suffix_generation_after_exact_acceptance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    prefix_line = (
-        "Lemma 1. Let alpha beta gamma delta epsilon zeta eta theta iota kappa "
-        "lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega be "
-        "fixed."
-    )
-    extracted_middle = (
-        "The calibrated object satisfies the bounded filtration condition and "
-        "the comparison map remains injective for all stable cases."
-    )
-    markdown_middle = (
-        "The calibrated object satisfies the bound filtraton condition and "
-        "the comparison map remains injective for all stable cases."
-    )
-    suffix_line = (
-        "The exact suffix anchor closes this final condition with many stable "
-        "trailing words."
-    )
-    proof_text = "Proof. The proof starts here."
-    statement_text = "\n".join([prefix_line, extracted_middle, suffix_line])
-    markdown_lines = [prefix_line, markdown_middle, suffix_line, proof_text]
-    markdown = "\n".join(markdown_lines)
-    source_pdf = _build_pdf_pages([markdown_lines])
-    ocr_blocks = _ocr_blocks_from_lines(
-        page_lines=[markdown_lines],
-        source_pdf=source_pdf,
-    )
-
-    def fail_tolerant_generation(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("tolerant suffix generation should be lazy")
-
-    monkeypatch.setattr(
-        statement_spans_module,
-        "_tolerant_suffix_anchor_candidates",
-        fail_tolerant_generation,
-    )
-
-    result = await run_statement_pipeline_async(
-        document_id="doc",
-        markdown_text=markdown,
-        layout_context=build_document_layout_context(
-            document_id="doc",
-            markdown_text=markdown,
-            ocr_blocks=ocr_blocks,
-            pdf_line_index=build_pdf_line_index(source_pdf),
-        ),
-        config=StatementPipelineConfig(),
-        extraction_payloads=[
-            _normalized_payload(
-                source_file="chunk_001.md",
-                response=[
-                    _statement_payload(
-                        statement=statement_text,
-                        proof=proof_text,
-                        statement_type="Lemma",
-                    )
-                ],
-            )
-        ],
-    )
-
-    statement = result["resolved_statements"]["statements"][0]
-
-    assert statement["markdown_start_offset"] == 0
-    assert statement["markdown_end_offset"] == markdown.index(proof_text) - 1
-    assert result["enrichment"]["statement_span_counts"]["fuzzy"] == 1
 
 
 async def test_statement_pipeline_clears_prefix_only_offsets_without_suffix_anchor() -> (

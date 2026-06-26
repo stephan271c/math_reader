@@ -18,6 +18,7 @@ def _collect_for_source(
     relative_to: Path,
     forbidden_prefixes: set[str],
     allowed_imports: tuple[AllowedImport, ...] = (),
+    resolve_relative_imports: bool = False,
 ) -> list[ImportViolation]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source, encoding="utf-8")
@@ -26,6 +27,7 @@ def _collect_for_source(
         forbidden_prefixes,
         relative_to=relative_to,
         allowed_imports=allowed_imports,
+        resolve_relative_imports=resolve_relative_imports,
     )
 
 
@@ -52,6 +54,48 @@ def test_import_from_symbol_is_checked_as_module_and_imported_symbol(
     assert [violation.name for violation in symbol_violations] == ["package.symbol"]
 
 
+def test_relative_imports_are_skipped_by_default(tmp_path: Path) -> None:
+    path = tmp_path / "doc_processing" / "layout" / "example.py"
+
+    assert (
+        _collect_for_source(
+            "from ..extraction.statement_spans import recover_statement_spans\n",
+            path=path,
+            relative_to=tmp_path,
+            forbidden_prefixes={"doc_processing.extraction.statement_spans"},
+        )
+        == []
+    )
+
+
+def test_relative_imports_can_be_resolved_before_policy_check(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "doc_processing" / "layout" / "example.py"
+    violations = _collect_for_source(
+        "\n".join(
+            [
+                "from ..extraction.statement_spans import recover_statement_spans",
+                "from ..extraction import statement_offsets",
+            ]
+        ),
+        path=path,
+        relative_to=tmp_path,
+        forbidden_prefixes={
+            "doc_processing.extraction.statement_offsets",
+            "doc_processing.extraction.statement_spans",
+        },
+        resolve_relative_imports=True,
+    )
+
+    assert [
+        (violation.line, violation.kind, violation.name) for violation in violations
+    ] == [
+        (1, "from", "doc_processing.extraction.statement_spans"),
+        (2, "from", "doc_processing.extraction.statement_offsets"),
+    ]
+
+
 def test_exact_import_from_allowance_only_allows_that_symbol(tmp_path: Path) -> None:
     path = tmp_path / "allowed.py"
     allowed_imports = (
@@ -72,9 +116,33 @@ def test_exact_import_from_allowance_only_allows_that_symbol(tmp_path: Path) -> 
         )
 
     assert collect("from package.module import Allowed\n") == []
-    assert collect("import package.module\n")
-    assert collect("from package.module import *\n")
-    assert collect("from package.module import Allowed, Extra\n")
+    assert collect("import package.module\n") == [
+        ImportViolation(
+            path=path,
+            line=1,
+            kind="import",
+            name="package.module",
+            rendered="allowed.py:1 import package.module",
+        )
+    ]
+    assert collect("from package.module import *\n") == [
+        ImportViolation(
+            path=path,
+            line=1,
+            kind="from",
+            name="package.module",
+            rendered="allowed.py:1 from package.module import ...",
+        )
+    ]
+    assert collect("from package.module import Allowed, Extra\n") == [
+        ImportViolation(
+            path=path,
+            line=1,
+            kind="from",
+            name="package.module",
+            rendered="allowed.py:1 from package.module import ...",
+        )
+    ]
 
 
 def test_exact_import_from_allowance_does_not_leak_to_other_files(
@@ -106,7 +174,15 @@ def test_exact_import_from_allowance_does_not_leak_to_other_files(
         relative_to=tmp_path,
         forbidden_prefixes={"package.module"},
         allowed_imports=allowed_imports,
-    )
+    ) == [
+        ImportViolation(
+            path=blocked_path,
+            line=1,
+            kind="from",
+            name="package.module",
+            rendered="blocked.py:1 from package.module import ...",
+        )
+    ]
 
 
 def test_path_prefix_allowance_does_not_leak_outside_prefix(tmp_path: Path) -> None:
@@ -135,4 +211,12 @@ def test_path_prefix_allowance_does_not_leak_outside_prefix(tmp_path: Path) -> N
         relative_to=tmp_path,
         forbidden_prefixes={"package.allowed"},
         allowed_imports=allowed_imports,
-    )
+    ) == [
+        ImportViolation(
+            path=outside_path,
+            line=1,
+            kind="import",
+            name="package.allowed.submodule",
+            rendered="src/outside/blocked.py:1 import package.allowed.submodule",
+        )
+    ]

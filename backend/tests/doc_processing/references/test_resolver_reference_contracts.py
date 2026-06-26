@@ -101,66 +101,37 @@ def test_resolver_semantic_locator_components_from_payload(
     assert resolver_semantic_locator_components_from_payload(reference) == expected
 
 
-def test_resolve_references_rejects_missing_references_at_entrypoint() -> None:
-    statement = _resolver_statement()
-    del statement["references"]
-
-    with pytest.raises(
-        ValueError,
-        match="resolver statement at position 0 is missing required field 'references'",
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-
-
-def test_resolve_references_rejects_non_list_references_at_entrypoint() -> None:
-    statement = _resolver_statement(references={"raw": "Lemma 1"})
-
-    with pytest.raises(
-        ValueError,
-        match=r"resolver statement at position 0 field 'references' must be a list",
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-
-
-def test_resolve_references_rejects_non_object_reference_items() -> None:
-    statement = _resolver_statement(references=["bad"])
-
-    with pytest.raises(
-        ValueError,
-        match="resolver statement at position 0 reference 0 is not an object",
-    ):
-        resolve_references(
-            [statement],
-            bbox_index=None,
-            link_equation_bboxes=False,
-            bbox_near_window=40,
-            bbox_global_fallback=True,
-            bbox_anchor_topk=3,
-        )
-
-
-def test_resolve_references_rejects_empty_reference_payload() -> None:
-    statement = _resolver_statement(references=[{}])
-
-    with pytest.raises(
-        ValueError,
-        match=r"resolver statement at position 0 reference 0 must contain a "
-        "supported reference identity field",
-    ):
+@pytest.mark.parametrize(
+    ("statement", "match"),
+    [
+        (
+            {
+                key: value
+                for key, value in _resolver_statement().items()
+                if key != "references"
+            },
+            "resolver statement at position 0 is missing required field 'references'",
+        ),
+        (
+            _resolver_statement(references={"raw": "Lemma 1"}),
+            r"resolver statement at position 0 field 'references' must be a list",
+        ),
+        (
+            _resolver_statement(references=["bad"]),
+            "resolver statement at position 0 reference 0 is not an object",
+        ),
+        (
+            _resolver_statement(references=[{}]),
+            r"resolver statement at position 0 reference 0 must contain a "
+            "supported reference identity field",
+        ),
+    ],
+)
+def test_resolve_references_rejects_malformed_reference_lists_at_entrypoint(
+    statement: ReferenceResolverStatementPayload,
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
         resolve_references(
             [statement],
             bbox_index=None,
@@ -680,7 +651,16 @@ def test_resolve_references_keeps_structured_unresolved_references_as_domain_out
     resolved_ref = result.statements[0]["references"][0]
     assert resolved_ref["raw"] == "Lemma 99"
     assert resolved_ref["resolved_index"] is None
-    assert result.unresolved
+    assert [record.as_dict() for record in result.unresolved] == [
+        {
+            "index": 0,
+            "raw": "Lemma 99",
+            "target": "99",
+            "resolution_method": "absolute_not_found",
+            "resolution_confidence": "low",
+            "candidate_resolutions": None,
+        }
+    ]
 
 
 def test_attach_used_by_links_rejects_missing_source_statement_index() -> None:
@@ -711,39 +691,12 @@ def test_attach_used_by_links_rejects_duplicate_statement_index() -> None:
         attach_used_by_links(statements)
 
 
-def test_attach_used_by_links_rejects_missing_references() -> None:
-    statement = _resolver_statement()
-    del statement["references"]
-
-    with pytest.raises(
-        ValueError,
-        match="resolver statement at position 0 is missing required field 'references'",
-    ):
-        attach_used_by_links([statement])
-
-
-def test_attach_used_by_links_rejects_non_list_references() -> None:
-    statement = _resolver_statement(references={"raw": "Lemma 1"})
-
-    with pytest.raises(
-        ValueError,
-        match=r"resolver statement at position 0 field 'references' must be a list",
-    ):
-        attach_used_by_links([statement])
-
-
-def test_attach_used_by_links_rejects_non_object_reference_items() -> None:
-    statement = _resolver_statement(references=["bad"])
-
-    with pytest.raises(
-        ValueError,
-        match="resolver statement at position 0 reference 0 is not an object",
-    ):
-        attach_used_by_links([statement])
-
-
-def test_attach_used_by_links_rejects_malformed_reference_items() -> None:
-    statement = _resolver_statement(references=[{"raw": "Lemma 1", "kind": 3}])
+def test_attach_used_by_links_rejects_malformed_reference_without_mutating() -> None:
+    existing_used_by = [{"statement_index": 99, "references": [{"raw": "existing"}]}]
+    statement = _resolver_statement(
+        references=[{"raw": "Lemma 1", "kind": 3}],
+        used_by=existing_used_by,
+    )
 
     with pytest.raises(
         ValueError,
@@ -753,6 +706,8 @@ def test_attach_used_by_links_rejects_malformed_reference_items() -> None:
         ),
     ):
         attach_used_by_links([statement])
+
+    assert statement["used_by"] == existing_used_by
 
 
 def test_attach_used_by_links_skips_unresolved_structured_reference() -> None:

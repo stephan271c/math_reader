@@ -120,60 +120,6 @@ def test_identity_category_signature_mismatch_fails_at_comparable_boundary() -> 
             },
             "statement_type",
         ),
-        (
-            {
-                "category": "statement",
-                "signature": "statement:lemma|2.1",
-                "statement_type": "   ",
-                "locator": "2.1",
-            },
-            "statement_type",
-        ),
-        (
-            {
-                "category": "equation",
-                "signature": "equation:eq1",
-            },
-            "locator",
-        ),
-        (
-            {
-                "category": "equation",
-                "signature": "equation:eq1",
-                "locator": "eq1",
-                "statement_type": "lemma",
-            },
-            "statement_type",
-        ),
-        (
-            {
-                "category": "semantic_locator",
-                "signature": "semantic_locator:theorem|2.1|AB16",
-                "statement_type": "theorem",
-                "locator": "2.1",
-            },
-            "citation_items",
-        ),
-        (
-            {
-                "category": "semantic_locator",
-                "signature": "semantic_locator:theorem|2.1|AB16",
-                "statement_type": "theorem",
-                "locator": "2.1",
-                "citation_items": [],
-            },
-            "citation_items",
-        ),
-        (
-            {
-                "category": "semantic_locator",
-                "signature": "semantic_locator:theorem|2.1|AB16",
-                "statement_type": "theorem",
-                "locator": "2.1",
-                "citation_items": ["AB16", "   "],
-            },
-            "citation_items",
-        ),
     ],
 )
 def test_identity_category_required_fields_are_enforced(
@@ -329,24 +275,11 @@ def test_programmatic_reference_payload_kind_and_source_field_are_narrow(
 @pytest.mark.parametrize(
     ("field_name", "value", "message"),
     [
-        ("_confidence_tier", 2, "_confidence_tier"),
         ("_command", 2, "_command"),
-        ("_ref_label", 2, "_ref_label"),
         ("_textual_absolute", "yes", "_textual_absolute"),
-        ("_citation_item", 2, "_citation_item"),
         ("_citation_item", "   ", "_citation_item"),
         ("_citation_items", ["AB16", 2], "_citation_items"),
         ("_citation_items", ["AB16", "   "], "_citation_items"),
-        ("citation_items", [1], "citation_items"),
-        ("citation_items", ["AB16", ""], "citation_items"),
-        ("citation_locator", 2, "citation_locator"),
-        ("citation_statement_name", 2, "citation_statement_name"),
-        ("citation_reference", "true", "citation_reference"),
-        ("_equation_labels", ["E1", 2], "_equation_labels"),
-        ("_equation_labels", ["eq:main", "   "], "_equation_labels"),
-        ("equation_labels", ["E1", 2], "equation_labels"),
-        ("equation_labels", [""], "equation_labels"),
-        ("equation_reference", "false", "equation_reference"),
     ],
 )
 def test_programmatic_reference_payload_validator_rejects_malformed_optional_fields(

@@ -57,11 +57,33 @@ def test_trim_text_span_returns_none_for_empty_content() -> None:
     assert trim_text_span("  \n\t  ", 0, 6) is None
 
 
-def test_spans_overlap_uses_half_open_ranges() -> None:
-    assert spans_overlap(TextSpan(0, 4), TextSpan(3, 6))
-    assert not spans_overlap(TextSpan(0, 4), TextSpan(4, 6))
-
-
-def test_spans_overlap_accepts_structural_span_bounds() -> None:
-    assert spans_overlap(OtherSpan(0, 4), TextSpan(3, 6))
-    assert not spans_overlap(OtherSpan(0, 4), TextSpan(4, 6))
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [
+        pytest.param(TextSpan(0, 4), TextSpan(3, 6), True, id="text-span-overlap"),
+        pytest.param(
+            TextSpan(0, 4),
+            TextSpan(4, 6),
+            False,
+            id="text-span-touching-edge",
+        ),
+        pytest.param(
+            OtherSpan(0, 4),
+            TextSpan(3, 6),
+            True,
+            id="structural-span-overlap",
+        ),
+        pytest.param(
+            OtherSpan(0, 4),
+            TextSpan(4, 6),
+            False,
+            id="structural-span-touching-edge",
+        ),
+    ],
+)
+def test_spans_overlap_uses_half_open_ranges_and_structural_bounds(
+    left: TextSpan | OtherSpan,
+    right: TextSpan,
+    expected: bool,
+) -> None:
+    assert spans_overlap(left, right) is expected

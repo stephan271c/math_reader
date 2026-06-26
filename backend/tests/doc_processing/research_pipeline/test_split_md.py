@@ -132,6 +132,8 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertIsNone(markdown_parsing.opening_fence("\t~~~"))
         self.assertIsNone(markdown_parsing.opening_fence("   \t~~~"))
         self.assertIsNone(markdown_parsing.opening_fence("    ```python"))
+        self.assertIsNone(markdown_parsing.opening_fence("     ```python"))
+        self.assertIsNone(markdown_parsing.opening_fence("      ```python"))
 
     def test_opening_backtick_fence_rejects_backtick_in_info_string(self) -> None:
         self.assertIsNone(markdown_parsing.opening_fence("```lang`oops"))
@@ -495,55 +497,25 @@ class SplitMarkdownTests(unittest.TestCase):
         self.assertIn("chars written", proc.stdout)
         self.assertFalse(output_dir.exists())
 
-    def test_cli_missing_file_exits_nonzero(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "doc_processing.markdown.splitting",
-                "does_not_exist.md",
-            ],
-            cwd=PROJECT_ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 1)
-        combined_output = proc.stdout + proc.stderr
-        self.assertIn("Path does not exist", combined_output)
-
-    def test_cli_missing_file_uses_formatted_error_logging(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "doc_processing.markdown.splitting",
-                "does_not_exist.md",
-            ],
-            cwd=PROJECT_ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("ERROR: Path does not exist:", proc.stderr)
-
-    def test_cli_missing_file_with_verbose_uses_formatted_error_logging(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "doc_processing.markdown.splitting",
-                "--verbose",
-                "does_not_exist.md",
-            ],
-            cwd=PROJECT_ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("ERROR: Path does not exist:", proc.stderr)
+    def test_cli_missing_file_exits_nonzero_with_formatted_error_logging(self) -> None:
+        for extra_args in ([], ["--verbose"]):
+            with self.subTest(extra_args=extra_args):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "doc_processing.markdown.splitting",
+                        *extra_args,
+                        "does_not_exist.md",
+                    ],
+                    cwd=PROJECT_ROOT,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("Path does not exist", proc.stdout + proc.stderr)
+                self.assertIn("ERROR: Path does not exist:", proc.stderr)
 
     def test_output_dir_default_and_explicit(self) -> None:
         """Test that output directory defaults to split/ and respects explicit override."""
@@ -561,15 +533,6 @@ class SplitMarkdownTests(unittest.TestCase):
                 input_path, output_dir=explicit_dir
             )
             self.assertEqual(written[0].parent, explicit_dir)
-
-    def test_fence_with_4_spaces_is_not_recognized(self) -> None:
-        """Test that 4+ space indentation doesn't create a fence (CommonMark compliance)."""
-        # 4 spaces before ``` should be an indented code block, not a fence
-        self.assertIsNone(markdown_parsing.opening_fence("    ```python"))
-        self.assertIsNone(markdown_parsing.opening_fence("     ```python"))
-        self.assertIsNone(markdown_parsing.opening_fence("      ```python"))
-        # 3 spaces is fine
-        self.assertIsNotNone(markdown_parsing.opening_fence("   ```python"))
 
 
 if __name__ == "__main__":

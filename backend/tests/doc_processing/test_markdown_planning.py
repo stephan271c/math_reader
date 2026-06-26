@@ -292,43 +292,45 @@ class MarkdownPlanningTests(unittest.TestCase):
             all(markdown[block.start : block.end] == block.text for block in blocks)
         )
 
-    def test_split_paragraph_spans_fence_markers_must_match(self) -> None:
-        markdown = "\n".join(
-            [
-                "```python",
-                "x = 1",
-                "",
-                "~~~",
+    def test_split_paragraph_spans_only_closes_matching_plain_fences(self) -> None:
+        cases = [
+            (
+                "different-marker-inside-fence",
+                "\n".join(
+                    [
+                        "```python",
+                        "x = 1",
+                        "",
+                        "~~~",
+                        "inside",
+                        "~~~",
+                        "```",
+                        "",
+                        "outside",
+                    ]
+                ),
                 "inside",
-                "~~~",
-                "```",
-                "",
-                "outside",
-            ]
-        )
+            ),
+            (
+                "info-string-is-not-closing-fence",
+                "\n".join(["```", "line1", "```python", "line2", "```", "", "outside"]),
+                "```python",
+            ),
+        ]
 
-        paragraphs = split_paragraph_spans(markdown)
+        for case_id, markdown, expected_inside in cases:
+            with self.subTest(case_id=case_id):
+                paragraphs = split_paragraph_spans(markdown)
 
-        self.assertEqual(len(paragraphs), 2)
-        self.assertIn("inside", paragraphs[0].text)
-        self.assertEqual(paragraphs[1].text, "outside")
-        self.assertTrue(
-            all(markdown[span.start : span.end] == span.text for span in paragraphs)
-        )
-
-    def test_split_paragraph_spans_does_not_close_with_info_string(self) -> None:
-        markdown = "\n".join(
-            ["```", "line1", "```python", "line2", "```", "", "outside"]
-        )
-
-        paragraphs = split_paragraph_spans(markdown)
-
-        self.assertEqual(len(paragraphs), 2)
-        self.assertIn("```python", paragraphs[0].text)
-        self.assertEqual(paragraphs[1].text, "outside")
-        self.assertTrue(
-            all(markdown[span.start : span.end] == span.text for span in paragraphs)
-        )
+                self.assertEqual(len(paragraphs), 2)
+                self.assertIn(expected_inside, paragraphs[0].text)
+                self.assertEqual(paragraphs[1].text, "outside")
+                self.assertTrue(
+                    all(
+                        markdown[span.start : span.end] == span.text
+                        for span in paragraphs
+                    )
+                )
 
     def test_split_paragraph_spans_preserves_trailing_spaces(self) -> None:
         markdown = "line with hard break  \nnext line"
@@ -469,15 +471,6 @@ class MarkdownPlanningTests(unittest.TestCase):
         self.assertIn("Continuation detail.", blocks[0].text)
         self.assertIn("This should be outside proof.", blocks[0].text)
 
-    def test_oversized_protected_block_logs_warning(self) -> None:
-        markdown = "Theorem 1. " + ("a" * 60)
-
-        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
-            chunks = split_text_with_protected_block_spans(markdown, limit=20)
-
-        self.assertEqual([chunk.text for chunk in chunks], [markdown])
-        self.assertIn("exceeds limit", "\n".join(cm.output))
-
     def test_theorem_and_proof_not_split_across_chunks(self) -> None:
         theorem_and_proof = "\n\n".join(
             [
@@ -490,33 +483,39 @@ class MarkdownPlanningTests(unittest.TestCase):
 
         self.assertEqual([chunk.text for chunk in chunks], [theorem_and_proof])
 
-    def test_oversized_fenced_block_not_split(self) -> None:
-        fenced = "```\n" + ("x" * 50) + "\n```"
+    def test_split_text_with_protected_block_spans_emits_oversized_blocks_with_warning(
+        self,
+    ) -> None:
+        cases = [
+            (
+                "protected-theorem",
+                "Theorem 1. " + ("a" * 60),
+                "exceeds limit",
+            ),
+            (
+                "plain-fenced-block",
+                "```\n" + ("x" * 50) + "\n```",
+                "exceeds limit",
+            ),
+            (
+                "blockquote-fenced-block",
+                "> ```\n> " + ("x" * 50) + "\n> ```",
+                "exceeds limit",
+            ),
+            (
+                "non-protected-paragraph",
+                ("A " + ("longword " * 20)).strip(),
+                "Non-protected block",
+            ),
+        ]
 
-        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
-            chunks = split_text_with_protected_block_spans(fenced, limit=20)
+        for case_id, markdown, expected_warning in cases:
+            with self.subTest(case_id=case_id):
+                with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
+                    chunks = split_text_with_protected_block_spans(markdown, limit=20)
 
-        self.assertEqual([chunk.text for chunk in chunks], [fenced])
-        self.assertIn("exceeds limit", "\n".join(cm.output))
-
-    def test_blockquote_fenced_block_not_split(self) -> None:
-        fenced = "> ```\n> " + ("x" * 50) + "\n> ```"
-
-        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
-            chunks = split_text_with_protected_block_spans(fenced, limit=20)
-
-        self.assertEqual([chunk.text for chunk in chunks], [fenced])
-        self.assertIn("exceeds limit", "\n".join(cm.output))
-
-    def test_oversized_non_protected_block_not_split(self) -> None:
-        paragraph = "A " + ("longword " * 20)
-        paragraph = paragraph.strip()
-
-        with self.assertLogs(markdown_planning.logger, level="WARNING") as cm:
-            chunks = split_text_with_protected_block_spans(paragraph, limit=20)
-
-        self.assertEqual([chunk.text for chunk in chunks], [paragraph])
-        self.assertIn("Non-protected block", "\n".join(cm.output))
+                self.assertEqual([chunk.text for chunk in chunks], [markdown])
+                self.assertIn(expected_warning, "\n".join(cm.output))
 
     def test_nested_blockquote_keyword_recognized(self) -> None:
         text = ">> **Theorem 1.** Statement."

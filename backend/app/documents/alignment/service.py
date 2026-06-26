@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
-from enum import Enum
 import queue
 import threading
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,6 +93,49 @@ class AlignmentInvariantError(ValueError):
     """Current app-owned alignment cache data is malformed."""
 
 
+class _AlignmentCurrentnessRow(Protocol):
+    @property
+    def alignment_version(self) -> int: ...
+
+    @property
+    def source_ocr_markdown_sha256(self) -> str | None: ...
+
+    @property
+    def source_ocr_blocks_sha256(self) -> str | None: ...
+
+    @property
+    def source_pdf_sha256(self) -> str | None: ...
+
+
+class _StoredAlignmentPageRow(_AlignmentCurrentnessRow, Protocol):
+    @property
+    def page_index(self) -> int: ...
+
+    @property
+    def pdf_line_count(self) -> int: ...
+
+    @property
+    def mapped_line_count(self) -> int: ...
+
+    @property
+    def markdown_start_offset(self) -> int | None: ...
+
+    @property
+    def markdown_end_offset(self) -> int | None: ...
+
+    @property
+    def markdown_start_line(self) -> int | None: ...
+
+    @property
+    def markdown_end_line(self) -> int | None: ...
+
+    @property
+    def confidence(self) -> str | None: ...
+
+    @property
+    def alignment_json(self) -> dict[str, Any]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class _CurrentPageShardCoverage:
     requested_page_indices: list[int]
@@ -115,11 +158,6 @@ class _PageShardProducerHandle(Protocol):
     async def join(self) -> None: ...
 
 
-class _ArtifactHashPolicy(Enum):
-    PRESERVE_EXISTING = "preserve_existing"
-    REFRESH_FROM_BUILD_SOURCE = "refresh_from_build_source"
-
-
 class AlignmentIndexService:
     """Build and serve current page-sharded alignment indexes.
 
@@ -140,7 +178,6 @@ class AlignmentIndexService:
             source=source,
             session=session,
             commit_on_success=commit_on_success,
-            artifact_hash_policy=_ArtifactHashPolicy.PRESERVE_EXISTING,
         )
 
     async def _replace_alignment_pages(
@@ -149,7 +186,6 @@ class AlignmentIndexService:
         source: AlignmentPageBuildSource,
         session: AsyncSession,
         commit_on_success: bool,
-        artifact_hash_policy: _ArtifactHashPolicy,
     ) -> AlignmentBuildOrReplaceResult:
         alignment_pages = DocumentAlignmentRepository(session)
 
@@ -162,22 +198,6 @@ class AlignmentIndexService:
             try:
                 page_count = 0
                 async with session.begin_nested():
-                    if (
-                        artifact_hash_policy
-                        is _ArtifactHashPolicy.REFRESH_FROM_BUILD_SOURCE
-                    ):
-                        artifact = await DocumentArtifactRepository(
-                            session
-                        ).update_artifact_source_hashes(
-                            document_id=source.document_id,
-                            source_hashes=source.source_hashes,
-                        )
-                        if artifact is None:
-                            raise AlignmentSourceOcrNotReadyError(
-                                "alignment page build source requires a document "
-                                f"artifact for {source.document_id}"
-                            )
-
                     await alignment_pages.delete_alignment_pages(
                         document_id=source.document_id
                     )
@@ -233,12 +253,33 @@ class AlignmentIndexService:
         if source is None:
             return AlignmentBuildOrReplaceResult(cache_replaced=False, page_count=0)
 
-        return await self._replace_alignment_pages(
-            source=source,
-            session=session,
-            commit_on_success=commit_on_success,
-            artifact_hash_policy=_ArtifactHashPolicy.REFRESH_FROM_BUILD_SOURCE,
-        )
+        try:
+            async with session.begin_nested():
+                artifact = await DocumentArtifactRepository(
+                    session
+                ).update_artifact_source_hashes(
+                    document_id=source.document_id,
+                    source_hashes=source.source_hashes,
+                )
+                if artifact is None:
+                    raise AlignmentSourceOcrNotReadyError(
+                        "alignment page build source requires a document "
+                        f"artifact for {source.document_id}"
+                    )
+
+                result = await self._replace_alignment_pages(
+                    source=source,
+                    session=session,
+                    commit_on_success=False,
+                )
+
+            if commit_on_success:
+                await session.commit()
+            return result
+        except Exception:
+            if commit_on_success:
+                await session.rollback()
+            raise
 
     async def get_current_page_shards(
         self,
@@ -325,9 +366,12 @@ class AlignmentIndexService:
     ) -> _CurrentPageShardCoverage:
         requested_page_indices = sorted(page_indices)
         alignment_pages = DocumentAlignmentRepository(session)
-        stored_pages = await alignment_pages.list_alignment_pages(
-            document_id=source.document_id,
-            page_indices=requested_page_indices,
+        stored_pages = cast(
+            Sequence[_StoredAlignmentPageRow],
+            await alignment_pages.list_alignment_pages(
+                document_id=source.document_id,
+                page_indices=requested_page_indices,
+            ),
         )
         current_pages = [
             page
@@ -375,7 +419,7 @@ class AlignmentIndexService:
 
     def _page_is_current(
         self,
-        page: Any,
+        page: _AlignmentCurrentnessRow,
         source_hashes: AlignmentSourceHashes,
     ) -> bool:
         return (
@@ -386,7 +430,7 @@ class AlignmentIndexService:
         )
 
 
-def _shard_from_page(page: Any) -> AlignmentPageShard:
+def _shard_from_page(page: _StoredAlignmentPageRow) -> AlignmentPageShard:
     try:
         return AlignmentPageShard.from_stored_fields(
             page_index=page.page_index,

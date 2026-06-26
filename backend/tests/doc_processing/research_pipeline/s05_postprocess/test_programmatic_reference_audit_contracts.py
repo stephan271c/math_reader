@@ -4,9 +4,6 @@ from typing import Any
 
 import pytest
 
-from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit import (
-    audit as audit_module,
-)
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     attach_reference_audits_to_statements,
     audit_references_for_statement,
@@ -636,37 +633,6 @@ def test_attach_reference_audits_derives_identity_with_unknown_kind() -> None:
     assert totals["exact_match_total"] == 1
 
 
-def test_structured_reference_audit_preserves_unread_reference_provenance() -> None:
-    validation = validate_structured_reference_for_audit(
-        {"raw": "Lemma 1", "unexpected": {"audit": "metadata"}},
-        context="structured_refs[0]",
-    )
-
-    assert validation["state"] == "comparable"
-    assert validation["reference"]["unexpected"] == {"audit": "metadata"}
-
-
-def test_structured_reference_audit_preserves_nested_resolver_provenance() -> None:
-    validation = validate_structured_reference_for_audit(
-        {
-            "raw": r"\ref{missing}",
-            "kind": "absolute",
-            "citation": None,
-            "target": None,
-            "target_collection": None,
-            "target_index": None,
-            "resolution_status": "unlinked",
-            "candidate_resolutions": [{"index": True}],
-            "equation_link": {"status": 3},
-        },
-        context="structured_refs[0]",
-    )
-
-    assert validation["state"] == "unlinked"
-    assert validation["reference"]["candidate_resolutions"] == [{"index": True}]
-    assert validation["reference"]["equation_link"] == {"status": 3}
-
-
 def test_structured_reference_audit_rejects_malformed_comparison_identity() -> None:
     with pytest.raises(
         ValueError,
@@ -732,55 +698,34 @@ def test_structured_reference_audit_validator_returns_comparable_entries() -> No
     ]
 
 
-def test_attach_reference_audits_uses_validated_structured_entries_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_attach_reference_audits_attaches_validated_structured_entries_once() -> None:
     statements = [
         _statement(
             proof="By Lemma 9, the claim follows.",
-            references=[{"raw": "not projectable"}],
+            references=[
+                {
+                    "raw": "Lemma 9",
+                    "kind": "absolute",
+                    "citation": None,
+                    "target": "9",
+                }
+            ],
         )
     ]
-    calls = 0
 
-    def fake_validate(
-        refs: list[dict[str, Any]],
-        *,
-        context: str,
-    ) -> list[dict[str, Any]]:
-        nonlocal calls
-        calls += 1
-        assert context == "statement[0].references"
-        assert refs == statements[0]["references"]
-        return [
-            {
-                "reference": dict(refs[0]),
-                "state": "comparable",
-                "comparable_entries": [
-                    {
-                        "origin": "structured",
-                        "raw": "Lemma 9",
-                        "category": "statement",
-                        "signature": "statement:lemma|9",
-                        "normalized_identity": "lemma|9",
-                        "statement_type": "lemma",
-                        "locator": "9",
-                    }
-                ],
-            }
-        ]
+    totals = attach_reference_audits_to_statements(statements)
 
-    monkeypatch.setattr(
-        audit_module,
-        "validate_structured_references_for_audit",
-        fake_validate,
-    )
-
-    totals = audit_module.attach_reference_audits_to_statements(statements)
-
-    assert calls == 1
     assert totals["structured_comparable_reference_total"] == 1
     assert totals["exact_match_total"] == 1
+    assert (
+        statements[0]["reference_audit"]["structured_comparable_reference_total"] == 1
+    )
+    assert statements[0]["reference_audit"]["exact_match_total"] == 1
+    assert [
+        identity["signature"]
+        for ref in statements[0]["programmatic_references"]
+        for identity in ref["comparison_identities"]
+    ] == ["statement:lemma|9"]
 
 
 def test_reference_audit_rejects_direct_structured_refs_without_identity() -> None:

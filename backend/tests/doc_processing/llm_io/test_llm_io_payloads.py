@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import unittest
 
+import pytest
+
 from doc_processing.llm_io.payloads import (
     extract_json_from_text,
     normalize_llm_payload,
@@ -173,92 +175,6 @@ class PayloadNormalizationTests(unittest.TestCase):
         self.assertIsNone(normalized["finish_reason"])
         self.assertEqual(normalized["response"][0]["type"], "Lemma")
 
-    def test_safe_provider_completion_summary_string_content(self) -> None:
-        completion = {
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {"content": "abc"},
-                }
-            ]
-        }
-
-        summary = safe_provider_completion_summary(completion)
-
-        self.assertEqual(
-            summary,
-            {"finish_reason": "stop", "raw_response_chars": 3},
-        )
-
-    def test_safe_provider_completion_summary_multipart_content(self) -> None:
-        completion = {
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {"content": [{"text": "ab"}, {"text": "cd"}]},
-                }
-            ]
-        }
-
-        summary = safe_provider_completion_summary(completion)
-
-        self.assertEqual(summary["raw_response_chars"], len("ab\ncd"))
-
-    def test_safe_provider_completion_summary_mixed_multipart_content(self) -> None:
-        completion = {
-            "choices": [
-                {
-                    "message": {
-                        "content": [
-                            "a",
-                            {"text": "bc"},
-                            {"content": "de"},
-                            {"ignored": "x"},
-                        ]
-                    },
-                }
-            ]
-        }
-
-        summary = safe_provider_completion_summary(completion)
-
-        self.assertEqual(summary, {"raw_response_chars": len("a\nbc\nde")})
-
-    def test_safe_provider_completion_summary_malformed_shapes(self) -> None:
-        self.assertEqual(safe_provider_completion_summary(None), {})
-        self.assertEqual(safe_provider_completion_summary(["not", "a", "dict"]), {})
-        self.assertEqual(safe_provider_completion_summary({}), {})
-        self.assertEqual(safe_provider_completion_summary({"choices": "invalid"}), {})
-        self.assertEqual(safe_provider_completion_summary({"choices": [None]}), {})
-
-        summary = safe_provider_completion_summary(
-            {
-                "choices": [
-                    {
-                        "finish_reason": {"not": "a string"},
-                        "message": {"content": "abc"},
-                    }
-                ]
-            }
-        )
-        self.assertEqual(summary, {"raw_response_chars": 3})
-
-    def test_safe_provider_completion_summary_does_not_expose_content(self) -> None:
-        completion = {
-            "choices": [
-                {
-                    "finish_reason": "stop",
-                    "message": {"content": "secret response text"},
-                }
-            ]
-        }
-
-        summary = safe_provider_completion_summary(completion)
-
-        self.assertNotIn("secret response text", str(summary))
-        self.assertNotIn("message", summary)
-        self.assertNotIn("content", summary)
-
     def test_normalize_rejects_legacy_output_shape(self) -> None:
         payload = {
             "source_file": "dummy.md",
@@ -330,15 +246,6 @@ class PayloadNormalizationTests(unittest.TestCase):
         extracted = extract_json_from_text("not json at all")
         self.assertIsNone(extracted)
 
-    def test_parse_response_entries_accepts_canonical_payload(self) -> None:
-        entries = parse_response_entries({"response": [self._minimal_statement()]})
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["type"], "Theorem")
-
-    def test_parse_response_entries_accepts_response_list(self) -> None:
-        from_list = parse_response_entries([self._minimal_statement("Remark")])
-        self.assertEqual(from_list[0]["type"], "Remark")
-
     def test_parse_response_entries_rejects_legacy_shapes(self) -> None:
         with self.assertRaisesRegex(ValueError, "not a list"):
             parse_response_entries(json.dumps([self._minimal_statement("Lemma")]))
@@ -355,6 +262,128 @@ class PayloadNormalizationTests(unittest.TestCase):
                     ]
                 }
             )
+
+
+@pytest.mark.parametrize(
+    ("completion", "expected", "forbidden_substrings"),
+    [
+        pytest.param(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "abc"},
+                    }
+                ]
+            },
+            {"finish_reason": "stop", "raw_response_chars": 3},
+            (),
+            id="string-content",
+        ),
+        pytest.param(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": [{"text": "ab"}, {"text": "cd"}]},
+                    }
+                ]
+            },
+            {"finish_reason": "stop", "raw_response_chars": len("ab\ncd")},
+            (),
+            id="multipart-text-content",
+        ),
+        pytest.param(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": [
+                                "a",
+                                {"text": "bc"},
+                                {"content": "de"},
+                                {"ignored": "x"},
+                            ]
+                        },
+                    }
+                ]
+            },
+            {"raw_response_chars": len("a\nbc\nde")},
+            (),
+            id="mixed-multipart-content",
+        ),
+        pytest.param(None, {}, (), id="malformed-none"),
+        pytest.param(["not", "a", "dict"], {}, (), id="malformed-list"),
+        pytest.param({}, {}, (), id="malformed-empty-dict"),
+        pytest.param({"choices": "invalid"}, {}, (), id="malformed-choices"),
+        pytest.param({"choices": [None]}, {}, (), id="malformed-choice-item"),
+        pytest.param(
+            {
+                "choices": [
+                    {
+                        "finish_reason": {"not": "a string"},
+                        "message": {"content": "abc"},
+                    }
+                ]
+            },
+            {"raw_response_chars": 3},
+            (),
+            id="malformed-finish-reason",
+        ),
+        pytest.param(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "secret response text"},
+                    }
+                ]
+            },
+            {
+                "finish_reason": "stop",
+                "raw_response_chars": len("secret response text"),
+            },
+            ("secret response text", "message", "content"),
+            id="content-redaction",
+        ),
+    ],
+)
+def test_safe_provider_completion_summary_returns_only_safe_metadata(
+    completion: object,
+    expected: dict[str, object],
+    forbidden_substrings: tuple[str, ...],
+) -> None:
+    summary = safe_provider_completion_summary(completion)
+
+    assert summary == expected
+    for forbidden in forbidden_substrings:
+        assert forbidden not in str(summary)
+        assert forbidden not in summary
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_type"),
+    [
+        pytest.param(
+            {"response": [{"type": "Theorem"}]},
+            "Theorem",
+            id="canonical-payload-object",
+        ),
+        pytest.param(
+            [{"type": "Remark"}],
+            "Remark",
+            id="response-list",
+        ),
+    ],
+)
+def test_parse_response_entries_accepts_canonical_shapes(
+    payload: object,
+    expected_type: str,
+) -> None:
+    entries = parse_response_entries(payload)
+
+    assert len(entries) == 1
+    assert entries[0]["type"] == expected_type
 
 
 if __name__ == "__main__":

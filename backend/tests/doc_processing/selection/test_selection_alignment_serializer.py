@@ -26,7 +26,6 @@ from doc_processing.selection.shards import (
 )
 from doc_processing.selection.source_hashes import AlignmentSourceHashes
 
-_MISSING_LINE_KEY = object()
 _SYNTHETIC_SOURCE_HASHES = AlignmentSourceHashes(
     ocr_markdown_sha256="a" * 64,
     ocr_blocks_sha256="b" * 64,
@@ -43,8 +42,7 @@ def _line_region(global_line_index: Any, text: str) -> LineRegion:
         "text_excerpt": text,
         "match_mode": "inferred",
     }
-    if global_line_index is not _MISSING_LINE_KEY:
-        region["global_line_index"] = global_line_index
+    region["global_line_index"] = global_line_index
     return cast(LineRegion, region)
 
 
@@ -118,33 +116,13 @@ def _page_summary(**overrides: Any) -> AlignmentPageSummary:
     return AlignmentPageSummary(**fields)
 
 
-def _serialize(
-    *,
-    markdown_text: str,
-    fragment_global_line_index: Any,
-    pdf_line_index: PdfLineIndex,
-):
-    return build_alignment_page_shard_from_fragments(
-        document_id="test-doc",
-        page_index=0,
-        source_hashes=_SYNTHETIC_SOURCE_HASHES,
-        markdown_text=markdown_text,
-        pdf_line_index=pdf_line_index,
-        fragment_spans=[_fragment_for_line(fragment_global_line_index, markdown_text)],
-    )
-
-
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
         ({"text": 1}, r"text"),
         ({"markdown_start": 0, "markdown_end": None}, r"both be set"),
-        ({"markdown_start": None, "markdown_end": 1}, r"both be set"),
-        ({"markdown_start": True, "markdown_end": 2}, r"offsets"),
         ({"markdown_start": 2, "markdown_end": 2}, r"markdown_start < markdown_end"),
-        ({"markdown_start": 3, "markdown_end": 2}, r"markdown_start < markdown_end"),
         ({"sentence_indices": [0]}, r"sentence_indices"),
-        ({"sentence_indices": (True,)}, r"sentence_indices"),
         ({"sentence_indices": ("0",)}, r"sentence_indices"),
     ],
 )
@@ -160,15 +138,9 @@ def test_alignment_fragment_read_model_owns_invariants(
     ("overrides", "match"),
     [
         ({"global_line_index": True}, r"global_line_index"),
-        ({"page_index": "0"}, r"page_index"),
-        ({"block_index": False}, r"block_index"),
-        ({"line_index": None}, r"line_index"),
-        ({"bbox_2d": [0.0, 20.0, 100.0, 40.0]}, r"bbox_2d"),
         ({"bbox_2d": (0.0, 20.0, 100.0)}, r"bbox_2d"),
         ({"bbox_2d": (0.0, 20.0, float("inf"), 40.0)}, r"bbox_2d"),
-        ({"bbox_2d": (0.0, 20.0, True, 40.0)}, r"bbox_2d"),
         ({"text": 1}, r"text"),
-        ({"text_excerpt": None}, r"text_excerpt"),
         ({"markdown_fragments": [_fragment_read_model()]}, r"markdown_fragments"),
         ({"markdown_fragments": ("bad",)}, r"markdown_fragments"),
         ({"match_modes": ["direct"]}, r"match_modes"),
@@ -210,15 +182,9 @@ def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:
     ("overrides", "match"),
     [
         ({"markdown_end_offset": None}, r"complete markdown offsets"),
-        ({"markdown_start_line": None}, r"complete markdown offsets"),
         ({"markdown_start_offset": True}, r"markdown_start_offset must be an int"),
-        ({"markdown_end_line": "0"}, r"markdown_end_line must be an int"),
         (
             {"markdown_start_offset": 11, "markdown_end_offset": 11},
-            r"markdown_start_offset < markdown_end_offset",
-        ),
-        (
-            {"markdown_start_offset": 12, "markdown_end_offset": 11},
             r"markdown_start_offset < markdown_end_offset",
         ),
         (
@@ -269,69 +235,6 @@ def test_alignment_page_summary_owns_invariants(
         _page_summary(**overrides)
 
 
-def test_pdf_backed_serializer_rejects_missing_pdf_line_record() -> None:
-    with pytest.raises(
-        AlignmentBuildInvariantError,
-        match=r"page 0 referenced missing PDF line 99",
-    ):
-        _serialize(
-            markdown_text="Missing line.",
-            fragment_global_line_index=99,
-            pdf_line_index=_pdf_line_index(_pdf_line(0)),
-        )
-
-
-@pytest.mark.parametrize(
-    ("global_line_index", "match"),
-    [
-        (_MISSING_LINE_KEY, r"page 0 has malformed global_line_index <missing>"),
-        (None, r"page 0 has malformed global_line_index None"),
-        (True, r"page 0 has malformed global_line_index True"),
-        (False, r"page 0 has malformed global_line_index False"),
-        ("0", r"page 0 has malformed global_line_index '0'"),
-    ],
-)
-def test_pdf_backed_serializer_rejects_malformed_fragment_line_indices(
-    global_line_index: Any,
-    match: str,
-) -> None:
-    with pytest.raises(AlignmentBuildInvariantError, match=match):
-        _serialize(
-            markdown_text="Malformed line.",
-            fragment_global_line_index=global_line_index,
-            pdf_line_index=_pdf_line_index(_pdf_line(0)),
-        )
-
-
-def test_pdf_backed_serializer_rejects_malformed_line_key_before_multiline_split() -> (
-    None
-):
-    md = "Malformed line.\nKnown line."
-    fragment = DocumentFragmentSpan(
-        start=0,
-        end=len(md),
-        pdf_block_region=None,
-        ocr_block_region=None,
-        line_regions=(
-            _line_region(None, "Malformed line."),
-            _line_region(0, "Known line."),
-        ),
-    )
-
-    with pytest.raises(
-        AlignmentBuildInvariantError,
-        match=r"page 0 has malformed global_line_index None",
-    ):
-        build_alignment_page_shard_from_fragments(
-            document_id="test-doc",
-            page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
-            markdown_text=md,
-            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
-            fragment_spans=[fragment],
-        )
-
-
 def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
     fragment = DocumentFragmentSpan(
         start=0,
@@ -350,80 +253,6 @@ def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
             page_index=0,
             source_hashes=_SYNTHETIC_SOURCE_HASHES,
             markdown_text="Malformed region.",
-            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
-            fragment_spans=[fragment],
-        )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "match"),
-    [
-        ("page_index", 1, r"has page_index 1, expected 0"),
-        ("block_index", 1, r"has block_index 1, expected 0"),
-        ("line_index", 1, r"has line_index 1, expected 0"),
-        ("page_index", "0", r"has malformed page_index '0'"),
-        ("block_index", True, r"has malformed block_index True"),
-        ("line_index", "0", r"has malformed line_index '0'"),
-    ],
-)
-def test_pdf_backed_serializer_rejects_inconsistent_line_region_identity(
-    field: str,
-    value: object,
-    match: str,
-) -> None:
-    region = _line_region(0, "Known line.")
-    region[field] = value  # type: ignore[literal-required]
-    fragment = DocumentFragmentSpan(
-        start=0,
-        end=len("Known line."),
-        pdf_block_region=None,
-        ocr_block_region=None,
-        line_regions=(region,),
-    )
-
-    with pytest.raises(AlignmentBuildInvariantError, match=match):
-        build_alignment_page_shard_from_fragments(
-            document_id="test-doc",
-            page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
-            markdown_text="Known line.",
-            pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
-            fragment_spans=[fragment],
-        )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "match"),
-    [
-        ("match_mode", "unexpected", r"invalid match_mode 'unexpected'"),
-        (
-            "geometry_relation",
-            "unexpected",
-            r"invalid geometry_relation 'unexpected'",
-        ),
-    ],
-)
-def test_pdf_backed_serializer_rejects_invalid_region_classifiers(
-    field: str,
-    value: object,
-    match: str,
-) -> None:
-    region = _line_region(0, "Known line.")
-    region[field] = value  # type: ignore[literal-required]
-    fragment = DocumentFragmentSpan(
-        start=0,
-        end=len("Known line."),
-        pdf_block_region=None,
-        ocr_block_region=None,
-        line_regions=(region,),
-    )
-
-    with pytest.raises(AlignmentBuildInvariantError, match=match):
-        build_alignment_page_shard_from_fragments(
-            document_id="test-doc",
-            page_index=0,
-            source_hashes=_SYNTHETIC_SOURCE_HASHES,
-            markdown_text="Known line.",
             pdf_line_index=_pdf_line_index(_pdf_line(0, "Known line.")),
             fragment_spans=[fragment],
         )

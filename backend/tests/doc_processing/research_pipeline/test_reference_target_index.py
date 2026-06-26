@@ -227,39 +227,39 @@ def test_statement_target_index_rejects_bool_statement_index() -> None:
         )
 
 
-def test_statement_target_index_rejects_string_statement_index() -> None:
-    statements = [{"index": "1", "type": "lemma", "label": "lem:string"}]
-
-    with pytest.raises(
-        ValueError,
-        match="statement row at position 0 \\(index='1'\\) index must be an int",
-    ):
-        build_statement_reference_target_index(statements, aux_label_to_number={})
-
-
-@pytest.mark.parametrize("raw_index", [1.0, 1.9])
-def test_statement_target_index_rejects_float_statement_index(
-    raw_index: float,
-) -> None:
-    statements = [{"index": raw_index, "type": "lemma", "label": "lem:float"}]
-
-    with pytest.raises(
-        ValueError,
-        match=(
-            f"statement row at position 0 \\(index={raw_index!r}\\) "
-            "index must be an int"
+@pytest.mark.parametrize(
+    ("statement", "match"),
+    [
+        (
+            {"index": "1", "type": "lemma", "label": "lem:string"},
+            "statement row at position 0 \\(index='1'\\) index must be an int",
         ),
-    ):
-        build_statement_reference_target_index(statements, aux_label_to_number={})
-
-
-def test_statement_target_index_rejects_missing_statement_index() -> None:
-    statements = [{"type": "lemma", "label": "lem:missing"}]
-
-    with pytest.raises(
-        ValueError,
-        match="statement row at position 0 index must be an int",
-    ):
+        (
+            {"index": 1.0, "type": "lemma", "label": "lem:float"},
+            "statement row at position 0 \\(index=1.0\\) index must be an int",
+        ),
+        (
+            {"index": 1.9, "type": "lemma", "label": "lem:float"},
+            "statement row at position 0 \\(index=1.9\\) index must be an int",
+        ),
+        (
+            {"type": "lemma", "label": "lem:missing"},
+            "statement row at position 0 index must be an int",
+        ),
+    ],
+    ids=[
+        "string-index",
+        "float-index-integral",
+        "float-index-decimal",
+        "missing-index",
+    ],
+)
+def test_statement_target_index_rejects_invalid_payload_statement_index(
+    statement: dict[str, object],
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        statements = [statement]
         build_statement_reference_target_index(statements, aux_label_to_number={})
 
 

@@ -25,6 +25,34 @@ from tests.app.observability.pipeline_helpers import _request
 
 
 @pytest.mark.parametrize(
+    ("error_type", "error_message", "expected"),
+    [
+        (None, None, "rag task failed."),
+        ("RuntimeError", None, "rag task failed. RuntimeError"),
+        (None, "pipeline failed", "rag task failed. pipeline failed"),
+        (
+            "RuntimeError",
+            "pipeline failed",
+            "rag task failed. RuntimeError: pipeline failed",
+        ),
+    ],
+)
+def test_log_message_formats_error_detail_consistently(
+    error_type: str | None,
+    error_message: str | None,
+    expected: str,
+) -> None:
+    assert (
+        pipeline._log_message(
+            message="rag task failed.",
+            error_type=error_type,
+            error_message=error_message,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
     ("parent_request_id", "expected"),
     (
         (None, {}),
@@ -335,7 +363,7 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
 
 
 @pytest.mark.parametrize(
-    ("enqueue", "task_path", "helper_name"),
+    ("enqueue", "task_path"),
     [
         (
             lambda document_id: pipeline_dispatch.enqueue_document_ocr(
@@ -344,7 +372,6 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 parent_request_id=None,
             ),
             pipeline_tasks.process_document_ocr_task,
-            "enqueue_document_ocr",
         ),
         (
             lambda document_id: pipeline_dispatch.enqueue_document_statements(
@@ -353,7 +380,6 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 parent_request_id=None,
             ),
             pipeline_tasks.process_document_statements_task,
-            "enqueue_document_statements",
         ),
         (
             lambda document_id: pipeline_dispatch.enqueue_document_rag(
@@ -361,7 +387,6 @@ async def test_sync_enqueue_event_recording_raises_inside_running_loop() -> None
                 parent_request_id=None,
             ),
             pipeline_tasks.process_document_rag_task,
-            "enqueue_document_rag",
         ),
     ],
 )
@@ -369,7 +394,6 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
     monkeypatch,
     enqueue,
     task_path,
-    helper_name,
 ) -> None:
     calls: list[str] = []
     apply_async = ApplyAsyncCapture()
@@ -384,7 +408,7 @@ async def test_sync_enqueue_helpers_raise_before_dispatch_inside_running_loop(
         enqueue(uuid4())
 
     message = str(exc_info.value)
-    assert helper_name in message
+    assert "dispatch_and_record_sync" in message
     assert "async enqueue helper" in message
     assert apply_async.calls + calls == []
 
@@ -743,6 +767,42 @@ async def test_lifecycle_invalid_outcome_records_failed_and_propagates(
     assert statuses["failed"].level == "error"
     assert statuses["failed"].error_type == "TypeError"
     assert "Pipeline lifecycle operation" in statuses["failed"].error_message
+
+
+async def test_lifecycle_completed_duration_contract_failure_propagates(
+    monkeypatch,
+) -> None:
+    recorded_statuses: list[str] = []
+
+    async def capture_lifecycle_event(**kwargs) -> None:
+        recorded_statuses.append(kwargs["status"])
+
+    async def operation(_correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        return PipelineTaskOutcome.COMPLETED
+
+    def reject_duration(_started_at: float) -> int:
+        raise ValueError("Impossible negative duration_ms from perf_counter().")
+
+    monkeypatch.setattr(
+        pipeline,
+        "record_pipeline_lifecycle_event",
+        capture_lifecycle_event,
+    )
+    monkeypatch.setattr(pipeline, "duration_ms_since", reject_duration)
+
+    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
+        await run_pipeline_task_lifecycle(
+            document_id=uuid4(),
+            pipeline_phase="ocr",
+            celery_request=_request(
+                task_id="completed-duration-task",
+                retries=0,
+                parent_request_id="req_parent",
+            ),
+            operation=operation,
+        )
+
+    assert recorded_statuses == ["started"]
 
 
 @pytest.mark.parametrize(

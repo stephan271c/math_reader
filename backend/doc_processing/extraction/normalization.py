@@ -9,7 +9,7 @@ from doc_processing.extraction.contracts import (
     NormalizedExtractionPayload,
 )
 from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
-from doc_processing.llm_io.payloads import normalize_llm_payload
+from doc_processing.llm_io.payloads import parse_provider_completion_payload
 
 EXTRACTION_STATEMENT_TYPES = frozenset(
     canonical.title() for canonical in STATEMENT_ENVIRONMENTS
@@ -127,7 +127,9 @@ def as_extracted_statement_payload(
     return cast(ExtractedStatementPayload, item)
 
 
-def _normalize_response_data(response: Any) -> list[Any]:
+def _normalize_response_data(
+    response: Any, *, allow_response_object: bool = False
+) -> list[Any]:
     if isinstance(response, list):
         return response
     if isinstance(response, dict):
@@ -136,6 +138,14 @@ def _normalize_response_data(response: Any) -> list[Any]:
             raise ValueError(
                 "Normalized extraction response uses legacy wrapper key(s) "
                 f"{legacy_keys}; expected a list response"
+            )
+        if allow_response_object and set(response) == {"response"}:
+            raw_response = response.get("response")
+            if isinstance(raw_response, list):
+                return raw_response
+            raise ValueError(
+                "Normalized extraction response field 'response' "
+                "is not a list; expected a list response"
             )
         raise ValueError(
             "Normalized extraction response must be a statement list; "
@@ -146,16 +156,30 @@ def _normalize_response_data(response: Any) -> list[Any]:
     )
 
 
+def _normalized_payload_from_completion(
+    source_file: Path,
+    completion: dict[str, Any],
+) -> dict[str, Any]:
+    normalized = parse_provider_completion_payload(completion)
+    normalized["source_file"] = str(source_file)
+    return {
+        "source_file": normalized["source_file"],
+        "model": normalized["model"],
+        "usage": normalized["usage"],
+        "finish_reason": normalized["finish_reason"],
+        "reasoning": normalized["reasoning"],
+        "raw_response_chars": normalized["raw_response_chars"],
+        "response": normalized["response"],
+    }
+
+
 def normalize_extraction_completion(
     source_file: Path, completion: dict[str, Any]
 ) -> NormalizedExtractionPayload:
-    normalized = normalize_llm_payload(
-        {
-            "source_file": str(source_file),
-            "raw_completion": completion,
-        }
+    normalized = _normalized_payload_from_completion(source_file, completion)
+    raw_items = _normalize_response_data(
+        normalized.get("response"), allow_response_object=True
     )
-    raw_items = _normalize_response_data(normalized.get("response"))
     response = [
         as_extracted_statement_payload(item, statement_index=statement_index)
         for statement_index, item in enumerate(raw_items)

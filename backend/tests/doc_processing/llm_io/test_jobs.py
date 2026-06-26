@@ -28,7 +28,20 @@ def test_load_prompt_file_returns_stripped_text(tmp_path: Path) -> None:
     assert load_prompt_file(prompt) == "system prompt"
 
 
-async def test_run_llm_jobs_limits_concurrency() -> None:
+@pytest.mark.parametrize(
+    ("items", "concurrency", "multiplier", "expected_max_active", "expected_values"),
+    [
+        pytest.param([1, 2, 3, 4], 2, 2, 2, [2, 4, 6, 8], id="explicit-limit-two"),
+        pytest.param([1, 2, 3], 0, 1, 1, [1, 2, 3], id="zero-clamped-to-one"),
+    ],
+)
+async def test_run_llm_jobs_bounds_concurrency_and_preserves_result_order(
+    items: list[int],
+    concurrency: int,
+    multiplier: int,
+    expected_max_active: int,
+    expected_values: list[int],
+) -> None:
     active = 0
     max_active = 0
 
@@ -38,31 +51,13 @@ async def test_run_llm_jobs_limits_concurrency() -> None:
         max_active = max(max_active, active)
         await asyncio.sleep(0)
         active -= 1
-        return item * 2
+        return item * multiplier
 
-    results = await run_llm_jobs([1, 2, 3, 4], worker, concurrency=2)
+    results = await run_llm_jobs(items, worker, concurrency=concurrency)
 
-    assert max_active == 2
-    assert [result.value for result in results] == [2, 4, 6, 8]
+    assert max_active == expected_max_active
+    assert [result.value for result in results] == expected_values
     assert all(result.succeeded for result in results)
-
-
-async def test_run_llm_jobs_clamps_zero_concurrency_to_one() -> None:
-    active = 0
-    max_active = 0
-
-    async def worker(item: int, _idx: int, _total: int) -> int:
-        nonlocal active, max_active
-        active += 1
-        max_active = max(max_active, active)
-        await asyncio.sleep(0)
-        active -= 1
-        return item
-
-    results = await run_llm_jobs([1, 2, 3], worker, concurrency=0)
-
-    assert max_active == 1
-    assert [result.value for result in results] == [1, 2, 3]
 
 
 async def test_run_llm_jobs_applies_start_and_success_delays() -> None:
