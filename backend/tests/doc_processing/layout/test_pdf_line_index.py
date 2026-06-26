@@ -362,36 +362,29 @@ def test_pdf_line_defaults_norm_with_required_geometry() -> None:
 
 
 @pytest.mark.parametrize(
-    ("missing_key", "payload"),
+    "missing_key",
     [
-        pytest.param(
-            "page_index",
-            {
-                "block_index": 1,
-                "line_index": 2,
-                "global_line_index": 3,
-                "bbox_2d": [1, 2, 3, 4],
-                "text": "missing page index",
-            },
-            id="page-index",
-        ),
-        pytest.param(
-            "bbox_2d",
-            {
-                "page_index": 0,
-                "block_index": 1,
-                "line_index": 2,
-                "global_line_index": 3,
-                "text": "missing bbox",
-            },
-            id="bbox",
-        ),
+        "page_index",
+        "block_index",
+        "line_index",
+        "global_line_index",
+        "bbox_2d",
+        "text",
     ],
 )
 def test_pdf_line_rejects_missing_required_fields(
     missing_key: str,
-    payload: dict[str, object],
 ) -> None:
+    payload = {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1, 2, 3, 4],
+        "text": "missing required field",
+    }
+    del payload[missing_key]
+
     with pytest.raises(KeyError) as exc_info:
         PdfLine.from_mapping(payload)
 
@@ -412,6 +405,18 @@ def test_pdf_line_rejects_missing_required_fields(
             },
             "page_index must be an integer",
             id="page-index",
+        ),
+        pytest.param(
+            {
+                "page_index": True,
+                "block_index": 1,
+                "line_index": 2,
+                "global_line_index": 3,
+                "bbox_2d": [1, 2, 3, 4],
+                "text": "bad page index",
+            },
+            "page_index must be an integer",
+            id="page-index-bool",
         ),
         pytest.param(
             {
