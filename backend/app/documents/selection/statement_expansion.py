@@ -17,7 +17,7 @@ from app.documents.selection.response_drafts import (
     SelectionStatementDraft,
     statement_expanded_resolution_method,
 )
-from app.region_geometry import AppLineRegion
+from app.region_geometry import AppLineRegion, bbox_overlap_ratio
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementIndexRecord
@@ -535,25 +535,7 @@ def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
     right_rect = right.bbox_2d
     if left_rect is None or right_rect is None:
         return False
-    return _rect_overlap_ratio(left_rect, right_rect) > 0.15
-
-
-def _rect_overlap_ratio(
-    left: tuple[float, float, float, float],
-    right: tuple[float, float, float, float],
-) -> float:
-    lx0, ly0, lx1, ly1 = left
-    rx0, ry0, rx1, ry1 = right
-    ix0 = max(lx0, rx0)
-    iy0 = max(ly0, ry0)
-    ix1 = min(lx1, rx1)
-    iy1 = min(ly1, ry1)
-    if ix1 <= ix0 or iy1 <= iy0:
-        return 0.0
-    intersection = (ix1 - ix0) * (iy1 - iy0)
-    left_area = max((lx1 - lx0) * (ly1 - ly0), 1e-6)
-    right_area = max((rx1 - rx0) * (ry1 - ry0), 1e-6)
-    return intersection / min(left_area, right_area)
+    return bbox_overlap_ratio(left_rect, right_rect) > 0.15
 
 
 def _merge_line_regions(
