@@ -39,14 +39,15 @@ export function submitChatPanelDraft(options: {
     return;
   }
 
+  const humanMessageId = options.createMessageId();
   const newHumanMessage = buildHumanMessage(
-    options.createMessageId(),
+    humanMessageId,
     options.input,
     backendSelectionForChat(options.pendingSelection),
   );
   const context = options.buildRunContextForSelection(options.pendingSelection);
 
-  options.setActiveRunHumanMessageId(newHumanMessage.id ?? null);
+  options.setActiveRunHumanMessageId(humanMessageId);
   options.setAssistantTextReceived(false);
 
   const payload: SubmitPayload = { messages: [newHumanMessage] };

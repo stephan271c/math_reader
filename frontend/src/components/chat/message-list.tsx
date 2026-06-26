@@ -14,6 +14,7 @@ import type { DocumentRead } from "@/lib/backend-api";
 import type { CitationTarget } from "@/lib/chat-citations";
 import type { Message } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
+import { requireRenderableMessageId } from "./renderable-message-id";
 
 function StickyToBottomContent(props: {
   content: ReactNode;
@@ -86,31 +87,33 @@ export function MessageList(props: MessageListProps) {
         contentClassName="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4 pt-6 pb-20"
         content={
           <>
-            {props.messages.map((message: Message, index: number) => {
+            {props.messages.map((message: Message) => {
               switch (message.role) {
                 case "user": {
+                  const messageId = requireRenderableMessageId(message);
                   return (
                     <HumanMessage
-                      key={message.id || `${message.role}-${index}`}
+                      key={messageId}
                       message={message}
                       isLoading={props.isLoading}
-                      canEdit={message.id === props.latestHumanMessageId}
+                      canEdit={messageId === props.latestHumanMessageId}
                       projectDocuments={props.projectDocuments}
-                      onSubmitEdit={(content) => {
-                        if (message.id) props.onSubmitEdit(message.id, content);
-                      }}
+                      onSubmitEdit={(content) =>
+                        props.onSubmitEdit(messageId, content)
+                      }
                     />
                   );
                 }
 
                 case "assistant": {
+                  const messageId = requireRenderableMessageId(message);
                   return (
                     <AssistantMessage
-                      key={message.id || `${message.role}-${index}`}
+                      key={messageId}
                       message={message}
                       isLoading={props.isLoading}
                       canRegenerate={
-                        message.id === props.latestAssistantMessageId
+                        messageId === props.latestAssistantMessageId
                       }
                       handleRegenerate={props.onRegenerate}
                       hideToolCalls={props.hideToolCalls}
@@ -125,11 +128,6 @@ export function MessageList(props: MessageListProps) {
 
                 case "system":
                   return null;
-
-                default: {
-                  const exhaustiveMessage: never = message;
-                  return exhaustiveMessage;
-                }
               }
             })}
             {hasNoAIOrToolMessages && null}

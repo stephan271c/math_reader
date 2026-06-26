@@ -17,13 +17,13 @@ import { showStreamErrorToastOnce } from "@/components/chat/chat-panel-error-toa
 import { submitChatPanelDraft } from "@/components/chat/chat-panel-submit";
 import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
 import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
+import { latestRenderableMessageId } from "@/components/chat/renderable-message-id";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
 import {
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
-import type { AssistantChatMessage } from "@/lib/chat-types";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject, useSelection } from "@/providers/Project";
@@ -126,15 +126,9 @@ export function ChatPanel() {
   };
 
   const handleRegenerate = () => {
-    const latestAssistant = [...messages]
-      .reverse()
-      .find(
-        (message): message is AssistantChatMessage & { id: string } =>
-          message.role === "assistant" && !!message.id,
-      );
-    if (!latestAssistant || isLoading) return;
+    if (!latestAssistantMessageId || isLoading) return;
     setAssistantTextReceived(false);
-    stream.rerun(latestAssistant.id, buildCurrentRunContext());
+    stream.rerun(latestAssistantMessageId, buildCurrentRunContext());
   };
 
   const handleSubmitEdit = (messageId: string, content: string) => {
@@ -161,12 +155,11 @@ export function ChatPanel() {
   );
 
   const chatStarted = !!threadId || !!messages.length;
-  const latestAssistantMessageId = [...messages]
-    .reverse()
-    .find((message) => message.role === "assistant" && !!message.id)?.id;
-  const latestHumanMessageId = [...messages]
-    .reverse()
-    .find((message) => message.role === "user" && !!message.id)?.id;
+  const latestAssistantMessageId = latestRenderableMessageId(
+    messages,
+    "assistant",
+  );
+  const latestHumanMessageId = latestRenderableMessageId(messages, "user");
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
