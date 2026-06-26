@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass
 import queue
 import threading
@@ -365,22 +366,19 @@ class AlignmentIndexService:
     ) -> _CurrentPageShardCoverage:
         requested_page_indices = sorted(page_indices)
         alignment_pages = DocumentAlignmentRepository(session)
-        stored_pages = await alignment_pages.list_alignment_pages(
-            document_id=source.document_id,
-            page_indices=requested_page_indices,
+        stored_pages = cast(
+            Sequence[_StoredAlignmentPageRow],
+            await alignment_pages.list_alignment_pages(
+                document_id=source.document_id,
+                page_indices=requested_page_indices,
+            ),
         )
         current_pages = [
             page
             for page in stored_pages
-            if self._page_is_current(
-                cast(_AlignmentCurrentnessRow, page),
-                source.source_hashes,
-            )
+            if self._page_is_current(page, source.source_hashes)
         ]
-        current_shards = [
-            _shard_from_page(cast(_StoredAlignmentPageRow, page))
-            for page in current_pages
-        ]
+        current_shards = [_shard_from_page(page) for page in current_pages]
         stored_pages_by_index = {page.page_index: page for page in stored_pages}
         missing_page_indices = [
             page_index
@@ -390,10 +388,7 @@ class AlignmentIndexService:
         stale_page_indices = [
             page.page_index
             for page in stored_pages
-            if not self._page_is_current(
-                cast(_AlignmentCurrentnessRow, page),
-                source.source_hashes,
-            )
+            if not self._page_is_current(page, source.source_hashes)
         ]
         return _CurrentPageShardCoverage(
             requested_page_indices=requested_page_indices,
