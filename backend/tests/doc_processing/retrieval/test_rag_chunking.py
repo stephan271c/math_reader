@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pymupdf
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.layout.bbox_index import GlmOcrTextBlock
 from doc_processing.layout.document_layout import (

@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 import pytest
 
-from app.region_geometry import (
+from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
     RegionGeometryContractError,

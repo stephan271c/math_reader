@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
 from doc_processing.layout.layout_region_types import LineRegion, PdfRegion
 from doc_processing.statement_span_validation import (

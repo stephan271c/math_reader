@@ -26,7 +26,7 @@ from app.chat.streaming.protocol import (
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
 )
-from app.region_geometry import RegionGeometryContractError
+from app.documents.regions import RegionGeometryContractError
 
 _TOOL_STEP_TITLES = {
     "retrieve_project_context": "Retrieving context",

@@ -25,7 +25,7 @@ from app.rag.chunk_contracts import (
     validate_half_open_range as _contract_validate_half_open_range,
     validate_chunk_location_spans,
 )
-from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
+from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class RagSourceOffsets(BaseModel):

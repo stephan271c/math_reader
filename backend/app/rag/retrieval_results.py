@@ -9,7 +9,7 @@ from app.rag.chunk_contracts import (
     validate_chunk_location_spans,
 )
 from app.rag.models import DocumentChunk
-from app.region_geometry import (
+from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
     RegionGeometryContractError,

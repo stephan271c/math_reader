@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.builder import (
     StatementIndexInput,
     build_statement_label_drafts,

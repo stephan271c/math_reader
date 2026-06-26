@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.rag.retrieval_results import RetrievalResult
-from app.region_geometry import (
+from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
     line_regions_to_payload,

@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from app.db.sanitization import strip_nul_chars
-from app.region_geometry import (
+from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
     BBox2D,

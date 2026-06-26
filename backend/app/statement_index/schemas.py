@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 
 
 @dataclass(slots=True, frozen=True)

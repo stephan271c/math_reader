@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
-from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
+from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )

@@ -9,7 +9,7 @@ from app.rag.retrieval_results import (
     RAGChunkContractError,
     retrieval_result_from_persisted_chunk,
 )
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from tests.app.rag.chunk_helpers import persisted_chunk
 
 

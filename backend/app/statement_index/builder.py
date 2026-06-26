@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 import re
 
-from app.region_geometry import (
+from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
     page_indices_from_app_regions,

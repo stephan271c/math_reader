@@ -17,7 +17,7 @@ from app.core.schemas import ORMModel
 from app.documents.schemas import SelectionOffsetRange
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
-from app.selection_debug_metrics import (
+from app.selection.debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )

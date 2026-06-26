@@ -7,7 +7,7 @@ from app.chat.context.selection_types import (
     selection_input_from_metadata,
 )
 from app.documents.schemas import SelectionMarkdownLocation
-from app.selection_debug_metrics import sanitize_selection_debug_metrics
+from app.selection.debug_metrics import sanitize_selection_debug_metrics
 from app.statement_index.types import MARKDOWN_LOCATION_KEYS
 
 

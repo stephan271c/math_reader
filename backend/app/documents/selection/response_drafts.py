@@ -6,7 +6,7 @@ from uuid import UUID
 
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.schemas import ResolvedSelectionResponse
-from app.region_geometry import AppLineRegion, line_regions_to_payload
+from app.documents.regions import AppLineRegion, line_regions_to_payload
 from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.types import (
     StatementMarkdownLocation,

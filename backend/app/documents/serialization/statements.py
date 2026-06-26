@@ -8,7 +8,7 @@ from app.documents.schemas import (
     LineRegion,
     PdfRegion,
 )
-from app.region_geometry import line_regions_to_payload, pdf_regions_to_payload
+from app.documents.regions import line_regions_to_payload, pdf_regions_to_payload
 from app.statement_index.context import statement_context
 from app.statement_index.schemas import StatementCatalogRecord, StatementIndexRecord
 

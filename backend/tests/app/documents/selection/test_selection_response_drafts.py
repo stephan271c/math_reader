@@ -16,7 +16,7 @@ from app.documents.selection.response_drafts import (
     SelectionStatementDraft,
     statement_expanded_resolution_method,
 )
-from app.region_geometry import AppLineRegion, AppPdfRegion
+from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.schemas import StatementIndexRecord
 from app.statement_index.types import statement_markdown_location
 from doc_processing.selection.resolution import (

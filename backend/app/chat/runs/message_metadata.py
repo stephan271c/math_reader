@@ -12,7 +12,7 @@ from app.chat.context.selection_types import (
     selection_input_from_metadata,
 )
 from app.chat.models import ChatMessage
-from app.selection_debug_metrics import sanitize_selection_debug_metrics
+from app.selection.debug_metrics import sanitize_selection_debug_metrics
 
 logger = logging.getLogger("app.chat.runs.service")
 

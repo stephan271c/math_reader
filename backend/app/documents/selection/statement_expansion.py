@@ -17,7 +17,7 @@ from app.documents.selection.response_drafts import (
     SelectionStatementDraft,
     statement_expanded_resolution_method,
 )
-from app.region_geometry import AppLineRegion, bbox_overlap_ratio
+from app.documents.regions import AppLineRegion, bbox_overlap_ratio
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.context import statement_display_name
 from app.statement_index.schemas import StatementIndexRecord

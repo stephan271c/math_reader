@@ -11,7 +11,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
 from app.selection.geometry import StrictSelectionRect
 from app.selection.sentence_indices import SentenceIndex
-from app.selection_debug_metrics import SelectionDebugMetrics
+from app.selection.debug_metrics import SelectionDebugMetrics
 
 
 class PdfRegion(BaseModel):

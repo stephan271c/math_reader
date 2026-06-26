@@ -14,7 +14,7 @@ from app.chat.context.metadata_coercion import (
 )
 from app.documents.schemas import SelectionOffsetRange as SelectionOffsetRangeModel
 from app.selection.sentence_indices import validate_sentence_index_list
-from app.selection_debug_metrics import (
+from app.selection.debug_metrics import (
     SelectionDebugMetrics,
     sanitize_selection_debug_metrics,
 )

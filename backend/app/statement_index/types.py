@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, NotRequired, TypeGuard, TypedDict
 
-from app.region_geometry import AppLineRegionPayload, AppPdfRegionPayload
+from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class MentionedStatementContext(TypedDict):

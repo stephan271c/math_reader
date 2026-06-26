@@ -14,7 +14,7 @@ from pydantic import (
 )
 
 from app.chat.context.message_metadata_types import StreamMessageMetadata
-from app.region_geometry import (
+from app.documents.regions import (
     AppLineRegionPayload,
     AppPdfRegionPayload,
     line_regions_to_payload,
