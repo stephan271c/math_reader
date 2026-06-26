@@ -73,54 +73,80 @@ async def test_usage_summary_group_metrics_match_totals_for_same_bucket(
     }
 
 
-async def test_usage_summary_totals_and_groups_use_shared_aggregate_definitions(
+async def test_usage_summary_group_limit_caps_groups_without_changing_totals(
     session_factory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with session_factory() as session:
-        session.add(
-            usage_event(
-                created_at=datetime(2026, 6, 2, 10, 0, tzinfo=UTC),
-                document_id=uuid4(),
-                thread_id=None,
-                chat_turn_id=None,
-                provider="openrouter",
-                model="glm-4.5",
-                operation="statement_extraction",
-                pipeline_phase="statement_extraction",
-                success=True,
-                input_tokens=10,
-                cached_input_tokens=1,
-                output_tokens=5,
-                reasoning_tokens=2,
-                total_tokens=18,
-                cost=Decimal("0.01000001"),
-                duration_ms=100,
-            )
+        session.add_all(
+            [
+                usage_event(
+                    created_at=datetime(2026, 6, 2, 10, 0, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="alpha",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=40,
+                    cached_input_tokens=0,
+                    output_tokens=60,
+                    reasoning_tokens=0,
+                    total_tokens=100,
+                    cost=Decimal("0.10000000"),
+                    duration_ms=100,
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 2, 11, 0, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="beta",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=20,
+                    cached_input_tokens=0,
+                    output_tokens=30,
+                    reasoning_tokens=0,
+                    total_tokens=50,
+                    cost=Decimal("0.05000000"),
+                    duration_ms=50,
+                ),
+                usage_event(
+                    created_at=datetime(2026, 6, 2, 12, 0, tzinfo=UTC),
+                    document_id=uuid4(),
+                    thread_id=None,
+                    chat_turn_id=None,
+                    provider="gamma",
+                    model="glm-4.5",
+                    operation="statement_extraction",
+                    pipeline_phase="statement_extraction",
+                    success=True,
+                    input_tokens=4,
+                    cached_input_tokens=0,
+                    output_tokens=6,
+                    reasoning_tokens=0,
+                    total_tokens=10,
+                    cost=Decimal("0.01000000"),
+                    duration_ms=10,
+                ),
+            ]
         )
         await session.commit()
 
-    calls = 0
-    original_columns = usage_metrics.usage_aggregate_columns
-
-    def spy_usage_aggregate_columns():
-        nonlocal calls
-        calls += 1
-        return original_columns()
-
-    monkeypatch.setattr(
-        usage_metrics,
-        "usage_aggregate_columns",
-        spy_usage_aggregate_columns,
-    )
-
-    async with session_factory() as session:
-        await ObservabilityQueryService(session).usage_summary(
+        payload = await ObservabilityQueryService(session).usage_summary(
             ObservabilityUsageFilters(),
             group_by=usage_groups.UsageGroupBy.PROVIDER,
+            group_limit=2,
         )
 
-    assert calls == 2
+    assert payload["totals"]["llm_call_count"] == 3
+    assert payload["totals"]["total_tokens"] == 160
+    assert [row["provider"] for row in payload["groups"]] == ["alpha", "beta"]
+    assert [row["total_tokens"] for row in payload["groups"]] == [100, 50]
 
 
 async def test_usage_summary_query_applies_filters_and_parent_request_id(

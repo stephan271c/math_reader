@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import UTC, datetime
 import logging
 from uuid import uuid4
@@ -18,6 +17,8 @@ from app.observability.maintenance import (
     reset_startup_prune_guard_for_tests,
 )
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
+from tests.app.observability.logging_helpers import capture_app_logger
+from tests.app.observability.persistence_fakes import BrokenSessionFactory
 
 
 async def test_prune_observability_logs_deletes_rows_before_cutoff(
@@ -143,10 +144,6 @@ async def test_prune_observability_logs_rejects_naive_now_without_pruning(
 
 
 async def test_best_effort_prune_logs_and_swallows_failure(caplog) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
     reset_startup_prune_guard_for_tests()
 
     with capture_app_logger(caplog, logging.WARNING, "app.observability.maintenance"):
@@ -328,14 +325,3 @@ async def _count_events(session_factory) -> tuple[int, int]:
         event_count = await session.scalar(select(func.count(ObservabilityEvent.id)))
         usage_count = await session.scalar(select(func.count(LlmUsageEvent.id)))
     return event_count or 0, usage_count or 0
-
-
-@contextmanager
-def capture_app_logger(caplog, level: int, logger_name: str):
-    app_logger = logging.getLogger("app")
-    app_logger.addHandler(caplog.handler)
-    caplog.set_level(level, logger=logger_name)
-    try:
-        yield
-    finally:
-        app_logger.removeHandler(caplog.handler)

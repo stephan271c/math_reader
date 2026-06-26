@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -9,23 +9,22 @@ import pytest
 from app.observability.contracts import CorrelationSnapshot
 import app.observability.pipeline as pipeline
 from app.observability.pipeline import (
-    PARENT_REQUEST_ID_HEADER,
     PipelineTaskOutcome,
     run_pipeline_task_lifecycle,
 )
+from tests.app.observability.persistence_fakes import BrokenSessionFactory
+from tests.app.observability.pipeline_helpers import _request
 
 
-def _request(
-    *,
-    task_id: str = "celery-task-id",
-    retries: int = 2,
-    parent_request_id: str = "req_parent",
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        id=task_id,
-        retries=retries,
-        headers={PARENT_REQUEST_ID_HEADER: parent_request_id},
-    )
+@asynccontextmanager
+async def broken_persistence_context():
+    yield BrokenSessionFactory()
+
+
+@asynccontextmanager
+async def broken_session_context():
+    raise RuntimeError("session setup failed")
+    yield
 
 
 @pytest.mark.parametrize("parent_request_id", ["", "   "])
@@ -97,14 +96,6 @@ async def test_lifecycle_event_recording_propagates_mapping_errors(
 async def test_lifecycle_db_logging_failure_does_not_break_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
-    @asynccontextmanager
-    async def broken_persistence_context():
-        yield BrokenSessionFactory()
-
     monkeypatch.setattr(
         pipeline,
         "task_session_factory_context",
@@ -117,7 +108,11 @@ async def test_lifecycle_db_logging_failure_does_not_break_task(
     outcome = await run_pipeline_task_lifecycle(
         document_id=uuid4(),
         pipeline_phase="ocr",
-        celery_request=_request(),
+        celery_request=_request(
+            task_id="lifecycle-db-logging-failure-task",
+            retries=0,
+            parent_request_id="req_parent",
+        ),
         operation=operation,
     )
 
@@ -127,11 +122,6 @@ async def test_lifecycle_db_logging_failure_does_not_break_task(
 async def test_lifecycle_session_setup_failure_propagates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    @asynccontextmanager
-    async def broken_session_context():
-        raise RuntimeError("session setup failed")
-        yield
-
     monkeypatch.setattr(
         pipeline,
         "task_session_factory_context",
@@ -149,46 +139,49 @@ async def test_lifecycle_session_setup_failure_propagates(
         await run_pipeline_task_lifecycle(
             document_id=uuid4(),
             pipeline_phase="ocr",
-            celery_request=_request(),
+            celery_request=_request(
+                task_id="lifecycle-session-setup-failure-task",
+                retries=0,
+                parent_request_id="req_parent",
+            ),
             operation=operation,
         )
 
     assert operation_called is False
 
 
-def test_enqueue_db_logging_failure_does_not_break_enqueue(
+async def _record_enqueue(entrypoint: str) -> None:
+    kwargs = {
+        "pipeline_phase": "rag",
+        "document_id": uuid4(),
+        "celery_task_id": "task-id",
+        "parent_request_id": "req_parent",
+    }
+    if entrypoint == "sync":
+        await asyncio.to_thread(pipeline.record_pipeline_enqueue_event, **kwargs)
+        return
+    await pipeline.async_record_pipeline_enqueue_event(**kwargs)
+
+
+@pytest.mark.parametrize("entrypoint", ("sync", "async"))
+async def test_enqueue_db_logging_failure_does_not_break_enqueue(
     monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
 ) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
-    @asynccontextmanager
-    async def broken_persistence_context():
-        yield BrokenSessionFactory()
-
     monkeypatch.setattr(
         pipeline,
         "task_session_factory_context",
         broken_persistence_context,
     )
 
-    pipeline.record_pipeline_enqueue_event(
-        pipeline_phase="rag",
-        document_id=uuid4(),
-        celery_task_id="task-id",
-        parent_request_id="req_parent",
-    )
+    await _record_enqueue(entrypoint)
 
 
-def test_enqueue_session_setup_failure_propagates(
+@pytest.mark.parametrize("entrypoint", ("sync", "async"))
+async def test_enqueue_session_setup_failure_propagates(
     monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
 ) -> None:
-    @asynccontextmanager
-    async def broken_session_context():
-        raise RuntimeError("session setup failed")
-        yield
-
     monkeypatch.setattr(
         pipeline,
         "task_session_factory_context",
@@ -196,57 +189,4 @@ def test_enqueue_session_setup_failure_propagates(
     )
 
     with pytest.raises(RuntimeError, match="session setup failed"):
-        pipeline.record_pipeline_enqueue_event(
-            pipeline_phase="rag",
-            document_id=uuid4(),
-            celery_task_id="task-id",
-            parent_request_id="req_parent",
-        )
-
-
-async def test_async_enqueue_db_logging_failure_does_not_break_enqueue(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
-    @asynccontextmanager
-    async def broken_persistence_context():
-        yield BrokenSessionFactory()
-
-    monkeypatch.setattr(
-        pipeline,
-        "task_session_factory_context",
-        broken_persistence_context,
-    )
-
-    await pipeline.async_record_pipeline_enqueue_event(
-        pipeline_phase="rag",
-        document_id=uuid4(),
-        celery_task_id="task-id",
-        parent_request_id="req_parent",
-    )
-
-
-async def test_async_enqueue_session_setup_failure_propagates(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    @asynccontextmanager
-    async def broken_session_context():
-        raise RuntimeError("session setup failed")
-        yield
-
-    monkeypatch.setattr(
-        pipeline,
-        "task_session_factory_context",
-        broken_session_context,
-    )
-
-    with pytest.raises(RuntimeError, match="session setup failed"):
-        await pipeline.async_record_pipeline_enqueue_event(
-            pipeline_phase="rag",
-            document_id=uuid4(),
-            celery_task_id="task-id",
-            parent_request_id="req_parent",
-        )
+        await _record_enqueue(entrypoint)

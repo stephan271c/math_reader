@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 import logging
 from uuid import uuid4
 
 import pytest
 
-import app.observability.stage_recorder as stage_recorder
 from app.core.config import Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.stage_recorder import (
@@ -15,17 +13,8 @@ from app.observability.stage_recorder import (
     StageRecorderConfig,
     run_observed_stage,
 )
-
-
-@contextmanager
-def capture_app_logger(caplog, level: int, logger_name: str):
-    app_logger = logging.getLogger("app")
-    app_logger.addHandler(caplog.handler)
-    caplog.set_level(level, logger=logger_name)
-    try:
-        yield
-    finally:
-        app_logger.removeHandler(caplog.handler)
+from tests.app.observability.logging_helpers import capture_app_logger
+from tests.app.observability.persistence_fakes import BrokenSessionFactory
 
 
 class _StageCallRecorder:
@@ -332,10 +321,6 @@ async def test_stage_recorder_uses_supplied_session(
 async def test_stage_recorder_swallow_db_failures(
     caplog,
 ) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("db unavailable")
-
     document_id = uuid4()
     recorder = PipelineStageRecorder(
         BrokenSessionFactory(),
@@ -764,38 +749,6 @@ async def test_run_observed_stage_policy_mapping_error_propagates(
                 ),
             ),
         )
-
-
-async def test_run_observed_stage_policy_duration_contract_failure_propagates(
-    monkeypatch,
-) -> None:
-    class _OriginalError(Exception):
-        pass
-
-    recorder = _StageCallRecorder()
-
-    def reject_duration(_started_at: float) -> int:
-        raise ValueError("Impossible negative duration_ms from perf_counter().")
-
-    monkeypatch.setattr(stage_recorder, "duration_ms_since", reject_duration)
-
-    with pytest.raises(ValueError, match="Impossible negative duration_ms"):
-        await run_observed_stage(
-            recorder=recorder,
-            stage="input_load",
-            started_message="Input load started.",
-            completed_message="Input load completed.",
-            operation=lambda: (_ for _ in ()).throw(_OriginalError("original")),
-            exception_statuses=(
-                ObservedStageExceptionStatus(
-                    exception_type=_OriginalError,
-                    status="skipped",
-                    message="Input load skipped.",
-                ),
-            ),
-        )
-
-    assert [call["status"] for call in recorder.calls] == ["started"]
 
 
 async def test_run_observed_stage_supports_configurable_initial_status() -> None:

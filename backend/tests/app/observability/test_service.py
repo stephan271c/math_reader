@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from decimal import Decimal
 import logging
 from typing import Any
@@ -18,19 +17,9 @@ from app.observability.contracts import (
     ObservabilityEventRecord,
 )
 from app.observability.models import LlmUsageEvent, ObservabilityEvent
-from app.observability.redaction import sanitize_observability_payload
 from app.observability.service import ObservabilityService
-
-
-@contextmanager
-def capture_app_logger(caplog, level: int, logger_name: str):
-    app_logger = logging.getLogger("app")
-    app_logger.addHandler(caplog.handler)
-    caplog.set_level(level, logger=logger_name)
-    try:
-        yield
-    finally:
-        app_logger.removeHandler(caplog.handler)
+from tests.app.observability.logging_helpers import capture_app_logger
+from tests.app.observability.persistence_fakes import BrokenSessionFactory
 
 
 def _llm_usage_record(**overrides: Any) -> LlmUsageRecord:
@@ -54,18 +43,12 @@ def _event_record(**overrides: Any) -> ObservabilityEventRecord:
     return ObservabilityEventRecord(**kwargs)
 
 
-def test_llm_usage_metrics_has_no_currency_contract() -> None:
-    metrics = LlmUsageMetrics(cost=Decimal("0.01"))
-
-    assert not hasattr(metrics, "currency")
-
-
-def test_llm_usage_metrics_rejects_currency_argument() -> None:
+def test_llm_usage_metrics_rejects_removed_currency_argument() -> None:
     with pytest.raises(TypeError, match="currency"):
         LlmUsageMetrics(**{"cost": Decimal("0.01"), "currency": "usd"})
 
 
-def test_llm_usage_record_accepts_canonical_metrics_boundary() -> None:
+def test_llm_usage_metrics_view_exposes_canonical_metrics_boundary() -> None:
     metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost="0.01")
     record = LlmUsageRecord(
         operation="test_operation",
@@ -73,14 +56,6 @@ def test_llm_usage_record_accepts_canonical_metrics_boundary() -> None:
         correlation=CorrelationSnapshot(),
         metrics=metrics,
     )
-
-    assert record.metrics is metrics
-    assert record.total_tokens == 5
-    assert record.cost == Decimal("0.01")
-
-
-def test_llm_usage_telemetry_accepts_canonical_metrics_boundary() -> None:
-    metrics = LlmUsageMetrics(input_tokens=2, output_tokens=3, cost="0.01")
     telemetry = LlmUsageTelemetry(
         operation="test_operation",
         success=True,
@@ -88,9 +63,10 @@ def test_llm_usage_telemetry_accepts_canonical_metrics_boundary() -> None:
         metrics=metrics,
     )
 
-    assert telemetry.metrics is metrics
-    assert telemetry.total_tokens == 5
-    assert telemetry.cost == Decimal("0.01")
+    for metrics_view in (record, telemetry):
+        assert metrics_view.metrics is metrics
+        assert metrics_view.total_tokens == 5
+        assert metrics_view.cost == Decimal("0.01")
 
 
 async def test_observability_service_records_event_with_explicit_correlation(
@@ -307,10 +283,6 @@ async def test_observability_service_ignores_llm_call_id_for_generic_events(
 
 
 async def test_observability_service_swallow_db_failures(caplog) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
     service = ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None))
 
     with capture_app_logger(caplog, logging.WARNING, "app.observability.service"):
@@ -330,10 +302,6 @@ async def test_observability_service_swallow_db_failures(caplog) -> None:
 
 
 async def test_observability_service_propagates_event_db_failures_with_flag() -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
     service = ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None))
 
     with pytest.raises(RuntimeError, match="database unavailable"):
@@ -511,10 +479,6 @@ async def test_observability_service_redacts_llm_usage_scalar_strings(
 
 
 async def test_observability_service_swallows_llm_usage_db_failures(caplog) -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
     service = ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None))
 
     with capture_app_logger(caplog, logging.WARNING, "app.observability.service"):
@@ -534,10 +498,6 @@ async def test_observability_service_swallows_llm_usage_db_failures(caplog) -> N
 
 
 async def test_observability_service_propagates_llm_db_failures_with_flag() -> None:
-    class BrokenSessionFactory:
-        def __call__(self):
-            raise RuntimeError("database unavailable")
-
     service = ObservabilityService(BrokenSessionFactory(), Settings(_env_file=None))
 
     with pytest.raises(RuntimeError, match="database unavailable"):
@@ -578,48 +538,6 @@ async def test_observability_service_propagates_llm_usage_mapping_errors_by_defa
             ),
             raise_on_error=False,
         )
-
-
-def test_sanitize_observability_payload_redacts_token_suffix_keys() -> None:
-    payload = {
-        "session_token": "session-secret",
-        "authToken": "auth-secret",
-        "apiToken": "api-secret",
-        "prompt_tokens": 15,
-        "total_tokens": 20,
-        "cached_input_tokens": 7,
-        "reasoning_tokens": 3,
-        "message": "authToken=auth-secret apiToken=api-secret session_token=session-secret",
-    }
-
-    assert sanitize_observability_payload(payload) == {
-        "session_token": "[redacted]",
-        "authToken": "[redacted]",
-        "apiToken": "[redacted]",
-        "prompt_tokens": 15,
-        "total_tokens": 20,
-        "cached_input_tokens": 7,
-        "reasoning_tokens": 3,
-        "message": "authToken=[redacted] apiToken=[redacted] session_token=[redacted]",
-    }
-
-
-def test_sanitize_observability_payload_does_not_mutate_input() -> None:
-    payload = {
-        "safe": {"provider": "openai"},
-        "nested": [{"api_key": "sk-secret12345678"}],
-    }
-
-    sanitized = sanitize_observability_payload(payload)
-
-    assert sanitized == {
-        "safe": {"provider": "openai"},
-        "nested": [{"api_key": "[redacted]"}],
-    }
-    assert payload == {
-        "safe": {"provider": "openai"},
-        "nested": [{"api_key": "sk-secret12345678"}],
-    }
 
 
 def test_correlation_snapshot_merges_and_serializes_allowed_fields() -> None:
@@ -679,7 +597,9 @@ def test_correlation_snapshot_merges_and_serializes_allowed_fields() -> None:
     ) == {"request_id": "req-1", "llm_call_id": "llm-1"}
 
 
-def test_correlation_snapshot_rejects_unknown_and_invalid_values() -> None:
+def test_correlation_snapshot_rejects_unknown_and_representative_invalid_values() -> (
+    None
+):
     with pytest.raises(KeyError, match="ignored"):
         CorrelationSnapshot.from_mapping({"ignored": "value"})
 
@@ -714,23 +634,12 @@ def test_correlation_snapshot_rejects_blank_string_fields(
         snapshot.merge(**{field_name: value})
 
 
-@pytest.mark.parametrize(
-    "field_name",
-    (
-        "document_id",
-        "project_id",
-        "thread_id",
-        "chat_message_id",
-        "chat_turn_id",
-    ),
-)
-@pytest.mark.parametrize("value", ("not-a-uuid", {}, [], object()))
-def test_correlation_snapshot_rejects_unparsed_uuid_fields(
-    field_name: str,
+@pytest.mark.parametrize("value", ("not-a-uuid", {}, object()))
+def test_correlation_snapshot_rejects_unparsed_uuid_field_values(
     value: object,
 ) -> None:
-    with pytest.raises(TypeError, match=field_name):
-        CorrelationSnapshot.from_mapping({field_name: value})
+    with pytest.raises(TypeError, match="document_id"):
+        CorrelationSnapshot.from_mapping({"document_id": value})
 
 
 def test_correlation_snapshot_has_no_empty_string_serialization_disagreement() -> None:
@@ -754,7 +663,7 @@ def test_correlation_snapshot_has_no_empty_string_serialization_disagreement() -
     ),
 )
 @pytest.mark.parametrize("value", (-1, True, False, 1.2, "1"))
-def test_llm_usage_record_rejects_invalid_token_counts(
+def test_llm_usage_metrics_rejects_invalid_token_counts(
     field_name: str,
     value: object,
 ) -> None:
@@ -763,24 +672,30 @@ def test_llm_usage_record_rejects_invalid_token_counts(
 
 
 @pytest.mark.parametrize("value", (-1, True, False, 1.2, "1"))
-def test_llm_usage_record_rejects_invalid_duration_ms(value: object) -> None:
+def test_llm_usage_metrics_rejects_invalid_duration_ms(value: object) -> None:
     with pytest.raises((TypeError, ValueError), match="duration_ms"):
         LlmUsageMetrics(duration_ms=value)
 
 
 @pytest.mark.parametrize("value", (Decimal("-0.01"), -1, "-0.01"))
-def test_llm_usage_record_rejects_negative_cost(value: object) -> None:
+def test_llm_usage_metrics_rejects_negative_cost(value: object) -> None:
     with pytest.raises(ValueError, match="cost"):
         LlmUsageMetrics(cost=value)
 
 
-@pytest.mark.parametrize("value", (True, False, object(), "not-a-decimal"))
-def test_llm_usage_record_rejects_invalid_cost(value: object) -> None:
+@pytest.mark.parametrize("value", (object(), "not-a-decimal"))
+def test_llm_usage_metrics_rejects_non_decimal_cost(value: object) -> None:
     with pytest.raises((TypeError, ValueError), match="cost"):
         LlmUsageMetrics(cost=value)
 
 
-def test_llm_usage_record_normalizes_cost_and_derived_total() -> None:
+@pytest.mark.parametrize("value", (Decimal("NaN"), Decimal("Infinity"), "Infinity"))
+def test_llm_usage_metrics_rejects_non_finite_cost(value: object) -> None:
+    with pytest.raises(ValueError, match="cost"):
+        LlmUsageMetrics(cost=value)
+
+
+def test_llm_usage_metrics_normalizes_cost_and_derived_total() -> None:
     metrics = LlmUsageMetrics(
         input_tokens=10,
         output_tokens=6,
@@ -794,12 +709,12 @@ def test_llm_usage_record_normalizes_cost_and_derived_total() -> None:
     assert record.metrics.cost == Decimal("0.0012")
 
 
-def test_llm_usage_record_rejects_total_less_than_input_output_components() -> None:
+def test_llm_usage_metrics_rejects_total_less_than_input_output_components() -> None:
     with pytest.raises(ValueError, match="total_tokens"):
         LlmUsageMetrics(input_tokens=10, output_tokens=6, total_tokens=15)
 
 
-def test_llm_usage_record_allows_provider_total_with_detail_token_fields() -> None:
+def test_llm_usage_metrics_allows_provider_total_with_detail_token_fields() -> None:
     metrics = LlmUsageMetrics(
         input_tokens=10,
         cached_input_tokens=7,

@@ -268,3 +268,61 @@ async def test_observability_events_filters_kind_and_limit(
     )
     assert limited.status_code == 200
     assert len(limited.json()["items"]) == 1
+
+
+async def test_observability_events_event_only_filters_exclude_llm_usage(
+    client,
+    session_factory,
+) -> None:
+    document_id = uuid4()
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ObservabilityEvent(
+                    id=uuid4(),
+                    created_at=datetime(2026, 6, 1, 12, 0, tzinfo=UTC),
+                    level="warning",
+                    event_type="document_pipeline.ocr.failed",
+                    message="OCR failed.",
+                    document_id=document_id,
+                    pipeline_phase="ocr",
+                    status="failed",
+                ),
+                LlmUsageEvent(
+                    id=uuid4(),
+                    created_at=datetime(2026, 6, 1, 12, 1, tzinfo=UTC),
+                    document_id=document_id,
+                    pipeline_phase="ocr",
+                    llm_call_id="llm_event_only_filter",
+                    operation="statement_extraction",
+                    provider="openrouter",
+                    model="glm-4.5",
+                    total_tokens=20,
+                    cost=Decimal("0.01000000"),
+                    cost_source="litellm",
+                    success=False,
+                ),
+            ]
+        )
+        await session.commit()
+
+    for filter_name, value in (
+        ("level", "warning"),
+        ("status", "failed"),
+        ("event_type", "document_pipeline.ocr.failed"),
+    ):
+        response = await client.get(
+            "/api/v1/observability/events",
+            params={
+                "document_id": str(document_id),
+                "pipeline_phase": "ocr",
+                filter_name: value,
+            },
+        )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert [item["kind"] for item in payload["items"]] == ["event"]
+        assert payload["summary"]["event_count"] == 1
+        assert payload["summary"]["llm_usage_count"] == 0
