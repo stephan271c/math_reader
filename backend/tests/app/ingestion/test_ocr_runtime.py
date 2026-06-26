@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from app.core.config import Settings
 from app.ingestion.runtime import OcrDockerRuntime, OcrRuntimeManager, OcrRuntimeProbe
 
@@ -63,6 +65,20 @@ def _fail_post(*args, **kwargs):
     raise AssertionError("readiness should not generate")
 
 
+def _record_subprocess_run(monkeypatch, handler):
+    commands: list[list[str]] = []
+
+    def fake_run(command, capture_output=True, text=True, check=False):
+        commands.append(command)
+        result = handler(command)
+        if result is None:
+            raise AssertionError(f"Unexpected command: {command}")
+        return result
+
+    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+    return commands
+
+
 def test_ocr_runtime_manager_skips_all_work_when_ocr_disabled() -> None:
     events: list[str] = []
     manager = OcrRuntimeManager(_settings(ocr_enabled=False))
@@ -107,75 +123,48 @@ def test_ocr_runtime_manager_does_not_manage_container_when_disabled() -> None:
     assert events == ["wait:True"]
 
 
-def test_ocr_runtime_probe_reports_non_200_health_response(monkeypatch) -> None:
-    probe = OcrRuntimeProbe(_settings())
-    monkeypatch.setattr(
-        "app.ingestion.runtime.requests.get",
-        lambda url, timeout: _FakeResponse(503),
-    )
-
-    ready, error = probe._probe_ready(
-        "http://127.0.0.1:8080/health",
-        "http://127.0.0.1:8080/v1/models",
-        "http://127.0.0.1:8080/v1/chat/completions",
-        request_timeout=2,
-        verify_generation=True,
-    )
-
-    assert not ready
-    assert error == "http://127.0.0.1:8080/health returned HTTP 503"
-
-
-def test_ocr_runtime_probe_reports_non_200_models_response(monkeypatch) -> None:
-    probe = OcrRuntimeProbe(_settings())
-
-    def fake_get(url: str, timeout: int):
-        if url.endswith("/health"):
-            return _FakeResponse(200)
-        return _FakeResponse(503)
-
-    monkeypatch.setattr("app.ingestion.runtime.requests.get", fake_get)
-
-    ready, error = probe._probe_ready(
-        "http://127.0.0.1:8080/health",
-        "http://127.0.0.1:8080/v1/models",
-        "http://127.0.0.1:8080/v1/chat/completions",
-        request_timeout=2,
-        verify_generation=True,
-    )
-
-    assert not ready
-    assert error == "http://127.0.0.1:8080/v1/models returned HTTP 503"
-
-
-def test_ocr_runtime_probe_reports_invalid_models_json(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("failure", "expected_error"),
+    [
+        pytest.param(
+            "health_non_200",
+            "http://127.0.0.1:8080/health returned HTTP 503",
+            id="health endpoint non-200 fails readiness",
+        ),
+        pytest.param(
+            "models_non_200",
+            "http://127.0.0.1:8080/v1/models returned HTTP 503",
+            id="models endpoint non-200 fails readiness",
+        ),
+        pytest.param(
+            "models_invalid_json",
+            "http://127.0.0.1:8080/v1/models returned invalid JSON: bad json",
+            id="models invalid json fails readiness",
+        ),
+        pytest.param(
+            "models_missing_served_model",
+            "http://127.0.0.1:8080/v1/models did not return a served model",
+            id="models payload missing served model fails readiness",
+        ),
+    ],
+)
+def test_ocr_runtime_probe_reports_first_failed_readiness_stage(
+    monkeypatch,
+    failure: str,
+    expected_error: str,
+) -> None:
+    """Readiness probes catch false-ready runtime diagnostics."""
     probe = OcrRuntimeProbe(_settings())
 
     def fake_get(url: str, timeout: int):
+        if failure == "health_non_200":
+            return _FakeResponse(503)
         if url.endswith("/health"):
             return _FakeResponse(200)
-        return _InvalidJsonResponse(200)
-
-    monkeypatch.setattr("app.ingestion.runtime.requests.get", fake_get)
-
-    ready, error = probe._probe_ready(
-        "http://127.0.0.1:8080/health",
-        "http://127.0.0.1:8080/v1/models",
-        "http://127.0.0.1:8080/v1/chat/completions",
-        request_timeout=2,
-        verify_generation=True,
-    )
-
-    assert not ready
-    assert error == "http://127.0.0.1:8080/v1/models returned invalid JSON: bad json"
-
-
-def test_ocr_runtime_probe_reports_missing_served_model(monkeypatch) -> None:
-    probe = OcrRuntimeProbe(_settings())
-
-    def fake_get(url: str, timeout: int):
-        if url.endswith("/health"):
-            return _FakeResponse(200)
+        if failure == "models_non_200":
+            return _FakeResponse(503)
+        if failure == "models_invalid_json":
+            return _InvalidJsonResponse(200)
         return _FakeResponse(200, {"data": [{"object": "model"}]})
 
     monkeypatch.setattr("app.ingestion.runtime.requests.get", fake_get)
@@ -189,7 +178,7 @@ def test_ocr_runtime_probe_reports_missing_served_model(monkeypatch) -> None:
     )
 
     assert not ready
-    assert error == "http://127.0.0.1:8080/v1/models did not return a served model"
+    assert error == expected_error
 
 
 def test_ocr_runtime_probe_can_skip_generation_probe(monkeypatch) -> None:
@@ -209,10 +198,7 @@ def test_ocr_runtime_probe_can_skip_generation_probe(monkeypatch) -> None:
 def test_ocr_runtime_docker_builds_runs_and_preserves_port_and_gpu(
     monkeypatch,
 ) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(command, capture_output=True, text=True, check=False):
-        commands.append(command)
+    def handle_command(command):
         if command[:2] == ["docker", "version"]:
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
@@ -229,9 +215,8 @@ def test_ocr_runtime_docker_builds_runs_and_preserves_port_and_gpu(
             return subprocess.CompletedProcess(
                 command, 0, stdout="container-id", stderr=""
             )
-        raise AssertionError(f"Unexpected command: {command}")
 
-    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+    commands = _record_subprocess_run(monkeypatch, handle_command)
 
     docker_runtime = OcrDockerRuntime(_settings(ocr_api_host="localhost"))
     docker_runtime.ensure_running()
@@ -247,10 +232,7 @@ def test_ocr_runtime_docker_builds_runs_and_preserves_port_and_gpu(
 def test_ocr_runtime_docker_recreates_existing_container_without_gpu(
     monkeypatch,
 ) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(command, capture_output=True, text=True, check=False):
-        commands.append(command)
+    def handle_command(command):
         if command[:2] == ["docker", "version"]:
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
@@ -270,9 +252,8 @@ def test_ocr_runtime_docker_recreates_existing_container_without_gpu(
             return subprocess.CompletedProcess(
                 command, 0, stdout="container-id", stderr=""
             )
-        raise AssertionError(f"Unexpected command: {command}")
 
-    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+    commands = _record_subprocess_run(monkeypatch, handle_command)
 
     docker_runtime = OcrDockerRuntime(_settings())
     docker_runtime.ensure_running()
@@ -285,10 +266,7 @@ def test_ocr_runtime_docker_recreates_existing_container_without_gpu(
 
 
 def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(command, capture_output=True, text=True, check=False):
-        commands.append(command)
+    def handle_command(command):
         if command[:2] == ["docker", "version"]:
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
@@ -302,9 +280,8 @@ def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> No
             )
         if command[:2] == ["docker", "start"]:
             return subprocess.CompletedProcess(command, 0, stdout="started", stderr="")
-        raise AssertionError(f"Unexpected command: {command}")
 
-    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+    commands = _record_subprocess_run(monkeypatch, handle_command)
 
     docker_runtime = OcrDockerRuntime(_settings())
     docker_runtime.ensure_running()
@@ -313,10 +290,7 @@ def test_ocr_runtime_docker_starts_existing_stopped_container(monkeypatch) -> No
 
 
 def test_ocr_runtime_docker_recreates_container_from_stale_image(monkeypatch) -> None:
-    commands: list[list[str]] = []
-
-    def fake_run(command, capture_output=True, text=True, check=False):
-        commands.append(command)
+    def handle_command(command):
         if command[:2] == ["docker", "version"]:
             return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
         if command[:3] == ["docker", "image", "inspect"]:
@@ -336,9 +310,8 @@ def test_ocr_runtime_docker_recreates_container_from_stale_image(monkeypatch) ->
             return subprocess.CompletedProcess(
                 command, 0, stdout="container-id", stderr=""
             )
-        raise AssertionError(f"Unexpected command: {command}")
 
-    monkeypatch.setattr("app.ingestion.runtime.subprocess.run", fake_run)
+    commands = _record_subprocess_run(monkeypatch, handle_command)
 
     docker_runtime = OcrDockerRuntime(_settings())
     docker_runtime.ensure_running()

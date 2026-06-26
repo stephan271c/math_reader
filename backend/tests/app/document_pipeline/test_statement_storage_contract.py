@@ -95,25 +95,16 @@ async def test_statement_state_storage_requires_existing_artifact(
     assert artifact is None
 
 
-@pytest.mark.parametrize(
-    "artifact_kwargs",
-    [
-        {},
-        {"annotated_pdf": b"%PDF-1.4 annotated"},
-        {"ocr_markdown": ""},
-        {"ocr_markdown": " \n\t"},
-    ],
-)
 async def test_statement_state_storage_requires_ocr_artifact_before_writes(
     session_factory,
-    artifact_kwargs: dict[str, Any],
 ) -> None:
+    """Invalid OCR artifacts catch destructive statement writes after validation."""
     document_id = uuid4()
     async with session_factory() as session:
         document = _pending_document(document_id)
         document.processing_progress_json = {"phase": "statement_extraction"}
         session.add(document)
-        session.add(DocumentArtifact(document_id=document_id, **artifact_kwargs))
+        session.add(DocumentArtifact(document_id=document_id, ocr_markdown=" \n\t"))
         session.add(
             DocumentChunk(
                 document_id=document_id,

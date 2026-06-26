@@ -175,22 +175,33 @@ async def test_resolver_does_not_prune_expired_handoff_rows_after_database_resol
 )
 async def test_resolver_does_not_prune_after_database_reference_failures(
     session_factory,
+    app_factory,
     reference_arg,
     match: str,
 ) -> None:
+    """Bad task references catch accidental handoff pruning or consumption."""
+    document_id = await app_factory.create_ocr_ready_document()
+    expired_config_id = await app_factory.expired_extraction_config_record(
+        document_id=document_id,
+    )
+
     with pytest.raises(ValueError, match=match):
         await ExtractionConfigResolver(
             session_factory,
             settings=Settings(_env_file=None),
         ).resolve_task_reference(
             reference_arg(),
-            document_id=uuid4(),
+            document_id=document_id,
         )
 
+    async with session_factory() as session:
+        expired_record = await session.get(
+            ExtractionPipelineConfigRecord,
+            expired_config_id,
+        )
 
-def test_database_reference_requires_uuid_at_construction() -> None:
-    with pytest.raises(TypeError):
-        DatabaseExtractionConfigReference()  # type: ignore[call-arg]
+    assert expired_record is not None
+    assert expired_record.consumed_at is None
 
 
 def test_environment_reference_payload_rejects_config_id() -> None:

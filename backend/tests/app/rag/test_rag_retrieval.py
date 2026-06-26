@@ -12,9 +12,8 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
 from app.rag.chunk_contracts import RAGChunkContractError
-from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalDatabaseBoundaryError, RetrievalService
-from doc_processing.retrieval.search_normalization import normalize_search_text
+from tests.app.rag.chunk_helpers import persisted_chunk
 
 
 async def test_retrieval_fallback_searches_project_documents_only(
@@ -46,9 +45,9 @@ async def test_retrieval_fallback_searches_project_documents_only(
         )
         session.add_all(
             [
-                _chunk(lower_document_id, "chunk-lower", [0.5, 0.0]),
-                _chunk(higher_document_id, "chunk-higher", [2.0, 0.0]),
-                _chunk(unlinked_document_id, "chunk-unlinked", [10.0, 0.0]),
+                persisted_chunk(lower_document_id, "chunk-lower", [0.5, 0.0]),
+                persisted_chunk(higher_document_id, "chunk-higher", [2.0, 0.0]),
+                persisted_chunk(unlinked_document_id, "chunk-unlinked", [10.0, 0.0]),
             ]
         )
         await session.commit()
@@ -84,6 +83,60 @@ async def test_retrieval_fallback_searches_project_documents_only(
     assert [result.score for result in results] == [pytest.approx(1.0 / 61.0)]
 
 
+async def test_retrieval_fallback_limits_equal_similarity_by_document_and_chunk_id(
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id = uuid4()
+    lower_document_id = UUID("00000000-0000-0000-0000-000000000001")
+    higher_document_id = UUID("00000000-0000-0000-0000-000000000002")
+    monkeypatch.setattr("app.rag.retrieval.embed_query", lambda query: [1.0, 0.0])
+
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Retrieval Project"))
+        session.add_all(
+            [
+                _document(lower_document_id, checksum_char="a"),
+                _document(higher_document_id, checksum_char="b"),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=lower_document_id,
+                ),
+                ProjectDocument(
+                    project_id=project_id,
+                    document_id=higher_document_id,
+                ),
+            ]
+        )
+        session.add_all(
+            [
+                persisted_chunk(higher_document_id, "chunk-a", [1.0, 0.0]),
+                persisted_chunk(lower_document_id, "chunk-b", [1.0, 0.0]),
+                persisted_chunk(lower_document_id, "chunk-a", [1.0, 0.0]),
+            ]
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        results = await RetrievalService(
+            session,
+            allow_non_postgres_fallback=True,
+        ).retrieve(
+            query="unmatchedterm",
+            project_id=project_id,
+            limit=2,
+        )
+
+    assert [(result.document_id, result.chunk_id) for result in results] == [
+        (lower_document_id, "chunk-a"),
+        (lower_document_id, "chunk-b"),
+    ]
+    assert [result.score for result in results] == [
+        pytest.approx(1.0 / 61.0),
+        pytest.approx(1.0 / 62.0),
+    ]
+
+
 async def test_retrieval_returns_no_results_for_blank_query(
     session_factory,
 ) -> None:
@@ -113,7 +166,7 @@ async def test_retrieval_fallback_rejects_blank_persisted_search_text(
         session.add(_document(document_id, checksum_char="a"))
         session.add(ProjectDocument(project_id=project_id, document_id=document_id))
         session.add(
-            _chunk(
+            persisted_chunk(
                 document_id,
                 "chunk-blank-search",
                 [1.0, 0.0],
@@ -241,7 +294,7 @@ async def test_retrieval_pg_rejects_blank_persisted_search_text(
     monkeypatch,
 ) -> None:
     document_id = uuid4()
-    chunk = _chunk(
+    chunk = persisted_chunk(
         document_id,
         "chunk-blank-pg-search",
         [0.1, 0.2],
@@ -293,25 +346,4 @@ def _document(document_id: UUID, *, checksum_char: str) -> Document:
         file_size=10,
         checksum_sha256=checksum_char * 64,
         status=DocumentStatus.indexed,
-    )
-
-
-def _chunk(
-    document_id: UUID,
-    chunk_id: str,
-    embedding: list[float],
-    *,
-    text: str | None = None,
-    **kwargs,
-) -> DocumentChunk:
-    chunk_text = text or f"Text for {chunk_id}."
-    kwargs.setdefault("search_text", normalize_search_text(chunk_text))
-    kwargs.setdefault("pdf_regions_json", [])
-    kwargs.setdefault("line_regions_json", [])
-    return DocumentChunk(
-        document_id=document_id,
-        chunk_id=chunk_id,
-        text=chunk_text,
-        embedding=embedding,
-        **kwargs,
     )

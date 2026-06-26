@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document, DocumentArtifact
+from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.sanitization import AppResolvedStatements
+from tests.app.factories import default_ocr_source_pdf
+
+
+async def seed_ocr_ready_document(
+    session_factory,
+    *,
+    document_id: UUID,
+    markdown: str,
+    blocks: object,
+    resolved_statements: dict | None = None,
+    source_pdf: bytes | None = None,
+) -> None:
+    source_pdf = source_pdf if source_pdf is not None else default_ocr_source_pdf()
+    async with session_factory() as session:
+        document = Document(
+            id=document_id,
+            title="Doc",
+            original_filename="doc.pdf",
+            file_size=15,
+            checksum_sha256="a" * 64,
+            status=DocumentStatus.ocr_ready,
+        )
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=source_pdf,
+            ocr_markdown=markdown,
+            ocr_blocks_json=blocks,
+        )
+        session.add(document)
+        session.add(artifact)
+        await session.flush()
+        if resolved_statements is not None:
+            await StatementIndexRepository(session).replace_for_document(
+                document_id=document_id,
+                app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                    resolved_statements
+                ),
+                ocr_markdown=markdown,
+            )
+        await session.commit()

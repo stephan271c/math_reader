@@ -171,6 +171,43 @@ async def _events_for_document(session_factory, document_id: UUID):
         ).all()
 
 
+async def _event_by_type(session_factory, document_id: UUID, event_type: str):
+    events = await _events_for_document(session_factory, document_id)
+    return next(event for event in events if event.event_type == event_type)
+
+
+async def _assert_document_status(
+    session_factory,
+    document_id: UUID,
+    status: DocumentStatus,
+) -> None:
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        assert document.status == status
+
+
+def _ocr_service_with(
+    monkeypatch,
+    session_factory,
+    *,
+    parser,
+    alignment_build_or_replace=None,
+    runtime_manager=None,
+) -> DocumentOcrService:
+    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", parser)
+    if alignment_build_or_replace is not None:
+        monkeypatch.setattr(
+            AlignmentIndexService,
+            "build_or_replace_all_alignment_pages_from_source",
+            alignment_build_or_replace,
+        )
+    return DocumentOcrService(
+        session_factory,
+        runtime_manager=runtime_manager or _FakeRuntimeManager(),
+    )
+
+
 def _payload_subset(
     payload_json: dict[str, Any],
     expected_payload: dict[str, Any],
@@ -636,87 +673,61 @@ async def test_document_ocr_service_skips_when_document_disappears_during_storag
     assert skipped.payload_json["status"] == "skipped"
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param("runtime", id="runtime alignment failure is warning"),
+        pytest.param("zero_page", id="zero-page alignment invariant is warning"),
+    ],
+)
 async def test_document_ocr_service_records_alignment_warning_without_failing_ocr(
     session_factory,
     app_factory,
     monkeypatch,
+    failure: str,
 ) -> None:
+    """Alignment warnings catch fatal OCR regressions and lost error metadata."""
     document_id = await app_factory.create_ocr_pending_document()
 
     async def fail_build_or_replace_alignment_pages_from_source(self, **kwargs):
         del self, kwargs
-        raise RuntimeError("alignment failed")
-
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
-        fail_build_or_replace_alignment_pages_from_source,
-    )
-    service = DocumentOcrService(
-        session_factory,
-        runtime_manager=_FakeRuntimeManager(),
-    )
-
-    await service.process_document(document_id)
-
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        assert document.status == DocumentStatus.ocr_ready
-
-    events = await _events_for_document(session_factory, document_id)
-    warning = next(
-        event
-        for event in events
-        if event.event_type
-        == "document_pipeline.ocr.alignment_build_or_replace.warning"
-    )
-    assert warning.level == "warning"
-    assert warning.error_type == "RuntimeError"
-    assert warning.error_message == "alignment failed"
-    assert warning.duration_ms is not None
-    assert warning.payload_json["alignment_pages_built_or_replaced"] is False
-
-
-async def test_document_ocr_service_records_alignment_warning_on_zero_page_invariant(
-    session_factory,
-    app_factory,
-    monkeypatch,
-) -> None:
-    document_id = await app_factory.create_ocr_pending_document()
-
-    async def fail_build_or_replace_alignment_pages_from_source(self, **kwargs):
-        del self, kwargs
+        if failure == "runtime":
+            raise RuntimeError("alignment failed")
         raise AlignmentInvariantError(
             f"Alignment build for document {document_id} produced no page shards."
         )
 
-    monkeypatch.setattr("app.ingestion.ocr.GlmOcr", _SuccessfulParser)
-    monkeypatch.setattr(
-        AlignmentIndexService,
-        "build_or_replace_all_alignment_pages_from_source",
-        fail_build_or_replace_alignment_pages_from_source,
-    )
-    service = DocumentOcrService(
+    service = _ocr_service_with(
+        monkeypatch,
         session_factory,
-        runtime_manager=_FakeRuntimeManager(),
+        parser=_SuccessfulParser,
+        alignment_build_or_replace=fail_build_or_replace_alignment_pages_from_source,
     )
 
     await service.process_document(document_id)
 
-    events = await _events_for_document(session_factory, document_id)
-    warning = next(
-        event
-        for event in events
-        if event.event_type
-        == "document_pipeline.ocr.alignment_build_or_replace.warning"
+    await _assert_document_status(
+        session_factory,
+        document_id,
+        DocumentStatus.ocr_ready,
+    )
+    warning = await _event_by_type(
+        session_factory,
+        document_id,
+        "document_pipeline.ocr.alignment_build_or_replace.warning",
+    )
+    expected_error_type = (
+        "RuntimeError" if failure == "runtime" else "AlignmentInvariantError"
+    )
+    expected_message = (
+        "alignment failed"
+        if failure == "runtime"
+        else f"Alignment build for document {document_id} produced no page shards."
     )
     assert warning.level == "warning"
-    assert warning.error_type == "AlignmentInvariantError"
-    assert warning.error_message == (
-        f"Alignment build for document {document_id} produced no page shards."
-    )
+    assert warning.error_type == expected_error_type
+    assert warning.error_message == expected_message
+    assert warning.duration_ms is not None
     assert warning.payload_json["alignment_pages_built_or_replaced"] is False
 
 

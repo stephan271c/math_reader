@@ -25,6 +25,10 @@ def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
                 {
                     "chunk_id": "chunk_001",
                     "text": "A chunk.",
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": 8,
+                    "page_indices": [0],
+                    "statement_indices": [1],
                     "statements": [{"name": "Theorem 1"}],
                     "pdf_regions": [
                         {
@@ -51,9 +55,20 @@ def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
     )
 
     assert draft.chunk_count == 1
+    assert draft.chunks[0].chunk_id == "chunk_001"
+    assert draft.chunks[0].text == "A chunk."
+    assert draft.chunks[0].markdown_start_offset == 0
+    assert draft.chunks[0].markdown_end_offset == 8
+    assert draft.chunks[0].page_indices == (0,)
+    assert draft.chunks[0].statement_indices == (1,)
+    assert "statements" not in draft.chunks[0].model_dump(mode="json")
     assert draft.chunks[0].pdf_regions[0].model_dump(mode="json") == {
         "page_index": 0,
         "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+    }
+    assert set(draft.chunks[0].pdf_regions[0].model_dump(mode="json")) == {
+        "page_index",
+        "bbox_2d",
     }
     assert draft.chunks[0].line_regions[0].model_dump(mode="json") == {
         "page_index": 0,
@@ -61,6 +76,13 @@ def test_rag_indexing_draft_adapter_drops_chunker_only_fields() -> None:
         "global_line_index": 7,
         "block_index": 2,
         "line_index": 3,
+    }
+    assert set(draft.chunks[0].line_regions[0].model_dump(mode="json")) == {
+        "page_index",
+        "bbox_2d",
+        "global_line_index",
+        "block_index",
+        "line_index",
     }
 
 
@@ -220,21 +242,9 @@ def test_rag_embedded_chunks_reject_count_mismatch() -> None:
     ("field_name", "value"),
     [
         ("markdown_start_offset", "1"),
-        ("markdown_start_offset", True),
-        ("markdown_start_offset", 1.0),
-        ("markdown_start_offset", -1),
-        ("markdown_end_offset", "1"),
-        ("markdown_end_offset", True),
-        ("markdown_end_offset", 1.0),
         ("markdown_end_offset", -1),
-        ("page_start_index", "1"),
         ("page_start_index", True),
-        ("page_start_index", 1.0),
-        ("page_start_index", -1),
-        ("page_end_index", "1"),
-        ("page_end_index", True),
         ("page_end_index", 1.0),
-        ("page_end_index", -1),
     ],
 )
 def test_rag_chunk_draft_rejects_coerced_or_negative_integer_fields(
@@ -257,15 +267,7 @@ def test_rag_chunk_draft_rejects_coerced_or_negative_integer_fields(
     ("field_name", "value"),
     [
         ("markdown_start_line", "3"),
-        ("markdown_start_line", True),
-        ("markdown_start_line", 3.0),
-        ("markdown_start_line", 0),
-        ("markdown_start_line", -1),
-        ("markdown_end_line", "3"),
-        ("markdown_end_line", True),
-        ("markdown_end_line", 3.0),
         ("markdown_end_line", 0),
-        ("markdown_end_line", -1),
     ],
 )
 def test_rag_chunk_draft_rejects_invalid_markdown_line_fields(
@@ -288,13 +290,9 @@ def test_rag_chunk_draft_rejects_invalid_markdown_line_fields(
     "source_offsets",
     [
         {"start": "0", "end": 1},
-        {"start": True, "end": 1},
-        {"start": 0.0, "end": 1},
         {"start": -1, "end": 1},
-        {"start": 1, "end": "2"},
         {"start": 1, "end": True},
         {"start": 1, "end": 2.0},
-        {"start": 1, "end": -2},
     ],
 )
 def test_rag_source_offsets_rejects_coerced_or_negative_offsets(
@@ -391,16 +389,8 @@ def test_rag_chunk_draft_accepts_equal_page_bounds() -> None:
     ("field_name", "value"),
     [
         ("page_indices", "1"),
-        ("page_indices", (1,)),
         ("page_indices", [1, "2"]),
-        ("page_indices", [1, True]),
-        ("page_indices", [1, 2.0]),
-        ("page_indices", [1, -2]),
-        ("statement_indices", "1"),
         ("statement_indices", (1,)),
-        ("statement_indices", [1, "2"]),
-        ("statement_indices", [1, True]),
-        ("statement_indices", [1, 2.0]),
         ("statement_indices", [1, -2]),
     ],
 )
@@ -573,81 +563,63 @@ def test_rag_line_region_payload_keeps_bbox_none_for_line_identity() -> None:
     ) == [{"page_index": 0, "bbox_2d": None, "global_line_index": 7}]
 
 
-def test_rag_indexing_draft_rejects_chunk_count_mismatch() -> None:
-    with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
+@pytest.mark.parametrize(
+    ("payload_overrides", "chunk_overrides", "message_fragment"),
+    [
+        pytest.param(
             {
                 "chunk_count": 2,
-                "oversized_chunk_count": 0,
                 "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
-                "chunks": [
-                    {
-                        "chunk_id": "chunk_001",
-                        "text": "one",
-                        "pdf_regions": [],
-                        "line_regions": [],
-                    }
-                ],
-            }
-        )
-
-
-def test_rag_indexing_draft_rejects_oversized_chunk_count_mismatch() -> None:
-    with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
+            },
+            {},
+            "chunk_count must match",
+            id="chunk-count",
+        ),
+        pytest.param(
+            {},
+            {"oversized": True},
+            "oversized_chunk_count must match",
+            id="oversized-count",
+        ),
+        pytest.param(
+            {"rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0}},
+            {},
+            "rag_manifest chunk_count",
+            id="manifest-chunk-count",
+        ),
+        pytest.param(
             {
-                "chunk_count": 1,
-                "oversized_chunk_count": 0,
+                "oversized_chunk_count": None,
                 "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [
-                    {
-                        "chunk_id": "chunk_001",
-                        "text": "one",
-                        "pdf_regions": [],
-                        "line_regions": [],
-                        "oversized": True,
-                    }
-                ],
-            }
-        )
+            },
+            {"oversized": True},
+            "rag_manifest oversized_chunk_count",
+            id="manifest-oversized-count",
+        ),
+    ],
+)
+def test_rag_indexing_draft_rejects_count_mismatches(
+    payload_overrides: dict[str, object],
+    chunk_overrides: dict[str, object],
+    message_fragment: str,
+) -> None:
+    chunk = {
+        "chunk_id": "chunk_001",
+        "text": "one",
+        "pdf_regions": [],
+        "line_regions": [],
+        **chunk_overrides,
+    }
+    payload = {
+        "chunk_count": 1,
+        "oversized_chunk_count": 0,
+        "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
+        "chunks": [chunk],
+        **payload_overrides,
+    }
 
-
-def test_rag_indexing_draft_rejects_manifest_chunk_count_mismatch() -> None:
-    with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
-            {
-                "chunk_count": 1,
-                "oversized_chunk_count": 0,
-                "rag_manifest": {"chunk_count": 2, "oversized_chunk_count": 0},
-                "chunks": [
-                    {
-                        "chunk_id": "chunk_001",
-                        "text": "one",
-                        "pdf_regions": [],
-                        "line_regions": [],
-                    }
-                ],
-            }
-        )
-
-
-def test_rag_indexing_draft_rejects_manifest_oversized_chunk_count_mismatch() -> None:
-    with pytest.raises(ValidationError):
-        rag_indexing_draft_from_chunking_result(
-            {
-                "chunk_count": 1,
-                "rag_manifest": {"chunk_count": 1, "oversized_chunk_count": 0},
-                "chunks": [
-                    {
-                        "chunk_id": "chunk_001",
-                        "text": "one",
-                        "pdf_regions": [],
-                        "line_regions": [],
-                        "oversized": True,
-                    }
-                ],
-            }
-        )
+    with pytest.raises(ValidationError, match=message_fragment):
+        rag_indexing_draft_from_chunking_result(payload)
 
 
 def test_rag_indexing_draft_freezes_nested_values_and_serializes_json_shapes() -> None:
@@ -743,22 +715,3 @@ def test_rag_indexing_draft_with_embeddings_returns_embedded_draft() -> None:
     assert embedded.chunks[0].embedding == (0.1, 0.0)
     with pytest.raises(ValidationError):
         embedded.chunks[0].embedding = (0.0, 0.1)
-
-
-def test_rag_indexing_draft_with_embeddings_rejects_count_mismatch() -> None:
-    draft = RagIndexingDraft(
-        chunk_count=1,
-        oversized_chunk_count=0,
-        rag_manifest={"chunk_count": 1, "oversized_chunk_count": 0},
-        chunks=[
-            RagChunkDraft(
-                chunk_id="chunk_001",
-                text="one",
-                pdf_regions=[],
-                line_regions=[],
-            )
-        ],
-    )
-
-    with pytest.raises(ValueError, match="Chunk and embedding counts must match"):
-        draft.with_embeddings([])

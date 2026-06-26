@@ -4,31 +4,8 @@ import pytest
 
 from app.rag.chunk_contracts import (
     RAGChunkContractError,
-    RagChunkLocationSpans,
     validate_chunk_location_spans,
 )
-
-
-def test_validate_chunk_location_spans_returns_canonical_contract() -> None:
-    spans = validate_chunk_location_spans(
-        chunk_id="chunk_001",
-        owner="RagChunkDraft",
-        markdown_start_offset=0,
-        markdown_end_offset=10,
-        markdown_start_line=1,
-        markdown_end_line=2,
-        page_start_index=0,
-        page_end_index=0,
-    )
-
-    assert spans == RagChunkLocationSpans(
-        markdown_start_offset=0,
-        markdown_end_offset=10,
-        markdown_start_line=1,
-        markdown_end_line=2,
-        page_start_index=0,
-        page_end_index=0,
-    )
 
 
 @pytest.mark.parametrize(

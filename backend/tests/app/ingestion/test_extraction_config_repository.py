@@ -68,31 +68,20 @@ async def test_extraction_config_repository_stores_request_secret_with_expiry(
 
 async def test_extraction_config_repository_scopes_valid_lookup_to_document(
     session_factory,
+    app_factory,
 ) -> None:
-    document_id = uuid4()
+    document_id = await app_factory.create_ocr_ready_document()
     other_document_id = uuid4()
     now = datetime(2026, 6, 8, 12, 0, tzinfo=UTC)
-
-    async with session_factory() as session:
-        session.add(_document(document_id, title="Doc"))
-        repository = ExtractionPipelineConfigRepository(session)
-        plan = ExtractionConfigHandoffPlan(
-            ResolvedExtractionPipelineConfig(
-                api_key="request-key",
-                model="request-model",
-                provider="openrouter",
-                base_url="https://request.test/v1",
-                chunk_limit=10000,
-                source="request",
-            )
-        )
-        record = await repository.create(
-            document_id=document_id,
-            plan=plan,
-            expires_at=now + timedelta(hours=1),
-        )
-        await session.commit()
-        config_id = record.id
+    config_id = await app_factory.request_extraction_config_record(
+        document_id=document_id,
+        api_key="request-key",
+        model="request-model",
+        provider="openrouter",
+        base_url="https://request.test/v1",
+        chunk_limit=10000,
+        expires_at=now + timedelta(hours=1),
+    )
 
     async with session_factory() as session:
         repository = ExtractionPipelineConfigRepository(session)
@@ -217,67 +206,86 @@ async def test_dispatch_failure_preserves_original_exception_when_cleanup_fails(
             )
 
 
-async def test_ocr_dispatch_failure_deletes_new_handoff_row_and_reraises(
+@pytest.mark.parametrize(
+    "phase",
+    [
+        pytest.param("ocr", id="ocr dispatch cleanup preserves signature"),
+        pytest.param(
+            "statement",
+            id="statement dispatch cleanup preserves force-refresh signature",
+        ),
+    ],
+)
+async def test_dispatch_failure_deletes_new_handoff_row_and_reraises(
     session_factory,
+    phase: str,
 ) -> None:
+    """Dispatch failures catch leaked handoff rows or swallowed broker errors."""
     document_id = uuid4()
     async with session_factory() as session:
         session.add(_document(document_id, title="Doc"))
         await session.commit()
 
+    captured: dict[str, object] = {}
+    parent_request_id = f"{phase}-parent-request"
+
     def fail_ocr_dispatch(
         document_id, extraction_config_reference, parent_request_id
     ) -> None:
+        captured["signature"] = (
+            document_id,
+            extraction_config_reference,
+            parent_request_id,
+        )
+        raise KombuOperationalError("Redis is unavailable.")
+
+    def fail_statement_dispatch(
+        document_id, extraction_config_reference, force_refresh, parent_request_id
+    ) -> None:
+        captured["signature"] = (
+            document_id,
+            extraction_config_reference,
+            force_refresh,
+            parent_request_id,
+        )
         raise KombuOperationalError("Redis is unavailable.")
 
     dispatcher = ExtractionConfigHandoffDispatcher(
         session_factory,
         ocr_dispatch=fail_ocr_dispatch,
-    )
-
-    with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
-        await dispatcher.dispatch_ocr(
-            document_id,
-            extraction_config=_request_config(),
-            parent_request_id=None,
-        )
-
-    async with session_factory() as session:
-        rows = (
-            await session.scalars(
-                select(ExtractionPipelineConfigRecord).where(
-                    ExtractionPipelineConfigRecord.document_id == document_id
-                )
-            )
-        ).all()
-    assert rows == []
-
-
-async def test_statement_dispatch_failure_deletes_new_handoff_row_and_reraises(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    async with session_factory() as session:
-        session.add(_document(document_id, title="Doc"))
-        await session.commit()
-
-    def fail_statement_dispatch(
-        document_id, extraction_config_reference, force_refresh, parent_request_id
-    ) -> None:
-        raise KombuOperationalError("Redis is unavailable.")
-
-    dispatcher = ExtractionConfigHandoffDispatcher(
-        session_factory,
         statement_dispatch=fail_statement_dispatch,
     )
 
     with pytest.raises(KombuOperationalError, match="Redis is unavailable"):
-        await dispatcher.dispatch_statements(
-            document_id,
-            extraction_config=_request_config(),
-            force_refresh=False,
-            parent_request_id=None,
-        )
+        if phase == "ocr":
+            await dispatcher.dispatch_ocr(
+                document_id,
+                extraction_config=_request_config(),
+                parent_request_id=parent_request_id,
+            )
+        else:
+            await dispatcher.dispatch_statements(
+                document_id,
+                extraction_config=_request_config(),
+                force_refresh=False,
+                parent_request_id=parent_request_id,
+            )
+
+    assert "signature" in captured
+    signature = captured["signature"]
+    if phase == "ocr":
+        assert isinstance(signature, tuple)
+        assert len(signature) == 3
+        assert signature[0] == document_id
+        assert isinstance(signature[1], DatabaseExtractionConfigReference)
+        assert signature[2] == parent_request_id
+    else:
+        assert isinstance(signature, tuple)
+        assert len(signature) == 4
+        assert signature[0] == document_id
+        assert isinstance(signature[1], DatabaseExtractionConfigReference)
+        assert signature[2] is False
+        assert signature[3] == parent_request_id
 
     async with session_factory() as session:
         rows = (

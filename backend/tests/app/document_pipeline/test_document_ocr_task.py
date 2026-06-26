@@ -4,8 +4,10 @@ import asyncio
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
-from app.document_pipeline.state import DocumentPipelineStateService
+import pytest
+
 from app.document_pipeline.flow import PipelinePhase
+from app.document_pipeline.state import DocumentPipelineStateService
 from app.document_pipeline.tasks import process_document_ocr_task
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
@@ -38,9 +40,21 @@ def _run_process_document_ocr_task(
         process_document_ocr_task.pop_request()
 
 
+@pytest.mark.parametrize(
+    "extraction_config_reference",
+    [
+        pytest.param(
+            ExtractionConfigReference.environment().to_task_arg(),
+            id="ocr success continues with extraction config",
+        ),
+        pytest.param(None, id="ocr success continues without extraction config"),
+    ],
+)
 def test_process_document_ocr_task_invokes_service_and_continues_flow(
     monkeypatch,
+    extraction_config_reference: dict[str, str] | None,
 ) -> None:
+    """OCR task success catches lost flow continuation or correlation metadata."""
     captured: dict[str, object] = {}
     session_factory = object()
     _patch_task_session_factory_context(monkeypatch, session_factory)
@@ -77,7 +91,6 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
 
     document_id = uuid4()
-    extraction_config_reference = ExtractionConfigReference.environment().to_task_arg()
     task_id = "ocr-service-flow-task-id"
     _run_process_document_ocr_task(
         str(document_id),
@@ -99,57 +112,10 @@ def test_process_document_ocr_task_invokes_service_and_continues_flow(
     assert captured["flow_correlation"] == expected_correlation
 
 
-def test_process_document_ocr_task_continues_flow_without_config(monkeypatch) -> None:
-    captured: dict[str, object] = {}
-    _patch_task_session_factory_context(monkeypatch, object())
-
-    class _FakeService:
-        def __init__(self, session_factory, *, settings, runtime_manager) -> None:
-            pass
-
-        async def process_document(self, document_id: UUID, *, correlation) -> None:
-            captured["document_id"] = document_id
-
-    monkeypatch.setattr("app.document_pipeline.tasks.DocumentOcrService", _FakeService)
-
-    class _FakeFlow:
-        def __init__(self, session_factory_arg) -> None:
-            pass
-
-        async def continue_after(
-            self,
-            phase,
-            *,
-            document_id,
-            extraction_config_reference,
-            correlation,
-        ) -> PipelineTaskOutcome:
-            captured["flow_phase"] = phase
-            captured["flow_document_id"] = document_id
-            captured["flow_extraction_config_reference"] = extraction_config_reference
-            captured["flow_correlation"] = correlation
-            return PipelineTaskOutcome.COMPLETED
-
-    monkeypatch.setattr("app.document_pipeline.tasks.DocumentPipelineFlow", _FakeFlow)
-
-    document_id = uuid4()
-    task_id = "ocr-no-config-task-id"
-    _run_process_document_ocr_task(str(document_id), None, task_id=task_id)
-
-    assert captured["document_id"] == document_id
-    assert captured["flow_phase"] == PipelinePhase.OCR
-    assert captured["flow_document_id"] == str(document_id)
-    assert captured["flow_extraction_config_reference"] is None
-    assert captured["flow_correlation"] == CorrelationSnapshot(
-        document_id=document_id,
-        pipeline_phase="ocr",
-        celery_task_id=task_id,
-    )
-
-
 def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
     monkeypatch,
 ) -> None:
+    """OCR service failures catch accidental downstream statement dispatch."""
     captured: dict[str, object] = {"flow_called": False}
     _patch_task_session_factory_context(monkeypatch, object())
 
@@ -173,16 +139,12 @@ def test_process_document_ocr_task_does_not_enqueue_statements_on_failure(
         _UnexpectedFlow,
     )
 
-    try:
+    with pytest.raises(RuntimeError, match="ocr failed"):
         _run_process_document_ocr_task(
             str(uuid4()),
             None,
             task_id="ocr-failing-service-task-id",
         )
-    except RuntimeError as exc:
-        assert str(exc) == "ocr failed"
-    else:
-        raise AssertionError("Expected OCR failure to be re-raised.")
 
     assert captured["flow_called"] is False
 
@@ -192,6 +154,7 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
     app_factory,
     monkeypatch,
 ) -> None:
+    """Post-OCR enqueue failures catch missing statement_failed task status."""
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
     extraction_config_id = asyncio.run(
         app_factory.request_extraction_config_record(document_id=document_id)
@@ -233,16 +196,12 @@ def test_process_document_ocr_task_marks_statement_failed_when_flow_enqueue_fail
         extraction_config_id
     ).to_task_arg()
 
-    try:
+    with pytest.raises(ConnectionError, match="Redis is unavailable."):
         _run_process_document_ocr_task(
             str(document_id),
             extraction_config_reference,
             task_id="ocr-flow-enqueue-failure-task-id",
         )
-    except ConnectionError as exc:
-        assert str(exc) == "Redis is unavailable."
-    else:
-        raise AssertionError("Expected enqueue failure to be re-raised.")
 
     assert captured["flow_phase"] == PipelinePhase.STATEMENT_EXTRACTION
     assert captured["flow_document_id"] == document_id
