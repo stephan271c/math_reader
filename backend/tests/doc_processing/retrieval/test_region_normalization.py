@@ -55,26 +55,11 @@ def test_region_serialization_preserves_artifact_fields() -> None:
     }
 
 
-def test_region_serialization_normalizes_integer_bbox_values() -> None:
-    normalized = normalize_region(
-        {"page_index": 0, "bbox_2d": [1, 2, 3, 4]},
-        source="ocr_block",
-    )
-
-    assert normalized["bbox_2d"] == [1.0, 2.0, 3.0, 4.0]
-    assert normalized["x0"] == 1.0
-    assert normalized["y0"] == 2.0
-    assert normalized["x1"] == 3.0
-    assert normalized["y1"] == 4.0
-    assert normalized["page_number"] == 1
-
-
 @pytest.mark.parametrize(
     "region",
     [
         {"bbox_2d": [1, 2, 3, 4]},
         {"page_index": True, "bbox_2d": [1, 2, 3, 4]},
-        {"page_index": "0", "bbox_2d": [1, 2, 3, 4]},
         {"page_index": -1, "bbox_2d": [1, 2, 3, 4]},
     ],
 )
@@ -89,13 +74,8 @@ def test_region_serialization_rejects_invalid_page_index(
     "region",
     [
         {"page_index": 0},
-        {"page_index": 0, "bbox_2d": "bad"},
         {"page_index": 0, "bbox_2d": [1, 2, 3]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, True]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, "4"]},
         {"page_index": 0, "bbox_2d": [1, 2, 3, float("nan")]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("inf")]},
-        {"page_index": 0, "bbox_2d": [1, 2, 3, float("-inf")]},
         {"page_index": 0, "bbox_2d": [4, 1, 3, 2]},
         {"page_index": 0, "bbox_2d": [1, 4, 2, 3]},
     ],

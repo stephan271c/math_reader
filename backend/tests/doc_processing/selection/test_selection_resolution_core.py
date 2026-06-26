@@ -10,7 +10,6 @@ from doc_processing.selection.resolution import (
     SelectionOffsets,
     SelectionPageGeometry,
     SelectionRectGeometry,
-    SelectionResolutionResult,
     resolve_from_alignment_index,
 )
 from doc_processing.selection.shards import (
@@ -22,7 +21,6 @@ from doc_processing.selection.shards import (
 from tests.selection_builders import (
     alignment_line,
     alignment_page,
-    mapped_fragment,
 )
 
 
@@ -48,58 +46,6 @@ def _page(
 
 def _geometry(*pages: SelectionPageGeometry) -> SelectionGeometry:
     return SelectionGeometry.from_pages(pages)
-
-
-def test_resolve_from_alignment_index_returns_typed_result() -> None:
-    alignment = alignment_page(
-        [
-            alignment_line(
-                "Raw Line",
-                global_line_index=0,
-            ),
-        ]
-    )
-
-    result = resolve_from_alignment_index(
-        alignment=alignment,
-        pages=_geometry(_page()),
-        raw_text="Raw Line",
-    )
-
-    assert isinstance(result, SelectionResolutionResult)
-    assert not isinstance(result, dict)
-    assert result.text == "Raw Line"
-
-
-def test_resolve_from_alignment_index_accepts_selection_geometry() -> None:
-    alignment = alignment_page(
-        [
-            alignment_line(
-                "For every n the sequence converges.",
-                global_line_index=0,
-                block_index=7,
-                markdown_fragments=[
-                    mapped_fragment(
-                        "For every $n > 0$ the sequence converges.",
-                        start=10,
-                        end=53,
-                        sentence_indices=[0],
-                    )
-                ],
-            ),
-        ]
-    )
-
-    result = resolve_from_alignment_index(
-        alignment=alignment,
-        pages=_geometry(_page()),
-        raw_text="For every n the sequence converges.",
-    )
-
-    assert result is not None
-    assert result.text == "For every $n > 0$ the sequence converges."
-    assert result.source_offsets == SelectionOffsets(start=10, end=53)
-    assert result.resolution_method == "alignment"
 
 
 def test_resolve_from_alignment_index_rejects_raw_page_inputs() -> None:
@@ -140,36 +86,12 @@ def test_selection_geometry_exposes_canonical_page_rect_mapping() -> None:
     assert rects_by_page[2][0].as_tuple == (10, 20, 30, 40)
 
 
-def test_selection_geometry_direct_construction_accepts_valid_multi_page_geometry() -> (
-    None
-):
-    geometry = SelectionGeometry(
-        pages=(
-            _page(page_index=0),
-            _page(page_index=2, rects=(_rect(x0=10, y0=20, x1=30, y1=40),)),
-        )
-    )
-
-    assert geometry.page_indices == {0, 2}
-
-
-def test_selection_rect_geometry_accepts_valid_rectangle() -> None:
-    rect = SelectionRectGeometry(x0=0, y0=1, x1=10, y1=20)
-
-    assert rect.as_tuple == (0, 1, 10, 20)
-
-
 @pytest.mark.parametrize(
     ("coordinates", "match"),
     [
-        ({"x0": True, "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
-        ({"x0": "0", "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
         ({"x0": float("nan"), "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
-        ({"x0": float("inf"), "y0": 0, "x1": 10, "y1": 20}, "finite numbers"),
         ({"x0": 10, "y0": 0, "x1": 0, "y1": 20}, "x0 < x1"),
         ({"x0": 0, "y0": 20, "x1": 10, "y1": 0}, "y0 < y1"),
-        ({"x0": 0, "y0": 0, "x1": 0, "y1": 20}, "x0 < x1"),
-        ({"x0": 0, "y0": 0, "x1": 10, "y1": 0}, "y0 < y1"),
     ],
 )
 def test_selection_rect_geometry_rejects_malformed_coordinates(

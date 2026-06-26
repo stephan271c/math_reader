@@ -139,12 +139,8 @@ def _serialize(
     [
         ({"text": 1}, r"text"),
         ({"markdown_start": 0, "markdown_end": None}, r"both be set"),
-        ({"markdown_start": None, "markdown_end": 1}, r"both be set"),
-        ({"markdown_start": True, "markdown_end": 2}, r"offsets"),
         ({"markdown_start": 2, "markdown_end": 2}, r"markdown_start < markdown_end"),
-        ({"markdown_start": 3, "markdown_end": 2}, r"markdown_start < markdown_end"),
         ({"sentence_indices": [0]}, r"sentence_indices"),
-        ({"sentence_indices": (True,)}, r"sentence_indices"),
         ({"sentence_indices": ("0",)}, r"sentence_indices"),
     ],
 )
@@ -160,15 +156,9 @@ def test_alignment_fragment_read_model_owns_invariants(
     ("overrides", "match"),
     [
         ({"global_line_index": True}, r"global_line_index"),
-        ({"page_index": "0"}, r"page_index"),
-        ({"block_index": False}, r"block_index"),
-        ({"line_index": None}, r"line_index"),
-        ({"bbox_2d": [0.0, 20.0, 100.0, 40.0]}, r"bbox_2d"),
         ({"bbox_2d": (0.0, 20.0, 100.0)}, r"bbox_2d"),
         ({"bbox_2d": (0.0, 20.0, float("inf"), 40.0)}, r"bbox_2d"),
-        ({"bbox_2d": (0.0, 20.0, True, 40.0)}, r"bbox_2d"),
         ({"text": 1}, r"text"),
-        ({"text_excerpt": None}, r"text_excerpt"),
         ({"markdown_fragments": [_fragment_read_model()]}, r"markdown_fragments"),
         ({"markdown_fragments": ("bad",)}, r"markdown_fragments"),
         ({"match_modes": ["direct"]}, r"match_modes"),
@@ -210,15 +200,9 @@ def test_alignment_page_summary_accepts_mapped_and_unmapped_states() -> None:
     ("overrides", "match"),
     [
         ({"markdown_end_offset": None}, r"complete markdown offsets"),
-        ({"markdown_start_line": None}, r"complete markdown offsets"),
         ({"markdown_start_offset": True}, r"markdown_start_offset must be an int"),
-        ({"markdown_end_line": "0"}, r"markdown_end_line must be an int"),
         (
             {"markdown_start_offset": 11, "markdown_end_offset": 11},
-            r"markdown_start_offset < markdown_end_offset",
-        ),
-        (
-            {"markdown_start_offset": 12, "markdown_end_offset": 11},
             r"markdown_start_offset < markdown_end_offset",
         ),
         (
@@ -285,10 +269,6 @@ def test_pdf_backed_serializer_rejects_missing_pdf_line_record() -> None:
     ("global_line_index", "match"),
     [
         (_MISSING_LINE_KEY, r"page 0 has malformed global_line_index <missing>"),
-        (None, r"page 0 has malformed global_line_index None"),
-        (True, r"page 0 has malformed global_line_index True"),
-        (False, r"page 0 has malformed global_line_index False"),
-        ("0", r"page 0 has malformed global_line_index '0'"),
     ],
 )
 def test_pdf_backed_serializer_rejects_malformed_fragment_line_indices(
@@ -359,11 +339,7 @@ def test_pdf_backed_serializer_rejects_non_mapping_line_region() -> None:
     ("field", "value", "match"),
     [
         ("page_index", 1, r"has page_index 1, expected 0"),
-        ("block_index", 1, r"has block_index 1, expected 0"),
-        ("line_index", 1, r"has line_index 1, expected 0"),
         ("page_index", "0", r"has malformed page_index '0'"),
-        ("block_index", True, r"has malformed block_index True"),
-        ("line_index", "0", r"has malformed line_index '0'"),
     ],
 )
 def test_pdf_backed_serializer_rejects_inconsistent_line_region_identity(

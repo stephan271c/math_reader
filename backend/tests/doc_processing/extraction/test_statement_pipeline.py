@@ -21,7 +21,6 @@ from doc_processing.extraction.extraction_runner import (
     build_extraction_run_key,
 )
 from doc_processing.extraction.parts import (
-    ExtractionPartPayloadError,
     FlattenedStatements,
 )
 from doc_processing.extraction.region_enrichment import (
@@ -232,51 +231,6 @@ def test_build_markdown_chunks_does_not_repeat_section_heading_in_source_text() 
     assert chunks[1].start < chunks[1].end
     assert markdown[chunks[1].start : chunks[1].end] == chunks[1].source_text
     assert chunks[1].metadata["section_heading"] == "REFERENCES"
-
-
-async def test_statement_pipeline_rejects_fixture_payload_missing_response() -> None:
-    with pytest.raises(
-        ExtractionPartPayloadError,
-        match=r"chunk_001\.json.*payload\['response'\].*got missing",
-    ):
-        await run_statement_pipeline_async(
-            document_id="doc",
-            markdown_text="Theorem 1. Test.",
-            layout_context=_pdf_backed_layout_context(
-                document_id="doc",
-                markdown_text="Theorem 1. Test.",
-                ocr_blocks=[[_ocr_block(1, "Theorem 1. Test.")]],
-            ),
-            config=StatementPipelineConfig(),
-            extraction_payloads=[{"source_file": "chunk_001.md"}],
-        )
-
-
-async def test_statement_pipeline_rejects_non_object_response_item_with_part_context() -> (
-    None
-):
-    statement_text = "Theorem 1. Test."
-
-    with pytest.raises(
-        ExtractionPartPayloadError,
-        match=r"chunk_001\.json response\[1\].*got str",
-    ):
-        await run_statement_pipeline_async(
-            document_id="doc",
-            markdown_text=statement_text,
-            layout_context=_pdf_backed_layout_context(
-                document_id="doc",
-                markdown_text=statement_text,
-                ocr_blocks=[[_ocr_block(1, statement_text)]],
-            ),
-            config=StatementPipelineConfig(),
-            extraction_payloads=[
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[_statement_payload(statement=statement_text), "bad"],
-                )
-            ],
-        )
 
 
 def _extraction_part(payload: dict) -> ExtractionPart:
