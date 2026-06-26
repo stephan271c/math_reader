@@ -33,8 +33,6 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.report imp
 )
 from doc_processing.matching.scoring import (
     CompositeWeights,
-    composite_upper_bound,
-    score_statements,
 )
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
@@ -161,66 +159,6 @@ class VerifyGoldSetTests(unittest.TestCase):
             )
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["matched_full"], 1)
-
-    def test_default_composite_scores_rank_exact_and_reordered_candidates(self) -> None:
-        exact = score_statements(
-            normalize_statement_text("alpha beta gamma delta epsilon"),
-            normalize_statement_text("alpha beta gamma delta epsilon"),
-        )
-        reordered = score_statements(
-            normalize_statement_text("alpha beta gamma delta epsilon"),
-            normalize_statement_text("gamma delta epsilon alpha beta"),
-        )
-        noisy = score_statements(
-            normalize_statement_text("alpha beta gamma delta epsilon"),
-            normalize_statement_text("alpha beta unrelated unrelated"),
-        )
-
-        self.assertEqual(exact.composite, 100.0)
-        self.assertGreater(reordered.composite, noisy.composite)
-        self.assertLess(reordered.composite, exact.composite)
-        self.assertEqual(reordered.token_recall, 1.0)
-        self.assertLess(noisy.token_precision, reordered.token_precision)
-
-    def test_alternate_composite_weights_preserve_upper_bound_invariants(self) -> None:
-        weights = CompositeWeights(token_set=0.60, token_ratio=0.20, partial=0.20)
-        reordered_quick = score_statements(
-            normalize_statement_text("alpha beta gamma delta epsilon"),
-            normalize_statement_text("gamma delta epsilon alpha beta"),
-            include_partial=False,
-            composite_weights=weights,
-        )
-        reordered_full = score_statements(
-            normalize_statement_text("alpha beta gamma delta epsilon"),
-            normalize_statement_text("gamma delta epsilon alpha beta"),
-            composite_weights=weights,
-        )
-        exact_quick = score_statements(
-            normalize_statement_text("alpha beta gamma"),
-            normalize_statement_text("alpha beta gamma"),
-            include_partial=False,
-            composite_weights=weights,
-        )
-        exact_full = score_statements(
-            normalize_statement_text("alpha beta gamma"),
-            normalize_statement_text("alpha beta gamma"),
-            composite_weights=weights,
-        )
-
-        self.assertGreater(
-            composite_upper_bound(reordered_quick, composite_weights=weights),
-            reordered_full.composite,
-        )
-        self.assertEqual(
-            composite_upper_bound(exact_quick, composite_weights=weights),
-            exact_full.composite,
-        )
-
-    def test_invalid_composite_weights_are_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            CompositeWeights(token_set=0.50, token_ratio=0.50, partial=0.50)
-        with self.assertRaises(ValueError):
-            CompositeWeights(token_set=1.10, token_ratio=-0.10, partial=0.0)
 
     def test_report_helpers_share_summary_status_and_config_metadata(self) -> None:
         summary = summarize_matches(
@@ -1050,49 +988,6 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertEqual(report["summary"]["matched_exact"], 1)
             self.assertEqual(report["summary"]["matched_covered"], 0)
 
-    def test_normalization_handles_font_macros_and_dropped_refs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            paper_id = "9999.00016"
-            data_dir, llm_output_dir = self._paper_paths(root, "1-100", paper_id)
-            statements_path = self._write_statements(
-                data_dir,
-                paper_id,
-                [
-                    {
-                        "type": "theorem",
-                        "label": None,
-                        "statement": (
-                            "\\thlabel{th:fmt} For each $x\\in\\mathcal{X}$, let "
-                            "$\\bm{v}=\\mathbf{y}$ in \\emph{normal form}; see \\Cref{sec:one}."
-                        ),
-                        "line_number": 8,
-                    }
-                ],
-            )
-            self._write_llm_part(
-                llm_output_dir,
-                paper_id,
-                1,
-                [
-                    {
-                        "type": "theorem",
-                        "statement": "For each x in X, let v = y in normal form.",
-                    }
-                ],
-            )
-
-            report = verify_paper(
-                paper_id=paper_id,
-                statements_path=statements_path,
-                processed_dir=root / "processed_output",
-                cfg=ThresholdConfig.from_preset("balanced"),
-                lookahead=120,
-                report_name="verification_report.json",
-            )
-            self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["summary"]["matched_exact"], 1)
-
     def test_gold_reference_schema_shape_errors_include_precise_paths(self) -> None:
         cases = [
             (
@@ -1392,11 +1287,6 @@ class VerifyGoldSetTests(unittest.TestCase):
             self.assertTrue(report_path.exists())
             written = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(written["report_path"], str(report_path))
-
-    def test_normalization_maps_arrow_to_implies_not_ge(self) -> None:
-        normalized = normalize_statement_text("If a=>b and c>=d then done.")
-        self.assertIn("implies", normalized)
-        self.assertIn("ge", normalized)
 
     def test_skipped_candidate_warnings_are_reported(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

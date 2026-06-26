@@ -4,11 +4,16 @@ from typing import Any
 
 import pytest
 
+from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
+    ReferenceFuzzyConfig,
+)
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     audit_references_for_statement,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.locator_matching import (
+    build_locator_candidate_edges,
     locator_similarity,
+    ordered_fuzzy_match,
 )
 
 
@@ -25,6 +30,55 @@ def _statement(**overrides: Any) -> dict[str, Any]:
     }
     statement.update(overrides)
     return statement
+
+
+def _statement_entry(statement_type: str, locator: str) -> dict[str, str]:
+    return {
+        "category": "statement",
+        "statement_type": statement_type,
+        "locator": locator,
+        "signature": f"statement:{statement_type}|{locator}",
+        "raw": f"{statement_type.title()} {locator}",
+    }
+
+
+def test_build_locator_candidate_edges_accepts_custom_predicate() -> None:
+    structured = [_statement_entry("theorem", "2.10")]
+    programmatic = [_statement_entry("theorem", "2.20")]
+
+    edges = build_locator_candidate_edges(
+        structured,
+        programmatic,
+        score_is_eligible=lambda score: score["composite"] >= 50.0,
+    )
+
+    assert len(edges) == 1
+    assert edges[0]["score"]["composite"] == 51.25
+
+
+def test_ordered_fuzzy_match_accepts_configured_thresholds() -> None:
+    structured = [_statement_entry("theorem", "2.10.1")]
+    programmatic = [_statement_entry("theorem", "2.10.2")]
+    strict_config = ReferenceFuzzyConfig(
+        ambig_min_composite=98.0,
+        ambig_min_edit=98.0,
+        high_min_composite=99.0,
+        high_min_edit=99.0,
+        margin_min=8.0,
+    )
+
+    remaining_structured, remaining_programmatic, mismatches, ambiguities = (
+        ordered_fuzzy_match(
+            structured,
+            programmatic,
+            strict_config,
+        )
+    )
+
+    assert mismatches == []
+    assert ambiguities == []
+    assert remaining_structured == structured
+    assert remaining_programmatic == programmatic
 
 
 def test_locator_similarity_rejects_missing_or_empty_locators() -> None:

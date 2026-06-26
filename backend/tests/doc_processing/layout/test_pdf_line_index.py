@@ -13,6 +13,7 @@ from doc_processing.layout.pdf_line_index import (
     PdfPageMeta,
     build_pdf_line_index,
     build_pdf_page_line_index,
+    normalize_geometry_match_text,
 )
 
 
@@ -313,3 +314,120 @@ def test_pdf_line_index_payload_boundary_rejects_line_with_unknown_page() -> Non
 
     with pytest.raises(ValueError, match="line references an unknown page"):
         PdfLineIndex.from_payload(payload)
+
+
+def test_pdf_line_round_trips_native_json_shape_without_polygon() -> None:
+    payload = {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1, 2, 3, 4],
+        "text": "α + β ≤ γ",
+        "norm": normalize_geometry_match_text("α + β ≤ γ"),
+    }
+
+    assert PdfLine.from_mapping(payload).to_payload() == {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+        "text": "α + β ≤ γ",
+        "norm": normalize_geometry_match_text("α + β ≤ γ"),
+    }
+
+
+def test_pdf_line_defaults_norm_with_required_geometry() -> None:
+    payload = {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1, 2, 3, 4],
+        "text": "α + β ≤ γ",
+    }
+
+    line = PdfLine.from_mapping(payload)
+
+    assert line.to_payload() == {
+        "page_index": 0,
+        "block_index": 1,
+        "line_index": 2,
+        "global_line_index": 3,
+        "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+        "text": "α + β ≤ γ",
+        "norm": normalize_geometry_match_text("α + β ≤ γ"),
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "text": "missing page index",
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "text": "missing bbox",
+        },
+        {
+            "page_index": "not-int",
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "text": "bad page index",
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, "bad", 3, 4],
+            "text": "bad bbox",
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": None,
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": [],
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": "bad norm",
+            "norm": [],
+        },
+        {
+            "page_index": 0,
+            "block_index": 1,
+            "line_index": 2,
+            "global_line_index": 3,
+            "bbox_2d": [1, 2, 3, 4],
+            "text": "bad norm",
+            "norm": None,
+        },
+    ],
+)
+def test_pdf_line_rejects_missing_or_malformed_required_fields(payload) -> None:
+    with pytest.raises((KeyError, ValueError)):
+        PdfLine.from_mapping(payload)

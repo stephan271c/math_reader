@@ -68,6 +68,22 @@ def test_normalize_statement_text_strips_leading_statement_label() -> None:
     assert normalize_statement_text(text) == "for n 1 alpha n exists"
 
 
+def test_normalize_statement_text_maps_arrow_to_implies_not_ge() -> None:
+    normalized = normalize_statement_text("If a=>b and c>=d then done.")
+
+    assert "implies" in normalized
+    assert "ge" in normalized
+
+
+def test_normalize_statement_text_handles_font_macros_and_dropped_refs() -> None:
+    text = (
+        r"\thlabel{th:fmt} For each $x\in\mathcal{X}$, let "
+        r"$\bm{v}=\mathbf{y}$ in \emph{normal form}; see \Cref{sec:one}."
+    )
+
+    assert normalize_statement_text(text) == "for each x x let v y in normal form see"
+
+
 def test_shared_latex_command_patterns_match_optional_spacing() -> None:
     assert LABEL_RE.search(r"\label {thm:1}").group(1) == "thm:1"
     assert REF_COMMAND_RE.search(r"\eqref {eq:main}").group("labels") == "eq:main"

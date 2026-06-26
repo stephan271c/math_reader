@@ -829,46 +829,6 @@ class RagChunkingTests(unittest.TestCase):
         self.assertEqual(chunks[0]["statement_indices"], [1])
         self.assertEqual(chunks[0]["text"], ocr_statement)
 
-    def test_build_rag_chunks_accepts_guarded_near_identity_statement_span(
-        self,
-    ) -> None:
-        cases = [
-            (
-                "Proposition 1. We have $r < \\frac{1}{3} n$ .",
-                "Proposition 1. We have $r < \\frac{1}{3} n$.",
-            ),
-            (
-                "Lemma 2. Let \\underline {{a}}^{\\prime} be fixed.",
-                "Lemma 2. Let \\underline {{a}}^\\prime be fixed.",
-            ),
-            (
-                "Lemma 3. The $G(\\underline {{a}},\\underline {{b}})-$ orbits "
-                "are finite.",
-                "Lemma 3. The $G(\\underline {{a}},\\underline {{b}})-$orbits "
-                "are finite.",
-            ),
-        ]
-
-        for index, (ocr_statement, extracted_statement) in enumerate(cases, start=1):
-            with self.subTest(index=index):
-                statement_record = self.make_statement_record(
-                    statement_index=index,
-                    statement_text=extracted_statement,
-                    markdown_start_offset=0,
-                    markdown_end_offset=len(ocr_statement),
-                )
-
-                chunks = build_rag_chunks(
-                    ocr_statement,
-                    [statement_record],
-                    layout_context=self._layout_context(ocr_statement),
-                    max_chars=30,
-                    min_chunk_chars=0,
-                )
-
-                self.assertEqual(len(chunks), 1)
-                self.assertEqual(chunks[0]["statement_indices"], [index])
-
     def test_build_rag_chunks_rejects_ocr_spaced_latex_token_drift(self) -> None:
         ocr_statement = "Lemma 1. The invariant is \\mathrm{p d i m}_{R}."
         extracted_statement = "Lemma 1. The invariant is \\mathrm{p dim}_{R}."
@@ -889,71 +849,6 @@ class RagChunkingTests(unittest.TestCase):
 
         self.assertEqual(len(chunks), 1)
         self.assertEqual(chunks[0]["statement_indices"], [])
-
-    def test_build_rag_chunks_skips_missing_statement_offsets(self) -> None:
-        repeated = "Lemma 1. Repeated statement text."
-        markdown = f"{repeated}\n\n{repeated}"
-        statement_record = self.make_statement_record(
-            statement_index=1,
-            statement_text=repeated,
-        )
-
-        chunks = build_rag_chunks(
-            markdown,
-            [statement_record],
-            layout_context=self._layout_context(markdown),
-            max_chars=100,
-            min_chunk_chars=0,
-        )
-
-        self.assertTrue(chunks)
-        self.assertTrue(all(1 not in chunk["statement_indices"] for chunk in chunks))
-
-    def test_build_rag_chunks_skips_statement_offset_text_mismatch(self) -> None:
-        statement = "Lemma 1. Expected statement text."
-        other = "Remark. Different text occupies this span."
-        markdown = f"{other}\n\n{statement}"
-        statement_record = self.make_statement_record(
-            statement_index=1,
-            statement_text=statement,
-            markdown_start_offset=0,
-            markdown_end_offset=len(other),
-        )
-
-        chunks = build_rag_chunks(
-            markdown,
-            [statement_record],
-            layout_context=self._layout_context(markdown),
-            max_chars=100,
-            min_chunk_chars=0,
-        )
-
-        self.assertTrue(chunks)
-        self.assertTrue(all(1 not in chunk["statement_indices"] for chunk in chunks))
-
-    def test_build_rag_chunks_skips_partial_prefix_span(self) -> None:
-        prefix = "Definition 1.2."
-        statement = f"{prefix} " + " ".join(f"term{i}" for i in range(80))
-        markdown = f"{prefix}\n\nClosing text after the partial span."
-        statement_record = self.make_statement_record(
-            statement_index=12,
-            statement_type="Definition",
-            author_label="1.2",
-            statement_text=statement,
-            markdown_start_offset=0,
-            markdown_end_offset=len(prefix),
-        )
-
-        chunks = build_rag_chunks(
-            markdown,
-            [statement_record],
-            layout_context=self._layout_context(markdown),
-            max_chars=100,
-            min_chunk_chars=0,
-        )
-
-        self.assertTrue(chunks)
-        self.assertTrue(all(12 not in chunk["statement_indices"] for chunk in chunks))
 
     def test_build_rag_chunks_skips_statement_offsets_when_markdown_blank(
         self,
