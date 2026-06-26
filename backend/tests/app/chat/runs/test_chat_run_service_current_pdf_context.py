@@ -15,9 +15,7 @@ from app.chat.runs.current_pdf import (
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
 from tests.app.factories import AppTestFactory
-from tests.app.chat_run_service_helpers import (
-    _service_request,
-)
+from tests.app.chat_request_helpers import service_request
 
 
 async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
@@ -28,7 +26,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -43,7 +41,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
         )
     async with session_factory() as session:
         same_page = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -59,7 +57,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
         )
     async with session_factory() as session:
         next_page = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -105,7 +103,7 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
 
     async with session_factory() as session:
         first = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -121,7 +119,7 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
         )
     async with session_factory() as session:
         second = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Still on the same PDF"),
@@ -176,7 +174,7 @@ async def test_prepare_new_run_rejects_malformed_persisted_current_pdf_state_wit
         ):
             await ChatRunService(
                 session,
-                _service_request(),
+                service_request(),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(message="Still here"),
@@ -201,7 +199,7 @@ async def test_prepare_new_run_document_only_delta_updates_state_and_context(
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -211,7 +209,7 @@ async def test_prepare_new_run_document_only_delta_updates_state_and_context(
         )
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -260,7 +258,7 @@ async def test_prepare_new_run_rejects_explicit_current_pdf_document_page_mismat
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -282,7 +280,7 @@ async def test_prepare_new_run_rejects_explicit_current_pdf_document_page_mismat
     async with session_factory() as session:
         with pytest.raises(ChatCurrentPageInvalidError):
             await ChatRunService(
-                session, _service_request()
+                session, service_request()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(
@@ -313,7 +311,7 @@ async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -328,7 +326,7 @@ async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
         )
     async with session_factory() as session:
         cleared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(

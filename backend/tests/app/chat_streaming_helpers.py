@@ -93,10 +93,6 @@ def _install_test_pdf_chat_agent(app, *, model: BaseChatModel):
     return agent
 
 
-def _service_request(app) -> Any:
-    return type("Request", (), {"app": app})()
-
-
 async def _create_chat_thread(
     client,
     project_id: str,

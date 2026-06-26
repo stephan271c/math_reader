@@ -23,11 +23,9 @@ from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
 from tests.app.factories import AppTestFactory
-
-
+from tests.app.chat_request_helpers import service_request
 from tests.app.chat_run_service_helpers import (
     _fail_list_messages,
-    _service_request,
 )
 
 
@@ -356,7 +354,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -428,7 +426,7 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
     _, thread_id = await app_factory.create_thread()
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Keep session usable"),
         )
@@ -455,7 +453,7 @@ async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
     async with session_factory() as session:
         with pytest.raises(RuntimeError, match="forced failure"):
             await ChatRunService(
-                session, _service_request()
+                session, service_request()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(message="This must roll back"),
@@ -508,7 +506,7 @@ async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
         with caplog.at_level(logging.INFO, logger=chat_run_service_module.__name__):
             async with session_factory() as session:
                 prepared = await ChatRunService(
-                    session, _service_request()
+                    session, service_request()
                 ).prepare_new_run_for_streaming(
                     thread_id=thread_id,
                     payload=ChatRunRequest(
@@ -561,7 +559,7 @@ async def test_prepare_new_run_does_not_load_full_message_list(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(

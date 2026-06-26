@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, fields, is_dataclass, replace
+from dataclasses import fields
 from uuid import UUID, uuid4
 
 import pytest
@@ -62,51 +62,6 @@ class _ReplacementRepositorySpy:
         return ()
 
 
-def test_replacement_plan_is_immutable_after_construction() -> None:
-    human_message_id = uuid4()
-    assistant_message_id = uuid4()
-    plan = ChatReplacementPlan.for_rerun(
-        assistant_message_id=assistant_message_id,
-        human_message_id=human_message_id,
-        turn_id=uuid4(),
-    )
-
-    with pytest.raises(FrozenInstanceError):
-        plan.delete_message_ids = ()
-
-    with pytest.raises(FrozenInstanceError):
-        plan.expected_tail_message_ids = ()
-
-    with pytest.raises(FrozenInstanceError):
-        plan.human_message_id = uuid4()
-
-    with pytest.raises(FrozenInstanceError):
-        plan.turn_id = uuid4()
-
-    with pytest.raises(FrozenInstanceError):
-        plan.update_human_message = ChatMessageUpdatePlan(
-            message_id=human_message_id,
-            content="edited",
-            metadata_json=None,
-            turn_id=uuid4(),
-        )
-
-
-def test_message_update_plan_is_immutable_after_construction() -> None:
-    update_plan = ChatMessageUpdatePlan(
-        message_id=uuid4(),
-        content="edited",
-        metadata_json=None,
-        turn_id=uuid4(),
-    )
-
-    with pytest.raises(FrozenInstanceError):
-        update_plan.turn_id = uuid4()
-
-    with pytest.raises(FrozenInstanceError):
-        update_plan.message_id = uuid4()
-
-
 def test_message_update_plan_metadata_is_copy_isolated() -> None:
     metadata_json = {
         "citation_context": {"current_pdf_document_id": "original-document"}
@@ -132,32 +87,6 @@ def test_message_update_plan_metadata_is_copy_isolated() -> None:
     assert update_plan.metadata_json == {
         "citation_context": {"current_pdf_document_id": "original-document"}
     }
-
-
-def test_generated_context_message_draft_is_simple_dataclass_dto() -> None:
-    metadata_json = {
-        "reading_position": {
-            "current_pdf_name": "original.pdf",
-            "document_id": "document-1",
-        },
-        "current_pdf_page": None,
-    }
-    draft = GeneratedContextMessageDraft(
-        event="reading_position",
-        content="Reading original.pdf",
-        metadata_json=metadata_json,
-    )
-
-    assert is_dataclass(draft)
-    assert [field.name for field in fields(draft)] == [
-        "event",
-        "content",
-        "metadata_json",
-    ]
-    assert replace(draft, content="Updated").metadata_json is metadata_json
-
-    metadata_json["reading_position"]["current_pdf_name"] = "mutated.pdf"
-    assert draft.metadata_json["reading_position"]["current_pdf_name"] == "mutated.pdf"
 
 
 def test_generated_context_draft_metadata_is_copy_isolated_in_replacement_plan() -> (

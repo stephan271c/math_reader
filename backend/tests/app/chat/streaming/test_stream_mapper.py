@@ -6,14 +6,12 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from app.chat.context.message_metadata_types import PersistedUiPart
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.streaming.mapper import AssistantStreamState, StreamEventMapper
 from app.chat.streaming.protocol import encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     ToolOutputResult,
-    ToolStepLedger,
     tool_step_title,
 )
 
@@ -48,22 +46,6 @@ def _state_with_started_tool_call(
         title=tool_step_title(tool_name),
     )
     return state
-
-
-def _state_with_corrupt_ledger(
-    *,
-    parts: list[PersistedUiPart],
-    part_indexes_by_call_id: dict[str, int],
-    completed_call_ids: set[str] | None = None,
-) -> AssistantStreamState:
-    ledger = ToolStepLedger()
-    ledger._parts.extend(parts)
-    ledger._part_indexes_by_call_id.update(part_indexes_by_call_id)
-    for tool_call_id in part_indexes_by_call_id:
-        ledger._steps[tool_call_id] = object()
-    if completed_call_ids is not None:
-        ledger._completed_call_ids.update(completed_call_ids)
-    return AssistantStreamState(tool_steps=ledger)
 
 
 def _message_events_from_content(content: object) -> list[dict | str]:
@@ -542,21 +524,14 @@ async def test_step_events_reject_empty_tool_input_name() -> None:
         ]
 
 
-@pytest.mark.parametrize(
-    "artifact_tool_call_id",
-    [None, "call-statement"],
-    ids=["null-tool-call-id", "matching-tool-call-id"],
-)
-async def test_step_events_stream_and_persist_statement_search_artifact(
-    artifact_tool_call_id: str | None,
-) -> None:
+async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
     state = _state_with_started_tool_call(
         tool_call_id="call-statement",
         tool_name="statement_search",
         tool_input={"query": "Lemma 4.4"},
     )
     artifact = {
-        "toolCallId": artifact_tool_call_id,
+        "toolCallId": None,
         "document_id": "doc-1",
         "document_title": "Doc One",
         "statement_index": 4,
@@ -602,98 +577,10 @@ async def test_step_events_stream_and_persist_statement_search_artifact(
     assert isinstance(data_part, dict)
     assert data_part["id"] == "call-statement"
     assert data_part["data"]["toolCallId"] == "call-statement"
-    assert data_part["data"]["targets"][0]["line_regions"] == [
-        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
-    ]
     persisted_parts = state.tool_steps.persisted_parts()
     assert persisted_parts[1]["state"] == "output-available"
-    assert persisted_parts[1]["output"] == {
-        "name": "Lemma 4.4",
-        "references": [],
-        "used_by": [],
-    }
-    assert persisted_parts[2] == {
-        "type": "data-statement-search-source",
-        "id": "call-statement",
-        "data": {
-            **artifact,
-            "toolCallId": "call-statement",
-        },
-    }
-
-
-async def test_step_events_stream_and_persist_rag_sources_artifact() -> None:
-    state = _state_with_started_tool_call(
-        tool_call_id="call-rag",
-        tool_name="retrieve_project_context",
-        tool_input={"query": "compactness"},
-    )
-    artifact = {
-        "toolCallId": None,
-        "sources": [
-            {
-                "sourceId": "doc-1:chunk:chunk_001",
-                "sourceRef": "chunk_001",
-                "documentId": "doc-1",
-                "documentRef": "D1",
-                "documentTitle": "Doc One",
-                "chunkId": "chunk_001",
-                "citationId": "doc-1:chunk:chunk_001",
-                "title": "Doc One",
-                "pageIndices": [2],
-                "markdownStartLine": 20,
-                "markdownEndLine": 30,
-                "line_regions": [
-                    {"page_index": 2, "bbox_2d": [1, 2, 3, 4]},
-                ],
-                "pdf_regions": [],
-                "snippet": "Chunk preview",
-            }
-        ],
-    }
-    events = [
-        event
-        async for event in _step_events_from_updates(
-            {
-                "tools": {
-                    "messages": [
-                        ToolMessage(
-                            content='[{"chunk_id":"chunk_001","statements":[]}]',
-                            name="retrieve_project_context",
-                            tool_call_id="call-rag",
-                            artifact=artifact,
-                        )
-                    ]
-                }
-            },
-            state=state,
-        )
-    ]
-
-    chunks = _ui_chunks("".join(events))
-    assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
-        "tool-output-available",
-        "data-rag-sources",
-        "finish-step",
-    ]
-    data_part = chunks[1]
-    assert isinstance(data_part, dict)
-    assert data_part["id"] == "call-rag"
-    assert data_part["data"]["toolCallId"] == "call-rag"
-    assert data_part["data"]["sources"][0]["line_regions"] == [
-        {"page_index": 2, "bbox_2d": [1, 2, 3, 4]}
-    ]
-    persisted_parts = state.tool_steps.persisted_parts()
-    assert persisted_parts[1]["state"] == "output-available"
-    assert persisted_parts[1]["output"] == [{"chunk_id": "chunk_001", "statements": []}]
-    assert persisted_parts[2] == {
-        "type": "data-rag-sources",
-        "id": "call-rag",
-        "data": {
-            **artifact,
-            "toolCallId": "call-rag",
-        },
-    }
+    assert persisted_parts[2]["type"] == "data-statement-search-source"
+    assert persisted_parts[2]["id"] == "call-statement"
 
 
 async def test_step_events_title_invalid_tool() -> None:

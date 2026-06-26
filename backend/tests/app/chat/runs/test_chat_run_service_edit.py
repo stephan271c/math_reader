@@ -22,10 +22,10 @@ from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatEditRequest
 
 from tests.app.factories import AppTestFactory
+from tests.app.chat_request_helpers import service_request
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _expected_selection,
-    _service_request,
     _selection,
 )
 
@@ -126,9 +126,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
 
     async with session_factory() as session:
         with pytest.raises(InvalidChatEditError) as exc_info:
-            await ChatRunService(
-                session, _service_request()
-            ).prepare_edit_for_streaming(
+            await ChatRunService(session, service_request()).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[1],
                 payload=ChatEditRequest(message="wrong role"),
@@ -138,9 +136,7 @@ async def test_prepare_edit_rejects_wrong_role_or_non_latest_human_message(
 
     async with session_factory() as session:
         with pytest.raises(InvalidChatEditError) as exc_info:
-            await ChatRunService(
-                session, _service_request()
-            ).prepare_edit_for_streaming(
+            await ChatRunService(session, service_request()).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=message_ids[0],
                 payload=ChatEditRequest(message="old human"),
@@ -168,7 +164,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            _service_request(checkpoint_history),
+            service_request(checkpoint_history=checkpoint_history),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -243,7 +239,7 @@ async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails
         with pytest.raises(RuntimeError, match="edit replacement plan failed"):
             await ChatRunService(
                 session,
-                _service_request(checkpoint_history),
+                service_request(checkpoint_history=checkpoint_history),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
@@ -273,7 +269,7 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            _service_request(_FakeCheckpointHistory()),
+            service_request(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -306,7 +302,7 @@ async def test_prepare_edit_clears_selection_in_human_update(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            _service_request(_FakeCheckpointHistory()),
+            service_request(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -337,7 +333,7 @@ async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            _service_request(_FakeCheckpointHistory()),
+            service_request(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
@@ -373,7 +369,7 @@ async def test_prepare_edit_omitted_selection_rejects_malformed_stored_selection
         with pytest.raises(ChatSelectionMetadataInvalidError):
             await ChatRunService(
                 session,
-                _service_request(_FakeCheckpointHistory()),
+                service_request(checkpoint_history=_FakeCheckpointHistory()),
             ).prepare_edit_for_streaming(
                 thread_id=thread_id,
                 human_message_id=human_id,
@@ -411,7 +407,7 @@ async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(
     async with session_factory() as session:
         prepared = await ChatRunService(
             session,
-            _service_request(_FakeCheckpointHistory()),
+            service_request(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,

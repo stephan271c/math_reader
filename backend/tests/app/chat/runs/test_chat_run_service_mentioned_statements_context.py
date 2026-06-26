@@ -9,9 +9,7 @@ from app.chat.schemas import ChatRunRequest
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
-from tests.app.chat_run_service_helpers import (
-    _service_request,
-)
+from tests.app.chat_request_helpers import service_request
 
 
 async def test_prepare_new_run_injects_mentioned_statement_context(
@@ -54,7 +52,7 @@ async def test_prepare_new_run_injects_mentioned_statement_context(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -106,7 +104,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="Start on the first document.",
@@ -142,7 +140,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(

@@ -23,9 +23,9 @@ from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
 )
 from tests.app.factories import AppTestFactory
+from tests.app.chat_request_helpers import service_request
 from tests.app.chat_run_service_helpers import (
     _page_alignment_json,
-    _service_request,
 )
 
 
@@ -38,7 +38,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -98,7 +98,7 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -223,7 +223,7 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -339,7 +339,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -421,7 +421,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(

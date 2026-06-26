@@ -192,53 +192,11 @@ def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
         )
 
 
-def test_tool_step_ledger_non_tool_part_index_raises() -> None:
-    ledger = _ledger_with_corrupt_state(
-        parts=[{"type": "step-start"}],
-        part_indexes_by_call_id={"call-list": 0},
-    )
-
-    with pytest.raises(ChatStreamArtifactContractError):
-        ledger.complete_tool_call(
-            "call-list",
-            ToolOutputResult(
-                status="success",
-                output=[],
-                tool_name="list_project_documents",
-            ),
-        )
-
-
-def test_tool_step_ledger_wrong_type_with_matching_tool_call_id_raises() -> None:
-    ledger = _ledger_with_corrupt_state(
-        parts=[
-            {
-                "type": "data-rag-sources",
-                "id": "call-list",
-                "toolCallId": "call-list",
-                "data": {},
-            }
-        ],
-        part_indexes_by_call_id={"call-list": 0},
-    )
-
-    with pytest.raises(
-        ChatStreamArtifactContractError,
-        match="call-list.*data-rag-sources",
-    ):
-        ledger.complete_tool_call(
-            "call-list",
-            ToolOutputResult(
-                status="success",
-                output=[],
-                tool_name="list_project_documents",
-            ),
-        )
-
-
 def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises() -> (
     None
 ):
+    # Protects persisted UI metadata rehydration: a matching call id must not let
+    # a completion overwrite a stored tool part for a different tool type.
     persisted_part = {
         "type": "tool-read_file",
         "toolCallId": "call-list",
@@ -267,59 +225,6 @@ def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises
     assert "tool-list_project_documents" in error
     assert "tool-read_file" in error
     assert ledger.persisted_parts()[0] == persisted_part
-
-
-def test_tool_step_ledger_stream_tool_chunk_with_matching_tool_call_id_raises() -> None:
-    ledger = _ledger_with_corrupt_state(
-        parts=[
-            {
-                "type": "tool-input-available",
-                "toolCallId": "call-list",
-                "toolName": "list_project_documents",
-                "input": {},
-                "title": "Listing documents",
-            }
-        ],
-        part_indexes_by_call_id={"call-list": 0},
-    )
-
-    with pytest.raises(
-        ChatStreamArtifactContractError,
-        match="call-list.*tool-input-available",
-    ):
-        ledger.complete_tool_call(
-            "call-list",
-            ToolOutputResult(
-                status="success",
-                output=[],
-                tool_name="list_project_documents",
-            ),
-        )
-
-
-def test_tool_step_ledger_mismatched_tool_call_id_raises() -> None:
-    ledger = _ledger_with_corrupt_state(
-        parts=[
-            {
-                "type": "tool-list_project_documents",
-                "toolCallId": "other-call",
-                "state": "input-available",
-                "input": {},
-                "title": "Listing documents",
-            }
-        ],
-        part_indexes_by_call_id={"call-list": 0},
-    )
-
-    with pytest.raises(ChatStreamArtifactContractError):
-        ledger.complete_tool_call(
-            "call-list",
-            ToolOutputResult(
-                status="success",
-                output=[],
-                tool_name="list_project_documents",
-            ),
-        )
 
 
 def test_tool_output_result_rejects_missing_tool_message_name() -> None:

@@ -17,11 +17,11 @@ from app.chat.streaming.persistence import (
     stream_message_metadata,
 )
 from tests.app.chat_agent_helpers import _pdf_chat_context
+from tests.app.chat_request_helpers import service_request
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
     _create_chat_thread,
     _install_test_pdf_chat_agent,
-    _service_request,
 )
 
 
@@ -107,7 +107,7 @@ async def test_rerun_replacement_fails_if_thread_tail_changes(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request(app)
+            session, service_request(app)
         ).prepare_rerun_for_streaming(
             thread_id=UUID(thread["id"]),
             assistant_message_id=UUID(messages[-1]["id"]),
@@ -165,7 +165,7 @@ async def test_edit_replacement_fails_if_thread_tail_changes(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request(app)
+            session, service_request(app)
         ).prepare_edit_for_streaming(
             thread_id=UUID(thread["id"]),
             human_message_id=UUID(messages[0]["id"]),
@@ -224,7 +224,7 @@ async def test_rerun_replacement_requires_existing_human_turn_id(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request(app)
+            session, service_request(app)
         ).prepare_rerun_for_streaming(
             thread_id=UUID(thread["id"]),
             assistant_message_id=UUID(messages[-1]["id"]),

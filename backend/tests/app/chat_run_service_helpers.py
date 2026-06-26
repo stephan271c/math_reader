@@ -4,18 +4,8 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI
-from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.documents.alignment.service import (
-    AlignmentBuildOrReplaceResult,
-    AlignmentIndexService,
-)
-from app.documents.alignment.sources import AlignmentPageBuildSource
-from app.documents.models import DocumentAlignmentPage
 from doc_processing.selection.alignment import (
     ALIGNMENT_SHARD_VERSION,
     ALIGNMENT_VERSION,
@@ -53,15 +43,6 @@ class _FakeCheckpointHistory:
         return self.before_human_checkpoint_id
 
 
-def _service_request(
-    checkpoint_history: _FakeCheckpointHistory | None = None,
-) -> Any:
-    app = FastAPI()
-    if checkpoint_history is not None:
-        app.state.pdf_chat_checkpoint_history = checkpoint_history
-    return type("Request", (), {"app": app})()
-
-
 def _page_alignment_json(
     *,
     document_id: UUID,
@@ -84,56 +65,6 @@ def _page_alignment_json(
             ),
         },
     }
-
-
-async def _fake_build_or_replace_all_alignment_pages_from_source(
-    self: AlignmentIndexService,
-    *,
-    source: AlignmentPageBuildSource,
-    session: AsyncSession,
-    commit_on_success: bool = True,
-) -> AlignmentBuildOrReplaceResult:
-    del self, commit_on_success
-    document_id = source.document_id
-    source_hashes = source.source_hashes.as_alignment_json()
-    await session.execute(
-        delete(DocumentAlignmentPage).where(
-            DocumentAlignmentPage.document_id == document_id
-        )
-    )
-    session.add(
-        DocumentAlignmentPage(
-            document_id=document_id,
-            page_index=2,
-            alignment_version=ALIGNMENT_VERSION,
-            source_ocr_markdown_sha256=source_hashes["ocr_markdown_sha256"],
-            source_ocr_blocks_sha256=source_hashes["ocr_blocks_sha256"],
-            source_pdf_sha256=source_hashes["source_pdf_sha256"],
-            pdf_line_count=1,
-            mapped_line_count=1,
-            markdown_start_offset=7,
-            markdown_end_offset=20,
-            markdown_start_line=2,
-            markdown_end_line=3,
-            confidence="high",
-            alignment_json=_page_alignment_json(
-                document_id=document_id,
-                page_index=2,
-                source_hashes=source_hashes,
-                lines=[
-                    {
-                        "page_index": 2,
-                        "markdown_fragments": [
-                            {"markdown_offsets": {"start": 7, "end": 13}},
-                            {"markdown_offsets": {"start": 14, "end": 20}},
-                        ],
-                    }
-                ],
-            ),
-        )
-    )
-    await session.flush()
-    return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
 
 
 async def _fail_list_messages(

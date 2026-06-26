@@ -16,9 +16,7 @@ from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentStatus
 from app.projects.repository import ProjectsRepository
 from tests.app.factories import AppTestFactory
-from tests.app.chat_run_service_helpers import (
-    _service_request,
-)
+from tests.app.chat_request_helpers import service_request
 
 
 async def test_prepare_new_run_adds_sparse_project_document_added_context(
@@ -29,7 +27,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -44,7 +42,7 @@ async def test_prepare_new_run_adds_sparse_project_document_added_context(
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
@@ -66,7 +64,7 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
 
     async with session_factory() as session:
         first = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
@@ -96,7 +94,7 @@ async def test_prepare_new_run_rejects_malformed_prior_project_document_context(
             match="metadata is malformed",
         ):
             await ChatRunService(
-                session, _service_request()
+                session, service_request()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(message="What changed?"),
@@ -111,7 +109,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -160,7 +158,7 @@ async def test_prepare_new_run_rejects_prior_project_document_context_without_hu
             match="invalid generated context human message id None",
         ):
             await ChatRunService(
-                session, _service_request()
+                session, service_request()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(message="What changed?"),
@@ -175,7 +173,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -197,7 +195,7 @@ async def test_prepare_new_run_omits_project_document_context_for_add_then_remov
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
@@ -220,7 +218,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -236,7 +234,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
@@ -269,7 +267,7 @@ async def test_prepare_new_run_adds_project_document_changed_context_when_ocr_re
 
     async with session_factory() as session:
         unchanged = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Anything else?"),
@@ -286,7 +284,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -303,7 +301,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
 
     async with session_factory() as session:
         added = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What was added?"),
@@ -319,7 +317,7 @@ async def test_prepare_new_run_adds_changed_context_for_post_baseline_added_docu
 
     async with session_factory() as session:
         changed = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Is the new paper ready?"),
@@ -378,7 +376,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -394,7 +392,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     async with session_factory() as session:
         first_change = await ChatRunService(
             session,
-            _service_request(),
+            service_request(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Is OCR ready?"),
@@ -412,7 +410,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
     async with session_factory() as session:
         second_change = await ChatRunService(
             session,
-            _service_request(),
+            service_request(),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Did OCR content change?"),
@@ -425,7 +423,7 @@ async def test_prepare_new_run_adds_changed_context_for_checksum_only_update(
 
     async with session_factory() as session:
         unchanged = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="Anything else changed?"),
@@ -464,7 +462,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
     _, thread_id = await app_factory.create_thread(project_id=project_id)
 
     async with session_factory() as session:
-        await ChatRunService(session, _service_request()).prepare_new_run_for_streaming(
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(
                 message="First",
@@ -502,7 +500,7 @@ async def test_prepare_new_run_ignores_legacy_project_document_event_without_sna
 
     async with session_factory() as session:
         prepared = await ChatRunService(
-            session, _service_request()
+            session, service_request()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=ChatRunRequest(message="What changed?"),
@@ -558,7 +556,7 @@ async def test_prepare_new_run_rejects_old_baseline_without_snapshots(
             match="Persisted chat context baseline metadata is invalid",
         ):
             await ChatRunService(
-                session, _service_request()
+                session, service_request()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
                 payload=ChatRunRequest(message="What changed?"),
