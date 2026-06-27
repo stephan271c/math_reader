@@ -257,61 +257,66 @@ export function useAnnotationAutosave({
       backendDocumentId: string,
       operationId: string,
     ) => {
-      let capabilities: {
-        annotation: AnnotationCapability;
-        exportApi: ExportCapability;
-      };
+      let transientRefs: ViewerHighlightAnnotationRef[] = [];
+      let clearedTransientHighlights = false;
       try {
-        capabilities = requireAnnotationAutosaveCapabilities(
-          exportRef.current,
-          annotationRef.current,
-        );
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message === ANNOTATION_AUTOSAVE_CAPABILITY_ERROR
-        ) {
-          reportAnnotationAutosaveInvariantFailure({
+        let capabilities: {
+          annotation: AnnotationCapability;
+          exportApi: ExportCapability;
+        };
+        try {
+          capabilities = requireAnnotationAutosaveCapabilities(
+            exportRef.current,
+            annotationRef.current,
+          );
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message === ANNOTATION_AUTOSAVE_CAPABILITY_ERROR
+          ) {
+            reportAnnotationAutosaveInvariantFailure({
+              expectedBackendDocumentId: backendDocumentId,
+              operationId,
+              setViewerState,
+              viewerDocumentId,
+            });
+          } else {
+            throw error;
+          }
+          return;
+        }
+
+        transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
+        if (transientRefs.length) {
+          clearDocumentHighlights({
+            type: "viewer",
+            viewerDocumentId,
+          });
+          clearedTransientHighlights = true;
+        }
+
+        try {
+          await saveDocumentAnnotationsForAutosave({
+            annotation: capabilities.annotation,
+            apiUrl,
+            backendDocumentId,
+            exportApi: capabilities.exportApi,
+            operationId,
+            setViewerState,
+            viewerDocumentId,
+          });
+        } catch (error) {
+          reportAnnotationSaveFailure({
+            error,
             expectedBackendDocumentId: backendDocumentId,
             operationId,
             setViewerState,
             viewerDocumentId,
           });
-        } else {
-          throw error;
         }
-        return;
-      }
-
-      const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
-      if (transientRefs.length) {
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId,
-        });
-      }
-
-      try {
-        await saveDocumentAnnotationsForAutosave({
-          annotation: capabilities.annotation,
-          apiUrl,
-          backendDocumentId,
-          exportApi: capabilities.exportApi,
-          operationId,
-          setViewerState,
-          viewerDocumentId,
-        });
-      } catch (error) {
-        reportAnnotationSaveFailure({
-          error,
-          expectedBackendDocumentId: backendDocumentId,
-          operationId,
-          setViewerState,
-          viewerDocumentId,
-        });
       } finally {
         startedAnnotationSaveOperationsRef.current.delete(operationId);
-        if (transientRefs.length) {
+        if (clearedTransientHighlights) {
           restoreDocumentHighlights(viewerDocumentId, transientRefs);
         }
       }

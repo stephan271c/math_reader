@@ -1,3 +1,5 @@
+import { requireLocalUploadDocument } from "@/lib/pdf-viewer-state-invariants";
+
 export type ViewerDocumentStatus = "loading" | "loaded" | "error";
 
 export type ViewerDocumentUploadState =
@@ -396,25 +398,6 @@ export function viewerDocumentMatchesBackendDocumentId(
   return (
     backendDocumentIdForViewerId(state, viewerDocumentId) === backendDocumentId
   );
-}
-
-function requireLocalUploadDocument(
-  state: Pick<ViewerState, "documents">,
-  viewerDocumentId: string,
-  transitionName: string,
-): LocalViewerDocumentSession {
-  const current = state.documents[viewerDocumentId];
-  if (!current) {
-    throw new Error(
-      `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires an existing local upload session.`,
-    );
-  }
-  if (current.source !== "local-upload") {
-    throw new Error(
-      `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires a local upload session.`,
-    );
-  }
-  return current;
 }
 
 function requirePersistableDocument(

@@ -485,6 +485,43 @@ test("annotation autosave save boundary reports missing annotation capability", 
   assert.equal(lastToast()?.description, ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
 });
 
+test("annotation autosave releases capability-unavailable operation ids for retry", async (t) => {
+  const timers = installWindowTimers(t);
+  const consoleError = t.mock.method(console, "error", () => {});
+  const calls = installAnnotationSaveFetch(t);
+  t.mock.method(
+    crypto,
+    "randomUUID",
+    () =>
+      "00000000-0000-4000-8000-000000000001" as ReturnType<
+        typeof crypto.randomUUID
+      >,
+  );
+  const { controls, exportRef, getViewerState } = createAutosaveHarness({
+    exportApi: null,
+    uploadState: "synced",
+  });
+
+  controls.scheduleAnnotationAutosave("doc-1");
+  timers.flushAutosaveTimer();
+
+  await waitFor(() => {
+    assert.equal(annotationStatus(getViewerState()), "error");
+    assert.equal(controls.hasPendingAnnotationSave("doc-1"), false);
+  });
+  assert.equal(consoleError.mock.callCount(), 1);
+
+  exportRef.current = exportCapability;
+  controls.scheduleAnnotationAutosave("doc-1");
+  timers.flushAutosaveTimer();
+
+  await waitFor(() => {
+    assert.equal(calls.length, 1);
+    assert.equal(annotationStatus(getViewerState()), "saved");
+  });
+  assert.equal(annotationSaveRevision(getViewerState()), 1);
+});
+
 test("annotation autosave invariant failure skips stale backend documents", (t) => {
   const consoleError = t.mock.method(console, "error", () => {});
   let viewerState: ViewerState = {

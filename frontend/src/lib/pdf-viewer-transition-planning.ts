@@ -7,12 +7,11 @@ import {
   applyLocalUploadSynced,
   backendDocumentIdForViewerDocument,
   isPersistableViewerDocument,
-  type LocalViewerDocumentSession,
   type PersistableViewerDocumentSession,
-  type UploadingLocalViewerDocumentSession,
   type ViewerDocumentSession,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import { requireCurrentLocalUploadAttempt } from "@/lib/pdf-viewer-state-invariants";
 
 export type AnnotationSaveStartCommand = {
   type: "run-annotation-save";
@@ -81,25 +80,6 @@ export type LocalUploadCompletionPlan =
       command: null;
     };
 
-function requireLocalUploadDocument(
-  state: Pick<ViewerState, "documents">,
-  viewerDocumentId: string,
-  transitionName: string,
-): LocalViewerDocumentSession {
-  const current = state.documents[viewerDocumentId];
-  if (!current) {
-    throw new Error(
-      `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires an existing local upload session.`,
-    );
-  }
-  if (current.source !== "local-upload") {
-    throw new Error(
-      `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires a local upload session.`,
-    );
-  }
-  return current;
-}
-
 function isExplicitStaleUploadAttempt(
   document: ViewerDocumentSession | undefined,
   uploadAttemptId: string,
@@ -108,37 +88,6 @@ function isExplicitStaleUploadAttempt(
     document?.source === "local-upload" &&
     (document.upload.status !== "uploading" ||
       document.upload.attemptId !== uploadAttemptId)
-  );
-}
-
-function isUploadingLocalUploadDocument(
-  document: LocalViewerDocumentSession,
-): document is UploadingLocalViewerDocumentSession {
-  return document.upload.status === "uploading";
-}
-
-function requireCurrentLocalUploadAttempt(
-  state: Pick<ViewerState, "documents">,
-  viewerDocumentId: string,
-  uploadAttemptId: string,
-  transitionName: string,
-): UploadingLocalViewerDocumentSession {
-  const current = requireLocalUploadDocument(
-    state,
-    viewerDocumentId,
-    transitionName,
-  );
-  if (isUploadingLocalUploadDocument(current)) {
-    if (current.upload.attemptId !== uploadAttemptId) {
-      throw new Error(
-        `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires the current local upload attempt.`,
-      );
-    }
-    return current;
-  }
-
-  throw new Error(
-    `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires an uploading local upload session.`,
   );
 }
 
