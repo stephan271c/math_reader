@@ -42,6 +42,7 @@ import {
   normalizeActiveProjectId,
   planProjectTransition,
   projectSessionReducer,
+  projectTokensEqual,
   type ProjectOwnershipToken,
   type ProjectSessionAction,
   type ProjectSessionState,
@@ -58,6 +59,8 @@ export {
   normalizeActiveProjectId,
   planProjectTransition,
   projectSessionReducer,
+  projectTokenOwnsProject,
+  projectTokensEqual,
 } from "./project-transition";
 
 type ProjectTransitionResetHandlerSets = Record<
@@ -163,11 +166,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const isProjectOwnershipTokenCurrent = useCallback(
     (token: ProjectOwnershipToken) => {
-      const current = projectOwnershipTokenRef.current;
-      return (
-        current.projectId === token.projectId &&
-        current.revision === token.revision
-      );
+      return projectTokensEqual(projectOwnershipTokenRef.current, token);
     },
     [],
   );

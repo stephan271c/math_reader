@@ -2,7 +2,11 @@ import type { SetStateAction } from "react";
 
 import type { Message } from "@/lib/chat-types";
 import { upsertStreamingAssistantMessage } from "@/lib/chat-stream-state";
-import type { ProjectOwnershipToken } from "./project-transition";
+import {
+  projectTokenOwnsProject,
+  projectTokensEqual,
+  type ProjectOwnershipToken,
+} from "./project-transition";
 
 type ChatRunState = "idle" | "creatingThread" | "streaming" | "error";
 
@@ -178,12 +182,14 @@ function clearPendingThreadCreation(state: ChatSessionState): ChatSessionState {
   };
 }
 
-function projectTokensMatch(
-  left: PendingProjectToken | null,
-  right: PendingProjectToken,
+function projectActionOwnsProject(
+  projectId: string,
+  projectToken: PendingProjectToken,
+  options: { allowEmptyProject?: boolean } = {},
 ): boolean {
   return (
-    left?.projectId === right.projectId && left.revision === right.revision
+    (options.allowEmptyProject || Boolean(projectId)) &&
+    projectTokenOwnsProject(projectToken, projectId)
   );
 }
 
@@ -193,8 +199,9 @@ function activeProjectMatches(
   projectToken: PendingProjectToken,
 ): boolean {
   return (
+    projectActionOwnsProject(projectId, projectToken) &&
     state.activeProjectId === projectId &&
-    projectTokensMatch(state.activeProjectToken, projectToken)
+    projectTokensEqual(state.activeProjectToken, projectToken)
   );
 }
 
@@ -204,8 +211,9 @@ function pendingProjectTokenMatches(
   projectToken: PendingProjectToken,
 ): boolean {
   return (
+    projectActionOwnsProject(projectId, projectToken) &&
     state.pendingProjectId === projectId &&
-    projectTokensMatch(state.pendingProjectToken, projectToken)
+    projectTokensEqual(state.pendingProjectToken, projectToken)
   );
 }
 
@@ -330,6 +338,13 @@ export function chatSessionReducer(
         },
       };
     case "activeProjectChanged":
+      if (
+        !projectActionOwnsProject(action.projectId, action.projectToken, {
+          allowEmptyProject: true,
+        })
+      ) {
+        return state;
+      }
       return {
         ...state,
         activeProjectId: action.projectId,

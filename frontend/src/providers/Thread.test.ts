@@ -293,3 +293,67 @@ test("thread reducer resets state through project transition ownership", () => {
   assert.equal(reset.loading, false);
   assert.deepEqual(reset.threads, []);
 });
+
+test("thread reducer rejects project transition ownership mismatches", () => {
+  const token = projectToken("project-1", 1);
+  const currentState = {
+    activeProjectId: "project-1",
+    activeProjectToken: token,
+    loading: true,
+    threads: [threadFixture("thread-1", "project-1")],
+  };
+  const mismatchedReset = threadReducer(currentState, {
+    type: "activeProjectChanged",
+    projectId: "project-2",
+    projectToken: token,
+  });
+
+  assert.equal(mismatchedReset, currentState);
+});
+
+test("thread reducer accepts consistent empty project resets", () => {
+  const currentState = {
+    activeProjectId: "project-1",
+    activeProjectToken: projectToken("project-1", 1),
+    loading: true,
+    threads: [threadFixture("thread-1", "project-1")],
+  };
+  const emptyToken = projectToken("", 2);
+  const reset = threadReducer(currentState, {
+    type: "activeProjectChanged",
+    projectId: "",
+    projectToken: emptyToken,
+  });
+
+  assert.equal(reset.activeProjectId, "");
+  assert.deepEqual(reset.activeProjectToken, emptyToken);
+  assert.equal(reset.loading, false);
+  assert.deepEqual(reset.threads, []);
+});
+
+test("thread reducer rejects loaded thread data for empty project ownership", () => {
+  const emptyToken = projectToken("", 1);
+  const loadingEmptyProject = {
+    activeProjectId: "",
+    activeProjectToken: emptyToken,
+    loading: true,
+    threads: [],
+  };
+
+  const loadedWithData = threadReducer(loadingEmptyProject, {
+    type: "loaded",
+    projectId: "",
+    projectToken: emptyToken,
+    threads: [threadFixture("thread-1", "project-1")],
+  });
+  const loadedEmpty = threadReducer(loadingEmptyProject, {
+    type: "loaded",
+    projectId: "",
+    projectToken: emptyToken,
+    threads: [],
+  });
+
+  assert.equal(loadedWithData, loadingEmptyProject);
+  assert.equal(loadedEmpty.loading, false);
+  assert.deepEqual(loadedEmpty.threads, []);
+});

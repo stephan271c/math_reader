@@ -6,7 +6,9 @@ import {
   PROJECT_TRANSITION_RESET_ORDER,
   initialProjectSessionState,
   planProjectTransition,
+  projectTokenOwnsProject,
   projectSessionReducer,
+  projectTokensEqual,
 } from "@/providers/Project";
 
 function projectFixture(id: string): ProjectRead {
@@ -76,6 +78,29 @@ test("project transition reset order names provider ownership", () => {
     [...PROJECT_TRANSITION_RESET_ORDER],
     ["threadState", "viewerState", "chatState"],
   );
+});
+
+test("project ownership token helpers compare ownership narrowly", () => {
+  const token = { projectId: "project-1", revision: 1 };
+  const emptyToken = { projectId: "", revision: 1 };
+
+  assert.equal(
+    projectTokensEqual(token, { projectId: "project-1", revision: 1 }),
+    true,
+  );
+  assert.equal(
+    projectTokensEqual(token, { projectId: "project-1", revision: 2 }),
+    false,
+  );
+  assert.equal(
+    projectTokensEqual(token, { projectId: "project-2", revision: 1 }),
+    false,
+  );
+  assert.equal(projectTokensEqual(null, null), false);
+  assert.equal(projectTokenOwnsProject(token, "project-1"), true);
+  assert.equal(projectTokenOwnsProject(token, "project-2"), false);
+  assert.equal(projectTokenOwnsProject(emptyToken, ""), true);
+  assert.equal(projectTokenOwnsProject(emptyToken, "project-1"), false);
 });
 
 test("project session creates and selects active project atomically", () => {

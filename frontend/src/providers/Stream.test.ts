@@ -59,6 +59,11 @@ const projectOneToken = {
   revision: 1,
 };
 
+const projectTwoToken = {
+  projectId: "project-2",
+  revision: 1,
+};
+
 const projectAToken = {
   projectId: "project-a",
   revision: 1,
@@ -69,12 +74,19 @@ const projectBToken = {
   revision: 1,
 };
 
+const emptyProjectToken = {
+  projectId: "",
+  revision: 1,
+};
+
 const runOne = "run-1";
 const runTwo = "run-2";
 
 function tokenForProject(projectId: string) {
+  if (projectId === "project-2") return projectTwoToken;
   if (projectId === "project-a") return projectAToken;
   if (projectId === "project-b") return projectBToken;
+  if (projectId === "") return emptyProjectToken;
   return projectOneToken;
 }
 
@@ -645,6 +657,45 @@ test("stream provider first submit applies provisional messages before thread cr
   assert.deepEqual(appliedThreadMessages, [human]);
 });
 
+test("stream provider rejects mismatched project commands before side effects", async () => {
+  const events: string[] = [];
+  const controllerStore = controllerStoreFixture();
+
+  startSubmitTestMutation({
+    controllerStore,
+    context,
+    createThread: () => {
+      events.push("create");
+      return threadFixture("thread-new");
+    },
+    dispatch: (action) => {
+      events.push(action.type);
+    },
+    lastSentPdfContextByThread: new Map(),
+    messages: [],
+    projectId: "project-2",
+    projectToken: projectOneToken,
+    request: async () => {
+      events.push("backend");
+      return emptyStream();
+    },
+    runId: runOne,
+    selectThread: (threadId) => {
+      events.push(`select:${threadId}`);
+    },
+    upsertThreadAtTop: (thread) => {
+      events.push(`upsert:${thread.id}`);
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(events, []);
+  assert.equal(controllerStore.abortControllersByRunId.size, 0);
+  assert.equal(controllerStore.pendingRunIds.size, 0);
+  assert.equal(controllerStore.runIdsByThread.size, 0);
+});
+
 test("stream provider first submit skips thread selection when reducer rejects stale resolution", async () => {
   const events: string[] = [];
   let state = reduceChatSession(initialChatSessionState, {
@@ -1095,6 +1146,69 @@ test("raw chat reducer ignores old source events after same-project source token
   assert.equal(sourceChanged.activeProjectToken, nextSourceToken);
   assert.deepEqual(sourceChanged.messagesByThread, {});
   assert.equal(staleChunk, sourceChanged);
+});
+
+test("raw chat reducer rejects project transition ownership mismatches", () => {
+  const prior: typeof initialChatSessionState = {
+    ...initialChatSessionState,
+    activeProjectId: "project-1",
+    activeProjectToken: projectOneToken,
+    messagesByThread: {
+      "thread-1": [human],
+    },
+  };
+  const mismatchedReset = reduceChatSession(prior, {
+    type: "activeProjectChanged",
+    projectId: "project-2",
+    projectToken: projectOneToken,
+  });
+
+  assert.equal(mismatchedReset, prior);
+});
+
+test("raw chat reducer accepts empty reset without accepting empty-token data", () => {
+  const prior: typeof initialChatSessionState = {
+    ...initialChatSessionState,
+    activeProjectId: "project-1",
+    activeProjectToken: projectOneToken,
+    activeThreadId: "thread-1",
+    messagesByThread: {
+      "thread-1": [human],
+    },
+    pendingMessages: [human],
+    pendingProjectId: "project-1",
+    pendingProjectToken: projectOneToken,
+    pendingRunId: runOne,
+    pendingRunState: "creatingThread",
+  };
+  const reset = reduceChatSession(prior, {
+    type: "activeProjectChanged",
+    projectId: "",
+    projectToken: emptyProjectToken,
+  });
+  const loadedWithEmptyProject = reduceChatSession(reset, {
+    type: "messagesLoaded",
+    projectId: "",
+    projectToken: emptyProjectToken,
+    threadId: "thread-empty",
+    messages: [human],
+  });
+  const pendingWithEmptyProject = reduceChatSession(reset, {
+    type: "threadCreationStarted",
+    projectId: "",
+    projectToken: emptyProjectToken,
+    runId: runTwo,
+    messages: [human],
+  });
+
+  assert.equal(reset.activeProjectId, "");
+  assert.deepEqual(reset.activeProjectToken, emptyProjectToken);
+  assert.equal(reset.activeThreadId, null);
+  assert.deepEqual(reset.messagesByThread, {});
+  assert.deepEqual(reset.pendingMessages, []);
+  assert.equal(reset.pendingProjectId, null);
+  assert.equal(loadedWithEmptyProject, reset);
+  assert.equal(pendingWithEmptyProject, reset);
 });
 
 test("raw chat reducer ignores stale thread creation resolution after explicit stop", () => {

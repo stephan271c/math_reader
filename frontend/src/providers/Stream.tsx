@@ -144,9 +144,10 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
 
   useEffect(() => {
     const projectOwnershipToken = getProjectOwnershipToken();
+    const actionProjectId = projectOwnershipToken.projectId;
     dispatch({
       type: "activeThreadChanged",
-      projectId,
+      projectId: actionProjectId,
       projectToken: projectOwnershipToken,
       threadId: threadId ?? null,
     });
@@ -164,7 +165,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         if (!cancelled) {
           dispatch({
             type: "messagesLoaded",
-            projectId,
+            projectId: actionProjectId,
             projectToken: projectOwnershipToken,
             threadId,
             messages: items,
@@ -176,7 +177,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           logApiError("Failed to load chat messages", err);
           dispatch({
             type: "messagesLoadFailed",
-            projectId,
+            projectId: actionProjectId,
             projectToken: projectOwnershipToken,
             threadId,
             error: err instanceof Error ? err : new Error(String(err)),
@@ -201,10 +202,11 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       ? session.runIdByThread[targetThreadId]
       : session.pendingRunId;
     if (runId) {
+      const projectOwnershipToken = getProjectOwnershipToken();
       dispatch({
         type: "runStopped",
-        projectId,
-        projectToken: getProjectOwnershipToken(),
+        projectId: projectOwnershipToken.projectId,
+        projectToken: projectOwnershipToken,
         runId,
         threadId: targetThreadId,
       });
@@ -214,7 +216,6 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     controllerStore,
     getProjectOwnershipToken,
     dispatch,
-    projectId,
     session.pendingRunId,
     session.runIdByThread,
     threadId,
@@ -275,18 +276,18 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     (payload: SubmitPayload, options: SubmitOptions) => {
       const humanMessage = requireSubmitHumanMessage(payload);
       const context = options.context;
-      if (!projectId) {
+      const projectOwnershipToken = getProjectOwnershipToken();
+      if (!projectOwnershipToken.projectId) {
         throw new Error("Cannot submit chat run: active project is required.");
       }
 
-      const projectOwnershipToken = getProjectOwnershipToken();
       const runId = createChatRunId();
       chatMutationRunner.submit({
         context,
         humanMessage,
         messages,
         optimisticValues: options.optimisticValues,
-        projectId,
+        projectId: projectOwnershipToken.projectId,
         projectToken: projectOwnershipToken,
         runId,
         threadId: threadId ?? null,
@@ -297,7 +298,6 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       createChatRunId,
       getProjectOwnershipToken,
       messages,
-      projectId,
       threadId,
     ],
   );
@@ -311,7 +311,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         assistantMessageId,
         context,
         messages,
-        projectId,
+        projectId: projectOwnershipToken.projectId,
         projectToken: projectOwnershipToken,
         runId,
         threadId,
@@ -323,7 +323,6 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       getProjectOwnershipToken,
       isLoading,
       messages,
-      projectId,
       threadId,
     ],
   );
@@ -340,7 +339,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         humanMessageId,
         message: trimmedMessage,
         messages,
-        projectId,
+        projectId: projectOwnershipToken.projectId,
         projectToken: projectOwnershipToken,
         runId,
         threadId,
@@ -352,7 +351,6 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       getProjectOwnershipToken,
       isLoading,
       messages,
-      projectId,
       threadId,
     ],
   );

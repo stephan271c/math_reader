@@ -22,7 +22,10 @@ import { logApiError } from "@/lib/frontend-logger";
 import { toast } from "sonner";
 import type { ChatSessionAction } from "./chat-session-state";
 import type { SubmitOptions } from "./stream-contracts";
-import type { ProjectOwnershipToken } from "./project-transition";
+import {
+  projectTokenOwnsProject,
+  type ProjectOwnershipToken,
+} from "./project-transition";
 
 type ChatSessionDispatch = (action: ChatSessionAction) => boolean | void;
 
@@ -289,6 +292,13 @@ function assertMutationAccepted(accepted: boolean): void {
   if (!accepted) {
     throw createSupersededMutationAbortError();
   }
+}
+
+function mutationCommandOwnsProject(command: ChatMutationCommand): boolean {
+  return (
+    Boolean(command.projectId) &&
+    projectTokenOwnsProject(command.projectToken, command.projectId)
+  );
 }
 
 function nextMessagesForCommand(command: ChatMutationCommand): Message[] {
@@ -613,6 +623,10 @@ function runChatMutationCommand(
   api: ChatMutationBackend,
   command: ChatMutationCommand,
 ): void {
+  if (!mutationCommandOwnsProject(command)) {
+    return;
+  }
+
   const previousMessages = command.messages;
   const nextMessages = nextMessagesForCommand(command);
   let resolvedThreadId: string | null = null;

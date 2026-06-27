@@ -6,6 +6,23 @@ export type ProjectOwnershipToken = Readonly<{
   revision: number;
 }>;
 
+export function projectTokensEqual(
+  left: ProjectOwnershipToken | null | undefined,
+  right: ProjectOwnershipToken | null | undefined,
+): boolean {
+  if (!left || !right) {
+    return false;
+  }
+  return left.projectId === right.projectId && left.revision === right.revision;
+}
+
+export function projectTokenOwnsProject(
+  token: ProjectOwnershipToken,
+  projectId: string,
+): boolean {
+  return token.projectId === projectId;
+}
+
 export type ProjectDocumentListState = {
   documents: DocumentRead[];
   error: unknown | null;

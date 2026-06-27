@@ -11,7 +11,11 @@ import {
 import { listProjectChatThreadsForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
 import { useProject } from "./Project";
-import type { ProjectOwnershipToken } from "./project-transition";
+import {
+  projectTokenOwnsProject,
+  projectTokensEqual,
+  type ProjectOwnershipToken,
+} from "./project-transition";
 
 interface ThreadContextType {
   loadThreads: () => Promise<ChatThread[]>;
@@ -79,15 +83,6 @@ function upsertThreadAtTopInList(
   return [thread, ...threads.filter((item) => item.id !== thread.id)];
 }
 
-function projectTokensMatch(
-  left: ProjectOwnershipToken | null,
-  right: ProjectOwnershipToken,
-): boolean {
-  return (
-    left?.projectId === right.projectId && left.revision === right.revision
-  );
-}
-
 function threadLoadMatches(
   state: ThreadState,
   action: Extract<
@@ -96,8 +91,9 @@ function threadLoadMatches(
   >,
 ): boolean {
   return (
+    projectTokenOwnsProject(action.projectToken, action.projectId) &&
     state.activeProjectId === action.projectId &&
-    projectTokensMatch(state.activeProjectToken, action.projectToken)
+    projectTokensEqual(state.activeProjectToken, action.projectToken)
   );
 }
 
@@ -106,8 +102,10 @@ function threadMutationMatches(
   action: Extract<ThreadAction, { type: "removeThread" | "upsertThreadAtTop" }>,
 ): boolean {
   return (
+    Boolean(action.projectId) &&
+    projectTokenOwnsProject(action.projectToken, action.projectId) &&
     state.activeProjectId === action.projectId &&
-    projectTokensMatch(state.activeProjectToken, action.projectToken)
+    projectTokensEqual(state.activeProjectToken, action.projectToken)
   );
 }
 
@@ -117,9 +115,12 @@ export function threadReducer(
 ): ThreadState {
   switch (action.type) {
     case "activeProjectChanged":
+      if (!projectTokenOwnsProject(action.projectToken, action.projectId)) {
+        return state;
+      }
       if (
         state.activeProjectId === action.projectId &&
-        projectTokensMatch(state.activeProjectToken, action.projectToken) &&
+        projectTokensEqual(state.activeProjectToken, action.projectToken) &&
         !action.force
       ) {
         return state;
@@ -136,7 +137,10 @@ export function threadReducer(
       }
       return { ...state, loading: true };
     case "loaded":
-      if (!threadLoadMatches(state, action)) {
+      if (
+        !threadLoadMatches(state, action) ||
+        (!action.projectId && action.threads.length > 0)
+      ) {
         return state;
       }
       return { ...state, loading: false, threads: action.threads };
@@ -180,7 +184,9 @@ export function ThreadProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(threadReducer, {
     activeProjectId: projectId,
     activeProjectToken:
-      initialProjectToken.projectId === projectId ? initialProjectToken : null,
+      projectTokenOwnsProject(initialProjectToken, projectId)
+        ? initialProjectToken
+        : null,
     loading: false,
     threads: [],
   });
