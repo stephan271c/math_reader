@@ -3,10 +3,7 @@ import {
   documentProcessingRetryIntentsForDocument,
   type DocumentProcessingRetryIntent,
 } from "@/lib/document-processing-retry-intents";
-import {
-  documentStatusLabel,
-  documentStatusLabelForDocument,
-} from "@/lib/document-status";
+import { documentStatusLabelForDocument } from "@/lib/document-status";
 import type {
   ViewerDocumentSnapshot,
   ViewerState,
@@ -97,7 +94,7 @@ function projectDocumentStatusLabel(
     viewerDocument?.status === "loading" ||
     viewerDocument?.status === "error"
   ) {
-    return documentStatusLabel(viewerDocument.status);
+    return viewerDocument.status;
   }
 
   return documentStatusLabelForDocument(document);

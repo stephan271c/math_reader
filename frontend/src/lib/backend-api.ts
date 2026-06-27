@@ -21,6 +21,7 @@ import type {
   DocumentChatAnchorCreate,
   DocumentChatAnchorRead,
   DocumentRead,
+  DocumentStatus,
   DocumentStatementCatalogItem,
   DocumentStatementDetailRead,
   ExtractionPipelineConfig,
@@ -30,7 +31,7 @@ import type {
 } from "./api-client/types.gen";
 import { toApiError } from "./api-errors";
 
-export type { DocumentRead, ProjectRead };
+export type { DocumentRead, DocumentStatus, ProjectRead };
 export type {
   DocumentAnnotationMetadata,
   DocumentChatAnchorCreate,

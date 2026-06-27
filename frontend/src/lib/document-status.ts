@@ -1,55 +1,99 @@
-import { type DocumentRead } from "./backend-api";
+import { type DocumentRead, type DocumentStatus } from "./backend-api";
 
 type DocumentProcessingProgress = NonNullable<
   DocumentRead["processing_progress"]
 >;
 
+export type DocumentStatusRetryCategory = "ocr" | "statements" | "indexing";
+
+interface DocumentStatusMetadata {
+  label: string;
+  processing: boolean;
+  retryCategory: DocumentStatusRetryCategory | null;
+}
+
+const DOCUMENT_STATUS_METADATA = {
+  uploaded: {
+    label: "Uploaded",
+    processing: false,
+    retryCategory: null,
+  },
+  ocr_pending: {
+    label: "OCR pending",
+    processing: true,
+    retryCategory: null,
+  },
+  ocr_ready: {
+    label: "OCR complete",
+    processing: false,
+    retryCategory: null,
+  },
+  statements_pending: {
+    label: "Extracting statements",
+    processing: true,
+    retryCategory: null,
+  },
+  statements_ready: {
+    label: "Statements ready",
+    processing: false,
+    retryCategory: null,
+  },
+  indexing_pending: {
+    label: "Indexing",
+    processing: true,
+    retryCategory: null,
+  },
+  chunks_pending: {
+    label: "Indexing",
+    processing: true,
+    retryCategory: null,
+  },
+  indexed: {
+    label: "Ready",
+    processing: false,
+    retryCategory: null,
+  },
+  failed: {
+    label: "OCR failed",
+    processing: false,
+    retryCategory: "ocr",
+  },
+  statement_failed: {
+    label: "Statement extraction failed",
+    processing: false,
+    retryCategory: "statements",
+  },
+  indexing_failed: {
+    label: "Indexing failed",
+    processing: false,
+    retryCategory: "indexing",
+  },
+} satisfies Record<DocumentStatus, DocumentStatusMetadata>;
+
+function documentStatusMetadata(status: DocumentStatus): DocumentStatusMetadata {
+  return DOCUMENT_STATUS_METADATA[status];
+}
+
 export function isDocumentRetryableFailure(
   document: Pick<DocumentRead, "status">,
 ): boolean {
-  return (
-    document.status === "failed" ||
-    document.status === "statement_failed" ||
-    document.status === "indexing_failed"
-  );
+  return documentStatusRetryCategory(document.status) !== null;
 }
 
 export function isDocumentProcessing(
   document: Pick<DocumentRead, "status">,
 ): boolean {
-  return (
-    document.status === "ocr_pending" ||
-    document.status === "statements_pending" ||
-    document.status === "indexing_pending" ||
-    document.status === "chunks_pending"
-  );
+  return documentStatusMetadata(document.status).processing;
 }
 
-export function documentStatusLabel(status: string): string {
-  switch (status) {
-    case "failed":
-      return "OCR failed";
-    case "ocr_pending":
-      return "OCR pending";
-    case "ocr_ready":
-      return "OCR complete";
-    case "statements_pending":
-      return "Extracting statements";
-    case "statements_ready":
-      return "Statements ready";
-    case "indexing_pending":
-      return "Indexing";
-    case "chunks_pending":
-      return "Indexing";
-    case "indexed":
-      return "Ready";
-    case "statement_failed":
-      return "Statement extraction failed";
-    case "indexing_failed":
-      return "Indexing failed";
-    default:
-      return status;
-  }
+export function documentStatusRetryCategory(
+  status: DocumentStatus,
+): DocumentStatusRetryCategory | null {
+  return documentStatusMetadata(status).retryCategory;
+}
+
+export function documentStatusLabel(status: DocumentStatus): string {
+  return documentStatusMetadata(status).label;
 }
 
 function isStatementExtractionProgress(

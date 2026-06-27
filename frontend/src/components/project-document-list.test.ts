@@ -250,6 +250,42 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
   assert.deepEqual(closedDocumentIds, ["temp-1"]);
 });
 
+test("buildProjectDocumentListItems keeps viewer-local status labels separate from backend labels", () => {
+  const loadingDocument = documentFixture("doc-loading");
+  const errorDocument = documentFixture("doc-error");
+
+  const items = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    isReady: true,
+    onRetryProcessing: () => {},
+    openDocument: () => {},
+    projectDocuments: [loadingDocument, errorDocument],
+    retryingDocumentIds: new Set(),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {
+        [loadingDocument.id]: createProjectViewerDocumentSnapshot({
+          id: loadingDocument.id,
+          name: loadingDocument.title,
+          status: "loading",
+          error: null,
+        }),
+        [errorDocument.id]: createProjectViewerDocumentSnapshot({
+          id: errorDocument.id,
+          name: errorDocument.title,
+          status: "error",
+          error: "Failed to load document.",
+        }),
+      },
+      openDocumentIds: [],
+    },
+  });
+
+  assert.equal(items[0]?.statusLabel, "loading");
+  assert.equal(items[1]?.statusLabel, "error");
+});
+
 test("buildProjectDocumentListItems exposes statement extraction retry actions", () => {
   const document: DocumentRead = {
     ...documentFixture("doc-1"),
