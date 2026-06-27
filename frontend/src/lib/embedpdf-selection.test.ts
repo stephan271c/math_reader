@@ -478,6 +478,55 @@ test("applies explicit empty and null resolved OCR metadata", () => {
   );
 });
 
+test("rejects invalid resolved OCR pending selection payloads", () => {
+  const rawSelection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc",
+    },
+    document_title: "Active Paper.pdf",
+    pages: [{ page_index: 0, rects: [{ x0: 1, y0: 2, x1: 3, y1: 4 }] }],
+    text: "raw pdf text",
+  });
+  const validResolved = {
+    document_id: "doc-1",
+    text: "resolved markdown",
+    raw_pdf_text: "raw pdf text",
+    sentence_indices: [],
+    source_offsets: { start: null, end: null },
+    resolved_pages: [
+      { page_index: 1, rects: [{ x0: 4, y0: 5, x1: 6, y1: 7 }] },
+    ],
+    statements: [],
+    selection_expansion: null,
+    matched_page_indices: [0],
+    line_regions: [],
+    matched_blocks_by_page: [],
+    text_match_score: 0.95,
+    resolution_method: "alignment",
+    debug_metrics: null,
+  };
+
+  assert.throws(
+    () =>
+      pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
+        ...validResolved,
+        text: " \n\t ",
+      }),
+    /Pending selection text must contain non-whitespace characters/,
+  );
+  assert.throws(
+    () =>
+      pendingSelectionFromResolvedSelection(rawSelection, "doc-1", {
+        ...validResolved,
+        resolved_pages: [
+          { page_index: 1, rects: [{ x0: 4, y0: 5, x1: 4, y1: 7 }] },
+        ],
+      }),
+    /Pending selection rect 0 on page 1 must have finite positive dimensions/,
+  );
+});
+
 test("falls back to raw pending selection when resolution fails", () => {
   const rawSelection = createPendingSelection({
     identity: {

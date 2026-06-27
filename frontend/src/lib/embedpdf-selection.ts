@@ -1,6 +1,7 @@
 import {
   applyResolvedPendingSelectionData,
   createPendingSelection,
+  isPendingSelectionValidationError,
   reidentifyPendingSelection,
   type PendingSelection,
   type SelectionPage,
@@ -116,15 +117,24 @@ export function buildPendingSelectionFromEmbedPdf(
     return null;
   }
 
-  return createPendingSelection({
-    identity: {
-      type: "viewer",
-      viewerDocumentId: documentId,
-    },
-    ...(documentTitle?.trim() ? { document_title: documentTitle.trim() } : {}),
-    pages,
-    text,
-  });
+  try {
+    return createPendingSelection({
+      identity: {
+        type: "viewer",
+        viewerDocumentId: documentId,
+      },
+      ...(documentTitle?.trim()
+        ? { document_title: documentTitle.trim() }
+        : {}),
+      pages,
+      text,
+    });
+  } catch (error) {
+    if (isPendingSelectionValidationError(error)) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export function pendingSelectionFromResolvedSelection(

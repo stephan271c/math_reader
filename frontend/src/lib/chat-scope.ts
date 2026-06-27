@@ -133,6 +133,13 @@ export type PendingSelectionDocumentIdentity =
     };
 
 const pendingSelectionBrand: unique symbol = Symbol("PendingSelection");
+const pendingSelectionValidationErrorBrand: unique symbol = Symbol(
+  "PendingSelectionValidationError",
+);
+
+type PendingSelectionValidationError = Error & {
+  readonly [pendingSelectionValidationErrorBrand]: true;
+};
 
 export interface PendingSelectionInput {
   identity: PendingSelectionDocumentIdentity;
@@ -167,6 +174,25 @@ const pendingSelectionInputKeys = new Set<string>([
   "statements",
   "debug_metrics",
 ]);
+
+function throwPendingSelectionValidationError(message: string): never {
+  const error = new Error(message) as PendingSelectionValidationError;
+  Object.defineProperty(error, pendingSelectionValidationErrorBrand, {
+    enumerable: false,
+    value: true,
+  });
+  throw error;
+}
+
+export function isPendingSelectionValidationError(
+  error: unknown,
+): error is Error {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    pendingSelectionValidationErrorBrand in error
+  );
+}
 
 const viewerPendingSelectionIdentityKeys = new Set<string>([
   "type",
@@ -235,6 +261,86 @@ function canonicalizePendingSelectionIdentity(
   }
 }
 
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function canonicalizePendingSelectionRect(
+  rect: SelectionRect,
+  pageIndex: number,
+  rectIndex: number,
+): SelectionRect {
+  if (typeof rect !== "object" || rect === null) {
+    throwPendingSelectionValidationError(
+      `Pending selection rect ${rectIndex} on page ${pageIndex} must be an object.`,
+    );
+  }
+
+  const { x0, y0, x1, y1 } = rect;
+  if (
+    !finiteNumber(x0) ||
+    !finiteNumber(y0) ||
+    !finiteNumber(x1) ||
+    !finiteNumber(y1)
+  ) {
+    throwPendingSelectionValidationError(
+      `Pending selection rect ${rectIndex} on page ${pageIndex} must have finite coordinates.`,
+    );
+  }
+
+  const width = x1 - x0;
+  const height = y1 - y0;
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height)
+  ) {
+    throwPendingSelectionValidationError(
+      `Pending selection rect ${rectIndex} on page ${pageIndex} must have finite positive dimensions.`,
+    );
+  }
+
+  return { x0, y0, x1, y1 };
+}
+
+function canonicalizePendingSelectionPages(
+  pages: SelectionPage[],
+): SelectionPage[] {
+  if (!Array.isArray(pages) || pages.length === 0) {
+    throwPendingSelectionValidationError(
+      "Pending selection pages must be a non-empty array.",
+    );
+  }
+
+  return pages.map((page, pageOffset) => {
+    if (typeof page !== "object" || page === null) {
+      throwPendingSelectionValidationError(
+        `Pending selection page ${pageOffset} must be an object.`,
+      );
+    }
+
+    if (!Number.isInteger(page.page_index) || page.page_index < 0) {
+      throwPendingSelectionValidationError(
+        `Pending selection page ${pageOffset} must have a non-negative integer page_index.`,
+      );
+    }
+
+    if (!Array.isArray(page.rects) || page.rects.length === 0) {
+      throwPendingSelectionValidationError(
+        `Pending selection page ${page.page_index} must have at least one rect.`,
+      );
+    }
+
+    return {
+      page_index: page.page_index,
+      rects: page.rects.map((rect, rectIndex) =>
+        canonicalizePendingSelectionRect(rect, page.page_index, rectIndex),
+      ),
+    };
+  });
+}
+
 export function createPendingSelection<const T extends PendingSelectionInput>(
   input: ExactPendingSelectionInput<T>,
 ): PendingSelection {
@@ -244,10 +350,19 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
     }
   }
 
+  const identity = canonicalizePendingSelectionIdentity(input.identity);
+  if (typeof input.text !== "string" || input.text.trim().length === 0) {
+    throwPendingSelectionValidationError(
+      "Pending selection text must contain non-whitespace characters.",
+    );
+  }
+  const pages = canonicalizePendingSelectionPages(input.pages);
+
   return Object.defineProperty(
     {
       ...input,
-      identity: canonicalizePendingSelectionIdentity(input.identity),
+      identity,
+      pages,
     },
     pendingSelectionBrand,
     {

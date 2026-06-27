@@ -11,14 +11,25 @@ import type {
   PdfChatMessage,
 } from "@/lib/chat-types";
 
+const finiteNumberSchema = z.number().refine((value) => Number.isFinite(value));
 const selectionRectSchema = z
   .object({
-    x0: z.number(),
-    y0: z.number(),
-    x1: z.number(),
-    y1: z.number(),
+    x0: finiteNumberSchema,
+    y0: finiteNumberSchema,
+    x1: finiteNumberSchema,
+    y1: finiteNumberSchema,
   })
-  .passthrough();
+  .passthrough()
+  .refine((rect) => {
+    const width = rect.x1 - rect.x0;
+    const height = rect.y1 - rect.y0;
+    return (
+      width > 0 &&
+      height > 0 &&
+      Number.isFinite(width) &&
+      Number.isFinite(height)
+    );
+  });
 const selectionPageSchema = z
   .object({
     page_index: z.number().int().min(0),
@@ -30,7 +41,7 @@ const selectionMetadataSchema = z
     document_id: z.string().min(1),
     document_title: z.string().optional().nullable(),
     pages: z.array(selectionPageSchema).min(1),
-    text: z.string().min(1),
+    text: z.string().refine((text) => text.trim().length > 0),
   })
   .passthrough();
 

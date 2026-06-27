@@ -508,6 +508,12 @@ test("decodePersistedUiParts drops malformed citation data parts", () => {
 });
 
 test("metadata decoders drop malformed selection and blank citation context", () => {
+  const validSelection = {
+    document_id: "doc-1",
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  };
+
   assert.equal(
     decodeMessageSelection(
       chatMessage(
@@ -523,6 +529,38 @@ test("metadata decoders drop malformed selection and blank citation context", ()
     ),
     undefined,
   );
+  assert.equal(
+    decodeMessageSelection(
+      chatMessage(
+        {
+          selection: { ...validSelection, text: " \n\t " },
+        },
+        "human",
+      ),
+    ),
+    undefined,
+  );
+  for (const rect of [
+    { x0: Number.POSITIVE_INFINITY, y0: 0, x1: 1, y1: 1 },
+    { x0: 1, y0: 0, x1: 1, y1: 1 },
+    { x0: 2, y0: 0, x1: 1, y1: 1 },
+    { x0: -Number.MAX_VALUE, y0: 0, x1: Number.MAX_VALUE, y1: 1 },
+  ]) {
+    assert.equal(
+      decodeMessageSelection(
+        chatMessage(
+          {
+            selection: {
+              ...validSelection,
+              pages: [{ page_index: 0, rects: [rect] }],
+            },
+          },
+          "human",
+        ),
+      ),
+      undefined,
+    );
+  }
   assert.equal(
     decodeCitationContext(
       chatMessage({

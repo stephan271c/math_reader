@@ -118,6 +118,123 @@ test("pending selection keeps local identity separate from API document id", () 
   assert.equal(buildRunContext("project-1", selection).selection, null);
 });
 
+test("pending selection rejects invalid text and geometry", () => {
+  const validInput = () => ({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  assert.throws(
+    () => createPendingSelection({ ...validInput(), text: " \n\t " }),
+    /Pending selection text must contain non-whitespace characters/,
+  );
+  assert.throws(
+    () => createPendingSelection({ ...validInput(), pages: [] }),
+    /Pending selection pages must be a non-empty array/,
+  );
+  assert.throws(
+    () =>
+      createPendingSelection({
+        ...validInput(),
+        pages: [
+          { page_index: -1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] },
+        ],
+      }),
+    /non-negative integer page_index/,
+  );
+  assert.throws(
+    () =>
+      createPendingSelection({
+        ...validInput(),
+        pages: [{ page_index: 0, rects: [] }],
+      }),
+    /must have at least one rect/,
+  );
+  assert.throws(
+    () =>
+      createPendingSelection({
+        ...validInput(),
+        pages: [
+          {
+            page_index: 0,
+            rects: [{ x0: Number.NaN, y0: 0, x1: 1, y1: 1 }],
+          },
+        ],
+      }),
+    /must have finite coordinates/,
+  );
+  assert.throws(
+    () =>
+      createPendingSelection({
+        ...validInput(),
+        pages: [
+          {
+            page_index: 0,
+            rects: [{ x0: 1, y0: 0, x1: 1, y1: 1 }],
+          },
+        ],
+      }),
+    /must have finite positive dimensions/,
+  );
+  assert.throws(
+    () =>
+      createPendingSelection({
+        ...validInput(),
+        pages: [
+          {
+            page_index: 0,
+            rects: [
+              {
+                x0: -Number.MAX_VALUE,
+                y0: 0,
+                x1: Number.MAX_VALUE,
+                y1: 1,
+              },
+            ],
+          },
+        ],
+      }),
+    /must have finite positive dimensions/,
+  );
+});
+
+test("pending selection re-owns page and rect geometry while preserving order", () => {
+  const firstRect = { x0: 0, y0: 0, x1: 1, y1: 1 };
+  const firstPage = { page_index: 1, rects: [firstRect] };
+  const duplicatePage = {
+    page_index: 1,
+    rects: [{ x0: 2, y0: 2, x1: 3, y1: 3 }],
+  };
+  const pages = [firstPage, duplicatePage];
+
+  const selection = createPendingSelection({
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages,
+    text: "Selected text",
+  });
+
+  assert.notEqual(selection.pages, pages);
+  assert.notEqual(selection.pages[0], firstPage);
+  assert.notEqual(selection.pages[0]?.rects, firstPage.rects);
+  assert.notEqual(selection.pages[0]?.rects[0], firstRect);
+
+  firstRect.x1 = 99;
+  firstPage.rects.push({ x0: 4, y0: 4, x1: 5, y1: 5 });
+  pages.push({ page_index: 0, rects: [{ x0: 6, y0: 6, x1: 7, y1: 7 }] });
+
+  assert.deepEqual(selection.pages, [
+    { page_index: 1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] },
+    { page_index: 1, rects: [{ x0: 2, y0: 2, x1: 3, y1: 3 }] },
+  ]);
+});
+
 test("pending selection rejects nested viewer identity document id", () => {
   const identity = {
     type: "viewer" as const,
@@ -498,6 +615,34 @@ test("resolved pending selection data applies explicit empty and null fields", (
       statements: [],
       debug_metrics: null,
     },
+  );
+});
+
+test("resolved pending selection data preserves factory invariants", () => {
+  const selection = createPendingSelection({
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+    text: "Selected text",
+  });
+
+  assert.throws(
+    () =>
+      applyResolvedPendingSelectionData(selection, {
+        text: "   ",
+      }),
+    /Pending selection text must contain non-whitespace characters/,
+  );
+  assert.throws(
+    () =>
+      applyResolvedPendingSelectionData(selection, {
+        pages: [{ page_index: 1, rects: [{ x0: 4, y0: 5, x1: 3, y1: 7 }] }],
+        text: "Resolved text",
+      }),
+    /Pending selection rect 0 on page 1 must have finite positive dimensions/,
   );
 });
 

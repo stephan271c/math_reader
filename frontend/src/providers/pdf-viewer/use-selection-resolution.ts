@@ -8,7 +8,10 @@ import {
 import { toast } from "sonner";
 
 import { resolveDocumentSelection } from "@/lib/backend-api";
-import type { PendingSelection } from "@/lib/chat-scope";
+import {
+  isPendingSelectionValidationError,
+  type PendingSelection,
+} from "@/lib/chat-scope";
 import {
   buildPendingSelectionFromEmbedPdf,
   pendingSelectionFromResolutionFailure,
@@ -167,13 +170,7 @@ export function useSelectionResolution({
         return;
       }
 
-      let resolved: Awaited<ReturnType<typeof resolveDocumentSelection>>;
-      try {
-        resolved = await resolveDocumentSelection(apiUrl, backendDocumentId, {
-          pages: rawSelection.pages,
-          text: rawSelection.text,
-        });
-      } catch (error) {
+      const applyResolutionFailureFallback = (error: unknown) => {
         if (!isActiveSelectionRequest(requestId)) {
           return;
         }
@@ -196,10 +193,35 @@ export function useSelectionResolution({
           description:
             "Using raw PDF text because OCR or alignment is unavailable.",
         });
+      };
+
+      let resolved: Awaited<ReturnType<typeof resolveDocumentSelection>>;
+      try {
+        resolved = await resolveDocumentSelection(apiUrl, backendDocumentId, {
+          pages: rawSelection.pages,
+          text: rawSelection.text,
+        });
+      } catch (error) {
+        applyResolutionFailureFallback(error);
         return;
       }
 
       if (!isActiveSelectionRequest(requestId)) {
+        return;
+      }
+
+      let resolvedSelection: PendingSelection;
+      try {
+        resolvedSelection = pendingSelectionFromResolvedSelection(
+          rawSelection,
+          backendDocumentId,
+          resolved,
+        );
+      } catch (error) {
+        if (!isPendingSelectionValidationError(error)) {
+          throw error;
+        }
+        applyResolutionFailureFallback(error);
         return;
       }
 
@@ -219,11 +241,7 @@ export function useSelectionResolution({
         if (!isActiveSelectionRequest(requestId)) {
           return current;
         }
-        return pendingSelectionFromResolvedSelection(
-          rawSelection,
-          backendDocumentId,
-          resolved,
-        );
+        return resolvedSelection;
       });
     },
     [
