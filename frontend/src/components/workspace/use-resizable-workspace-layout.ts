@@ -303,6 +303,10 @@ export function useResizableWorkspaceLayout() {
       event: ReactPointerEvent<HTMLButtonElement>,
     ) => {
       event.preventDefault();
+      if (resizeStateRef.current !== null) {
+        return;
+      }
+
       event.currentTarget.setPointerCapture(event.pointerId);
       resizeStateRef.current = {
         target,

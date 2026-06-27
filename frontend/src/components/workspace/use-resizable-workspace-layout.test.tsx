@@ -15,11 +15,13 @@ function installPointerCaptureTestDoubles() {
     HTMLButtonElement.prototype.hasPointerCapture;
   const originalReleasePointerCapture =
     HTMLButtonElement.prototype.releasePointerCapture;
+  const setPointerCapturePointerIds: number[] = [];
   let releasePointerCaptureCalls = 0;
 
   Object.defineProperty(HTMLButtonElement.prototype, "setPointerCapture", {
     configurable: true,
     value(pointerId: number) {
+      setPointerCapturePointerIds.push(pointerId);
       capturedPointerIds.add(pointerId);
     },
   });
@@ -38,6 +40,9 @@ function installPointerCaptureTestDoubles() {
   });
 
   return {
+    get setPointerCapturePointerIds() {
+      return [...setPointerCapturePointerIds];
+    },
     get releasePointerCaptureCalls() {
       return releasePointerCaptureCalls;
     },
@@ -161,6 +166,7 @@ function renderResizeHarness() {
         style={layout.workspaceStyle}
       >
         <button type="button">Resize left</button>
+        <button type="button">Resize right</button>
       </div>
     );
   }
@@ -168,6 +174,9 @@ function renderResizeHarness() {
   const view = render(<ResizeHarness />);
   const workspace = view.getByTestId("workspace");
   const resizeButton = view.getByRole("button", { name: "Resize left" });
+  const rightResizeButton = view.getByRole("button", {
+    name: "Resize right",
+  });
   workspace.getBoundingClientRect = () => workspaceRect(1400);
 
   return {
@@ -178,6 +187,7 @@ function renderResizeHarness() {
       return latestLayout;
     },
     resizeButton,
+    rightResizeButton,
     workspace,
   };
 }
@@ -193,6 +203,23 @@ function startLeftResize({
     harness.latestLayout?.startResize("left", {
       clientX: 500,
       currentTarget: harness.resizeButton,
+      pointerId,
+      preventDefault: () => {},
+    } as ReactPointerEvent<HTMLButtonElement>);
+  });
+}
+
+function startRightResize({
+  harness,
+  pointerId,
+}: {
+  harness: ReturnType<typeof renderResizeHarness>;
+  pointerId: number;
+}) {
+  act(() => {
+    harness.latestLayout?.startResize("right", {
+      clientX: 500,
+      currentTarget: harness.rightResizeButton,
       pointerId,
       preventDefault: () => {},
     } as ReactPointerEvent<HTMLButtonElement>);
@@ -309,6 +336,86 @@ test("workspace pointer resize ignores mismatched pointer moves", async () => {
     await waitFor(() => {
       assert.equal(harness.latestLayout?.resizingTarget, null);
     });
+    assert.equal(pointerCapture.releasePointerCaptureCalls, 1);
+  } finally {
+    pointerCapture.restore();
+    localStorageSetItem.restore();
+  }
+});
+
+test("workspace pointer resize rejects a second pointerdown while active", async () => {
+  const pointerCapture = installPointerCaptureTestDoubles();
+  const localStorageSetItem = installLocalStorageSetItemSpy();
+
+  try {
+    const harness = renderResizeHarness();
+    await waitForInitialLayoutStorage(localStorageSetItem);
+
+    startLeftResize({ harness, pointerId: 41 });
+
+    await waitForActiveResize(harness);
+    assert.deepEqual(pointerCapture.setPointerCapturePointerIds, [41]);
+
+    act(() => {
+      dispatchWindowPointerEvent("pointermove", {
+        clientX: 580,
+        pointerId: 41,
+      });
+    });
+
+    await flushAnimationFrame();
+
+    assert.equal(
+      harness.workspace.style.getPropertyValue("--workspace-left-width"),
+      "400px",
+    );
+
+    startRightResize({ harness, pointerId: 42 });
+
+    assert.deepEqual(pointerCapture.setPointerCapturePointerIds, [41]);
+    assert.equal(harness.latestLayout?.resizingTarget, "left");
+
+    act(() => {
+      dispatchWindowPointerEvent("pointermove", {
+        clientX: 300,
+        pointerId: 42,
+      });
+      dispatchWindowPointerEvent("pointerup", {
+        clientX: 300,
+        pointerId: 42,
+      });
+    });
+
+    await flushAnimationFrame();
+
+    assert.equal(harness.latestLayout?.resizingTarget, "left");
+    assert.equal(pointerCapture.releasePointerCaptureCalls, 0);
+    assert.equal(localStorageSetItem.setItemCalls, 0);
+    assert.equal(
+      harness.workspace.style.getPropertyValue("--workspace-left-width"),
+      "400px",
+    );
+
+    act(() => {
+      dispatchWindowPointerEvent("pointermove", {
+        clientX: 610,
+        pointerId: 41,
+      });
+      dispatchWindowPointerEvent("pointerup", {
+        clientX: 610,
+        pointerId: 41,
+      });
+    });
+
+    await waitFor(() => {
+      assert.equal(harness.latestLayout?.resizingTarget, null);
+      assert.ok(localStorageSetItem.setItemCalls > 0);
+    });
+
+    assert.equal(
+      harness.workspace.style.getPropertyValue("--workspace-left-width"),
+      "430px",
+    );
     assert.equal(pointerCapture.releasePointerCaptureCalls, 1);
   } finally {
     pointerCapture.restore();
