@@ -39,6 +39,7 @@ import {
   taskToPromise,
   type DocumentManagerCapability,
 } from "./embedpdf-capabilities";
+import type { BackendDocumentOpenResult } from "./backend-document-open";
 import type { ChatAnchorRefreshOptions, OpenDocumentOptions } from "./types";
 import type { ProjectOwnershipToken } from "../project-transition";
 
@@ -119,6 +120,10 @@ function showUploadFinishedToast(fileName: string, document: DocumentRead) {
   });
 }
 
+function pdfOpenErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Unable to open the PDF.";
+}
+
 function resolvedDocumentOrder(
   documentOrder: string[],
   viewerDocuments: ViewerState["documents"],
@@ -171,26 +176,48 @@ export function useDocumentOpenActions({
   viewerDocumentsRef,
   viewerOpenDocumentIds,
 }: UseDocumentOpenActionsOptions) {
-  const openDocument = useCallback(
-    async (document: DocumentRead, options: OpenDocumentOptions = {}) => {
+  const openBackendDocument = useCallback(
+    async (
+      document: DocumentRead,
+      options: OpenDocumentOptions = {},
+    ): Promise<BackendDocumentOpenResult> => {
       const projectOwnershipToken = getProjectOwnershipToken();
       const isCurrent = () =>
         isProjectOwnershipTokenCurrent(projectOwnershipToken);
+      const staleProjectResult = (): BackendDocumentOpenResult => ({
+        ok: false,
+        reason: "stale-project",
+        message: "Document open was cancelled because the project changed.",
+      });
       const autoActivate = options.autoActivate ?? true;
       const docManager = docManagerRef.current;
+      if (!isCurrent()) {
+        return staleProjectResult();
+      }
       if (!docManager) {
-        toast.error("PDF viewer is still initializing.");
-        return;
+        return {
+          ok: false,
+          reason: "viewer-unavailable",
+          message: "PDF viewer is still initializing.",
+        };
       }
       if (docManager.isDocumentOpen(document.id)) {
         if (autoActivate) {
           docManager.setActiveDocument(document.id);
         }
         syncFromManager();
-        return;
+        return {
+          ok: true,
+          status: "already-open",
+          viewerDocumentId: document.id,
+        };
       }
       if (openingRef.current.has(document.id)) {
-        return;
+        return {
+          ok: false,
+          reason: "open-in-progress",
+          message: "Document is already opening.",
+        };
       }
 
       openingRef.current.add(document.id);
@@ -210,31 +237,18 @@ export function useDocumentOpenActions({
         resolvedDocumentOrder(nextOrder, viewerDocumentsRef.current),
       );
 
+      let buffer: ArrayBuffer;
       try {
-        const buffer = await getDocumentPdfBuffer(document.id, apiUrl);
+        buffer = await getDocumentPdfBuffer(document.id, apiUrl);
         if (!isCurrent()) {
-          return;
+          return staleProjectResult();
         }
-        await taskToPromise(
-          docManager.openDocumentBuffer({
-            buffer,
-            name: document.title,
-            documentId: document.id,
-            autoActivate,
-          }),
-        );
-        if (!isCurrent()) {
-          return;
-        }
-        syncFromManager();
-        await refreshBackendDocumentChatAnchors(document.id, { isCurrent });
       } catch (error) {
         if (!isCurrent()) {
-          return;
+          return staleProjectResult();
         }
-        logApiError("Failed to open PDF", error);
-        const message =
-          error instanceof Error ? error.message : "Unable to open the PDF.";
+        logApiError("Failed to fetch PDF", error);
+        const message = pdfOpenErrorMessage(error);
         setViewerState((current) =>
           upsertViewerDocument(
             current,
@@ -247,9 +261,51 @@ export function useDocumentOpenActions({
           ),
         );
         syncFromManager();
-        toast.error("Failed to open PDF", {
-          description: message,
-        });
+        openingRef.current.delete(document.id);
+        return { ok: false, reason: "pdf-fetch-failed", message };
+      }
+
+      try {
+        await taskToPromise(
+          docManager.openDocumentBuffer({
+            buffer,
+            name: document.title,
+            documentId: document.id,
+            autoActivate,
+          }),
+        );
+        if (!isCurrent()) {
+          return staleProjectResult();
+        }
+        syncFromManager();
+        await refreshBackendDocumentChatAnchors(document.id, { isCurrent });
+        if (!isCurrent()) {
+          return staleProjectResult();
+        }
+        return {
+          ok: true,
+          status: "opened",
+          viewerDocumentId: document.id,
+        };
+      } catch (error) {
+        if (!isCurrent()) {
+          return staleProjectResult();
+        }
+        logApiError("Failed to open PDF", error);
+        const message = pdfOpenErrorMessage(error);
+        setViewerState((current) =>
+          upsertViewerDocument(
+            current,
+            createProjectViewerDocumentSnapshot({
+              id: document.id,
+              name: document.title,
+              status: "error",
+              error: message,
+            }),
+          ),
+        );
+        syncFromManager();
+        return { ok: false, reason: "viewer-open-failed", message };
       } finally {
         if (isCurrent()) {
           openingRef.current.delete(document.id);
@@ -268,6 +324,30 @@ export function useDocumentOpenActions({
       syncFromManager,
       viewerDocumentsRef,
     ],
+  );
+
+  const openDocument = useCallback(
+    async (document: DocumentRead, options: OpenDocumentOptions = {}) => {
+      const result = await openBackendDocument(document, options);
+      if (result.ok) {
+        return;
+      }
+      switch (result.reason) {
+        case "viewer-unavailable":
+          toast.error("PDF viewer is still initializing.");
+          return;
+        case "open-in-progress":
+        case "stale-project":
+          return;
+        case "pdf-fetch-failed":
+        case "viewer-open-failed":
+          toast.error("Failed to open PDF", {
+            description: result.message,
+          });
+          return;
+      }
+    },
+    [openBackendDocument],
   );
 
   const uploadLocalDocument = useCallback(
@@ -577,6 +657,7 @@ export function useDocumentOpenActions({
     activateDocument,
     closeDocument,
     isDocumentOpen,
+    openBackendDocument,
     openDocument,
     openLocalDocument,
     retryUpload,

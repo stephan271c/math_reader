@@ -3,17 +3,12 @@ import { test } from "node:test";
 import {
   createElement,
   type Dispatch,
-  type RefObject,
   type SetStateAction,
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { renderToString } from "react-dom/server";
 
-import type {
-  DocumentRead,
-  ExtractionPipelineSettings,
-  ProjectRead,
-} from "@/lib/backend-api";
+import type { ExtractionPipelineSettings, ProjectRead } from "@/lib/backend-api";
 import {
   backendDocumentIdForViewerId,
   createLocalUploadViewerDocumentSnapshot,
@@ -31,56 +26,12 @@ import {
   uploadFinishedToastForDocument,
   useDocumentOpenActions,
 } from "./pdf-viewer/use-document-open-actions";
-
-function createRef<T>(current: T): RefObject<T> {
-  return { current };
-}
-
-function documentFixture(id: string): DocumentRead {
-  return {
-    checksum_sha256: `${id}-checksum`,
-    created_at: "2026-01-01T00:00:00.000Z",
-    file_size: 1,
-    id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
-    status: "indexed",
-    title: `${id}.pdf`,
-    updated_at: "2026-01-01T00:00:00.000Z",
-  };
-}
-
-function createDeferred<T>(): {
-  promise: Promise<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-  reject: (reason?: unknown) => void;
-} {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
-
-async function waitFor(
-  assertion: () => void,
-  timeoutMs = 1_000,
-): Promise<void> {
-  const startedAt = Date.now();
-  let lastError: unknown;
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      assertion();
-      return;
-    } catch (error) {
-      lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-  }
-  throw lastError;
-}
+import {
+  createDeferred,
+  createRef,
+  documentFixture,
+  waitFor,
+} from "./pdf-viewer-test-utils";
 
 test("citation highlights map backend ids to open synced local viewer ids", async () => {
   const activeDocumentIds: string[] = [];
@@ -144,8 +95,13 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
         clearedTargets.push(target);
       },
       docManagerRef: createRef(docManager),
-      openDocument: async (document) => {
+      openBackendDocument: async (document) => {
         openedDocumentIds.push(document.id);
+        return {
+          ok: true,
+          status: "opened",
+          viewerDocumentId: document.id,
+        };
       },
       projectDocuments: [documentFixture("backend-doc")],
       scrollRef: createRef(scroll),
@@ -220,7 +176,7 @@ test("closed backend document highlights open to a viewer id before highlight be
         );
       },
       docManagerRef: createRef(docManager),
-      openDocument: async (document) => {
+      openBackendDocument: async (document) => {
         events.push(`open:${document.id}`);
         documentOrder = [document.id];
         setViewerState((current) => ({
@@ -236,6 +192,11 @@ test("closed backend document highlights open to a viewer id before highlight be
             }),
           },
         }));
+        return {
+          ok: true,
+          status: "opened",
+          viewerDocumentId: document.id,
+        };
       },
       projectDocuments: [documentFixture("backend-doc")],
       scrollRef: createRef(scroll),

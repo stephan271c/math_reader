@@ -22,7 +22,8 @@ import {
 } from "@/lib/pdf-viewer-state";
 import {
   ensureBackendDocumentOpen,
-  type EnsureBackendDocumentOpenFailure,
+  type BackendDocumentOpenOperation,
+  type EnsureBackendDocumentOpenFailureResult,
 } from "./backend-document-open";
 import type {
   AnnotationCapability,
@@ -38,7 +39,7 @@ interface UseDocumentHighlightActionsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
-  openDocument: (document: DocumentRead) => Promise<void>;
+  openBackendDocument: BackendDocumentOpenOperation;
   projectDocuments: DocumentRead[];
   scrollRef: RefObject<ScrollCapability | null>;
   setDocumentHighlightRefs: (
@@ -53,7 +54,7 @@ export function useDocumentHighlightActions({
   annotationRef,
   clearDocumentHighlights,
   docManagerRef,
-  openDocument,
+  openBackendDocument,
   projectDocuments,
   scrollRef,
   setDocumentHighlightRefs,
@@ -61,16 +62,27 @@ export function useDocumentHighlightActions({
   viewerDocumentsRef,
 }: UseDocumentHighlightActionsOptions) {
   const toastBackendOpenFailure = useCallback(
-    (reason: EnsureBackendDocumentOpenFailure) => {
-      switch (reason) {
+    (failure: EnsureBackendDocumentOpenFailureResult) => {
+      switch (failure.reason) {
         case "viewer-unavailable":
           toast.error("PDF viewer is still initializing.");
+          return;
+        case "open-in-progress":
+          toast.warning(failure.message);
+          return;
+        case "stale-project":
           return;
         case "project-document-missing":
           toast.error("Document is not available in the current project.");
           return;
         case "viewer-document-missing":
           toast.error("Document is not available in the PDF viewer.");
+          return;
+        case "pdf-fetch-failed":
+        case "viewer-open-failed":
+          toast.error("Failed to open PDF", {
+            description: failure.message,
+          });
           return;
       }
     },
@@ -132,15 +144,19 @@ export function useDocumentHighlightActions({
         backendDocumentId,
         docManager,
         getViewerDocuments: () => viewerDocumentsRef.current,
-        openDocument,
+        openBackendDocument,
         projectDocuments,
       });
       if (!openResult.ok) {
-        toastBackendOpenFailure(openResult.reason);
+        toastBackendOpenFailure(openResult);
         return;
       }
       if (!docManager) {
-        toastBackendOpenFailure("viewer-unavailable");
+        toastBackendOpenFailure({
+          ok: false,
+          reason: "viewer-unavailable",
+          message: "PDF viewer is still initializing.",
+        });
         return;
       }
       const { viewerDocumentId } = openResult;
@@ -244,7 +260,7 @@ export function useDocumentHighlightActions({
       annotationRef,
       clearDocumentHighlights,
       docManagerRef,
-      openDocument,
+      openBackendDocument,
       projectDocuments,
       scrollDocumentToPage,
       setDocumentHighlightRefs,

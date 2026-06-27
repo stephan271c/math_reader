@@ -4,32 +4,62 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { DocumentManagerCapability } from "./embedpdf-capabilities";
+import type { OpenDocumentOptions } from "./types";
+
+export type BackendDocumentOpenResult =
+  | { ok: true; status: "already-open"; viewerDocumentId: string }
+  | { ok: true; status: "opened"; viewerDocumentId: string }
+  | { ok: false; reason: "viewer-unavailable"; message: string }
+  | { ok: false; reason: "open-in-progress"; message: string }
+  | { ok: false; reason: "stale-project"; message: string }
+  | { ok: false; reason: "pdf-fetch-failed"; message: string }
+  | { ok: false; reason: "viewer-open-failed"; message: string };
+
+export type BackendDocumentOpenOperation = (
+  document: DocumentRead,
+  options?: OpenDocumentOptions,
+) => Promise<BackendDocumentOpenResult>;
+
+type BackendDocumentOpenFailureResult = Extract<
+  BackendDocumentOpenResult,
+  { ok: false }
+>;
+
+export type EnsureBackendDocumentOpenFailureResult =
+  | BackendDocumentOpenFailureResult
+  | {
+      ok: false;
+      reason: "project-document-missing" | "viewer-document-missing";
+      message: string;
+    };
 
 export type EnsureBackendDocumentOpenFailure =
-  | "viewer-unavailable"
-  | "project-document-missing"
-  | "viewer-document-missing";
+  EnsureBackendDocumentOpenFailureResult["reason"];
 
 export type EnsureBackendDocumentOpenResult =
   | { ok: true; viewerDocumentId: string }
-  | { ok: false; reason: EnsureBackendDocumentOpenFailure };
+  | EnsureBackendDocumentOpenFailureResult;
 
 export async function ensureBackendDocumentOpen(options: {
   backendDocumentId: string;
   docManager: DocumentManagerCapability | null;
   getViewerDocuments: () => ViewerState["documents"];
-  openDocument: (document: DocumentRead) => Promise<void>;
+  openBackendDocument: BackendDocumentOpenOperation;
   projectDocuments: DocumentRead[];
 }): Promise<EnsureBackendDocumentOpenResult> {
   const {
     backendDocumentId,
     docManager,
     getViewerDocuments,
-    openDocument,
+    openBackendDocument,
     projectDocuments,
   } = options;
   if (!docManager) {
-    return { ok: false, reason: "viewer-unavailable" };
+    return {
+      ok: false,
+      reason: "viewer-unavailable",
+      message: "PDF viewer is still initializing.",
+    };
   }
 
   const currentViewerDocumentId = openViewerDocumentIdForBackendId(
@@ -45,10 +75,17 @@ export async function ensureBackendDocumentOpen(options: {
 
   const document = projectDocuments.find((item) => item.id === backendDocumentId);
   if (!document) {
-    return { ok: false, reason: "project-document-missing" };
+    return {
+      ok: false,
+      reason: "project-document-missing",
+      message: "Document is not available in the current project.",
+    };
   }
 
-  await openDocument(document);
+  const openResult = await openBackendDocument(document);
+  if (!openResult.ok) {
+    return openResult;
+  }
 
   const openedViewerDocumentId = openViewerDocumentIdForBackendId(
     {
@@ -58,7 +95,11 @@ export async function ensureBackendDocumentOpen(options: {
     backendDocumentId,
   );
   if (!openedViewerDocumentId) {
-    return { ok: false, reason: "viewer-document-missing" };
+    return {
+      ok: false,
+      reason: "viewer-document-missing",
+      message: "Document is not available in the PDF viewer.",
+    };
   }
   return { ok: true, viewerDocumentId: openedViewerDocumentId };
 }
