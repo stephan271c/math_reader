@@ -126,6 +126,14 @@ function pdfOpenErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unable to open the PDF.";
 }
 
+function syncFromManagerSafely(syncFromManager: () => void): void {
+  try {
+    syncFromManager();
+  } catch (error) {
+    logApiError("Failed to sync PDF viewer state", error);
+  }
+}
+
 function resolvedDocumentOrder(
   documentOrder: string[],
   viewerDocuments: ViewerState["documents"],
@@ -239,7 +247,7 @@ export function useDocumentOpenActions({
         if (autoActivate) {
           docManager.setActiveDocument(document.id);
         }
-        syncFromManager();
+        syncFromManagerSafely(syncFromManager);
         return {
           ok: true,
           status: "already-open",
@@ -255,64 +263,92 @@ export function useDocumentOpenActions({
       }
 
       openingRef.current.add(document.id);
-      const nextOrder = [...docManager.getDocumentOrder(), document.id];
-      setViewerState((current) =>
-        upsertViewerDocument(
-          applyViewerDocumentOrder(current, nextOrder),
-          createProjectViewerDocumentSnapshot({
-            id: document.id,
-            name: document.title,
-            status: "loading",
-            error: null,
-          }),
-        ),
-      );
-      setSelectedDocumentIds(
-        resolvedDocumentOrder(nextOrder, viewerDocumentsRef.current),
-      );
-
-      let buffer: ArrayBuffer;
       try {
-        buffer = await getDocumentPdfBuffer(document.id, apiUrl);
-        if (!isCurrent()) {
-          return staleProjectResult();
-        }
-      } catch (error) {
-        if (!isCurrent()) {
-          return staleProjectResult();
-        }
-        logApiError("Failed to fetch PDF", error);
-        const message = pdfOpenErrorMessage(error);
+        const nextOrder = [...docManager.getDocumentOrder(), document.id];
         setViewerState((current) =>
           upsertViewerDocument(
-            current,
+            applyViewerDocumentOrder(current, nextOrder),
             createProjectViewerDocumentSnapshot({
               id: document.id,
               name: document.title,
-              status: "error",
-              error: message,
+              status: "loading",
+              error: null,
             }),
           ),
         );
-        syncFromManager();
-        openingRef.current.delete(document.id);
-        return { ok: false, reason: "pdf-fetch-failed", message };
-      }
-
-      try {
-        await taskToPromise(
-          docManager.openDocumentBuffer({
-            buffer,
-            name: document.title,
-            documentId: document.id,
-            autoActivate,
-          }),
+        setSelectedDocumentIds(
+          resolvedDocumentOrder(nextOrder, viewerDocumentsRef.current),
         );
+
+        let buffer: ArrayBuffer;
+        try {
+          buffer = await getDocumentPdfBuffer(document.id, apiUrl);
+          if (!isCurrent()) {
+            return staleProjectResult();
+          }
+        } catch (error) {
+          if (!isCurrent()) {
+            return staleProjectResult();
+          }
+          logApiError("Failed to fetch PDF", error);
+          const message = pdfOpenErrorMessage(error);
+          setViewerState((current) =>
+            upsertViewerDocument(
+              current,
+              createProjectViewerDocumentSnapshot({
+                id: document.id,
+                name: document.title,
+                status: "error",
+                error: message,
+              }),
+            ),
+          );
+          syncFromManagerSafely(syncFromManager);
+          return { ok: false, reason: "pdf-fetch-failed", message };
+        }
+
+        try {
+          await taskToPromise(
+            docManager.openDocumentBuffer({
+              buffer,
+              name: document.title,
+              documentId: document.id,
+              autoActivate,
+            }),
+          );
+        } catch (error) {
+          if (!isCurrent()) {
+            return staleProjectResult();
+          }
+          logApiError("Failed to open PDF", error);
+          const message = pdfOpenErrorMessage(error);
+          setViewerState((current) =>
+            upsertViewerDocument(
+              current,
+              createProjectViewerDocumentSnapshot({
+                id: document.id,
+                name: document.title,
+                status: "error",
+                error: message,
+              }),
+            ),
+          );
+          syncFromManagerSafely(syncFromManager);
+          return { ok: false, reason: "viewer-open-failed", message };
+        }
+
         if (!isCurrent()) {
           return staleProjectResult();
         }
-        syncFromManager();
-        await refreshBackendDocumentChatAnchors(document.id, { isCurrent });
+        syncFromManagerSafely(syncFromManager);
+        try {
+          await refreshBackendDocumentChatAnchors(document.id, { isCurrent });
+        } catch (error) {
+          if (!isCurrent()) {
+            return staleProjectResult();
+          }
+          logApiError("Failed to refresh backend document chat anchors", error);
+        }
         if (!isCurrent()) {
           return staleProjectResult();
         }
@@ -321,29 +357,8 @@ export function useDocumentOpenActions({
           status: "opened",
           viewerDocumentId: document.id,
         };
-      } catch (error) {
-        if (!isCurrent()) {
-          return staleProjectResult();
-        }
-        logApiError("Failed to open PDF", error);
-        const message = pdfOpenErrorMessage(error);
-        setViewerState((current) =>
-          upsertViewerDocument(
-            current,
-            createProjectViewerDocumentSnapshot({
-              id: document.id,
-              name: document.title,
-              status: "error",
-              error: message,
-            }),
-          ),
-        );
-        syncFromManager();
-        return { ok: false, reason: "viewer-open-failed", message };
       } finally {
-        if (isCurrent()) {
-          openingRef.current.delete(document.id);
-        }
+        openingRef.current.delete(document.id);
       }
     },
     [
@@ -390,12 +405,11 @@ export function useDocumentOpenActions({
       file: File,
       options: {
         failureToastDescription: (message: string) => string;
-        projectOwnershipToken?: ProjectOwnershipToken;
+        projectOwnershipToken: ProjectOwnershipToken;
         uploadAttemptId?: string;
       },
     ) => {
-      const projectOwnershipToken =
-        options.projectOwnershipToken ?? getProjectOwnershipToken();
+      const projectOwnershipToken = options.projectOwnershipToken;
       const isCurrent = () =>
         isProjectOwnershipTokenCurrent(projectOwnershipToken);
       const targetProjectId = projectOwnershipToken.projectId;
@@ -479,7 +493,6 @@ export function useDocumentOpenActions({
       apiUrl,
       docManagerRef,
       extractionSettings,
-      getProjectOwnershipToken,
       isProjectOwnershipTokenCurrent,
       refreshBackendDocumentChatAnchors,
       refreshProjectDocuments,
@@ -610,7 +623,7 @@ export function useDocumentOpenActions({
         if (!isCurrent()) {
           return;
         }
-        syncFromManager();
+        syncFromManagerSafely(syncFromManager);
         uploadLocalDocument(tempId, file, {
           failureToastDescription: (message) =>
             `The PDF is viewable locally, but backend upload failed. ${message}`,
@@ -635,7 +648,7 @@ export function useDocumentOpenActions({
             }),
           ),
         );
-        syncFromManager();
+        syncFromManagerSafely(syncFromManager);
         toast.error("Failed to open PDF", { description: message });
       }
     },
@@ -720,7 +733,7 @@ export function useDocumentOpenActions({
       await taskToPromise(docManager.closeDocument(documentId));
       bufferCacheRef.current.delete(documentId);
       fileCacheRef.current.delete(documentId);
-      syncFromManager();
+      syncFromManagerSafely(syncFromManager);
     },
     [bufferCacheRef, docManagerRef, fileCacheRef, syncFromManager],
   );

@@ -59,6 +59,15 @@ interface BackendAnnotationSaveFailureOptions {
   viewerDocumentId: string;
 }
 
+interface AnnotationSaveOperationRecord {
+  backendDocumentId: string;
+  cancelled: boolean;
+  capabilities: AnnotationAutosaveCapabilities;
+  operationId: string;
+  started: boolean;
+  viewerDocumentId: string;
+}
+
 function matchesExpectedBackendDocument(
   document: ViewerState["documents"][string] | undefined,
   expectedBackendDocumentId: string,
@@ -118,6 +127,7 @@ async function saveDocumentAnnotationsForAutosave({
   apiUrl,
   backendDocumentId,
   exportApi,
+  isCancelled,
   operationId,
   setViewerState,
   viewerDocumentId,
@@ -126,16 +136,26 @@ async function saveDocumentAnnotationsForAutosave({
   apiUrl: string;
   backendDocumentId: string;
   exportApi: ExportCapability;
+  isCancelled: () => boolean;
   operationId: string;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   viewerDocumentId: string;
 }): Promise<void> {
+  if (isCancelled()) {
+    return;
+  }
   const annotationScope = annotation.forDocument(viewerDocumentId);
   if (annotationScope.commit) {
     await taskToPromise(annotationScope.commit());
   }
+  if (isCancelled()) {
+    return;
+  }
   const exportScope = exportApi.forDocument?.(viewerDocumentId) ?? exportApi;
   const arrayBuffer = await taskToPromise(exportScope.saveAsCopy());
+  if (isCancelled()) {
+    return;
+  }
   const file = new File(
     [new Blob([arrayBuffer], { type: "application/pdf" })],
     `${backendDocumentId}-annotated.pdf`,
@@ -146,6 +166,9 @@ async function saveDocumentAnnotationsForAutosave({
     backendDocumentId,
     file,
   );
+  if (isCancelled()) {
+    return;
+  }
 
   setViewerState((current) =>
     matchesExpectedAnnotationSaveOperation(
@@ -173,26 +196,44 @@ export function useAnnotationAutosave({
   viewerDocumentsRef,
 }: UseAnnotationAutosaveOptions) {
   const autosaveTimersRef = useRef<Record<string, number>>({});
-  const startedAnnotationSaveOperationsRef = useRef<Set<string>>(new Set());
-  const annotationSaveCapabilitiesRef = useRef<
-    Map<string, AnnotationAutosaveCapabilities>
+  const annotationSaveOperationsRef = useRef<
+    Map<string, AnnotationSaveOperationRecord>
   >(new Map());
+
+  const cancelAnnotationSaveOperations = useCallback(
+    (matches: (operation: AnnotationSaveOperationRecord) => boolean) => {
+      for (const [operationId, operation] of annotationSaveOperationsRef.current) {
+        if (!matches(operation)) {
+          continue;
+        }
+        operation.cancelled = true;
+        annotationSaveOperationsRef.current.delete(operationId);
+      }
+    },
+    [],
+  );
 
   const clearAutosaveTimers = useCallback(() => {
     Object.values(autosaveTimersRef.current).forEach((timerId) =>
       window.clearTimeout(timerId),
     );
     autosaveTimersRef.current = {};
-    annotationSaveCapabilitiesRef.current.clear();
-  }, []);
+    cancelAnnotationSaveOperations(() => true);
+  }, [cancelAnnotationSaveOperations]);
 
-  const clearAnnotationAutosaveState = useCallback((documentId: string) => {
-    const autosaveTimer = autosaveTimersRef.current[documentId];
-    if (autosaveTimer) {
-      window.clearTimeout(autosaveTimer);
-      delete autosaveTimersRef.current[documentId];
-    }
-  }, []);
+  const clearAnnotationAutosaveState = useCallback(
+    (documentId: string) => {
+      const autosaveTimer = autosaveTimersRef.current[documentId];
+      if (autosaveTimer) {
+        window.clearTimeout(autosaveTimer);
+        delete autosaveTimersRef.current[documentId];
+      }
+      cancelAnnotationSaveOperations(
+        (operation) => operation.viewerDocumentId === documentId,
+      );
+    },
+    [cancelAnnotationSaveOperations],
+  );
 
   const hasPendingAnnotationSave = useCallback(
     (documentId: string): boolean =>
@@ -211,16 +252,33 @@ export function useAnnotationAutosave({
       const backendDocumentId =
         backendDocumentIdForViewerDocument(viewerDocument);
       const operationId = crypto.randomUUID();
-      annotationSaveCapabilitiesRef.current.set(operationId, capabilities);
+      const operation =
+        backendDocumentId === null
+          ? null
+          : {
+              backendDocumentId,
+              cancelled: false,
+              capabilities,
+              operationId,
+              started: false,
+              viewerDocumentId,
+            };
+      if (operation) {
+        annotationSaveOperationsRef.current.set(operationId, operation);
+      }
       setViewerState((current) => {
+        if (operation?.cancelled) {
+          return current;
+        }
         const plan = planAnnotationSaveStart(
           current,
           viewerDocumentId,
           backendDocumentId,
           operationId,
         );
-        if (!plan.command) {
-          annotationSaveCapabilitiesRef.current.delete(operationId);
+        if (!plan.command && operation) {
+          operation.cancelled = true;
+          annotationSaveOperationsRef.current.delete(operationId);
         }
         return plan.nextState;
       });
@@ -229,15 +287,15 @@ export function useAnnotationAutosave({
   );
 
   const startAnnotationSaveOperation = useCallback(
-    async (
-      viewerDocumentId: string,
-      backendDocumentId: string,
-      operationId: string,
-      capabilities: AnnotationAutosaveCapabilities,
-    ) => {
+    async (operation: AnnotationSaveOperationRecord) => {
       let transientRefs: ViewerHighlightAnnotationRef[] = [];
       let clearedTransientHighlights = false;
       try {
+        if (operation.cancelled) {
+          return;
+        }
+        const { backendDocumentId, capabilities, operationId, viewerDocumentId } =
+          operation;
         transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
         if (transientRefs.length) {
           clearDocumentHighlights({
@@ -253,11 +311,15 @@ export function useAnnotationAutosave({
             apiUrl,
             backendDocumentId,
             exportApi: capabilities.exportApi,
+            isCancelled: () => operation.cancelled,
             operationId,
             setViewerState,
             viewerDocumentId,
           });
         } catch (error) {
+          if (operation.cancelled) {
+            return;
+          }
           reportAnnotationSaveFailure({
             error,
             expectedBackendDocumentId: backendDocumentId,
@@ -267,10 +329,14 @@ export function useAnnotationAutosave({
           });
         }
       } finally {
-        annotationSaveCapabilitiesRef.current.delete(operationId);
-        startedAnnotationSaveOperationsRef.current.delete(operationId);
-        if (clearedTransientHighlights) {
-          restoreDocumentHighlights(viewerDocumentId, transientRefs);
+        if (
+          annotationSaveOperationsRef.current.get(operation.operationId) ===
+          operation
+        ) {
+          annotationSaveOperationsRef.current.delete(operation.operationId);
+        }
+        if (clearedTransientHighlights && !operation.cancelled) {
+          restoreDocumentHighlights(operation.viewerDocumentId, transientRefs);
         }
       }
     },
@@ -290,8 +356,7 @@ export function useAnnotationAutosave({
       if (document.annotationSave.status === "saving") {
         const operationId = document.annotationSave.operationId;
         if (
-          !isPersistableViewerDocument(document) ||
-          startedAnnotationSaveOperationsRef.current.has(operationId)
+          !isPersistableViewerDocument(document)
         ) {
           continue;
         }
@@ -299,18 +364,25 @@ export function useAnnotationAutosave({
         if (!backendDocumentId) {
           continue;
         }
-        const capabilities =
-          annotationSaveCapabilitiesRef.current.get(operationId);
-        if (!capabilities) {
+        const operation = annotationSaveOperationsRef.current.get(operationId);
+        if (!operation) {
+          throw new Error(
+            `Viewer state invariant violated: annotation save operation "${operationId}" for document "${viewerDocumentId}" is missing operation metadata.`,
+          );
+        }
+        if (operation.started || operation.cancelled) {
           continue;
         }
-        startedAnnotationSaveOperationsRef.current.add(operationId);
-        void startAnnotationSaveOperation(
-          viewerDocumentId,
-          backendDocumentId,
-          operationId,
-          capabilities,
-        );
+        if (
+          operation.viewerDocumentId !== viewerDocumentId ||
+          operation.backendDocumentId !== backendDocumentId
+        ) {
+          throw new Error(
+            `Viewer state invariant violated: annotation save operation "${operationId}" metadata does not match document "${viewerDocumentId}".`,
+          );
+        }
+        operation.started = true;
+        void startAnnotationSaveOperation(operation);
         continue;
       }
 

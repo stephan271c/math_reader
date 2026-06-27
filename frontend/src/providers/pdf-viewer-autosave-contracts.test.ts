@@ -126,6 +126,73 @@ test("annotation autosave aborts save work when save start sees a stale backend 
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
+test("annotation autosave cleanup cancels late highlight restore and replacement mutation", async (t) => {
+  const timers = installWindowTimers(t);
+  const calls = installAnnotationSaveFetch(t);
+  const commit = createDeferred();
+  const clearedTargets: ClearDocumentHighlightsTarget[] = [];
+  const restoredDocumentIds: string[] = [];
+  let exportCalls = 0;
+  const { controls, getViewerState, setViewerState } = createAutosaveHarness({
+    annotation: {
+      forDocument: () => ({
+        commit: () => ({ toPromise: () => commit.promise }),
+        createAnnotation: () => ({}),
+      }),
+    },
+    clearDocumentHighlights: (target) => {
+      clearedTargets.push(target);
+    },
+    exportApi: {
+      saveAsCopy: () => {
+        exportCalls += 1;
+        return { toPromise: async () => new ArrayBuffer(4) };
+      },
+    },
+    highlightRefs: {
+      "doc-1": [{} as ViewerHighlightAnnotationRef],
+    },
+    restoreDocumentHighlights: (documentId) => {
+      restoredDocumentIds.push(documentId);
+    },
+  });
+
+  controls.scheduleAnnotationAutosave("doc-1");
+  timers.flushAutosaveTimer();
+
+  await waitFor(() => {
+    assert.deepEqual(clearedTargets, [
+      { type: "viewer", viewerDocumentId: "doc-1" },
+    ]);
+    assert.equal(annotationStatus(getViewerState()), "saving");
+  });
+
+  controls.clearAnnotationAutosaveState("doc-1");
+  setViewerState((current) => ({
+    ...current,
+    documents: {
+      ...current.documents,
+      "doc-1": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "doc-1",
+        name: "Replacement.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "synced", backendDocumentId: "backend-doc-2" },
+      }),
+    },
+  }));
+
+  commit.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(exportCalls, 0);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(restoredDocumentIds, []);
+  assert.equal(annotationStatus(getViewerState()), "idle");
+  assert.equal(annotationSaveRevision(getViewerState()), undefined);
+  assert.equal(timers.pendingTimerCount(), 0);
+});
+
 test("annotation autosave save start preserves earlier queued React updates", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
