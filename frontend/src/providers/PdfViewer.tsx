@@ -24,6 +24,7 @@ import {
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProject, useSelection } from "@/providers/Project";
 import type {
+  AnnotationAutosaveCapabilities,
   AnnotationCapability,
   DocumentManagerCapability,
   ExportCapability,
@@ -51,6 +52,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const viewerRef = useRef<PDFViewerRef | null>(null);
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
   const annotationRef = useRef<AnnotationCapability | null>(null);
+  const annotationAutosaveRef =
+    useRef<AnnotationAutosaveCapabilities | null>(null);
   const scrollRef = useRef<ScrollCapability | null>(null);
   const viewportRef = useRef<ViewportCapability | null>(null);
   const exportRef = useRef<ExportCapability | null>(null);
@@ -119,10 +122,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearAutosaveTimers,
     scheduleAnnotationAutosave,
   } = useAnnotationAutosave({
-    annotationRef,
+    annotationAutosaveRef,
     apiUrl,
     clearDocumentHighlights,
-    exportRef,
     highlightRefs,
     restoreDocumentHighlights,
     setViewerState,
@@ -144,6 +146,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
   const { clearSubscriptions, onViewerReady, syncFromManager } =
     useViewerRegistry({
+      annotationAutosaveRef,
       annotationRef,
       clearAnnotationAutosaveState,
       clearChatAnchorsForDocument: clearChatAnchorsForViewerDocument,
@@ -234,6 +237,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearSubscriptions();
     clearAutosaveTimers();
     docManagerRef.current = null;
+    annotationAutosaveRef.current = null;
     exportRef.current = null;
     scrollRef.current = null;
     viewportRef.current = null;

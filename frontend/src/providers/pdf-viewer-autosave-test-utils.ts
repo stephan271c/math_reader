@@ -20,6 +20,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type {
+  AnnotationAutosaveCapabilities,
   AnnotationCapability,
   ExportCapability,
 } from "./pdf-viewer/embedpdf-capabilities";
@@ -159,6 +160,7 @@ export function createAutosaveHarness({
   uploadState?: AutosaveUploadStatus;
 } = {}): {
   annotationRef: RefObject<AnnotationCapability | null>;
+  annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   controls: AutosaveControls;
   exportRef: RefObject<ExportCapability | null>;
   flushQueuedStateUpdates: () => void;
@@ -207,15 +209,18 @@ export function createAutosaveHarness({
   };
   const annotationRef = createRef<AnnotationCapability | null>(annotation);
   const exportRef = createRef<ExportCapability | null>(exportApi);
+  const annotationAutosaveRef =
+    createRef<AnnotationAutosaveCapabilities | null>(
+      annotation && exportApi ? { annotation, exportApi } : null,
+    );
   const highlightRefsRef = createRef(highlightRefs);
   let controls: AutosaveControls | null = null;
 
   function Harness() {
     controls = useAnnotationAutosave({
-      annotationRef,
+      annotationAutosaveRef,
       apiUrl: "http://api.test",
       clearDocumentHighlights,
-      exportRef,
       highlightRefs: highlightRefsRef,
       restoreDocumentHighlights,
       setViewerState,
@@ -230,6 +235,7 @@ export function createAutosaveHarness({
 
   return {
     annotationRef,
+    annotationAutosaveRef,
     controls,
     exportRef,
     flushQueuedStateUpdates,

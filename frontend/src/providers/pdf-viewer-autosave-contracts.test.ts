@@ -212,17 +212,11 @@ test("annotation autosave records in-flight work before upload deferral checks",
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave does not require capabilities to queue behind an active save", async (t) => {
+test("annotation autosave queues behind an active save with validated capabilities", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
   const commit = createDeferred();
-  const {
-    annotationRef,
-    controls,
-    exportRef,
-    getViewerState,
-    setUploadStatus,
-  } = createAutosaveHarness({
+  const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
     annotation: {
       forDocument: () => ({
         commit: () => ({ toPromise: () => commit.promise }),
@@ -238,8 +232,6 @@ test("annotation autosave does not require capabilities to queue behind an activ
   controls.scheduleAnnotationAutosave("doc-1");
   timers.flushAutosaveTimer();
   assert.equal(annotationStatus(getViewerState()), "saving");
-  annotationRef.current = null;
-  exportRef.current = null;
 
   controls.scheduleAnnotationAutosave("doc-1");
   timers.flushAutosaveTimer();

@@ -21,6 +21,8 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import {
+  readViewerCapabilities,
+  type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type DocumentManagerCapability,
   type EmbedPdfDocumentErrorEvent,
@@ -32,6 +34,7 @@ import {
 import type { ClearDocumentHighlightsTarget } from "./types";
 
 interface UseViewerRegistryOptions {
+  annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   annotationRef: RefObject<AnnotationCapability | null>;
   clearAnnotationAutosaveState: (documentId: string) => void;
   clearChatAnchorsForDocument: (documentId: string) => void;
@@ -99,6 +102,7 @@ function viewerStateFromManagerSnapshot({
 }
 
 export function useViewerRegistry({
+  annotationAutosaveRef,
   annotationRef,
   clearAnnotationAutosaveState,
   clearChatAnchorsForDocument,
@@ -204,68 +208,43 @@ export function useViewerRegistry({
     (registry: PluginRegistry) => {
       clearSubscriptions();
 
-      const plugin = registry.getPlugin("document-manager") as {
-        provides(): DocumentManagerCapability;
-      } | null;
-      const docManager = plugin?.provides();
-      if (!docManager) {
+      const viewerCapabilities = readViewerCapabilities(registry);
+      if (!viewerCapabilities.ok) {
         toast.error("PDF viewer failed to initialize document manager.");
         return;
       }
 
+      const { capabilities } = viewerCapabilities;
+      const docManager = capabilities.documentManager;
       docManagerRef.current = docManager;
       setIsReady(true);
 
-      const selectionCapability = (
-        registry.getPlugin("selection") as {
-          provides(): EmbedPdfSelectionCapability;
-        } | null
-      )?.provides();
-      annotationRef.current =
-        (
-          registry.getPlugin("annotation") as {
-            provides(): AnnotationCapability;
-          } | null
-        )?.provides() ?? null;
-      scrollRef.current =
-        (
-          registry.getPlugin("scroll") as {
-            provides(): ScrollCapability;
-          } | null
-        )?.provides() ?? null;
-      viewportRef.current =
-        (
-          registry.getPlugin("viewport") as {
-            provides(): ViewportCapability;
-          } | null
-        )?.provides() ?? null;
-      exportRef.current =
-        (
-          registry.getPlugin("export") as {
-            provides(): ExportCapability;
-          } | null
-        )?.provides() ?? null;
+      const selectionCapability = capabilities.selection;
+      annotationRef.current = capabilities.annotation;
+      annotationAutosaveRef.current = capabilities.annotationAutosave;
+      scrollRef.current = capabilities.scroll;
+      viewportRef.current = capabilities.viewport;
+      exportRef.current = capabilities.exportApi;
 
-      const annotationCapability = annotationRef.current;
-      const scrollCapability = scrollRef.current;
-      const unsubscribeAnnotation = annotationCapability?.onAnnotationEvent?.(
-        (event) => {
-          if (event.type === "loaded") return;
-          const custom =
-            event.annotation?.custom ?? event.annotation?.object?.custom;
-          if (custom?.transient) return;
-          const eventDocumentId =
-            event.documentId ?? docManagerRef.current?.getActiveDocumentId();
-          if (!eventDocumentId) return;
-          scheduleAnnotationAutosave(eventDocumentId);
-        },
-      );
-      const unsubscribePageChange = scrollCapability?.onPageChange?.(
+      const unsubscribeAnnotation =
+        capabilities.annotationAutosave?.annotation.onAnnotationEvent?.(
+          (event) => {
+            if (event.type === "loaded") return;
+            const custom =
+              event.annotation?.custom ?? event.annotation?.object?.custom;
+            if (custom?.transient) return;
+            const eventDocumentId =
+              event.documentId ?? docManagerRef.current?.getActiveDocumentId();
+            if (!eventDocumentId) return;
+            scheduleAnnotationAutosave(eventDocumentId);
+          },
+        );
+      const unsubscribePageChange = capabilities.scroll?.onPageChange?.(
         (event) => {
           handleDocumentPageChange(event.documentId, event.pageNumber);
         },
       );
-      const unsubscribeLayoutReady = scrollCapability?.onLayoutReady?.(
+      const unsubscribeLayoutReady = capabilities.scroll?.onLayoutReady?.(
         (event) => {
           if (!restorePendingDocumentPage(event.documentId)) {
             handleDocumentPageChange(event.documentId, event.pageNumber);
@@ -323,6 +302,7 @@ export function useViewerRegistry({
       seedDocumentCurrentPage(docManager.getActiveDocumentId());
     },
     [
+      annotationAutosaveRef,
       annotationRef,
       clearAnnotationAutosaveState,
       clearChatAnchorsForDocument,

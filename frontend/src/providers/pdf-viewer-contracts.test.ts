@@ -6,6 +6,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
+import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import { renderToString } from "react-dom/server";
 import { toast, type ToastT } from "sonner";
 
@@ -18,8 +19,11 @@ import {
 } from "@/lib/pdf-viewer-state";
 import { jsonResponse } from "@/lib/test-fetch";
 import {
+  type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type DocumentManagerCapability,
+  type ExportCapability,
+  type PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
@@ -33,6 +37,7 @@ import {
   documentFixture,
   waitFor,
 } from "./pdf-viewer-test-utils";
+import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 
 const RETRY_MISSING_FILE_MESSAGE =
   "The original file is no longer available. Re-upload the PDF.";
@@ -65,6 +70,102 @@ function createDocumentManager(
     ...overrides,
   };
 }
+
+function plugin(capability: unknown): { provides: () => unknown } {
+  return {
+    provides: () => capability,
+  };
+}
+
+function createRegistry(
+  plugins: Record<string, { provides?: () => unknown } | null>,
+): PluginRegistry {
+  return {
+    getPlugin: (name) => plugins[name],
+  };
+}
+
+test("viewer registry does not register annotation autosave without export capability", () => {
+  const annotationListeners: Array<
+    Parameters<NonNullable<AnnotationCapability["onAnnotationEvent"]>>[0]
+  > = [];
+  const annotation: AnnotationCapability = {
+    forDocument: () => ({
+      createAnnotation: () => ({}),
+    }),
+    onAnnotationEvent: (listener) => {
+      annotationListeners.push(listener);
+      return () => {};
+    },
+  };
+  const docManager = createDocumentManager({
+    getActiveDocumentId: () => "doc-1",
+  });
+  const registry = createRegistry({
+    annotation: plugin(annotation),
+    "document-manager": plugin(docManager),
+  });
+  const annotationAutosaveRef =
+    createRef<AnnotationAutosaveCapabilities | null>(null);
+  const annotationRef = createRef<AnnotationCapability | null>(null);
+  const exportRef = createRef<ExportCapability | null>(null);
+  let scheduledDocumentId: string | null = null;
+  let isReady = false;
+  let viewerState: ViewerState = {
+    activeDocumentId: null,
+    openDocumentIds: [],
+    documents: {},
+  };
+  const viewerDocumentsRef = createRef(viewerState.documents);
+  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
+    viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerDocumentsRef.current = viewerState.documents;
+  };
+  let controls!: ReturnType<typeof useViewerRegistry>;
+
+  function Harness() {
+    controls = useViewerRegistry({
+      annotationAutosaveRef,
+      annotationRef,
+      clearAnnotationAutosaveState: () => {},
+      clearChatAnchorsForDocument: () => {},
+      clearDocumentCurrentPage: () => {},
+      clearDocumentHighlights: () => {},
+      clearPendingSelectionForDocument: () => {},
+      docManagerRef: createRef<DocumentManagerCapability | null>(null),
+      exportRef,
+      handleDocumentPageChange: () => {},
+      hydratedProjectRef: createRef<string | null>(null),
+      projectId: "project-1",
+      restorePendingDocumentPage: () => false,
+      scheduleAnnotationAutosave: (documentId) => {
+        scheduledDocumentId = documentId;
+      },
+      scrollRef: createRef<ScrollCapability | null>(null),
+      seedDocumentCurrentPage: () => {},
+      selectedDocumentIdsLength: 0,
+      setIsReady: (action) => {
+        isReady = typeof action === "function" ? action(isReady) : action;
+      },
+      setSelectedDocumentIds: () => {},
+      setViewerState,
+      syncPendingSelection: async () => {},
+      viewerDocumentsRef,
+      viewportRef: createRef<ViewportCapability | null>(null),
+    });
+    return null;
+  }
+
+  renderToString(createElement(Harness));
+  controls.onViewerReady(registry);
+
+  assert.equal(isReady, true);
+  assert.equal(annotationRef.current, annotation);
+  assert.equal(exportRef.current, null);
+  assert.equal(annotationAutosaveRef.current, null);
+  assert.equal(annotationListeners.length, 0);
+  assert.equal(scheduledDocumentId, null);
+});
 
 function retryableLocalUploadState(): ViewerState {
   return {

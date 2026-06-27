@@ -1,3 +1,6 @@
+import type { ScrollCapability } from "@embedpdf/plugin-scroll";
+import type { ViewportCapability } from "@embedpdf/plugin-viewport";
+
 import type { PdfViewportRect } from "./types";
 
 export interface TaskLike<T> {
@@ -107,17 +110,74 @@ export interface ExportCapability extends ExportDocumentScope {
   forDocument?: (documentId: string) => ExportDocumentScope;
 }
 
-export const ANNOTATION_AUTOSAVE_CAPABILITY_ERROR =
-  "Annotation autosave requested before viewer capabilities were registered.";
+export interface AnnotationAutosaveCapabilities {
+  annotation: AnnotationCapability;
+  exportApi: ExportCapability;
+}
 
-export function requireAnnotationAutosaveCapabilities(
-  exportApi: ExportCapability | null,
-  annotation: AnnotationCapability | null,
-): { exportApi: ExportCapability; annotation: AnnotationCapability } {
-  if (!exportApi || !annotation) {
-    throw new Error(ANNOTATION_AUTOSAVE_CAPABILITY_ERROR);
+export interface ViewerCapabilities {
+  documentManager: DocumentManagerCapability;
+  selection: EmbedPdfSelectionCapability | null;
+  annotation: AnnotationCapability | null;
+  scroll: ScrollCapability | null;
+  viewport: ViewportCapability | null;
+  exportApi: ExportCapability | null;
+  annotationAutosave: AnnotationAutosaveCapabilities | null;
+}
+
+export type ViewerCapabilitiesResult =
+  | {
+      ok: true;
+      capabilities: ViewerCapabilities;
+    }
+  | {
+      ok: false;
+      reason: "missing-document-manager";
+    };
+
+function readPluginCapability<T>(
+  registry: PluginRegistry,
+  name: string,
+): T | null {
+  const capability = registry.getPlugin(name)?.provides?.();
+  return capability === null || capability === undefined
+    ? null
+    : (capability as T);
+}
+
+export function readViewerCapabilities(
+  registry: PluginRegistry,
+): ViewerCapabilitiesResult {
+  const documentManager = readPluginCapability<DocumentManagerCapability>(
+    registry,
+    "document-manager",
+  );
+  if (!documentManager) {
+    return { ok: false, reason: "missing-document-manager" };
   }
-  return { exportApi, annotation };
+
+  const annotation = readPluginCapability<AnnotationCapability>(
+    registry,
+    "annotation",
+  );
+  const exportApi = readPluginCapability<ExportCapability>(registry, "export");
+
+  return {
+    ok: true,
+    capabilities: {
+      documentManager,
+      selection: readPluginCapability<EmbedPdfSelectionCapability>(
+        registry,
+        "selection",
+      ),
+      annotation,
+      scroll: readPluginCapability<ScrollCapability>(registry, "scroll"),
+      viewport: readPluginCapability<ViewportCapability>(registry, "viewport"),
+      exportApi,
+      annotationAutosave:
+        annotation && exportApi ? { annotation, exportApi } : null,
+    },
+  };
 }
 
 export interface EmbedPdfRect {
