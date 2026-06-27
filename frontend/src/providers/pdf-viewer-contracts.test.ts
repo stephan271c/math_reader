@@ -505,11 +505,12 @@ test("local upload completion skips side effects when sync transition is not app
     ...viewerState,
     documents: {
       ...viewerState.documents,
-      "viewer-temp": createProjectViewerDocumentSnapshot({
-        id: "viewer-temp",
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
         name: "Replacement.pdf",
         status: "loaded",
         error: null,
+        upload: { status: "synced", backendDocumentId: "backend-replacement" },
       }),
     },
   };
@@ -518,7 +519,10 @@ test("local upload completion skips side effects when sync transition is not app
   uploadResponse.resolve(jsonResponse(documentFixture("backend-new")));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.equal(viewerState.documents["viewer-temp"]?.source, "project");
+  assert.equal(
+    backendDocumentIdForViewerId(viewerState, "viewer-temp"),
+    "backend-replacement",
+  );
   assert.deepEqual(refreshedProjects, []);
   assert.deepEqual(selectedDocumentIds, []);
   assert.deepEqual(refreshedBackendDocumentIds, []);

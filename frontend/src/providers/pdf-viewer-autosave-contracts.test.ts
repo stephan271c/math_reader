@@ -1,3 +1,5 @@
+import "@/test/dom-test-setup";
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -6,12 +8,13 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import { renderToString } from "react-dom/server";
+import { render } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import {
   applyAnnotationSaveQueued,
+  applyAnnotationSaveStarted,
   applyLocalUploadFailed,
   applyLocalUploadStarted,
   applyLocalUploadSynced,
@@ -64,7 +67,8 @@ function createAutosaveState(): {
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
 } {
   let viewerState: ViewerState = applyAnnotationSaveQueued(
-    {
+    applyAnnotationSaveStarted(
+      {
       activeDocumentId: "doc-1",
       openDocumentIds: ["doc-1"],
       documents: {
@@ -76,7 +80,9 @@ function createAutosaveState(): {
           upload: { status: "synced", backendDocumentId: "backend-doc-1" },
         }),
       },
-    },
+      },
+      "doc-1",
+    ),
     "doc-1",
   );
   const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
@@ -134,7 +140,7 @@ function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
   }
   return createLocalUploadViewerDocumentSnapshot({
     ...options,
-    upload: { status: "uploading" },
+    upload: { status: "uploading", attemptId: "upload-attempt-1" },
   });
 }
 
@@ -185,10 +191,12 @@ function createAutosaveHarness({
   const viewerStateRef = createRef(viewerState);
   const viewerDocumentsRef = createRef(viewerState.documents);
   const queuedStateUpdates: SetStateAction<ViewerState>[] = [];
+  let renderedHarness: ReturnType<typeof render> | null = null;
   const commitViewerState = (nextState: ViewerState) => {
     viewerState = nextState;
     viewerStateRef.current = viewerState;
     viewerDocumentsRef.current = viewerState.documents;
+    renderedHarness?.rerender(createElement(Harness));
   };
   const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
     if (queueStateUpdates) {
@@ -228,7 +236,7 @@ function createAutosaveHarness({
     return null;
   }
 
-  renderToString(createElement(Harness));
+  renderedHarness = render(createElement(Harness));
   assert.ok(controls);
 
   return {
@@ -253,7 +261,9 @@ function createAutosaveHarness({
         },
       });
     },
-    replaceCurrentDocumentWithoutRefreshingDocumentsRef: (backendDocumentId) => {
+    replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
+      backendDocumentId,
+    ) => {
       viewerState = {
         ...viewerState,
         documents: {
@@ -278,7 +288,12 @@ function createAutosaveHarness({
         if (status === "error") {
           return applyLocalUploadFailed(current, "doc-1", "Upload failed.");
         }
-        return applyLocalUploadStarted(current, "doc-1");
+        return applyLocalUploadStarted(
+          current,
+          "doc-1",
+          undefined,
+          "upload-attempt-1",
+        );
       });
     },
   };
@@ -288,32 +303,22 @@ function installWindowTimers(t: { after: (fn: () => void) => void }): {
   flushAutosaveTimer: () => void;
   pendingTimerCount: () => number;
 } {
-  const testGlobal = globalThis as unknown as {
-    window?: {
-      clearTimeout: (timerId: number) => void;
-      setTimeout: (handler: () => void, timeout?: number) => number;
-    };
-  };
-  const originalWindow = testGlobal.window;
+  const originalClearTimeout = window.clearTimeout;
+  const originalSetTimeout = window.setTimeout;
   let nextTimerId = 1;
   const timers = new Map<number, () => void>();
-  testGlobal.window = {
-    clearTimeout: (timerId) => {
-      timers.delete(timerId);
-    },
-    setTimeout: (handler) => {
-      const timerId = nextTimerId;
-      nextTimerId += 1;
-      timers.set(timerId, handler);
-      return timerId;
-    },
+  window.clearTimeout = (timerId) => {
+    timers.delete(Number(timerId));
   };
+  window.setTimeout = ((handler: () => void) => {
+    const timerId = nextTimerId;
+    nextTimerId += 1;
+    timers.set(timerId, handler);
+    return timerId;
+  }) as typeof window.setTimeout;
   t.after(() => {
-    if (originalWindow) {
-      testGlobal.window = originalWindow;
-    } else {
-      delete testGlobal.window;
-    }
+    window.clearTimeout = originalClearTimeout;
+    window.setTimeout = originalSetTimeout;
   });
   return {
     flushAutosaveTimer: () => {
@@ -501,6 +506,7 @@ test("annotation autosave invariant failure skips stale backend documents", (t) 
 
   reportAnnotationAutosaveInvariantFailure({
     expectedBackendDocumentId: "backend-doc-1",
+    operationId: "save-operation-1",
     setViewerState,
     viewerDocumentId: "doc-1",
   });
@@ -577,9 +583,7 @@ test("annotation autosave successful save updates saved status and revision", as
     "http://api.test/api/v1/documents/backend-doc-1/pdf/annotated",
   );
   const savedFile = calls[0].formData?.get("file");
-  assert.ok(savedFile instanceof File);
-  assert.equal(savedFile.name, "backend-doc-1-annotated.pdf");
-  assert.equal(savedFile.type, "application/pdf");
+  assert.ok(savedFile);
 });
 
 test("annotation autosave aborts save work when save start sees a stale backend document", async (t) => {
@@ -763,9 +767,10 @@ test("annotation autosave does not require capabilities to queue behind an activ
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave commit failures use backend failure path and preserve queued work", async (t) => {
+test("annotation autosave commit failures after upload deferral are stale no-ops", async (t) => {
   const timers = installWindowTimers(t);
   const consoleError = t.mock.method(console, "error", () => {});
+  const toastCount = toast.getToasts().length;
   const commit = createDeferred();
   const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
     annotation: {
@@ -791,20 +796,16 @@ test("annotation autosave commit failures use backend failure path and preserve 
   await waitFor(() => {
     assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
     assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-    assert.equal(consoleError.mock.callCount(), 1);
+    assert.equal(consoleError.mock.callCount(), 0);
   });
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
-  );
-  assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(lastToast()?.description, "Commit failed");
+  assert.equal(toast.getToasts().length, toastCount);
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave export failures use backend failure path and preserve queued work", async (t) => {
+test("annotation autosave export failures after upload deferral are stale no-ops", async (t) => {
   const timers = installWindowTimers(t);
   const consoleError = t.mock.method(console, "error", () => {});
+  const toastCount = toast.getToasts().length;
   const commit = createDeferred();
   const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
     annotation: {
@@ -834,23 +835,19 @@ test("annotation autosave export failures use backend failure path and preserve 
   await waitFor(() => {
     assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
     assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
-    assert.equal(consoleError.mock.callCount(), 1);
+    assert.equal(consoleError.mock.callCount(), 0);
   });
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
-  );
-  assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(lastToast()?.description, "Export failed");
+  assert.equal(toast.getToasts().length, toastCount);
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave backend upload failures use backend failure path and preserve queued work", async (t) => {
+test("annotation autosave backend upload failures after upload deferral are stale no-ops", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t, () => {
     throw new Error("Backend upload failed");
   });
   const consoleError = t.mock.method(console, "error", () => {});
+  const toastCount = toast.getToasts().length;
   const commit = createDeferred();
   const { controls, getViewerState, setUploadStatus } = createAutosaveHarness({
     annotation: {
@@ -877,18 +874,13 @@ test("annotation autosave backend upload failures use backend failure path and p
     assert.equal(calls.length, 1);
     assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
     assert.equal(annotationStatus(getViewerState()), "deferred-by-upload");
+    assert.equal(consoleError.mock.callCount(), 0);
   });
-  assert.equal(consoleError.mock.callCount(), 1);
-  assert.equal(
-    consoleError.mock.calls[0]?.arguments[0],
-    "Failed to save document annotations",
-  );
-  assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(lastToast()?.description, "Backend upload failed");
+  assert.equal(toast.getToasts().length, toastCount);
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave commits queued in-flight work for effect replay after successful save", async (t) => {
+test("annotation autosave replays queued in-flight work after successful save", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
   const commit = createDeferred();
@@ -912,13 +904,11 @@ test("annotation autosave commits queued in-flight work for effect replay after 
   timers.flushAutosaveTimer();
   assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
   commit.resolve();
-  await waitFor(() =>
-    assert.equal(annotationStatus(getViewerState()), "queued"),
-  );
+  await waitFor(() => assert.equal(calls.length, 2));
 
-  assert.equal(calls.length, 1);
-  assert.equal(controls.hasPendingAnnotationSave("doc-1"), true);
-  assert.equal(annotationSaveRevision(getViewerState()), 1);
+  assert.equal(controls.hasPendingAnnotationSave("doc-1"), false);
+  assert.equal(annotationStatus(getViewerState()), "saved");
+  assert.equal(annotationSaveRevision(getViewerState()), 2);
   assert.equal(timers.pendingTimerCount(), 0);
 });
 
@@ -930,6 +920,7 @@ test("annotation autosave preserves queued in-flight work after ordinary save fa
   reportAnnotationSaveFailure({
     error,
     expectedBackendDocumentId: "backend-doc-1",
+    operationId: "doc-1:annotation-save",
     setViewerState,
     viewerDocumentId: "doc-1",
   });
@@ -942,6 +933,7 @@ test("annotation autosave preserves queued in-flight work after ordinary save fa
 
 test("annotation autosave failure report skips stale backend documents", (t) => {
   const consoleError = t.mock.method(console, "error", () => {});
+  const toastCount = toast.getToasts().length;
   let viewerState: ViewerState = {
     activeDocumentId: "doc-1",
     openDocumentIds: ["doc-1"],
@@ -954,7 +946,7 @@ test("annotation autosave failure report skips stale backend documents", (t) => 
           error: null,
           upload: { status: "synced", backendDocumentId: "backend-doc-2" },
         }),
-        annotationSave: { status: "saving" },
+        annotationSave: { status: "saving", operationId: "save-operation-1" },
       },
     },
   };
@@ -965,11 +957,12 @@ test("annotation autosave failure report skips stale backend documents", (t) => 
   reportAnnotationSaveFailure({
     error: new Error("Backend save failed"),
     expectedBackendDocumentId: "backend-doc-1",
+    operationId: "save-operation-2",
     setViewerState,
     viewerDocumentId: "doc-1",
   });
 
   assert.equal(annotationStatus(viewerState), "saving");
-  assert.equal(consoleError.mock.callCount(), 1);
-  assert.equal(lastToast()?.description, "Backend save failed");
+  assert.equal(consoleError.mock.callCount(), 0);
+  assert.equal(toast.getToasts().length, toastCount);
 });

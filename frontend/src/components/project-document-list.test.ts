@@ -67,7 +67,7 @@ test("getLocalViewerDocuments returns open local documents with snapshots", () =
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading" },
+        upload: { status: "uploading", attemptId: "upload-attempt-1" },
       }),
     },
   };
@@ -127,7 +127,7 @@ test("getLocalViewerDocuments excludes project documents from local cards", () =
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading" },
+        upload: { status: "uploading", attemptId: "upload-attempt-1" },
       }),
     },
   };
@@ -198,7 +198,7 @@ test("ProjectDocumentList renders valid local document cards", () => {
               name: "Local.pdf",
               status: "loaded",
               error: null,
-              upload: { status: "uploading" },
+              upload: { status: "uploading", attemptId: "upload-attempt-1" },
             }),
           },
         },
