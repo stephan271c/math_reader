@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { toast } from "sonner";
 
 import type { ChatUiMessageStream } from "@/lib/chat-api";
+import type {
+  DocumentChatAnchorCreate,
+  DocumentChatAnchorRead,
+} from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { ChatThread, Message } from "@/lib/chat-types";
@@ -46,10 +51,33 @@ const context: ChatRunContext = {
   selection: null,
 };
 
+function contextWithSelection(): ChatRunContext {
+  return {
+    ...context,
+    selection: {
+      document_id: "doc-1",
+      document_title: "Active Paper.pdf",
+      pages: [
+        {
+          page_index: 2,
+          rects: [{ x0: 10, x1: 40, y0: 20, y1: 60 }],
+        },
+      ],
+      sentence_indices: [1, 3],
+      source_offsets: { start: 12, end: 48 },
+      text: "Selected theorem text",
+    },
+  };
+}
+
 function emptyStream(): ChatUiMessageStream {
   return {
     messages: (async function* () {})(),
   };
+}
+
+function settleMutationTasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 const apiUrl = "http://api.test";
@@ -130,6 +158,24 @@ function threadFixture(id: string, projectId = "project-1"): ChatThread {
     preview: null,
     project_id: projectId,
     title: id,
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function chatAnchorFixture(
+  documentId: string,
+  payload: DocumentChatAnchorCreate,
+): DocumentChatAnchorRead {
+  return {
+    created_at: "2026-01-01T00:00:00.000Z",
+    document_id: documentId,
+    id: "anchor-1",
+    message_id: payload.message_id ?? null,
+    pages: payload.pages,
+    selected_text: payload.selected_text ?? null,
+    sentence_indices: payload.sentence_indices ?? null,
+    source_offsets: payload.source_offsets ?? null,
+    thread_id: payload.thread_id,
     updated_at: "2026-01-01T00:00:00.000Z",
   };
 }
@@ -330,6 +376,7 @@ function recordPendingMutationDispatch(
 type StartSubmitTestMutationOptions = {
   controllerStore?: ChatRunControllerStore;
   context: ChatRunContext;
+  createDocumentChatAnchor?: ChatMutationBackend["createDocumentChatAnchor"];
   createThread?: (signal: AbortSignal) => Promise<ChatThread> | ChatThread;
   dispatch?: MutationDispatch;
   humanMessage?: Message;
@@ -339,6 +386,7 @@ type StartSubmitTestMutationOptions = {
   messages: Message[];
   projectId?: string;
   projectToken?: typeof projectOneToken;
+  refreshBackendDocumentChatAnchors?: ChatMutationRunnerDeps["refreshBackendDocumentChatAnchors"];
   request?: (
     context: ChatRunContext,
     threadId: string,
@@ -355,6 +403,9 @@ function startSubmitTestMutation(
 ): void {
   const runner = createTestChatMutationRunner({
     api: {
+      ...(options.createDocumentChatAnchor
+        ? { createDocumentChatAnchor: options.createDocumentChatAnchor }
+        : {}),
       createProjectChatThread: async (_apiUrl, _projectId, _title, signal) =>
         options.createThread
           ? options.createThread(signal ?? new AbortController().signal)
@@ -373,6 +424,8 @@ function startSubmitTestMutation(
     isProjectCurrent: options.isProjectCurrent ?? (() => true),
     lastSentPdfContextByThread: options.lastSentPdfContextByThread,
     markThreadMessagesPreloaded: options.markThreadMessagesPreloaded,
+    refreshBackendDocumentChatAnchors:
+      options.refreshBackendDocumentChatAnchors,
     selectThread: options.selectThread,
     upsertThreadAtTop: options.upsertThreadAtTop,
   });
@@ -655,6 +708,145 @@ test("stream provider first submit applies provisional messages before thread cr
     "backend",
   ]);
   assert.deepEqual(appliedThreadMessages, [human]);
+});
+
+test("stream provider submit with selection creates a chat anchor for the resolved thread", async () => {
+  const selectedContext = contextWithSelection();
+  const selection = selectedContext.selection;
+  assert.ok(selection);
+  const anchorCalls: Array<{
+    documentId: string;
+    payload: DocumentChatAnchorCreate;
+  }> = [];
+  let mutationCurrent = true;
+  let refreshDocumentId: string | undefined;
+  let refreshIsCurrent: (() => boolean) | undefined;
+
+  startSubmitTestMutation({
+    context: selectedContext,
+    createDocumentChatAnchor: async (_apiUrl, documentId, payload) => {
+      anchorCalls.push({ documentId, payload });
+      return chatAnchorFixture(documentId, payload);
+    },
+    createThread: () => threadFixture("thread-anchor"),
+    isProjectCurrent: () => mutationCurrent,
+    lastSentPdfContextByThread: new Map(),
+    messages: [],
+    refreshBackendDocumentChatAnchors: (documentId, options) => {
+      refreshDocumentId = documentId;
+      refreshIsCurrent = options?.isCurrent;
+    },
+    request: async () => emptyStream(),
+    runId: runOne,
+  });
+
+  await settleMutationTasks();
+  await settleMutationTasks();
+
+  assert.deepEqual(anchorCalls, [
+    {
+      documentId: "doc-1",
+      payload: {
+        message_id: human.id,
+        pages: selection.pages,
+        selected_text: selection.text,
+        sentence_indices: selection.sentence_indices,
+        source_offsets: selection.source_offsets,
+        thread_id: "thread-anchor",
+      },
+    },
+  ]);
+  assert.equal(refreshDocumentId, "doc-1");
+  assert.equal(refreshIsCurrent?.(), true);
+  mutationCurrent = false;
+  assert.equal(refreshIsCurrent?.(), false);
+});
+
+test("stream provider submit without selection does not create a chat anchor", async () => {
+  let anchorCallCount = 0;
+
+  startSubmitTestMutation({
+    context,
+    createDocumentChatAnchor: async (_apiUrl, documentId, payload) => {
+      anchorCallCount += 1;
+      return chatAnchorFixture(documentId, payload);
+    },
+    lastSentPdfContextByThread: new Map(),
+    messages: [],
+    request: async () => emptyStream(),
+    runId: runOne,
+  });
+
+  await settleMutationTasks();
+
+  assert.equal(anchorCallCount, 0);
+});
+
+test("stream provider rerun and edit do not create chat anchors", async () => {
+  let anchorCallCount = 0;
+  const runner = createTestChatMutationRunner({
+    api: {
+      createDocumentChatAnchor: async (_apiUrl, documentId, payload) => {
+        anchorCallCount += 1;
+        return chatAnchorFixture(documentId, payload);
+      },
+      editChatMessage: async () => emptyStream(),
+      rerunChatMessage: async () => emptyStream(),
+    },
+    lastSentPdfContextByThread: new Map(),
+  });
+
+  runner.rerun({
+    assistantMessageId: "a1",
+    context: contextWithSelection(),
+    messages: [human, assistant],
+    projectId: "project-1",
+    projectToken: projectOneToken,
+    runId: runOne,
+    threadId: "thread-rerun",
+  });
+  runner.edit({
+    context: contextWithSelection(),
+    humanMessageId: "h1",
+    message: "Edited",
+    messages: [human, assistant],
+    projectId: "project-1",
+    projectToken: projectOneToken,
+    runId: runTwo,
+    threadId: "thread-edit",
+  });
+
+  await settleMutationTasks();
+
+  assert.equal(anchorCallCount, 0);
+});
+
+test("stream provider submit anchor failure after project switch does not warn", async (t) => {
+  const toastCount = toast.getToasts().length;
+  const consoleError = t.mock.method(console, "error", () => {});
+  let anchorCallCount = 0;
+  let mutationCurrent = true;
+
+  startSubmitTestMutation({
+    context: contextWithSelection(),
+    createDocumentChatAnchor: async () => {
+      anchorCallCount += 1;
+      mutationCurrent = false;
+      throw new Error("anchor failed");
+    },
+    isProjectCurrent: () => mutationCurrent,
+    lastSentPdfContextByThread: new Map(),
+    messages: [],
+    request: async () => emptyStream(),
+    runId: runOne,
+  });
+
+  await settleMutationTasks();
+  await settleMutationTasks();
+
+  assert.equal(anchorCallCount, 1);
+  assert.equal(consoleError.mock.callCount(), 0);
+  assert.equal(toast.getToasts().length, toastCount);
 });
 
 test("stream provider rejects mismatched project commands before side effects", async () => {

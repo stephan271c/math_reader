@@ -6,7 +6,10 @@ import {
   streamChatRun,
   type ChatUiMessageStream,
 } from "@/lib/chat-api";
-import { createDocumentChatAnchor as createDocumentChatAnchorForApi } from "@/lib/backend-api";
+import {
+  createDocumentChatAnchor as createDocumentChatAnchorForApi,
+  type DocumentChatAnchorCreate,
+} from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import {
   buildChatRunContextWithPdfDelta,
@@ -111,6 +114,45 @@ type ChatMutationCommand =
 type ResolvedMutationThread =
   | { kind: "createdThread"; thread: ChatThread; threadId: string }
   | { kind: "existingThread"; threadId: string };
+
+type SubmitAnchorPlan = {
+  documentId: string;
+  payload: Omit<DocumentChatAnchorCreate, "thread_id">;
+};
+
+type ChatMutationRequestPlan =
+  | { humanMessageId: string; kind: "submit"; message: string }
+  | { assistantMessageId: string; kind: "rerun" }
+  | { humanMessageId: string; kind: "edit"; message: string };
+
+type ChatMutationRollbackPlan =
+  | { kind: "none" }
+  | { kind: "previousMessages" };
+
+type CommonChatMutationPlan = {
+  context: ChatRunContext;
+  nextMessages: Message[];
+  previousMessages: Message[];
+  projectId: string;
+  projectToken: ProjectOwnershipToken;
+  request: ChatMutationRequestPlan;
+  requireProjectCurrent: boolean;
+  rollback: ChatMutationRollbackPlan;
+  runId: string;
+  submitAnchor: SubmitAnchorPlan | null;
+};
+
+type ChatMutationPlan = CommonChatMutationPlan &
+  (
+    | {
+        optimisticAction: { kind: "threadCreationResolved" };
+        target: { kind: "createThread"; title: string };
+      }
+    | {
+        optimisticAction: { kind: "runMessagesUpdated" };
+        target: { kind: "existingThread"; threadId: string };
+      }
+  );
 
 const defaultChatMutationBackend: ChatMutationBackend = {
   createDocumentChatAnchor: createDocumentChatAnchorForApi,
@@ -266,14 +308,11 @@ function assertSignalActive(signal: AbortSignal): void {
   }
 }
 
-function assertSubmitProjectCurrent(
+function assertPlanProjectCurrent(
   deps: ChatMutationRunnerDeps,
-  command: ChatMutationCommand,
+  plan: ChatMutationPlan,
 ): void {
-  if (
-    command.type === "submit" &&
-    !deps.isProjectCurrent(command.projectToken)
-  ) {
+  if (plan.requireProjectCurrent && !deps.isProjectCurrent(plan.projectToken)) {
     throw createSupersededMutationAbortError();
   }
 }
@@ -281,11 +320,11 @@ function assertSubmitProjectCurrent(
 function assertMutationActive(
   deps: ChatMutationRunnerDeps,
   registration: ChatRunControllerRegistration,
-  command: ChatMutationCommand,
+  plan: ChatMutationPlan,
 ): void {
   assertSignalActive(registration.controller.signal);
   registration.assertCurrent();
-  assertSubmitProjectCurrent(deps, command);
+  assertPlanProjectCurrent(deps, plan);
 }
 
 function assertMutationAccepted(accepted: boolean): void {
@@ -301,144 +340,172 @@ function mutationCommandOwnsProject(command: ChatMutationCommand): boolean {
   );
 }
 
-function nextMessagesForCommand(command: ChatMutationCommand): Message[] {
+function buildChatMutationPlan(command: ChatMutationCommand): ChatMutationPlan {
   switch (command.type) {
-    case "submit":
-      return command.optimisticValues
+    case "submit": {
+      const message = contentToString(command.humanMessage);
+      const nextMessages = command.optimisticValues
         ? command.optimisticValues({ messages: command.messages }).messages
         : [...command.messages, command.humanMessage];
-    case "rerun":
-      return removeMessageAndFollowing(
+      const selection = command.context.selection;
+      const submitAnchor =
+        selection && command.humanMessage.id
+          ? {
+              documentId: selection.document_id,
+              payload: {
+                message_id: command.humanMessage.id,
+                pages: selection.pages,
+                selected_text: selection.text,
+                sentence_indices: selection.sentence_indices ?? null,
+                source_offsets: selection.source_offsets ?? null,
+              },
+            }
+          : null;
+      const common = {
+        context: command.context,
+        nextMessages,
+        previousMessages: command.messages,
+        projectId: command.projectId,
+        projectToken: command.projectToken,
+        request: {
+          humanMessageId: command.humanMessage.id,
+          kind: "submit",
+          message,
+        },
+        requireProjectCurrent: true,
+        rollback: { kind: "none" },
+        runId: command.runId,
+        submitAnchor,
+      } satisfies CommonChatMutationPlan;
+
+      if (command.threadId) {
+        return {
+          ...common,
+          optimisticAction: { kind: "runMessagesUpdated" },
+          target: { kind: "existingThread", threadId: command.threadId },
+        };
+      }
+      return {
+        ...common,
+        optimisticAction: { kind: "threadCreationResolved" },
+        target: { kind: "createThread", title: message },
+      };
+    }
+    case "rerun": {
+      const nextMessages = removeMessageAndFollowing(
         command.messages,
         command.assistantMessageId,
       );
-    case "edit":
-      return replaceHumanMessageAndRemoveFollowing(
+      return {
+        context: command.context,
+        nextMessages,
+        optimisticAction: { kind: "runMessagesUpdated" },
+        previousMessages: command.messages,
+        projectId: command.projectId,
+        projectToken: command.projectToken,
+        request: {
+          assistantMessageId: command.assistantMessageId,
+          kind: "rerun",
+        },
+        requireProjectCurrent: false,
+        rollback: { kind: "previousMessages" },
+        runId: command.runId,
+        submitAnchor: null,
+        target: { kind: "existingThread", threadId: command.threadId },
+      };
+    }
+    case "edit": {
+      const nextMessages = replaceHumanMessageAndRemoveFollowing(
         command.messages,
         command.humanMessageId,
         command.message,
       );
+      return {
+        context: command.context,
+        nextMessages,
+        optimisticAction: { kind: "runMessagesUpdated" },
+        previousMessages: command.messages,
+        projectId: command.projectId,
+        projectToken: command.projectToken,
+        request: {
+          humanMessageId: command.humanMessageId,
+          kind: "edit",
+          message: command.message,
+        },
+        requireProjectCurrent: false,
+        rollback: { kind: "previousMessages" },
+        runId: command.runId,
+        submitAnchor: null,
+        target: { kind: "existingThread", threadId: command.threadId },
+      };
+    }
   }
-}
-
-function prepareMutationTarget(
-  deps: ChatMutationRunnerDeps,
-  command: ChatMutationCommand,
-  messages: Message[],
-): boolean {
-  if (command.type === "submit" && !command.threadId) {
-    const accepted = deps.dispatch({
-      type: "threadCreationStarted",
-      projectId: command.projectId,
-      projectToken: command.projectToken,
-      runId: command.runId,
-      messages,
-    });
-    return accepted !== false;
-  }
-  return true;
-}
-
-function existingThreadIdForCommand(
-  command: ChatMutationCommand,
-): string | null {
-  if (command.type === "submit") {
-    return command.threadId;
-  }
-  return command.threadId;
-}
-
-async function resolveMutationThread(
-  deps: ChatMutationRunnerDeps,
-  api: ChatMutationBackend,
-  command: ChatMutationCommand,
-  signal: AbortSignal,
-): Promise<ResolvedMutationThread> {
-  const existingThreadId = existingThreadIdForCommand(command);
-  if (existingThreadId) {
-    return { kind: "existingThread", threadId: existingThreadId };
-  }
-
-  if (command.type !== "submit") {
-    throw new Error("Cannot run chat mutation without a target thread.");
-  }
-
-  assertSignalActive(signal);
-  const thread = await api.createProjectChatThread(
-    deps.apiUrl,
-    command.projectId,
-    contentToString(command.humanMessage),
-    signal,
-  );
-  assertSignalActive(signal);
-  return { kind: "createdThread", thread, threadId: thread.id };
 }
 
 function bindOptimisticMessages(
   deps: ChatMutationRunnerDeps,
-  command: ChatMutationCommand,
+  plan: ChatMutationPlan,
   resolvedThread: ResolvedMutationThread,
-  messages: Message[],
 ): boolean {
-  if (resolvedThread.kind === "createdThread") {
+  if (plan.optimisticAction.kind === "threadCreationResolved") {
     const accepted = deps.dispatch({
       type: "threadCreationResolved",
-      projectId: command.projectId,
-      projectToken: command.projectToken,
-      runId: command.runId,
+      projectId: plan.projectId,
+      projectToken: plan.projectToken,
+      runId: plan.runId,
       threadId: resolvedThread.threadId,
-      messages,
+      messages: plan.nextMessages,
     });
     return accepted !== false;
   }
 
   const accepted = deps.dispatch({
     type: "runMessagesUpdated",
-    projectId: command.projectId,
-    projectToken: command.projectToken,
-    runId: command.runId,
+    projectId: plan.projectId,
+    projectToken: plan.projectToken,
+    runId: plan.runId,
     threadId: resolvedThread.threadId,
-    next: messages,
+    next: plan.nextMessages,
   });
   return accepted !== false;
 }
 
 function exposeCreatedThread(
   deps: ChatMutationRunnerDeps,
-  command: ChatMutationCommand,
   resolvedThread: ResolvedMutationThread,
+  projectToken: ProjectOwnershipToken,
 ): void {
-  if (command.type !== "submit" || resolvedThread.kind !== "createdThread") {
+  if (resolvedThread.kind !== "createdThread") {
     return;
   }
-  deps.upsertThreadAtTop(resolvedThread.thread, command.projectToken);
+  deps.upsertThreadAtTop(resolvedThread.thread, projectToken);
   deps.markThreadMessagesPreloaded(resolvedThread.threadId);
   deps.selectThread(resolvedThread.threadId);
 }
 
-async function requestStreamForCommand(
+async function requestStreamForPlan(
   deps: ChatMutationRunnerDeps,
   api: ChatMutationBackend,
-  command: ChatMutationCommand,
+  request: ChatMutationRequestPlan,
   context: ChatRunContext,
   threadId: string,
   signal: AbortSignal,
 ): Promise<ChatUiMessageStream> {
-  switch (command.type) {
+  switch (request.kind) {
     case "submit":
       return api.streamChatRun(
         deps.apiUrl,
         threadId,
-        contentToString(command.humanMessage),
+        request.message,
         context,
-        command.humanMessage.id,
+        request.humanMessageId,
         signal,
       );
     case "rerun":
       return api.rerunChatMessage(
         deps.apiUrl,
         threadId,
-        command.assistantMessageId,
+        request.assistantMessageId,
         context,
         signal,
       );
@@ -446,74 +513,35 @@ async function requestStreamForCommand(
       return api.editChatMessage(
         deps.apiUrl,
         threadId,
-        command.humanMessageId,
-        command.message,
+        request.humanMessageId,
+        request.message,
         context,
         signal,
       );
   }
 }
 
-async function startRequest(
+function createPlannedSubmitChatAnchor(
   deps: ChatMutationRunnerDeps,
   api: ChatMutationBackend,
-  command: ChatMutationCommand,
-  threadId: string,
-  signal: AbortSignal,
-): Promise<{
-  nextSnapshot: ChatPdfContextSnapshot;
-  source: ChatUiMessageStream;
-}> {
-  deps.dispatch({
-    type: "runStreaming",
-    projectId: command.projectId,
-    projectToken: command.projectToken,
-    runId: command.runId,
-    threadId,
-  });
-  const pdfDelta = buildChatRunContextWithPdfDelta(
-    command.context,
-    deps.lastSentPdfContextByThread.get(threadId),
-  );
-  const source = await requestStreamForCommand(
-    deps,
-    api,
-    command,
-    pdfDelta.context,
-    threadId,
-    signal,
-  );
-  return { nextSnapshot: pdfDelta.nextSnapshot, source };
-}
-
-function createSubmitChatAnchor(
-  deps: ChatMutationRunnerDeps,
-  api: ChatMutationBackend,
-  command: ChatMutationCommand,
+  plan: ChatMutationPlan,
   threadId: string,
 ): void {
-  if (command.type !== "submit") {
+  const submitAnchor = plan.submitAnchor;
+  if (!submitAnchor) {
     return;
   }
 
-  const selection = command.context.selection;
-  if (!selection || !command.humanMessage.id) {
-    return;
-  }
-
-  const isCurrent = () => deps.isProjectCurrent(command.projectToken);
+  const isCurrent = () => deps.isProjectCurrent(plan.projectToken);
+  const anchorPayload: DocumentChatAnchorCreate = {
+    thread_id: threadId,
+    ...submitAnchor.payload,
+  };
 
   api
-    .createDocumentChatAnchor(deps.apiUrl, selection.document_id, {
-      thread_id: threadId,
-      message_id: command.humanMessage.id,
-      selected_text: selection.text,
-      pages: selection.pages,
-      source_offsets: selection.source_offsets ?? null,
-      sentence_indices: selection.sentence_indices ?? null,
-    })
+    .createDocumentChatAnchor(deps.apiUrl, submitAnchor.documentId, anchorPayload)
     .then(() =>
-      deps.refreshBackendDocumentChatAnchors(selection.document_id, {
+      deps.refreshBackendDocumentChatAnchors(submitAnchor.documentId, {
         isCurrent,
       }),
     )
@@ -532,29 +560,9 @@ function createSubmitChatAnchor(
     });
 }
 
-function rollbackFailedMutation(
-  deps: ChatMutationRunnerDeps,
-  command: ChatMutationCommand,
-  threadId: string | null,
-  previousMessages: Message[],
-): void {
-  if (command.type === "submit" || !threadId) {
-    return;
-  }
-
-  deps.dispatch({
-    type: "runMessagesRolledBack",
-    projectId: command.projectId,
-    projectToken: command.projectToken,
-    runId: command.runId,
-    threadId,
-    next: previousMessages,
-  });
-}
-
 async function consumeStreamResponse(
   deps: ChatMutationRunnerDeps,
-  command: ChatMutationCommand,
+  plan: ChatMutationPlan,
   activeThreadId: string,
   source: ChatUiMessageStream,
   assertRunCurrent: () => void,
@@ -567,9 +575,9 @@ async function consumeStreamResponse(
       }
       deps.dispatch({
         type: "streamChunk",
-        projectId: command.projectId,
-        projectToken: command.projectToken,
-        runId: command.runId,
+        projectId: plan.projectId,
+        projectToken: plan.projectToken,
+        runId: plan.runId,
         threadId: activeThreadId,
         assistant,
       });
@@ -582,39 +590,63 @@ async function consumeStreamResponse(
   }
 }
 
-async function prepareAndStartMutation(
+async function executeChatMutationPlan(
   deps: ChatMutationRunnerDeps,
   api: ChatMutationBackend,
-  command: ChatMutationCommand,
+  plan: ChatMutationPlan,
   registration: ChatRunControllerRegistration,
-  nextMessages: Message[],
 ): Promise<{ source: ChatUiMessageStream; threadId: string }> {
-  assertMutationActive(deps, registration, command);
-  const resolvedThread = await resolveMutationThread(
-    deps,
-    api,
-    command,
-    registration.controller.signal,
-  );
-  assertMutationActive(deps, registration, command);
+  assertMutationActive(deps, registration, plan);
+  let resolvedThread: ResolvedMutationThread;
+  if (plan.target.kind === "existingThread") {
+    resolvedThread = {
+      kind: "existingThread",
+      threadId: plan.target.threadId,
+    };
+  } else {
+    assertSignalActive(registration.controller.signal);
+    const thread = await api.createProjectChatThread(
+      deps.apiUrl,
+      plan.projectId,
+      plan.target.title,
+      registration.controller.signal,
+    );
+    assertSignalActive(registration.controller.signal);
+    resolvedThread = { kind: "createdThread", thread, threadId: thread.id };
+  }
+
+  assertMutationActive(deps, registration, plan);
   registration.bindThread(resolvedThread.threadId);
-  assertMutationActive(deps, registration, command);
-  assertMutationAccepted(
-    bindOptimisticMessages(deps, command, resolvedThread, nextMessages),
+  assertMutationActive(deps, registration, plan);
+  assertMutationAccepted(bindOptimisticMessages(deps, plan, resolvedThread));
+  assertMutationActive(deps, registration, plan);
+  exposeCreatedThread(deps, resolvedThread, plan.projectToken);
+  assertMutationActive(deps, registration, plan);
+  deps.dispatch({
+    type: "runStreaming",
+    projectId: plan.projectId,
+    projectToken: plan.projectToken,
+    runId: plan.runId,
+    threadId: resolvedThread.threadId,
+  });
+  const pdfDelta = buildChatRunContextWithPdfDelta(
+    plan.context,
+    deps.lastSentPdfContextByThread.get(resolvedThread.threadId),
   );
-  assertMutationActive(deps, registration, command);
-  exposeCreatedThread(deps, command, resolvedThread);
-  assertMutationActive(deps, registration, command);
-  const { nextSnapshot, source } = await startRequest(
+  const source = await requestStreamForPlan(
     deps,
     api,
-    command,
+    plan.request,
+    pdfDelta.context,
     resolvedThread.threadId,
     registration.controller.signal,
   );
-  assertMutationActive(deps, registration, command);
-  deps.lastSentPdfContextByThread.set(resolvedThread.threadId, nextSnapshot);
-  createSubmitChatAnchor(deps, api, command, resolvedThread.threadId);
+  assertMutationActive(deps, registration, plan);
+  deps.lastSentPdfContextByThread.set(
+    resolvedThread.threadId,
+    pdfDelta.nextSnapshot,
+  );
+  createPlannedSubmitChatAnchor(deps, api, plan, resolvedThread.threadId);
   return { source, threadId: resolvedThread.threadId };
 }
 
@@ -627,21 +659,29 @@ function runChatMutationCommand(
     return;
   }
 
-  const previousMessages = command.messages;
-  const nextMessages = nextMessagesForCommand(command);
+  const plan = buildChatMutationPlan(command);
   let resolvedThreadId: string | null = null;
 
-  if (!prepareMutationTarget(deps, command, nextMessages)) {
-    return;
+  if (plan.target.kind === "createThread") {
+    const accepted = deps.dispatch({
+      type: "threadCreationStarted",
+      projectId: plan.projectId,
+      projectToken: plan.projectToken,
+      runId: plan.runId,
+      messages: plan.nextMessages,
+    });
+    if (accepted === false) {
+      return;
+    }
   }
 
   const registration = registerChatRunController(
     deps.controllerStore,
-    command.runId,
-    existingThreadIdForCommand(command) ?? undefined,
+    plan.runId,
+    plan.target.kind === "existingThread" ? plan.target.threadId : undefined,
   );
 
-  void prepareAndStartMutation(deps, api, command, registration, nextMessages)
+  void executeChatMutationPlan(deps, api, plan, registration)
     .then(({ source, threadId }) => {
       resolvedThreadId = threadId;
       registration.assertCurrent();
@@ -649,15 +689,15 @@ function runChatMutationCommand(
       registration.assertCurrent();
       deps.dispatch({
         type: "runStarted",
-        projectId: command.projectId,
-        projectToken: command.projectToken,
-        runId: command.runId,
+        projectId: plan.projectId,
+        projectToken: plan.projectToken,
+        runId: plan.runId,
         threadId,
         runState: "streaming",
       });
       return consumeStreamResponse(
         deps,
-        command,
+        plan,
         threadId,
         source,
         registration.assertCurrent,
@@ -669,17 +709,23 @@ function runChatMutationCommand(
         const nextError =
           error instanceof Error ? error : new Error(String(error));
         logApiError("Chat request failed", error);
-        rollbackFailedMutation(
-          deps,
-          command,
-          resolvedThreadId ?? registration.getActiveThreadId(),
-          previousMessages,
-        );
+        const rollbackThreadId =
+          resolvedThreadId ?? registration.getActiveThreadId();
+        if (plan.rollback.kind === "previousMessages" && rollbackThreadId) {
+          deps.dispatch({
+            type: "runMessagesRolledBack",
+            projectId: plan.projectId,
+            projectToken: plan.projectToken,
+            runId: plan.runId,
+            threadId: rollbackThreadId,
+            next: plan.previousMessages,
+          });
+        }
         deps.dispatch({
           type: "runFailed",
-          projectId: command.projectId,
-          projectToken: command.projectToken,
-          runId: command.runId,
+          projectId: plan.projectId,
+          projectToken: plan.projectToken,
+          runId: plan.runId,
           threadId: registration.getActiveThreadId(),
           error: nextError,
         });
@@ -693,9 +739,9 @@ function runChatMutationCommand(
         runIfChatRunCurrent(registration, () => {
           deps.dispatch({
             type: "runFinished",
-            projectId: command.projectId,
-            projectToken: command.projectToken,
-            runId: command.runId,
+            projectId: plan.projectId,
+            projectToken: plan.projectToken,
+            runId: plan.runId,
             threadId: registration.getActiveThreadId(),
           });
         });
