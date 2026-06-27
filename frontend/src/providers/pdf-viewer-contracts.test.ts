@@ -261,10 +261,9 @@ test("closed backend document highlights open to a viewer id before highlight be
   assert.equal(viewerState.activeDocumentId, "backend-doc");
 });
 
-test("upload finished toast only advertises document-list retry actions when retry intents exist", () => {
+test("upload finished toast reports explicit status warnings and neutral boundary fallbacks", () => {
   assert.deepEqual(
     uploadFinishedToastForDocument("Ocr.pdf", {
-      id: "doc-ocr",
       status: "failed",
     }),
     {
@@ -277,7 +276,6 @@ test("upload finished toast only advertises document-list retry actions when ret
 
   assert.deepEqual(
     uploadFinishedToastForDocument("Statements.pdf", {
-      id: "doc-statements",
       status: "statement_failed",
     }),
     {
@@ -289,7 +287,6 @@ test("upload finished toast only advertises document-list retry actions when ret
   );
 
   const indexingFailureToast = uploadFinishedToastForDocument("Index.pdf", {
-    id: "doc-index",
     status: "indexing_failed",
   });
   assert.equal(indexingFailureToast.level, "warning");
@@ -302,6 +299,34 @@ test("upload finished toast only advertises document-list retry actions when ret
     indexingFailureToast.description.includes("document list"),
     false,
   );
+
+  assert.deepEqual(
+    uploadFinishedToastForDocument("Pending.pdf", {
+      status: "ocr_pending",
+    }),
+    {
+      level: "success",
+      title: "Upload complete",
+      description: "Pending.pdf is now synced to the project.",
+    },
+  );
+
+  assert.deepEqual(
+    uploadFinishedToastForDocument("Future.pdf", {
+      status: "future_backend_status",
+    }),
+    {
+      level: "success",
+      title: "Upload complete",
+      description: "Future.pdf is now synced to the project.",
+    },
+  );
+
+  assert.deepEqual(uploadFinishedToastForDocument("Missing.pdf", {}), {
+    level: "success",
+    title: "Upload complete",
+    description: "Missing.pdf is now synced to the project.",
+  });
 });
 
 test("local upload completion ignores stale attempts for the same viewer id", async (t) => {

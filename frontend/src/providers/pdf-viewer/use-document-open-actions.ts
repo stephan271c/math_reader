@@ -16,7 +16,6 @@ import {
   type ExtractionPipelineSettings,
   type ProjectRead,
 } from "@/lib/backend-api";
-import { documentProcessingRetryIntentsForDocument } from "@/lib/document-processing-retry-intents";
 import { logApiError } from "@/lib/frontend-logger";
 import {
   applyLocalUploadFailed,
@@ -68,38 +67,42 @@ interface UseDocumentOpenActionsOptions {
 
 export function uploadFinishedToastForDocument(
   fileName: string,
-  document: Pick<DocumentRead, "id" | "status">,
+  document: { status?: string | null },
 ): { description: string; level: "success" | "warning"; title: string } {
-  const retryIntents = documentProcessingRetryIntentsForDocument(document);
-  if (retryIntents.some((intent) => intent.type === "retry-ocr")) {
-    return {
-      level: "warning",
-      title: "PDF saved, OCR could not be queued",
-      description: `${fileName} is synced to the project. Retry OCR from the document list.`,
-    };
+  switch (document.status) {
+    case "failed":
+      return {
+        level: "warning",
+        title: "PDF saved, OCR could not be queued",
+        description: `${fileName} is synced to the project. Retry OCR from the document list.`,
+      };
+    case "statement_failed":
+      return {
+        level: "warning",
+        title: "PDF saved, statement extraction failed",
+        description: `${fileName} is synced to the project. Resume or restart extraction from the document list.`,
+      };
+    case "indexing_failed":
+      return {
+        level: "warning",
+        title: "PDF saved, indexing failed",
+        description: `${fileName} is synced to the project, but indexing did not finish.`,
+      };
+    case "uploaded":
+    case "ocr_pending":
+    case "statements_pending":
+    case "indexing_pending":
+    case "chunks_pending":
+    case "ocr_ready":
+    case "statements_ready":
+    case "indexed":
+    default:
+      return {
+        level: "success",
+        title: "Upload complete",
+        description: `${fileName} is now synced to the project.`,
+      };
   }
-
-  if (retryIntents.some((intent) => intent.type.endsWith("-statements"))) {
-    return {
-      level: "warning",
-      title: "PDF saved, statement extraction failed",
-      description: `${fileName} is synced to the project. Resume or restart extraction from the document list.`,
-    };
-  }
-
-  if (document.status === "indexing_failed") {
-    return {
-      level: "warning",
-      title: "PDF saved, indexing failed",
-      description: `${fileName} is synced to the project, but indexing did not finish.`,
-    };
-  }
-
-  return {
-    level: "success",
-    title: "Upload complete",
-    description: `${fileName} is now synced to the project.`,
-  };
 }
 
 function showUploadFinishedToast(fileName: string, document: DocumentRead) {
