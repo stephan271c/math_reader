@@ -3,8 +3,8 @@ import { useMemo } from "react";
 import {
   buildAssistantCitationProjection,
   type AssistantCitationProjection,
-  type CitationTarget,
-} from "@/lib/chat-citations";
+} from "@/lib/chat-citation-projection";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 
 const emptyStatementCitationTargetsByDocument: Record<

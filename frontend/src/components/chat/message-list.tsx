@@ -11,7 +11,7 @@ import {
 } from "@/components/thread/messages/ai";
 import { HumanMessage } from "@/components/thread/messages/human";
 import type { DocumentRead } from "@/lib/backend-api";
-import type { CitationTarget } from "@/lib/chat-citations";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
 import type { Message } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
 import { requireRenderableMessageId } from "./renderable-message-id";

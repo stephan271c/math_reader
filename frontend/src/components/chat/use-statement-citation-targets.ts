@@ -16,7 +16,7 @@ import {
   citationTargetFromStatementDetail,
   citationTargetsFromStatementCatalog,
   type CitationTarget,
-} from "@/lib/chat-citations";
+} from "@/lib/chat-citation-targets";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 

@@ -6,7 +6,7 @@ import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
-import type { CitationTarget } from "@/lib/chat-citations";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { CitationButton } from "@/components/thread/citation-button";
 import { useAssistantCitations } from "./use-assistant-citations";

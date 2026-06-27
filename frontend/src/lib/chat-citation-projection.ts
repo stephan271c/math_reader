@@ -1,7 +1,7 @@
 import { decodeStatementSearchSourceDataPart } from "@/lib/chat-citation-contracts";
 import { CitationIndex, mergeCitationTargets } from "@/lib/chat-citation-index";
 import { fallbackSourceRow, renderSourceRow } from "@/lib/chat-citation-labels";
-import type { AnnotatedCitationMarkdown } from "@/lib/chat-citation-markdown";
+import type { AnnotatedCitationMarkdown } from "@/lib/chat-citation-markdown-internal";
 import { annotateMarkdownWithCitationIndexForProjection } from "@/lib/chat-citation-markdown-internal";
 import {
   citationHighlightTargetsFromStatementSearchSource,

@@ -7,7 +7,7 @@ import { render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { ComponentType } from "react";
-import type { CitationTarget } from "@/lib/chat-citations";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
 
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
@@ -60,7 +60,7 @@ test("MarkdownText renders known citation links as citation buttons", async () =
   const target = citationTarget({ snippet: "Relevant source excerpt" });
   let clickedTarget: CitationTarget | null = null;
 
-  const { getByRole } = render(
+  const { findByRole } = render(
     <MarkdownText
       citationTargets={[target]}
       selectedCitationId={target.id}
@@ -72,7 +72,7 @@ test("MarkdownText renders known citation links as citation buttons", async () =
     </MarkdownText>,
   );
 
-  const button = getByRole("button", { name: "1" });
+  const button = await findByRole("button", { name: "1" });
 
   assert.equal(button.getAttribute("title"), "Relevant source excerpt");
   assert.match(button.className, /bg-amber-500/);
@@ -85,7 +85,7 @@ test("MarkdownText renders known citation links as citation buttons", async () =
 test("MarkdownText falls back to normal links for regular and unknown citation links", async () => {
   const MarkdownText = await loadMarkdownText();
 
-  const { getByRole } = render(
+  const { findByRole } = render(
     <MarkdownText citationTargets={[]}>
       {
         "Read [paper](https://example.test/paper), [missing](citation:missing), and [bad](citation:%E0%A4%A)."
@@ -93,9 +93,9 @@ test("MarkdownText falls back to normal links for regular and unknown citation l
     </MarkdownText>,
   );
 
-  const paperLink = getByRole("link", { name: "paper" });
-  const missingLink = getByRole("link", { name: "missing" });
-  const malformedLink = getByRole("link", { name: "bad" });
+  const paperLink = await findByRole("link", { name: "paper" });
+  const missingLink = await findByRole("link", { name: "missing" });
+  const malformedLink = await findByRole("link", { name: "bad" });
 
   assert.equal(paperLink.getAttribute("href"), "https://example.test/paper");
   assert.equal(missingLink.getAttribute("href"), "citation:missing");
@@ -106,13 +106,15 @@ test("MarkdownText falls back to normal links for regular and unknown citation l
 test("MarkdownText suppresses links and images when requested", async () => {
   const MarkdownText = await loadMarkdownText();
 
-  const { getByText, queryByRole } = render(
+  const { findByText, getByText, queryByRole } = render(
     <MarkdownText suppressLinksAndImages>
       {
         "Read [paper](https://example.test/paper). ![Diagram](figure.png) ![](empty.png)"
       }
     </MarkdownText>,
   );
+
+  await findByText("paper");
 
   assert.equal(queryByRole("link"), null);
   assert.equal(queryByRole("img"), null);
