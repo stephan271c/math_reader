@@ -6,6 +6,7 @@ import {
   citationTargetFromStatementDetail,
   citationTargetsFromMessageParts,
 } from "@/lib/chat-citation-targets";
+import type { DocumentStatementDetailRead } from "@/lib/backend-api";
 
 const compactRetrievalOutput = [
   {
@@ -60,6 +61,21 @@ const ragSourcesPart = {
     ],
   },
 };
+
+function statementDetailFixture(
+  overrides: Partial<DocumentStatementDetailRead> = {},
+): DocumentStatementDetailRead {
+  return {
+    document_id: "doc-current",
+    document_title: "Current Notes",
+    statement_index: 4,
+    name: "Theorem 4.5",
+    statement_text: "Theorem 4.5. A useful result.",
+    references: [],
+    used_by: [],
+    ...overrides,
+  };
+}
 
 test("citationTargetsFromMessageParts reads RAG source artifact data", () => {
   const targets = citationTargetsFromMessageParts([
@@ -116,6 +132,45 @@ test("citationTargetsFromMessageParts ignores retrieve_project_context output wi
   assert.deepEqual(targets, []);
 });
 
+test("citationTargetsFromMessageParts keeps page anchors without drawable regions", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "data-rag-sources",
+      id: "call-rag",
+      data: {
+        toolCallId: "call-rag",
+        sources: [
+          {
+            sourceId: "doc-1:chunk:chunk_002",
+            sourceRef: "chunk_002",
+            documentId: "doc-1",
+            documentRef: "D1",
+            documentTitle: "Alpha Notes",
+            chunkId: "chunk_002",
+            citationId: "doc-1:chunk:chunk_002",
+            title: "Alpha Notes",
+            pageIndices: [],
+            markdownStartLine: null,
+            markdownEndLine: null,
+            line_regions: [
+              {
+                page_index: 3,
+                bbox_2d: null,
+                global_line_index: 10,
+              },
+            ],
+            pdf_regions: [],
+            snippet: null,
+          },
+        ],
+      },
+    },
+  ]);
+
+  assert.deepEqual(targets.map((target) => target.pageIndices), [[3]]);
+  assert.deepEqual(targets.map((target) => target.regions), [[]]);
+});
+
 test("statement search highlight targets share decoded region/page helpers", () => {
   const targets = citationHighlightTargetsFromStatementSearchSource({
     toolCallId: "call-statement",
@@ -164,30 +219,32 @@ test("statement search highlight targets share decoded region/page helpers", () 
 });
 
 test("statement detail does not hydrate statement target geometry from proof", () => {
-  const target = citationTargetFromStatementDetail({
-    document_id: "doc-current",
-    document_title: "Current Notes",
-    statement_index: 4,
-    name: "Theorem 4.5",
-    statement_type: "Theorem",
-    author_label: "4.5",
-    system_number: "T4.5",
-    aliases: ["Theorem 4.5", "4.5", "T4.5"],
-    statement_text: "Theorem 4.5. A useful result.",
-    proof_text: "Proof.",
-    references: [],
-    used_by: [],
-    page_indices: [],
-    pdf_regions: [],
-    line_regions: [],
-    markdown_start_line: null,
-    markdown_end_line: null,
-    proof_page_indices: [2],
-    proof_pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
-    proof_line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-    proof_markdown_start_line: 12,
-    proof_markdown_end_line: 14,
-  });
+  const target = citationTargetFromStatementDetail(
+    statementDetailFixture({
+      document_id: "doc-current",
+      document_title: "Current Notes",
+      statement_index: 4,
+      name: "Theorem 4.5",
+      statement_type: "Theorem",
+      author_label: "4.5",
+      system_number: "T4.5",
+      aliases: ["Theorem 4.5", "4.5", "T4.5"],
+      statement_text: "Theorem 4.5. A useful result.",
+      proof_text: "Proof.",
+      references: [],
+      used_by: [],
+      page_indices: [],
+      pdf_regions: [],
+      line_regions: [],
+      markdown_start_line: null,
+      markdown_end_line: null,
+      proof_page_indices: [2],
+      proof_pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
+      proof_line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      proof_markdown_start_line: 12,
+      proof_markdown_end_line: 14,
+    }),
+  );
 
   assert.equal(target.id, "doc-current:statement:4");
   assert.equal(target.documentTitle, "Current Notes");
@@ -195,4 +252,48 @@ test("statement detail does not hydrate statement target geometry from proof", (
   assert.deepEqual(target.regions, []);
   assert.equal(target.markdownStartLine, null);
   assert.equal(target.markdownEndLine, null);
+});
+
+test("statement detail filters invalid generated API regions before drawable target", () => {
+  const target = citationTargetFromStatementDetail(
+    statementDetailFixture({
+      page_indices: [],
+      line_regions: [
+        { page_index: -1, bbox_2d: [1, 2, 3, 4] },
+        { page_index: 1, bbox_2d: [5, 2, 3, 4] },
+        { page_index: 2, bbox_2d: [1, 2, 1, 4] },
+        { page_index: 3, bbox_2d: [1, 2, 3, 4] },
+      ],
+      pdf_regions: [
+        { page_index: -1, bbox_2d: [4, 5, 6, 7] },
+        { page_index: 4, bbox_2d: [9, 9, 8, 10] },
+        { page_index: 5, bbox_2d: [7, 7, 11, 7] },
+      ],
+    }),
+  );
+
+  assert.deepEqual(target.regions, [
+    { page_index: 3, bbox_2d: [1, 2, 3, 4] },
+  ]);
+  assert.deepEqual(target.pageIndices, [3]);
+});
+
+test("statement detail keeps decoded line anchors as page fallback only", () => {
+  const target = citationTargetFromStatementDetail(
+    statementDetailFixture({
+      page_indices: [],
+      line_regions: [
+        { page_index: -1, bbox_2d: null, global_line_index: 10 },
+        { page_index: 7, bbox_2d: null, global_line_index: 20 },
+      ],
+      pdf_regions: [
+        { page_index: -1, bbox_2d: [4, 5, 6, 8] },
+        { page_index: 2, bbox_2d: [9, 5, 6, 8] },
+        { page_index: 3, bbox_2d: [4, 5, 4, 8] },
+      ],
+    }),
+  );
+
+  assert.deepEqual(target.regions, []);
+  assert.deepEqual(target.pageIndices, [7]);
 });

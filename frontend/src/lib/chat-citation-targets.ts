@@ -10,7 +10,11 @@ import type {
   RagSourcesData,
   StatementSearchSourceData,
 } from "@/lib/chat-types";
-import { preferRegions, type RegionGeometry } from "@/lib/pdf-highlights";
+import {
+  preferRegions,
+  type DrawableHighlightRegion,
+  type SourceHighlightRegion,
+} from "@/lib/pdf-highlights";
 
 export type CitationTarget = {
   id: string;
@@ -30,22 +34,22 @@ export type CitationTarget = {
   pageIndices: number[];
   markdownStartLine?: number | null;
   markdownEndLine?: number | null;
-  regions: RegionGeometry[];
+  regions: DrawableHighlightRegion[];
   snippet?: string | null;
 };
 
 export interface CitationHighlightTarget {
   documentId: string;
   label: string;
-  regions: RegionGeometry[];
+  regions: DrawableHighlightRegion[];
   pageIndices: number[];
 }
 
 type CitationLocationPayload = {
   pageIndices: number[];
-  lineRegions: RegionGeometry[];
-  pdfRegions: RegionGeometry[];
-  regions: RegionGeometry[];
+  lineRegions: SourceHighlightRegion[];
+  pdfRegions: DrawableHighlightRegion[];
+  regions: DrawableHighlightRegion[];
 };
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -99,15 +103,26 @@ function optionalPageIndices(
 function optionalLineRegions(
   payload: Record<string, unknown>,
   key: string,
-): RegionGeometry[] | null {
+): SourceHighlightRegion[] | null {
   return key in payload ? decodeLineRegions(payload[key]) : [];
 }
 
 function optionalPdfRegions(
   payload: Record<string, unknown>,
   key: string,
-): RegionGeometry[] | null {
+): DrawableHighlightRegion[] | null {
   return key in payload ? decodePdfRegions(payload[key]) : [];
+}
+
+function decodeRegionItems<T>(
+  value: unknown,
+  decodeArray: (value: unknown) => T[] | null,
+): T[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.flatMap((item) => decodeArray([item]) ?? []);
 }
 
 function citationLocation(
@@ -123,8 +138,12 @@ function citationLocation(
   const pdfRegions = optionalPdfRegions(payload, keys.pdfRegions);
   if (!pageIndices || !lineRegions || !pdfRegions) return null;
 
+  const fallbackPageIndices = pageIndices.length
+    ? pageIndices
+    : uniquePageIndicesFromRegions([...lineRegions, ...pdfRegions]);
+
   return {
-    pageIndices,
+    pageIndices: fallbackPageIndices,
     lineRegions,
     pdfRegions,
     regions: preferRegions({
@@ -139,7 +158,13 @@ function ragSourceTarget(payload: RagSourceData): CitationTarget | null {
     line_regions: payload.line_regions,
     pdf_regions: payload.pdf_regions,
   });
-  if (!payload.pageIndices.length && !regions.length) return null;
+  const pageIndices = payload.pageIndices.length
+    ? payload.pageIndices
+    : uniquePageIndicesFromRegions([
+        ...payload.line_regions,
+        ...payload.pdf_regions,
+      ]);
+  if (!pageIndices.length && !regions.length) return null;
   return {
     id: payload.sourceId || payload.citationId,
     kind: "chunk",
@@ -149,7 +174,7 @@ function ragSourceTarget(payload: RagSourceData): CitationTarget | null {
     documentTitle: payload.documentTitle || payload.title,
     chunkId: payload.chunkId,
     ...(payload.sourceRef ? { sourceRef: payload.sourceRef } : {}),
-    pageIndices: payload.pageIndices,
+    pageIndices,
     markdownStartLine: payload.markdownStartLine,
     markdownEndLine: payload.markdownEndLine,
     regions,
@@ -238,11 +263,13 @@ function ragSourcesDataFromPart(part: unknown): RagSourcesData | null {
   return decodeRagSourcesData(part.data);
 }
 
-function uniquePageIndicesFromRegions(regions: RegionGeometry[]): number[] {
+function uniquePageIndicesFromRegions(
+  regions: readonly { page_index: number }[],
+): number[] {
   const output: number[] = [];
   const seen = new Set<number>();
   for (const region of regions) {
-    if (!Number.isInteger(region.page_index) || seen.has(region.page_index)) {
+    if (seen.has(region.page_index)) {
       continue;
     }
     seen.add(region.page_index);
@@ -301,11 +328,19 @@ export function citationTargetsFromStatementCatalog(
 export function citationTargetFromStatementDetail(
   statement: DocumentStatementDetailRead,
 ): CitationTarget {
+  const lineRegions = decodeRegionItems(
+    statement.line_regions,
+    decodeLineRegions,
+  );
+  const pdfRegions = decodeRegionItems(statement.pdf_regions, decodePdfRegions);
   const statementRegions = preferRegions({
-    line_regions: statement.line_regions,
-    pdf_regions: statement.pdf_regions,
+    line_regions: lineRegions,
+    pdf_regions: pdfRegions,
   });
-  const statementPages = citationPageIndices(statement.page_indices);
+  const explicitStatementPages = citationPageIndices(statement.page_indices);
+  const statementPages = explicitStatementPages.length
+    ? explicitStatementPages
+    : uniquePageIndicesFromRegions([...lineRegions, ...pdfRegions]);
   const name = stringValue(statement.name);
 
   return {

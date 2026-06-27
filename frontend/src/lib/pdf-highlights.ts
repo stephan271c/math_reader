@@ -1,16 +1,25 @@
-export interface RegionGeometry {
+export type HighlightBBox = [number, number, number, number];
+
+export interface SourceHighlightRegion {
   page_index: number;
-  bbox_2d?: [number, number, number, number] | number[] | null;
+  bbox_2d?: HighlightBBox | null;
   global_line_index?: number | null;
   block_index?: number | null;
   line_index?: number | null;
+}
+
+export type RegionGeometry = SourceHighlightRegion;
+
+export interface DrawableHighlightRegion {
+  page_index: number;
+  bbox_2d: HighlightBBox;
 }
 
 export interface DocumentHighlightTarget {
   documentId: string;
   chunkId?: string;
   label: string;
-  regions: RegionGeometry[];
+  regions: DrawableHighlightRegion[];
 }
 
 export interface HighlightRect {
@@ -42,7 +51,15 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-export function normalizeRegions(value: unknown): RegionGeometry[] {
+function isDrawableBBox(value: unknown[]): value is HighlightBBox {
+  if (!value.every(isFiniteNumber)) {
+    return false;
+  }
+  const [x0, y0, x1, y1] = value;
+  return x0 < x1 && y0 < y1;
+}
+
+export function normalizeRegions(value: unknown): DrawableHighlightRegion[] {
   if (!Array.isArray(value)) {
     return [];
   }
@@ -55,7 +72,9 @@ export function normalizeRegions(value: unknown): RegionGeometry[] {
     const pageIndex = (item as { page_index?: unknown }).page_index;
     const bbox = (item as { bbox_2d?: unknown }).bbox_2d;
     if (
+      typeof pageIndex !== "number" ||
       !Number.isInteger(pageIndex) ||
+      pageIndex < 0 ||
       !Array.isArray(bbox) ||
       bbox.length !== 4
     ) {
@@ -65,23 +84,50 @@ export function normalizeRegions(value: unknown): RegionGeometry[] {
     const values = bbox.map((entry) =>
       typeof entry === "string" ? Number(entry) : entry,
     );
-    if (!values.every(isFiniteNumber)) {
+    if (!isDrawableBBox(values)) {
       return [];
     }
 
     return [
       {
-        page_index: pageIndex as number,
-        bbox_2d: values as [number, number, number, number],
+        page_index: pageIndex,
+        bbox_2d: values,
+      },
+    ];
+  });
+}
+
+function drawableRegionsFromSourceRegions(
+  regions: readonly SourceHighlightRegion[] | null | undefined,
+): DrawableHighlightRegion[] {
+  return (regions ?? []).flatMap((region) => {
+    if (!region.bbox_2d) {
+      return [];
+    }
+    return [
+      {
+        page_index: region.page_index,
+        bbox_2d: region.bbox_2d,
       },
     ];
   });
 }
 
 export function preferRegions(payload: {
+  line_regions?: readonly SourceHighlightRegion[] | null;
+  pdf_regions?: readonly DrawableHighlightRegion[] | null;
+}): DrawableHighlightRegion[] {
+  const lineRegions = drawableRegionsFromSourceRegions(payload.line_regions);
+  if (lineRegions.length > 0) {
+    return lineRegions;
+  }
+  return [...(payload.pdf_regions ?? [])];
+}
+
+function preferRawRegions(payload: {
   line_regions?: unknown;
   pdf_regions?: unknown;
-}): RegionGeometry[] {
+}): DrawableHighlightRegion[] {
   const lineRegions = normalizeRegions(payload.line_regions);
   if (lineRegions.length > 0) {
     return lineRegions;
@@ -90,27 +136,21 @@ export function preferRegions(payload: {
 }
 
 export function regionToHighlightRect(
-  region: RegionGeometry,
-): HighlightRect | null {
-  const bbox = region.bbox_2d;
-  if (!bbox || bbox.length !== 4) {
-    return null;
-  }
-  const [x0, y0, x1, y1] = bbox;
-  if ([x0, y0, x1, y1].some((value) => !Number.isFinite(value))) {
-    return null;
-  }
-
-  const left = Math.min(x0, x1);
-  const top = Math.min(y0, y1);
-  const right = Math.max(x0, x1);
-  const bottom = Math.max(y0, y1);
+  region: DrawableHighlightRegion,
+): HighlightRect {
+  const [x0, y0, x1, y1] = region.bbox_2d;
   return {
-    origin: { x: left, y: top },
-    size: { width: right - left, height: bottom - top },
+    origin: { x: x0, y: y0 },
+    size: { width: x1 - x0, height: y1 - y0 },
   };
 }
 
+export function unionHighlightRects(
+  rects: [HighlightRect, ...HighlightRect[]],
+): HighlightRect;
+export function unionHighlightRects(
+  rects: HighlightRect[],
+): HighlightRect | null;
 export function unionHighlightRects(
   rects: HighlightRect[],
 ): HighlightRect | null {
@@ -132,40 +172,24 @@ export function unionHighlightRects(
 }
 
 export function highlightScrollTargetFromRegions(
-  regions: RegionGeometry[],
+  regions: DrawableHighlightRegion[],
 ): HighlightScrollTarget | null {
-  const firstValid = regions
-    .map((region) => ({
-      pageIndex: region.page_index,
-      rect: regionToHighlightRect(region),
-    }))
-    .find(
-      (
-        item,
-      ): item is {
-        pageIndex: number;
-        rect: HighlightRect;
-      } =>
-        item.rect !== null &&
-        Number.isInteger(item.pageIndex) &&
-        item.pageIndex >= 0,
-    );
-
-  if (!firstValid) {
+  const firstRegion = regions[0];
+  if (!firstRegion) {
     return null;
   }
 
-  const rects = regions
-    .filter((region) => region.page_index === firstValid.pageIndex)
-    .map(regionToHighlightRect)
-    .filter((rect): rect is HighlightRect => rect !== null);
+  const rects: [HighlightRect, ...HighlightRect[]] = [
+    regionToHighlightRect(firstRegion),
+    ...regions
+      .slice(1)
+      .filter((region) => region.page_index === firstRegion.page_index)
+      .map(regionToHighlightRect),
+  ];
   const rect = unionHighlightRects(rects);
-  if (!rect) {
-    return null;
-  }
 
   return {
-    pageIndex: firstValid.pageIndex,
+    pageIndex: firstRegion.page_index,
     pageCoordinates: {
       x: rect.origin.x + rect.size.width / 2,
       y: rect.origin.y,
@@ -182,7 +206,7 @@ function buildChunkHighlightTarget(
     typeof payload.chunk_id === "string" && payload.chunk_id.trim()
       ? payload.chunk_id
       : undefined;
-  const regions = preferRegions(payload);
+  const regions = preferRawRegions(payload);
   if (!regions.length) {
     return null;
   }

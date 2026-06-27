@@ -4,7 +4,10 @@ import type {
   ChatMessageRead,
   ChatThreadRead,
 } from "./api-client/types.gen";
-import type { RegionGeometry } from "./pdf-highlights";
+import type {
+  DrawableHighlightRegion,
+  SourceHighlightRegion,
+} from "./pdf-highlights";
 
 export type { ChatMessageRead };
 export type ChatMessageSelection = ActiveSelectionRequest;
@@ -122,8 +125,8 @@ export interface StatementSearchSourceTarget {
   kind: "statement" | "proof";
   label: string;
   page_indices: number[];
-  line_regions: RegionGeometry[];
-  pdf_regions: RegionGeometry[];
+  line_regions: SourceHighlightRegion[];
+  pdf_regions: DrawableHighlightRegion[];
 }
 
 export interface StatementSearchSourceData {
@@ -147,8 +150,8 @@ export interface RagSourceData {
   pageIndices: number[];
   markdownStartLine: number | null;
   markdownEndLine: number | null;
-  line_regions: RegionGeometry[];
-  pdf_regions: RegionGeometry[];
+  line_regions: SourceHighlightRegion[];
+  pdf_regions: DrawableHighlightRegion[];
   snippet: string | null;
 }
 

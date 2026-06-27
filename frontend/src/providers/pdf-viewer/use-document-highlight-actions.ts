@@ -13,8 +13,8 @@ import {
   highlightScrollTargetFromRegions,
   regionToHighlightRect,
   unionHighlightRects,
+  type DrawableHighlightRegion,
   type HighlightRect,
-  type RegionGeometry,
 } from "@/lib/pdf-highlights";
 import {
   applyViewerActiveDocument,
@@ -105,28 +105,16 @@ export function useDocumentHighlightActions({
   const highlightBackendDocumentRegions = useCallback(
     async (
       backendDocumentId: string,
-      regions: RegionGeometry[],
+      regions: DrawableHighlightRegion[],
       options?: { pageIndices?: number[] },
     ) => {
       const docManager = docManagerRef.current;
       const annotation = annotationRef.current;
 
-      const normalized = regions
-        .map((region) => ({
-          pageIndex: region.page_index,
-          rect: regionToHighlightRect(region),
-        }))
-        .filter(
-          (
-            item,
-          ): item is {
-            pageIndex: number;
-            rect: HighlightRect;
-          } =>
-            item.rect !== null &&
-            Number.isInteger(item.pageIndex) &&
-            item.pageIndex >= 0,
-        );
+      const pageRects = regions.map((region) => ({
+        pageIndex: region.page_index,
+        rect: regionToHighlightRect(region),
+      }));
 
       const scrollTarget = highlightScrollTargetFromRegions(regions);
       const firstPageIndex =
@@ -170,7 +158,7 @@ export function useDocumentHighlightActions({
         applyViewerActiveDocument(current, viewerDocumentId),
       );
 
-      if (!normalized.length) {
+      if (!pageRects.length) {
         if (firstPageIndex !== undefined) {
           scrollDocumentToPage(
             viewerDocumentId,
@@ -199,7 +187,7 @@ export function useDocumentHighlightActions({
       const scope = annotation.forDocument(viewerDocumentId);
       const refs: ViewerHighlightAnnotationRef[] = [];
       const grouped = new Map<number, HighlightRect[]>();
-      normalized.forEach(({ pageIndex, rect }) => {
+      pageRects.forEach(({ pageIndex, rect }) => {
         const existing = grouped.get(pageIndex) ?? [];
         existing.push(rect);
         grouped.set(pageIndex, existing);

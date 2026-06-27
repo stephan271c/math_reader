@@ -80,6 +80,42 @@ test("decodeRagSourcesData rejects malformed numeric and region fields", () => {
     }),
     null,
   );
+  assert.equal(
+    decodeRagSourcesData({
+      toolCallId: "call-rag",
+      sources: [
+        {
+          ...validRagSource,
+          line_regions: [{ page_index: 0, bbox_2d: [3, 2, 1, 4] }],
+        },
+      ],
+    }),
+    null,
+  );
+  assert.equal(
+    decodeRagSourcesData({
+      toolCallId: "call-rag",
+      sources: [
+        {
+          ...validRagSource,
+          pdf_regions: [{ page_index: 0, bbox_2d: [1, 2, 1, 4] }],
+        },
+      ],
+    }),
+    null,
+  );
+  assert.equal(
+    decodeRagSourcesData({
+      toolCallId: "call-rag",
+      sources: [
+        {
+          ...validRagSource,
+          pdf_regions: [{ page_index: -1, bbox_2d: [1, 2, 3, 4] }],
+        },
+      ],
+    }),
+    null,
+  );
 });
 
 test("decodeStatementSearchSourceData rejects malformed source targets", () => {

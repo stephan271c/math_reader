@@ -4,7 +4,10 @@ import type {
   RagSourcesData,
   StatementSearchSourceData,
 } from "@/lib/chat-types";
-import type { RegionGeometry } from "@/lib/pdf-highlights";
+import type {
+  DrawableHighlightRegion,
+  SourceHighlightRegion,
+} from "@/lib/pdf-highlights";
 
 const nonNegativeIntegerSchema = z
   .number()
@@ -31,8 +34,8 @@ const bbox2dSchema = z
     finiteNumberSchema,
   ])
   .refine(
-    ([x0, y0, x1, y1]) => x0 <= x1 && y0 <= y1,
-    "Expected bbox_2d to satisfy x0 <= x1 and y0 <= y1",
+    ([x0, y0, x1, y1]) => x0 < x1 && y0 < y1,
+    "Expected bbox_2d to satisfy x0 < x1 and y0 < y1",
   );
 
 export const pdfRegionSchema = z
@@ -40,7 +43,7 @@ export const pdfRegionSchema = z
     page_index: nonNegativeIntegerSchema,
     bbox_2d: bbox2dSchema,
   })
-  .strict() satisfies z.ZodType<RegionGeometry>;
+  .strict() satisfies z.ZodType<DrawableHighlightRegion>;
 
 export const lineRegionSchema = z
   .object({
@@ -72,7 +75,7 @@ export const lineRegionSchema = z
           "line region must include bbox_2d, global_line_index, or block_index/line_index",
       });
     }
-  }) satisfies z.ZodType<RegionGeometry>;
+  }) satisfies z.ZodType<SourceHighlightRegion>;
 
 export const pageIndicesSchema = z.array(nonNegativeIntegerSchema);
 export const lineRegionsSchema = z.array(lineRegionSchema);
@@ -142,12 +145,16 @@ export function decodePageIndices(value: unknown): number[] | null {
   return parsed.success ? parsed.data : null;
 }
 
-export function decodeLineRegions(value: unknown): RegionGeometry[] | null {
+export function decodeLineRegions(
+  value: unknown,
+): SourceHighlightRegion[] | null {
   const parsed = lineRegionsSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
-export function decodePdfRegions(value: unknown): RegionGeometry[] | null {
+export function decodePdfRegions(
+  value: unknown,
+): DrawableHighlightRegion[] | null {
   const parsed = pdfRegionsSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }

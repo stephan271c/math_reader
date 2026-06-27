@@ -4,8 +4,8 @@ import { useCallback, useRef, type RefObject } from "react";
 import {
   regionToHighlightRect,
   unionHighlightRects,
+  type DrawableHighlightRegion,
   type HighlightRect,
-  type RegionGeometry,
 } from "@/lib/pdf-highlights";
 import {
   viewerDocumentIdsForBackendId,
@@ -110,7 +110,7 @@ export function useTransientHighlights({
   );
 
   const highlightOpenDocumentRegions = useCallback(
-    (documentId: string, regions: RegionGeometry[]) => {
+    (documentId: string, regions: DrawableHighlightRegion[]) => {
       clearDocumentHighlights({
         type: "viewer",
         viewerDocumentId: documentId,
@@ -121,30 +121,18 @@ export function useTransientHighlights({
         return;
       }
 
-      const normalized = regions
-        .map((region) => ({
-          pageIndex: region.page_index,
-          rect: regionToHighlightRect(region),
-        }))
-        .filter(
-          (
-            item,
-          ): item is {
-            pageIndex: number;
-            rect: HighlightRect;
-          } =>
-            item.rect !== null &&
-            Number.isInteger(item.pageIndex) &&
-            item.pageIndex >= 0,
-        );
-      if (!normalized.length) {
+      const pageRects = regions.map((region) => ({
+        pageIndex: region.page_index,
+        rect: regionToHighlightRect(region),
+      }));
+      if (!pageRects.length) {
         return;
       }
 
       const scope = annotation.forDocument(documentId);
       const refs: ViewerHighlightAnnotationRef[] = [];
       const grouped = new Map<number, HighlightRect[]>();
-      normalized.forEach(({ pageIndex, rect }) => {
+      pageRects.forEach(({ pageIndex, rect }) => {
         const existing = grouped.get(pageIndex) ?? [];
         existing.push(rect);
         grouped.set(pageIndex, existing);

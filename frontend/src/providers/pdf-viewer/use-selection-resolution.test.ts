@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import { createPendingSelection, type PendingSelection } from "@/lib/chat-scope";
-import type { RegionGeometry } from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
@@ -33,7 +33,11 @@ type FetchCall = {
 
 type HighlightEvent =
   | { target: ClearDocumentHighlightsTarget; type: "clear" }
-  | { documentId: string; regions: RegionGeometry[]; type: "highlight" };
+  | {
+      documentId: string;
+      regions: DrawableHighlightRegion[];
+      type: "highlight";
+    };
 
 const rawSelectionPages = [
   {

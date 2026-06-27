@@ -18,7 +18,10 @@ import {
   pendingSelectionFromResolvedSelection,
 } from "@/lib/embedpdf-selection";
 import { logApiError } from "@/lib/frontend-logger";
-import { normalizeRegions, type RegionGeometry } from "@/lib/pdf-highlights";
+import {
+  normalizeRegions,
+  type DrawableHighlightRegion,
+} from "@/lib/pdf-highlights";
 import {
   backendDocumentIdForViewerId,
   type ViewerState,
@@ -34,7 +37,7 @@ interface UseSelectionResolutionOptions {
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   highlightOpenDocumentRegions: (
     documentId: string,
-    regions: RegionGeometry[],
+    regions: DrawableHighlightRegion[],
   ) => void;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;

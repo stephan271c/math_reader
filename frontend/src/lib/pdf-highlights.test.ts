@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   extractHighlightTargetsFromToolPayload,
   highlightScrollTargetFromRegions,
+  normalizeRegions,
   preferRegions,
 } from "@/lib/pdf-highlights";
 
@@ -12,15 +13,41 @@ test("preferRegions chooses line regions before bbox regions", () => {
     line_regions: [
       {
         page_index: 2,
-        page_number: 3,
         bbox_2d: [1, 2, 3, 4],
-        source: "alignment",
       },
     ],
-    pdf_regions: [{ page_index: 2, bbox_2d: [9, 9, 9, 9] }],
+    pdf_regions: [{ page_index: 2, bbox_2d: [9, 9, 10, 10] }],
   });
 
   assert.deepEqual(regions, [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }]);
+});
+
+test("preferRegions falls back when line regions are not drawable", () => {
+  const regions = preferRegions({
+    line_regions: [
+      {
+        page_index: 2,
+        bbox_2d: null,
+        global_line_index: 10,
+      },
+    ],
+    pdf_regions: [{ page_index: 4, bbox_2d: [9, 9, 10, 10] }],
+  });
+
+  assert.deepEqual(regions, [{ page_index: 4, bbox_2d: [9, 9, 10, 10] }]);
+});
+
+test("normalizeRegions filters raw payloads to drawable regions", () => {
+  const regions = normalizeRegions([
+    { page_index: 0, bbox_2d: ["1", "2", "3", "4"] },
+    { page_index: -1, bbox_2d: [1, 2, 3, 4] },
+    { page_index: 1, bbox_2d: [3, 2, 1, 4] },
+    { page_index: 2, bbox_2d: [1, 2, 1, 4] },
+    { page_index: 3, bbox_2d: [1, 2, Number.NaN, 4] },
+    { page_index: 4, bbox_2d: null },
+  ]);
+
+  assert.deepEqual(regions, [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }]);
 });
 
 test("extractHighlightTargetsFromToolPayload supports direct chunk regions and previews", () => {
@@ -69,18 +96,12 @@ test("extractHighlightTargetsFromToolPayload supports direct chunk regions and p
 });
 
 test("highlightScrollTargetFromRegions returns null without valid geometry", () => {
-  assert.equal(
-    highlightScrollTargetFromRegions([
-      { page_index: 0, bbox_2d: null },
-      { page_index: 1, bbox_2d: [1, 2, Number.NaN, 4] },
-    ]),
-    null,
-  );
+  assert.equal(highlightScrollTargetFromRegions([]), null);
 });
 
 test("highlightScrollTargetFromRegions targets the first valid geometry page", () => {
   const target = highlightScrollTargetFromRegions([
-    { page_index: 2, bbox_2d: [10, 40, 30, 20] },
+    { page_index: 2, bbox_2d: [10, 20, 30, 40] },
     { page_index: 3, bbox_2d: [100, 200, 120, 240] },
   ]);
 
@@ -100,17 +121,5 @@ test("highlightScrollTargetFromRegions uses the union of rects on the selected p
   assert.deepEqual(target, {
     pageIndex: 4,
     pageCoordinates: { x: 30, y: 20 },
-  });
-});
-
-test("highlightScrollTargetFromRegions ignores invalid entries before later valid geometry", () => {
-  const target = highlightScrollTargetFromRegions([
-    { page_index: 1, bbox_2d: [1, 2, Infinity, 4] },
-    { page_index: 7, bbox_2d: [20, 30, 60, 90] },
-  ]);
-
-  assert.deepEqual(target, {
-    pageIndex: 7,
-    pageCoordinates: { x: 40, y: 30 },
   });
 });

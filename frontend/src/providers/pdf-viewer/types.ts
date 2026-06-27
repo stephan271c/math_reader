@@ -3,7 +3,10 @@ import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import type { RefObject } from "react";
 
 import type { DocumentChatAnchorRead, DocumentRead } from "@/lib/backend-api";
-import type { HighlightRect, RegionGeometry } from "@/lib/pdf-highlights";
+import type {
+  DrawableHighlightRegion,
+  HighlightRect,
+} from "@/lib/pdf-highlights";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { PluginRegistry } from "./embedpdf-capabilities";
 
@@ -66,7 +69,7 @@ export interface PdfViewerContextType {
   ) => () => void;
   highlightBackendDocumentRegions: (
     backendDocumentId: string,
-    regions: RegionGeometry[],
+    regions: DrawableHighlightRegion[],
     options?: { pageIndices?: number[] },
   ) => Promise<void>;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
