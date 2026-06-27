@@ -1,7 +1,5 @@
 "use client";
 
-import { forwardRef } from "react";
-
 import {
   Tooltip,
   TooltipContent,
@@ -16,10 +14,14 @@ export type TooltipIconButtonProps = ButtonProps & {
   side?: "top" | "bottom" | "left" | "right";
 };
 
-export const TooltipIconButton = forwardRef<
-  HTMLButtonElement,
-  TooltipIconButtonProps
->(({ children, tooltip, side = "bottom", className, ...rest }, ref) => {
+export function TooltipIconButton({
+  children,
+  tooltip,
+  side = "bottom",
+  className,
+  ref,
+  ...rest
+}: TooltipIconButtonProps) {
   return (
     <TooltipProvider>
       <Tooltip>
@@ -39,6 +41,4 @@ export const TooltipIconButton = forwardRef<
       </Tooltip>
     </TooltipProvider>
   );
-});
-
-TooltipIconButton.displayName = "TooltipIconButton";
+}

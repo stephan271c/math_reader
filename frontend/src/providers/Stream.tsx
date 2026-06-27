@@ -1,7 +1,7 @@
 import React, {
   createContext,
+  use,
   useCallback,
-  useContext,
   ReactNode,
   useEffect,
   useLayoutEffect,
@@ -380,7 +380,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
 };
 
 export const useStreamContext = (): StreamContextType => {
-  const context = useContext(StreamContext);
+  const context = use(StreamContext);
   if (context === undefined) {
     throw new Error("useStreamContext must be used within a StreamProvider");
   }

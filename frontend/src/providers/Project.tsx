@@ -2,8 +2,8 @@
 
 import {
   createContext,
+  use,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -719,7 +719,7 @@ export function ProjectProvider({
 }
 
 export function useProject() {
-  const context = useContext(ProjectContext);
+  const context = use(ProjectContext);
   if (!context) {
     throw new Error("useProject must be used within a ProjectProvider");
   }
@@ -770,7 +770,7 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
 }
 
 export function useSelection() {
-  const context = useContext(SelectionContext);
+  const context = use(SelectionContext);
   if (!context) {
     throw new Error("useSelection must be used within a SelectionProvider");
   }

@@ -2,7 +2,7 @@
 
 import {
   createContext,
-  useContext,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -486,7 +486,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 }
 
 export function usePdfViewerState() {
-  const context = useContext(PdfViewerStateContext);
+  const context = use(PdfViewerStateContext);
   if (!context) {
     throw new Error(
       "usePdfViewerState must be used within a PdfViewerProvider",
@@ -496,7 +496,7 @@ export function usePdfViewerState() {
 }
 
 export function usePdfViewerActions() {
-  const context = useContext(PdfViewerActionsContext);
+  const context = use(PdfViewerActionsContext);
   if (!context) {
     throw new Error(
       "usePdfViewerActions must be used within a PdfViewerProvider",
@@ -506,7 +506,7 @@ export function usePdfViewerActions() {
 }
 
 export function usePdfViewer() {
-  const context = useContext(PdfViewerContext);
+  const context = use(PdfViewerContext);
   if (!context) {
     throw new Error("usePdfViewer must be used within a PdfViewerProvider");
   }
