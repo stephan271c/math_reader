@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { renderToString } from "react-dom/server";
+import { toast, type ToastT } from "sonner";
 
 import type { ExtractionPipelineSettings, ProjectRead } from "@/lib/backend-api";
 import {
@@ -32,6 +33,131 @@ import {
   documentFixture,
   waitFor,
 } from "./pdf-viewer-test-utils";
+
+const RETRY_MISSING_FILE_MESSAGE =
+  "The original file is no longer available. Re-upload the PDF.";
+const RETRY_MISSING_PROJECT_MESSAGE =
+  "No active project is available. Select a project, then retry upload.";
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry;
+}
+
+function createDocumentManager(
+  overrides: Partial<DocumentManagerCapability> = {},
+): DocumentManagerCapability {
+  return {
+    closeDocument: () => ({ toPromise: async () => undefined }),
+    getActiveDocumentId: () => null,
+    getDocumentOrder: () => [],
+    getOpenDocuments: () => [],
+    isDocumentOpen: () => false,
+    onActiveDocumentChanged: () => () => {},
+    onDocumentClosed: () => () => {},
+    onDocumentError: () => () => {},
+    onDocumentOpened: () => () => {},
+    onDocumentOrderChanged: () => () => {},
+    openDocumentBuffer: () => ({ toPromise: async () => undefined }),
+    setActiveDocument: () => {},
+    ...overrides,
+  };
+}
+
+function retryableLocalUploadState(): ViewerState {
+  return {
+    activeDocumentId: "viewer-temp",
+    openDocumentIds: ["viewer-temp"],
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "error", message: "Upload failed." },
+      }),
+    },
+  };
+}
+
+function renderRetryUploadHarness(options: {
+  fileCache?: Map<string, File>;
+  getProjectOwnershipToken?: () => { projectId: string; revision: number };
+  initialViewerState: ViewerState;
+  projectId?: string;
+}): {
+  controls: ReturnType<typeof useDocumentOpenActions>;
+  getViewerState: () => ViewerState;
+  refreshedBackendDocumentIds: string[];
+  refreshedProjects: string[];
+  selectedDocumentIds: string[][];
+} {
+  let viewerState = options.initialViewerState;
+  const viewerDocumentsRef = createRef(viewerState.documents);
+  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
+    viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerDocumentsRef.current = viewerState.documents;
+  };
+  const selectedDocumentIds: string[][] = [];
+  const refreshedBackendDocumentIds: string[] = [];
+  const refreshedProjects: string[] = [];
+  const extractionSettings: ExtractionPipelineSettings = {
+    apiKey: "",
+    baseUrl: "",
+    model: "",
+    provider: "",
+  };
+  let controls!: ReturnType<typeof useDocumentOpenActions>;
+
+  function Harness() {
+    controls = useDocumentOpenActions({
+      apiUrl: "http://api.test",
+      bufferCacheRef: createRef(new Map<string, ArrayBuffer>()),
+      createProject: async () => ({ id: "project-1" }) as ProjectRead,
+      docManagerRef: createRef(
+        createDocumentManager({
+          getActiveDocumentId: () => viewerState.activeDocumentId,
+          getDocumentOrder: () => viewerState.openDocumentIds,
+          isDocumentOpen: (documentId) =>
+            viewerState.openDocumentIds.includes(documentId),
+        }),
+      ),
+      extractionSettings,
+      fileCacheRef: createRef(options.fileCache ?? new Map<string, File>()),
+      getProjectOwnershipToken:
+        options.getProjectOwnershipToken ??
+        (() => ({ projectId: "project-1", revision: 1 })),
+      isProjectOwnershipTokenCurrent: () => true,
+      openingRef: createRef(new Set<string>()),
+      projectId: options.projectId ?? "project-1",
+      refreshBackendDocumentChatAnchors: async (documentId) => {
+        refreshedBackendDocumentIds.push(documentId);
+      },
+      refreshProjectDocuments: (projectIdOverride) => {
+        refreshedProjects.push(projectIdOverride ?? "current");
+      },
+      setSelectedDocumentIds: (documentIds) => {
+        selectedDocumentIds.push(documentIds);
+      },
+      setViewerState,
+      syncFromManager: () => {},
+      viewerDocumentsRef,
+      viewerOpenDocumentIds: viewerState.openDocumentIds,
+    });
+    return null;
+  }
+
+  renderToString(createElement(Harness));
+  return {
+    controls,
+    getViewerState: () => viewerState,
+    refreshedBackendDocumentIds,
+    refreshedProjects,
+    selectedDocumentIds,
+  };
+}
 
 test("citation highlights map backend ids to open synced local viewer ids", async () => {
   const activeDocumentIds: string[] = [];
@@ -290,7 +416,176 @@ test("upload finished toast reports explicit status warnings and neutral boundar
   });
 });
 
-test("local upload completion ignores stale attempts for the same viewer id", async (t) => {
+test("retry upload reports missing cached file and prefers it over missing project", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("fetch should not run");
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const toastCount = toast.getToasts().length;
+  const harness = renderRetryUploadHarness({
+    getProjectOwnershipToken: () => ({ projectId: "", revision: 1 }),
+    initialViewerState: retryableLocalUploadState(),
+    projectId: "",
+  });
+
+  harness.controls.retryUpload("viewer-temp");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const document = harness.getViewerState().documents["viewer-temp"];
+  assert.equal(fetchCalls, 0);
+  assert.equal(document.status, "loaded");
+  assert.equal(document.upload.status, "error");
+  assert.equal(document.upload.message, RETRY_MISSING_FILE_MESSAGE);
+  assert.deepEqual(harness.refreshedProjects, []);
+  assert.deepEqual(harness.selectedDocumentIds, []);
+  assert.deepEqual(harness.refreshedBackendDocumentIds, []);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  const toastEntry = lastToast();
+  assert.equal(toastEntry.title, "Upload retry unavailable");
+  assert.equal(toastEntry.description, RETRY_MISSING_FILE_MESSAGE);
+});
+
+test("retry upload reports missing project ownership token without starting upload", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("fetch should not run");
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const toastCount = toast.getToasts().length;
+  const harness = renderRetryUploadHarness({
+    fileCache: new Map([["viewer-temp", file]]),
+    getProjectOwnershipToken: () => ({ projectId: "", revision: 1 }),
+    initialViewerState: retryableLocalUploadState(),
+    projectId: "project-prop-only",
+  });
+
+  harness.controls.retryUpload("viewer-temp");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const document = harness.getViewerState().documents["viewer-temp"];
+  assert.equal(fetchCalls, 0);
+  assert.equal(document.status, "loaded");
+  assert.equal(document.upload.status, "error");
+  assert.equal(document.upload.message, RETRY_MISSING_PROJECT_MESSAGE);
+  assert.deepEqual(harness.refreshedProjects, []);
+  assert.deepEqual(harness.selectedDocumentIds, []);
+  assert.deepEqual(harness.refreshedBackendDocumentIds, []);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  const toastEntry = lastToast();
+  assert.equal(toastEntry.title, "Upload retry unavailable");
+  assert.equal(toastEntry.description, RETRY_MISSING_PROJECT_MESSAGE);
+});
+
+test("retry upload ignores stale nonretryable viewer documents", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error("fetch should not run");
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const cases: Array<{
+    name: string;
+    state: ViewerState;
+    viewerDocumentId: string;
+  }> = [
+    {
+      name: "missing document",
+      state: {
+        activeDocumentId: null,
+        openDocumentIds: [],
+        documents: {},
+      },
+      viewerDocumentId: "viewer-temp",
+    },
+    {
+      name: "project-backed document",
+      state: {
+        activeDocumentId: "backend-doc",
+        openDocumentIds: ["backend-doc"],
+        documents: {
+          "backend-doc": createProjectViewerDocumentSnapshot({
+            id: "backend-doc",
+            name: "Project.pdf",
+            status: "loaded",
+            error: null,
+          }),
+        },
+      },
+      viewerDocumentId: "backend-doc",
+    },
+    {
+      name: "uploading local document",
+      state: {
+        activeDocumentId: "viewer-temp",
+        openDocumentIds: ["viewer-temp"],
+        documents: {
+          "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+            viewerId: "viewer-temp",
+            name: "Local.pdf",
+            status: "loaded",
+            error: null,
+            upload: { status: "uploading", attemptId: "upload-attempt-1" },
+          }),
+        },
+      },
+      viewerDocumentId: "viewer-temp",
+    },
+    {
+      name: "synced local document",
+      state: {
+        activeDocumentId: "viewer-temp",
+        openDocumentIds: ["viewer-temp"],
+        documents: {
+          "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+            viewerId: "viewer-temp",
+            name: "Local.pdf",
+            status: "loaded",
+            error: null,
+            upload: { status: "synced", backendDocumentId: "backend-doc" },
+          }),
+        },
+      },
+      viewerDocumentId: "viewer-temp",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const toastCount = toast.getToasts().length;
+    const harness = renderRetryUploadHarness({
+      fileCache: new Map([[testCase.viewerDocumentId, file]]),
+      initialViewerState: testCase.state,
+    });
+
+    harness.controls.retryUpload(testCase.viewerDocumentId);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(fetchCalls, 0, testCase.name);
+    assert.deepEqual(harness.getViewerState(), testCase.state, testCase.name);
+    assert.deepEqual(harness.refreshedProjects, [], testCase.name);
+    assert.deepEqual(harness.selectedDocumentIds, [], testCase.name);
+    assert.deepEqual(harness.refreshedBackendDocumentIds, [], testCase.name);
+    assert.equal(toast.getToasts().length, toastCount, testCase.name);
+  }
+});
+
+test("local upload retry ignores later clicks while an upload is active", async (t) => {
   const originalFetch = globalThis.fetch;
   const uploadResponses: ReturnType<typeof createDeferred<Response>>[] = [];
   globalThis.fetch = async () => {
@@ -375,19 +670,23 @@ test("local upload completion ignores stale attempts for the same viewer id", as
 
   renderToString(createElement(Harness));
   controls.retryUpload("viewer-temp");
-  controls.retryUpload("viewer-temp");
-  await waitFor(() => assert.equal(uploadResponses.length, 2));
+  await waitFor(() => assert.equal(uploadResponses.length, 1));
+  assert.equal(
+    viewerState.documents["viewer-temp"]?.upload.status,
+    "uploading",
+  );
 
-  uploadResponses[1].resolve(jsonResponse(documentFixture("backend-new")));
+  controls.retryUpload("viewer-temp");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(uploadResponses.length, 1);
+
+  uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
   await waitFor(() =>
     assert.equal(
       backendDocumentIdForViewerId(viewerState, "viewer-temp"),
       "backend-new",
     ),
   );
-
-  uploadResponses[0].resolve(jsonResponse(documentFixture("backend-old")));
-  await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(
     backendDocumentIdForViewerId(viewerState, "viewer-temp"),
