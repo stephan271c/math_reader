@@ -14,6 +14,7 @@ import {
   resizeLeftPanelWidth,
   resizeRightPanelWidth,
   resizeWorkspacePanelFromPointer,
+  type WorkspacePanelWidths,
   type WorkspaceResizeTarget,
   workspaceGridStyle,
   workspaceLayoutCssVariables,
@@ -28,6 +29,13 @@ type ResizeState = {
   startLeftWidth: number;
   startRightWidth: number;
 };
+
+function eventMatchesResizePointer(
+  event: PointerEvent,
+  resizeState: ResizeState,
+) {
+  return event.pointerId === resizeState.pointerId;
+}
 
 export function useResizableWorkspaceLayout() {
   const [leftPanelWidth, setLeftPanelWidth] = useState(
@@ -88,8 +96,10 @@ export function useResizableWorkspaceLayout() {
     pendingAnimationFrameRef.current = null;
   }, []);
 
-  const scheduleWorkspaceCssVariableUpdate = useCallback(
-    (nextWidths: { leftPanelWidth: number; rightPanelWidth: number }) => {
+  const scheduleLivePanelWidthUpdate = useCallback(
+    (nextWidths: WorkspacePanelWidths) => {
+      livePanelWidthsRef.current = nextWidths;
+
       if (pendingAnimationFrameRef.current !== null) return;
 
       pendingAnimationFrameRef.current = window.requestAnimationFrame(() => {
@@ -101,8 +111,6 @@ export function useResizableWorkspaceLayout() {
           rightPanelWidth: liveWidths.rightPanelWidth,
         });
       });
-
-      livePanelWidthsRef.current = nextWidths;
     },
     [applyWorkspaceCssVariables, leftPanelCollapsed],
   );
@@ -216,6 +224,7 @@ export function useResizableWorkspaceLayout() {
     const handlePointerMove = (event: PointerEvent) => {
       const resizeState = resizeStateRef.current;
       if (!resizeState) return;
+      if (!eventMatchesResizePointer(event, resizeState)) return;
 
       const nextWidths = resizeWorkspacePanelFromPointer({
         currentX: event.clientX,
@@ -227,17 +236,17 @@ export function useResizableWorkspaceLayout() {
         workspaceWidth: getWorkspaceWidth(),
       });
 
-      livePanelWidthsRef.current = nextWidths;
-      scheduleWorkspaceCssVariableUpdate(nextWidths);
+      scheduleLivePanelWidthUpdate(nextWidths);
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (event: PointerEvent) => {
       const resizeState = resizeStateRef.current;
+      if (!resizeState) return;
+      if (!eventMatchesResizePointer(event, resizeState)) return;
+
       const nextWidths = livePanelWidthsRef.current;
 
-      if (resizeState) {
-        releasePointerCapture(resizeState);
-      }
+      releasePointerCapture(resizeState);
       cancelPendingAnimationFrame();
       applyWorkspaceCssVariables({
         leftPanelCollapsed,
@@ -271,7 +280,7 @@ export function useResizableWorkspaceLayout() {
     leftPanelCollapsed,
     releasePointerCapture,
     resizingTarget,
-    scheduleWorkspaceCssVariableUpdate,
+    scheduleLivePanelWidthUpdate,
   ]);
 
   useEffect(() => {
