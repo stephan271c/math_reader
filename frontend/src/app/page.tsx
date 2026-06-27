@@ -12,13 +12,23 @@ export default async function DemoPage({
 }: {
   searchParams: Promise<WorkspaceSearchParams>;
 }): Promise<React.ReactNode> {
-  const initialData = await loadInitialWorkspaceData(await searchParams);
+  const resolvedSearchParams = await searchParams;
 
   return (
     <Suspense fallback={<WorkspaceLoading />}>
-      <AppWorkspace initialData={initialData} />
+      <WorkspaceWithInitialData searchParams={resolvedSearchParams} />
     </Suspense>
   );
+}
+
+async function WorkspaceWithInitialData({
+  searchParams,
+}: {
+  searchParams: WorkspaceSearchParams;
+}) {
+  const initialData = await loadInitialWorkspaceData(searchParams);
+
+  return <AppWorkspace initialData={initialData} />;
 }
 
 function WorkspaceLoading() {

@@ -280,6 +280,40 @@ test("seeded initial project data starts with projects and documents ready", () 
   assert.deepEqual(seeded.projectDocuments.documents, documents);
 });
 
+test("projects-only initial data leaves active project open for persisted workspace restore", () => {
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+  const initialData = {
+    activeProjectId: "",
+    apiUrl: "api-a",
+    assistantId: "assistant",
+    hasProjectIdQuery: false,
+    projects: [projectOne, projectTwo],
+    requestedProjectId: "",
+  };
+
+  const seeded = createInitialProjectSessionState(initialData, "api-a");
+
+  assert.equal(seeded.projectsLoading, false);
+  assert.deepEqual(seeded.projects, [projectOne, projectTwo]);
+  assert.equal(seeded.activeProjectId, "");
+  assert.equal(seeded.projectDocuments.projectId, "");
+  assert.equal(seeded.projectDocuments.status, "ready");
+
+  const restorePlan = planProjectListRestore({
+    hasProjectIdQuery: false,
+    persistedProjectId: "project-2",
+    projects: seeded.projects,
+    queryProjectId: "",
+  });
+
+  assert.deepEqual(restorePlan, {
+    requestedProjectId: "project-2",
+    transitionType: "restore-from-workspace",
+    updateUrl: true,
+  });
+});
+
 test("project list restore plans invalid query URL correction", () => {
   const projectOne = projectFixture("project-1");
   const projectTwo = projectFixture("project-2");

@@ -139,7 +139,7 @@ test("initial workspace loader allows explicit server apiUrl allowlist origins",
 });
 
 test("initial workspace loader keeps no-query server data projects-only", async () => {
-  const projects = [projectFixture("project-1")];
+  const projects = [projectFixture("project-1"), projectFixture("project-2")];
   let documentRequests = 0;
   let threadRequests = 0;
 
@@ -163,6 +163,9 @@ test("initial workspace loader keeps no-query server data projects-only", async 
   assert.equal(initialData?.activeProjectId, "");
   assert.deepEqual(initialData?.projects, projects);
   assert.equal(initialData?.hasProjectIdQuery, false);
+  assert.equal(initialData?.requestedProjectId, "");
+  assert.equal(initialData?.projectDocuments, undefined);
+  assert.equal(initialData?.threads, undefined);
 });
 
 test("initial workspace loader normalizes invalid project query before parallel resource fetches", async () => {

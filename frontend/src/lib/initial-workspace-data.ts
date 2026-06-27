@@ -146,6 +146,8 @@ export async function loadInitialWorkspaceData(
       : "";
 
   if (!activeProjectId) {
+    // Blank URLs intentionally stay projects-only here: persisted workspace
+    // project selection is browser-owned and must be able to win on hydration.
     return {
       ...request,
       activeProjectId,
