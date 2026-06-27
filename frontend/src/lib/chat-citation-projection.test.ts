@@ -6,6 +6,7 @@ import {
   messageWithRagSources,
   multiChunkTargets,
 } from "@/lib/chat-citation-test-fixtures";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
@@ -72,7 +73,7 @@ test("assistant citation projection exposes render-ready citation and highlight 
   assert.equal("statementSearchSourcesByToolCallId" in projection, false);
   assert.deepEqual(
     projection.citationTargets.map((target) => target.id),
-    ["doc-1:chunk:chunk_001"],
+    ["doc-1:chunk:chunk_001", "doc-1:statement:4"],
   );
   assert.equal(
     projection.annotations[2]?.markdown,
@@ -104,6 +105,65 @@ test("assistant citation projection exposes render-ready citation and highlight 
       },
     ],
   );
+});
+
+test("assistant citation projection prefers loaded statement targets over message duplicates", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-1",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [
+      {
+        type: "data-statement-search-source",
+        id: "call-statement",
+        data: {
+          toolCallId: "call-statement",
+          document_id: "doc-1",
+          document_title: "Alpha Notes",
+          statement_index: 4,
+          name: "Lemma 4.4",
+          targets: [
+            {
+              kind: "statement",
+              label: "Highlight statement",
+              page_indices: [2],
+              line_regions: [],
+              pdf_regions: [],
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const loadedStatementTarget: CitationTarget = {
+    id: "doc-1:statement:4",
+    kind: "statement",
+    label: "Lemma 4.4",
+    documentId: "doc-1",
+    documentTitle: "Alpha Notes",
+    statementIndex: 4,
+    name: "Lemma 4.4",
+    statementType: "Lemma",
+    authorLabel: "4.4",
+    systemNumber: "L4.4",
+    aliases: ["Lemma 4.4", "L4.4"],
+    pageIndices: [7],
+    markdownStartLine: 20,
+    markdownEndLine: 22,
+    regions: [],
+    snippet: null,
+  };
+
+  const projection = buildAssistantCitationProjection(message, {
+    "doc-1": [loadedStatementTarget],
+  });
+  const matchingTargets = projection.citationTargets.filter(
+    (target) => target.id === "doc-1:statement:4",
+  );
+
+  assert.deepEqual(matchingTargets, [loadedStatementTarget]);
 });
 
 test("assistant citation projection ignores raw retrieve_project_context output without decoded data parts", () => {

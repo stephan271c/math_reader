@@ -30,14 +30,24 @@ export function buildAssistantCitationProjection(
   message: AssistantChatMessage,
   statementCitationTargetsByDocument: Record<string, CitationTarget[]> = {},
 ): AssistantCitationProjection {
-  const ragCitationTargets = citationTargetsFromMessageParts(message.parts);
+  const messageCitationTargets = citationTargetsFromMessageParts(message.parts);
   const messageStatementDocumentId =
     message.metadata?.citation_context?.current_pdf_document_id ?? null;
   const messageStatementCitationTargets = messageStatementDocumentId
     ? (statementCitationTargetsByDocument[messageStatementDocumentId] ?? [])
     : [];
+  const loadedStatementTargetIds = new Set(
+    messageStatementCitationTargets.map((target) => target.id),
+  );
   const citationIndex = new CitationIndex(
-    mergeCitationTargets(ragCitationTargets, messageStatementCitationTargets),
+    mergeCitationTargets(
+      messageCitationTargets.filter(
+        (target) =>
+          target.kind !== "statement" ||
+          !loadedStatementTargetIds.has(target.id),
+      ),
+      messageStatementCitationTargets,
+    ),
   );
   const projectionAnnotations = message.parts.map((part) =>
     part.type === "text" && part.text

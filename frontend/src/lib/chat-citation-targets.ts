@@ -1,9 +1,13 @@
-import type { DocumentStatementDetailRead } from "@/lib/backend-api";
+import type {
+  DocumentStatementCatalogItem,
+  DocumentStatementDetailRead,
+} from "@/lib/backend-api";
 import {
   decodeLineRegions,
   decodePageIndices,
   decodePdfRegions,
   decodeRagSourcesData,
+  decodeStatementSearchSourceData,
 } from "@/lib/chat-citation-contracts";
 import type {
   RagSourceData,
@@ -49,7 +53,23 @@ type CitationLocationPayload = {
   pageIndices: number[];
   lineRegions: SourceHighlightRegion[];
   pdfRegions: DrawableHighlightRegion[];
-  regions: DrawableHighlightRegion[];
+};
+
+type StatementCitationSource = {
+  documentId: string;
+  documentTitle?: string;
+  statementIndex: number;
+  name?: string;
+  statementType: string | null;
+  authorLabel: string | null;
+  systemNumber: string | null;
+  aliases: string[];
+  pageIndices: number[];
+  lineRegions: SourceHighlightRegion[];
+  pdfRegions: DrawableHighlightRegion[];
+  markdownStartLine: number | null;
+  markdownEndLine: number | null;
+  snippet: string | null;
 };
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -138,18 +158,10 @@ function citationLocation(
   const pdfRegions = optionalPdfRegions(payload, keys.pdfRegions);
   if (!pageIndices || !lineRegions || !pdfRegions) return null;
 
-  const fallbackPageIndices = pageIndices.length
-    ? pageIndices
-    : uniquePageIndicesFromRegions([...lineRegions, ...pdfRegions]);
-
   return {
-    pageIndices: fallbackPageIndices,
+    pageIndices,
     lineRegions,
     pdfRegions,
-    regions: preferRegions({
-      line_regions: lineRegions,
-      pdf_regions: pdfRegions,
-    }),
   };
 }
 
@@ -182,14 +194,46 @@ function ragSourceTarget(payload: RagSourceData): CitationTarget | null {
   };
 }
 
-function statementTarget(
-  statement: Record<string, unknown>,
-  fallbackDocumentId?: string,
-  fallbackDocumentTitle?: string,
-  options: { requireLocation?: boolean } = {},
-): CitationTarget | null {
-  const documentId =
-    stringValue(statement.document_id) ?? stringValue(fallbackDocumentId);
+function statementCitationTarget(
+  source: StatementCitationSource,
+): CitationTarget {
+  const regions = preferRegions({
+    line_regions: source.lineRegions,
+    pdf_regions: source.pdfRegions,
+  });
+  const pageIndices = source.pageIndices.length
+    ? source.pageIndices
+    : uniquePageIndicesFromRegions([
+        ...source.lineRegions,
+        ...source.pdfRegions,
+      ]);
+
+  return {
+    id: `${source.documentId}:statement:${source.statementIndex}`,
+    kind: "statement",
+    label: source.name ?? "Statement",
+    documentId: source.documentId,
+    documentTitle: source.documentTitle,
+    statementIndex: source.statementIndex,
+    name: source.name,
+    statementType: source.statementType,
+    authorLabel: source.authorLabel,
+    systemNumber: source.systemNumber,
+    aliases: source.aliases,
+    pageIndices,
+    markdownStartLine: source.markdownStartLine,
+    markdownEndLine: source.markdownEndLine,
+    regions,
+    snippet: source.snippet,
+  };
+}
+
+function statementCitationSourceFromCatalogPayload(
+  statement: unknown,
+): StatementCitationSource | null {
+  if (!isObject(statement)) return null;
+
+  const documentId = stringValue(statement.document_id);
   const statementIndex = numberValue(statement.statement_index);
   if (!documentId || statementIndex === undefined) return null;
 
@@ -199,57 +243,95 @@ function statementTarget(
     pdfRegions: "pdf_regions",
   });
   if (!location) return null;
-  if (
-    options.requireLocation !== false &&
-    !location.regions.length &&
-    !location.pageIndices.length
-  ) {
-    return null;
-  }
-
-  const name = stringValue(statement.name);
 
   return {
-    id: `${documentId}:statement:${statementIndex}`,
-    kind: "statement",
-    label: name ?? "Statement",
     documentId,
-    documentTitle:
-      stringValue(statement.document_title) ??
-      stringValue(fallbackDocumentTitle),
     statementIndex,
-    name,
+    documentTitle: stringValue(statement.document_title),
+    name: stringValue(statement.name),
     statementType: stringValue(statement.statement_type) ?? null,
     authorLabel: stringValue(statement.author_label) ?? null,
     systemNumber: stringValue(statement.system_number) ?? null,
     aliases: aliasesValue(statement.aliases),
     pageIndices: location.pageIndices,
+    lineRegions: location.lineRegions,
+    pdfRegions: location.pdfRegions,
     markdownStartLine: numberValue(statement.markdown_start_line) ?? null,
     markdownEndLine: numberValue(statement.markdown_end_line) ?? null,
-    regions: location.regions,
     snippet: snippetValue(statement.snippet),
+  };
+}
+
+function statementCitationSourceFromDetail(
+  statement: DocumentStatementDetailRead,
+): StatementCitationSource {
+  return {
+    documentId: statement.document_id,
+    documentTitle: stringValue(statement.document_title),
+    statementIndex: statement.statement_index,
+    name: stringValue(statement.name),
+    statementType: stringValue(statement.statement_type) ?? null,
+    authorLabel: stringValue(statement.author_label) ?? null,
+    systemNumber: stringValue(statement.system_number) ?? null,
+    aliases: aliasesValue(statement.aliases),
+    pageIndices: citationPageIndices(statement.page_indices),
+    lineRegions: decodeRegionItems(statement.line_regions, decodeLineRegions),
+    pdfRegions: decodeRegionItems(statement.pdf_regions, decodePdfRegions),
+    markdownStartLine: numberValue(statement.markdown_start_line) ?? null,
+    markdownEndLine: numberValue(statement.markdown_end_line) ?? null,
+    snippet: null,
+  };
+}
+
+function statementCitationSourceFromStatementSearchSource(
+  source: StatementSearchSourceData,
+): StatementCitationSource | null {
+  const statementTarget = source.targets.find(
+    (target) => target.kind === "statement",
+  );
+  if (!statementTarget) return null;
+
+  return {
+    documentId: source.document_id,
+    documentTitle: stringValue(source.document_title),
+    statementIndex: source.statement_index,
+    name: stringValue(source.name),
+    statementType: null,
+    authorLabel: null,
+    systemNumber: null,
+    aliases: [],
+    pageIndices: statementTarget.page_indices,
+    lineRegions: statementTarget.line_regions,
+    pdfRegions: statementTarget.pdf_regions,
+    markdownStartLine: null,
+    markdownEndLine: null,
+    snippet: null,
   };
 }
 
 export function citationTargetsFromMessageParts(
   parts: unknown[],
 ): CitationTarget[] {
-  const ragSourceTargets: CitationTarget[] = [];
-  let hasRagSourcesPart = false;
+  const targets: CitationTarget[] = [];
   for (const part of parts) {
-    const data = ragSourcesDataFromPart(part);
-    if (!data) continue;
-    hasRagSourcesPart = true;
-    for (const source of data.sources) {
-      const target = ragSourceTarget(source);
-      if (target) ragSourceTargets.push(target);
+    const ragData = ragSourcesDataFromPart(part);
+    if (ragData) {
+      for (const source of ragData.sources) {
+        const target = ragSourceTarget(source);
+        if (target) targets.push(target);
+      }
+      continue;
+    }
+
+    const statementData = statementSearchSourceDataFromPart(part);
+    if (statementData) {
+      const source =
+        statementCitationSourceFromStatementSearchSource(statementData);
+      if (source) targets.push(statementCitationTarget(source));
     }
   }
-  if (hasRagSourcesPart) {
-    return uniqueCitationTargets(ragSourceTargets);
-  }
 
-  return [];
+  return uniqueCitationTargets(targets);
 }
 
 function ragSourcesDataFromPart(part: unknown): RagSourcesData | null {
@@ -261,6 +343,19 @@ function ragSourcesDataFromPart(part: unknown): RagSourcesData | null {
     return null;
   }
   return decodeRagSourcesData(part.data);
+}
+
+function statementSearchSourceDataFromPart(
+  part: unknown,
+): StatementSearchSourceData | null {
+  if (
+    !isObject(part) ||
+    part.type !== "data-statement-search-source" ||
+    !("data" in part)
+  ) {
+    return null;
+  }
+  return decodeStatementSearchSourceData(part.data);
 }
 
 function uniquePageIndicesFromRegions(
@@ -311,16 +406,19 @@ export function citationHighlightTargetsFromStatementSearchSource(
 }
 
 export function citationTargetsFromStatementCatalog(
+  payload: DocumentStatementCatalogItem[],
+): CitationTarget[];
+export function citationTargetsFromStatementCatalog(
+  payload: unknown,
+): CitationTarget[];
+export function citationTargetsFromStatementCatalog(
   payload: unknown,
 ): CitationTarget[] {
   if (!Array.isArray(payload)) return [];
   return uniqueCitationTargets(
     payload.flatMap((item) => {
-      if (!isObject(item)) return [];
-      const target = statementTarget(item, undefined, undefined, {
-        requireLocation: false,
-      });
-      return target ? [target] : [];
+      const source = statementCitationSourceFromCatalogPayload(item);
+      return source ? [statementCitationTarget(source)] : [];
     }),
   );
 }
@@ -328,37 +426,5 @@ export function citationTargetsFromStatementCatalog(
 export function citationTargetFromStatementDetail(
   statement: DocumentStatementDetailRead,
 ): CitationTarget {
-  const lineRegions = decodeRegionItems(
-    statement.line_regions,
-    decodeLineRegions,
-  );
-  const pdfRegions = decodeRegionItems(statement.pdf_regions, decodePdfRegions);
-  const statementRegions = preferRegions({
-    line_regions: lineRegions,
-    pdf_regions: pdfRegions,
-  });
-  const explicitStatementPages = citationPageIndices(statement.page_indices);
-  const statementPages = explicitStatementPages.length
-    ? explicitStatementPages
-    : uniquePageIndicesFromRegions([...lineRegions, ...pdfRegions]);
-  const name = stringValue(statement.name);
-
-  return {
-    id: `${statement.document_id}:statement:${statement.statement_index}`,
-    kind: "statement",
-    label: name ?? "Statement",
-    documentId: statement.document_id,
-    documentTitle: stringValue(statement.document_title),
-    statementIndex: statement.statement_index,
-    name,
-    statementType: stringValue(statement.statement_type) ?? null,
-    authorLabel: stringValue(statement.author_label) ?? null,
-    systemNumber: stringValue(statement.system_number) ?? null,
-    aliases: aliasesValue(statement.aliases),
-    pageIndices: statementPages,
-    markdownStartLine: numberValue(statement.markdown_start_line) ?? null,
-    markdownEndLine: numberValue(statement.markdown_end_line) ?? null,
-    regions: statementRegions,
-    snippet: null,
-  };
+  return statementCitationTarget(statementCitationSourceFromDetail(statement));
 }

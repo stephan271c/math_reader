@@ -5,6 +5,7 @@ import {
   citationHighlightTargetsFromStatementSearchSource,
   citationTargetFromStatementDetail,
   citationTargetsFromMessageParts,
+  citationTargetsFromStatementCatalog,
 } from "@/lib/chat-citation-targets";
 import type { DocumentStatementDetailRead } from "@/lib/backend-api";
 
@@ -171,6 +172,141 @@ test("citationTargetsFromMessageParts keeps page anchors without drawable region
   assert.deepEqual(targets.map((target) => target.regions), [[]]);
 });
 
+test("catalog and detail statement sources share target mapping", () => {
+  const catalogTargets = citationTargetsFromStatementCatalog([
+    {
+      document_id: "doc-current",
+      document_title: "Current Notes",
+      statement_index: 4,
+      name: "Theorem 4.5",
+      statement_type: "Theorem",
+      author_label: "4.5",
+      system_number: "T4.5",
+      aliases: ["Theorem 4.5", "4.5", "T4.5"],
+      page_indices: [2],
+      line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
+      markdown_start_line: 10,
+      markdown_end_line: 12,
+    },
+  ]);
+  const detailTarget = citationTargetFromStatementDetail(
+    statementDetailFixture({
+      document_id: "doc-current",
+      document_title: "Current Notes",
+      statement_index: 4,
+      name: "Theorem 4.5",
+      statement_type: "Theorem",
+      author_label: "4.5",
+      system_number: "T4.5",
+      aliases: ["Theorem 4.5", "4.5", "T4.5"],
+      page_indices: [2],
+      line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      pdf_regions: [{ page_index: 2, bbox_2d: [5, 6, 7, 8] }],
+      markdown_start_line: 10,
+      markdown_end_line: 12,
+    }),
+  );
+
+  assert.deepEqual(catalogTargets, [detailTarget]);
+});
+
+test("citationTargetsFromMessageParts maps statement search source statement target only", () => {
+  const targets = citationTargetsFromMessageParts([
+    {
+      type: "data-statement-search-source",
+      id: "call-statement",
+      data: {
+        toolCallId: "call-statement",
+        document_id: "doc-1",
+        document_title: "Alpha Notes",
+        statement_index: 4,
+        name: "Lemma 4.4",
+        targets: [
+          {
+            kind: "proof",
+            label: "Highlight proof",
+            page_indices: [9],
+            line_regions: [{ page_index: 9, bbox_2d: [9, 9, 10, 10] }],
+            pdf_regions: [],
+          },
+          {
+            kind: "statement",
+            label: "Highlight statement",
+            page_indices: [2],
+            line_regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+            pdf_regions: [{ page_index: 3, bbox_2d: [5, 6, 7, 8] }],
+          },
+        ],
+      },
+    },
+  ]);
+
+  assert.deepEqual(targets, [
+    {
+      id: "doc-1:statement:4",
+      kind: "statement",
+      label: "Lemma 4.4",
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      statementIndex: 4,
+      name: "Lemma 4.4",
+      statementType: null,
+      authorLabel: null,
+      systemNumber: null,
+      aliases: [],
+      pageIndices: [2],
+      markdownStartLine: null,
+      markdownEndLine: null,
+      regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      snippet: null,
+    },
+  ]);
+});
+
+test("citationTargetsFromMessageParts ignores statement search sources without statement targets", () => {
+  const emptyTargetResult = citationTargetsFromMessageParts([
+    {
+      type: "data-statement-search-source",
+      id: "call-statement-empty",
+      data: {
+        toolCallId: "call-statement-empty",
+        document_id: "doc-1",
+        document_title: "Alpha Notes",
+        statement_index: 4,
+        name: "Lemma 4.4",
+        targets: [],
+      },
+    },
+  ]);
+
+  const proofOnlyResult = citationTargetsFromMessageParts([
+    {
+      type: "data-statement-search-source",
+      id: "call-statement-proof",
+      data: {
+        toolCallId: "call-statement-proof",
+        document_id: "doc-1",
+        document_title: "Alpha Notes",
+        statement_index: 4,
+        name: "Lemma 4.4",
+        targets: [
+          {
+            kind: "proof",
+            label: "Highlight proof",
+            page_indices: [9],
+            line_regions: [{ page_index: 9, bbox_2d: [9, 9, 10, 10] }],
+            pdf_regions: [],
+          },
+        ],
+      },
+    },
+  ]);
+
+  assert.deepEqual(emptyTargetResult, []);
+  assert.deepEqual(proofOnlyResult, []);
+});
+
 test("statement search highlight targets share decoded region/page helpers", () => {
   const targets = citationHighlightTargetsFromStatementSearchSource({
     toolCallId: "call-statement",
@@ -218,7 +354,7 @@ test("statement search highlight targets share decoded region/page helpers", () 
   ]);
 });
 
-test("statement detail does not hydrate statement target geometry from proof", () => {
+test("statement detail does not hydrate statement target from proof fields", () => {
   const target = citationTargetFromStatementDetail(
     statementDetailFixture({
       document_id: "doc-current",
