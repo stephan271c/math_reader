@@ -6,15 +6,14 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useRef,
   useState,
 } from "react";
-import { PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { useOverlayPortalContainer } from "@/components/ui/overlay-portal";
 import { MobileWorkspaceHeader } from "@/components/workspace/mobile-workspace-shell";
 import { ResizeHandle } from "@/components/workspace/resize-handle";
+import { WorkspaceMobileDrawer } from "@/components/workspace/workspace-mobile-drawer";
 import {
   WORKSPACE_RESIZE_STEP,
   type WorkspaceResizeTarget,
@@ -44,24 +43,6 @@ interface ReaderWorkspaceShellProps {
 }
 
 const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled]):not([role='separator'])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(",");
-
-function getFocusableElements(container: HTMLElement) {
-  return Array.from(
-    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).filter((element) => {
-    if (element.getAttribute("aria-hidden") === "true") return false;
-    if (element.closest("[aria-hidden='true'],[inert]")) return false;
-    return true;
-  });
-}
 
 function useIsDesktopViewport() {
   const [isDesktop, setIsDesktop] = useState(() => {
@@ -87,10 +68,6 @@ function useIsDesktopViewport() {
 
 function getInertProps(isInert: boolean) {
   return isInert ? { "aria-hidden": true, inert: true } : {};
-}
-
-function containsNode(container: HTMLElement | null, node: EventTarget | null) {
-  return node instanceof Node && container?.contains(node) === true;
 }
 
 function handleLeftResizeKeyDown(
@@ -139,10 +116,6 @@ export function ReaderWorkspaceShell({
   onNavigationMobileOpenChange,
   onStartResize,
 }: ReaderWorkspaceShellProps) {
-  const navigationDrawerRef = useRef<HTMLElement | null>(null);
-  const chatDrawerRef = useRef<HTMLElement | null>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const overlayPortalContainer = useOverlayPortalContainer();
   const isDesktop = useIsDesktopViewport();
   const activeMobileDrawer = !isDesktop
     ? chatMobileOpen
@@ -155,8 +128,6 @@ export function ReaderWorkspaceShell({
   const chatDrawerActive = activeMobileDrawer === "chat";
   const mobileDrawerOpen = activeMobileDrawer !== null;
   const backgroundInert = activeMobileDrawer !== null;
-  const navigationClosedOnMobile = !isDesktop && !navigationDrawerActive;
-  const chatClosedOnMobile = !isDesktop && !chatDrawerActive;
   const desktopOnlyControlProps = getInertProps(!isDesktop);
 
   const closeMobileDrawers = useCallback(() => {
@@ -179,101 +150,6 @@ export function ReaderWorkspaceShell({
     },
     [onChatMobileOpenChange, onNavigationMobileOpenChange],
   );
-
-  useEffect(() => {
-    if (!activeMobileDrawer) return;
-
-    const drawer =
-      activeMobileDrawer === "navigation"
-        ? navigationDrawerRef.current
-        : chatDrawerRef.current;
-    if (!drawer) return;
-
-    restoreFocusRef.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-
-    const focusableElements = getFocusableElements(drawer);
-    const initialFocusTarget = focusableElements[0] ?? drawer;
-    initialFocusTarget.focus();
-
-    const isInActiveFocusScope = (target: EventTarget | null) =>
-      containsNode(drawer, target) ||
-      containsNode(overlayPortalContainer, target);
-
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (containsNode(overlayPortalContainer, event.target)) return;
-
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (activeMobileDrawer === "chat") {
-          onChatMobileOpenChange(false);
-          return;
-        }
-        onNavigationMobileOpenChange(false);
-        return;
-      }
-
-      if (event.key !== "Tab") return;
-
-      const focusable = getFocusableElements(drawer);
-      if (focusable.length === 0) {
-        event.preventDefault();
-        drawer.focus();
-        return;
-      }
-
-      const firstElement = focusable[0];
-      const lastElement = focusable[focusable.length - 1];
-      const activeElement = document.activeElement;
-
-      if (isInActiveFocusScope(activeElement)) {
-        if (event.shiftKey && activeElement === firstElement) {
-          event.preventDefault();
-          lastElement.focus();
-          return;
-        }
-
-        if (!event.shiftKey && activeElement === lastElement) {
-          event.preventDefault();
-          firstElement.focus();
-        }
-        return;
-      }
-
-      if (!drawer.contains(activeElement)) {
-        event.preventDefault();
-        firstElement.focus();
-      }
-    };
-
-    const handleFocusIn = (event: FocusEvent) => {
-      if (isInActiveFocusScope(event.target)) return;
-
-      const focusable = getFocusableElements(drawer);
-      const focusTarget = focusable[0] ?? drawer;
-      focusTarget.focus();
-    };
-
-    document.addEventListener("keydown", handleKeyDown);
-    document.addEventListener("focusin", handleFocusIn);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.removeEventListener("focusin", handleFocusIn);
-
-      const restoreFocusTarget = restoreFocusRef.current;
-      restoreFocusRef.current = null;
-      if (restoreFocusTarget?.isConnected) {
-        restoreFocusTarget.focus();
-      }
-    };
-  }, [
-    activeMobileDrawer,
-    onChatMobileOpenChange,
-    onNavigationMobileOpenChange,
-    overlayPortalContainer,
-  ]);
 
   return (
     <>
@@ -299,19 +175,16 @@ export function ReaderWorkspaceShell({
         />
       )}
 
-      <aside
-        ref={navigationDrawerRef}
-        role={navigationDrawerActive ? "dialog" : undefined}
-        aria-modal={navigationDrawerActive ? true : undefined}
-        aria-labelledby={
-          navigationDrawerActive ? "reader-navigation-title" : undefined
-        }
-        tabIndex={navigationDrawerActive ? -1 : undefined}
-        {...getInertProps(navigationClosedOnMobile)}
-        className={cn(
-          "fixed inset-y-0 left-0 z-50 flex h-full w-[92vw] max-w-md min-w-0 shrink-0 flex-col overflow-hidden border-r border-white/70 bg-white/95 shadow-xl transition-transform duration-300 lg:relative lg:inset-auto lg:z-20 lg:w-auto lg:max-w-none lg:translate-x-0 lg:bg-white/78 lg:shadow-none lg:backdrop-blur-xl",
-          navigationDrawerActive ? "translate-x-0" : "-translate-x-full",
-        )}
+      <WorkspaceMobileDrawer
+        closeLabel="Close navigation panel"
+        isDesktop={isDesktop}
+        mobileChrome="header"
+        onClose={() => setNavigationMobileOpen(false)}
+        open={navigationDrawerActive}
+        side="left"
+        title="Navigation"
+        titleId="reader-navigation-title"
+        className="w-[92vw] max-w-md border-white/70 bg-white/95 lg:bg-white/78"
       >
         {leftPanelCollapsed && (
           <div
@@ -336,24 +209,6 @@ export function ReaderWorkspaceShell({
             leftPanelCollapsed ? "flex lg:hidden" : "flex",
           )}
         >
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 lg:hidden">
-            <h2
-              id="reader-navigation-title"
-              className="text-sm font-semibold text-slate-900"
-            >
-              Navigation
-            </h2>
-            <Button
-              variant="ghost"
-              size="icon"
-              title="Close navigation panel"
-              aria-label="Close navigation panel"
-              onClick={() => setNavigationMobileOpen(false)}
-            >
-              <X className="size-4" />
-            </Button>
-          </div>
-
           <div className="min-h-0 flex-1">{navigation}</div>
 
           {!leftPanelCollapsed && (
@@ -370,7 +225,7 @@ export function ReaderWorkspaceShell({
             </Button>
           )}
         </div>
-      </aside>
+      </WorkspaceMobileDrawer>
 
       <div
         className="relative z-10 flex min-w-0 flex-1 flex-col transform overflow-hidden"
@@ -394,31 +249,17 @@ export function ReaderWorkspaceShell({
         </main>
       </div>
 
-      <aside
-        ref={chatDrawerRef}
-        role={chatDrawerActive ? "dialog" : undefined}
-        aria-modal={chatDrawerActive ? true : undefined}
-        aria-labelledby={chatDrawerActive ? "reader-chat-title" : undefined}
-        tabIndex={chatDrawerActive ? -1 : undefined}
-        {...getInertProps(chatClosedOnMobile)}
-        className={cn(
-          "fixed inset-y-0 right-0 z-50 flex h-full w-[96vw] max-w-xl min-w-0 shrink-0 flex-col overflow-hidden border-l border-white/70 bg-white/95 shadow-xl transition-transform duration-300 lg:relative lg:inset-auto lg:z-20 lg:w-auto lg:max-w-none lg:translate-x-0 lg:bg-white/82 lg:shadow-none lg:backdrop-blur-xl",
-          chatDrawerActive ? "translate-x-0" : "translate-x-full",
-        )}
+      <WorkspaceMobileDrawer
+        closeLabel="Close chat panel"
+        isDesktop={isDesktop}
+        mobileChrome="floating"
+        onClose={() => setChatMobileOpen(false)}
+        open={chatDrawerActive}
+        side="right"
+        title="Chat"
+        titleId="reader-chat-title"
+        className="w-[96vw] max-w-xl border-white/70 bg-white/95 lg:bg-white/82"
       >
-        <h2 id="reader-chat-title" className="sr-only">
-          Chat
-        </h2>
-        <Button
-          variant="ghost"
-          size="icon"
-          title="Close chat panel"
-          aria-label="Close chat panel"
-          onClick={() => setChatMobileOpen(false)}
-          className="absolute right-3 top-3 z-30 lg:hidden"
-        >
-          <X className="size-4" />
-        </Button>
         <div {...desktopOnlyControlProps}>
           <ResizeHandle
             label="Resize chat panel"
@@ -430,7 +271,7 @@ export function ReaderWorkspaceShell({
           />
         </div>
         {chat}
-      </aside>
+      </WorkspaceMobileDrawer>
     </>
   );
 }

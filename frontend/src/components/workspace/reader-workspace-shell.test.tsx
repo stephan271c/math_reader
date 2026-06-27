@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import {
@@ -40,6 +40,58 @@ function installMatchMedia(matches: boolean) {
       configurable: true,
       value: originalMatchMedia,
     });
+  };
+}
+
+function installControllableMatchMedia(initialMatches: boolean) {
+  const originalMatchMedia = window.matchMedia;
+  let matches = initialMatches;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  const query = "(min-width: 1024px)";
+  const mediaQuery = {
+    get matches() {
+      return matches;
+    },
+    media: query,
+    onchange: null,
+    addEventListener: (
+      eventName: string,
+      listener: (event: MediaQueryListEvent) => void,
+    ) => {
+      if (eventName === "change") listeners.add(listener);
+    },
+    removeEventListener: (
+      eventName: string,
+      listener: (event: MediaQueryListEvent) => void,
+    ) => {
+      if (eventName === "change") listeners.delete(listener);
+    },
+    addListener: (listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener);
+    },
+    removeListener: (listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener);
+    },
+    dispatchEvent: () => true,
+  } as MediaQueryList;
+
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => mediaQuery,
+  });
+
+  return {
+    restore: () => {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    },
+    setMatches: (nextMatches: boolean) => {
+      matches = nextMatches;
+      const event = { matches, media: query } as MediaQueryListEvent;
+      for (const listener of listeners) listener(event);
+    },
   };
 }
 
@@ -360,6 +412,56 @@ test("reader workspace shell hides the mobile header wrapper from desktop grid l
     assert.equal(rootChildren[1]?.tagName, "ASIDE");
   } finally {
     restoreMatchMedia();
+  }
+});
+
+test("reader workspace shell changes viewport without remounting drawer owners", async () => {
+  const { restore, setMatches } = installControllableMatchMedia(false);
+  try {
+    const user = userEvent.setup();
+    let chatMounts = 0;
+    let navigationMounts = 0;
+    const view = render(
+      <ReaderWorkspaceShellHarness
+        onChatMount={() => {
+          chatMounts += 1;
+        }}
+        onNavigationMount={() => {
+          navigationMounts += 1;
+        }}
+      />,
+    );
+
+    await user.click(
+      view.getByRole("button", { name: "Open navigation panel" }),
+    );
+
+    assert.ok(view.getByRole("dialog", { name: "Navigation" }));
+
+    act(() => {
+      setMatches(true);
+    });
+
+    await waitFor(() => {
+      assert.equal(view.queryByRole("dialog", { name: "Navigation" }), null);
+    });
+    assert.equal(view.queryByTestId("workspace-drawer-backdrop"), null);
+    assert.equal(chatMounts, 1);
+    assert.equal(navigationMounts, 1);
+    assert.equal(view.queryAllByTestId("chat-owner").length, 1);
+    assert.equal(view.queryAllByTestId("navigation-owner").length, 1);
+
+    act(() => {
+      setMatches(false);
+    });
+
+    await waitFor(() => {
+      assert.ok(view.getByRole("dialog", { name: "Navigation" }));
+    });
+    assert.equal(chatMounts, 1);
+    assert.equal(navigationMounts, 1);
+  } finally {
+    restore();
   }
 });
 
