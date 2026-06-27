@@ -64,7 +64,7 @@ interface UseDocumentOpenActionsOptions {
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
   syncFromManager: () => void;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
-  viewerOpenDocumentIds: string[];
+  viewerStateRef: RefObject<ViewerState>;
   waitForDocumentManager: () => Promise<DocumentManagerCapability | null>;
 }
 
@@ -215,7 +215,7 @@ export function useDocumentOpenActions({
   setViewerState,
   syncFromManager,
   viewerDocumentsRef,
-  viewerOpenDocumentIds,
+  viewerStateRef,
   waitForDocumentManager,
 }: UseDocumentOpenActionsOptions) {
   const openBackendDocument = useCallback(
@@ -739,8 +739,9 @@ export function useDocumentOpenActions({
   );
 
   const isDocumentOpen = useCallback(
-    (documentId: string) => viewerOpenDocumentIds.includes(documentId),
-    [viewerOpenDocumentIds],
+    (documentId: string) =>
+      viewerStateRef.current.openDocumentIds.includes(documentId),
+    [viewerStateRef],
   );
 
   return {

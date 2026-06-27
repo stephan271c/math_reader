@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
 import { contentToString } from "@/lib/chat-stream-state";
@@ -7,20 +7,16 @@ import { ToolResult } from "./tool-calls";
 import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions } from "@/providers/PdfViewer";
 import { CitationButton } from "@/components/thread/citation-button";
 import { useAssistantCitations } from "./use-assistant-citations";
 
-export function AssistantMessage({
-  message,
-  isLoading,
-  canRegenerate,
-  handleRegenerate,
-  showReasoning = false,
-  hideToolCalls = false,
-  statementCitationTargetsByDocument = {},
-  hydrateCitationTarget,
-}: {
+const emptyStatementCitationTargetsByDocument: Record<
+  string,
+  CitationTarget[]
+> = {};
+
+interface AssistantMessageProps {
   message: AssistantChatMessage;
   isLoading: boolean;
   canRegenerate?: boolean;
@@ -29,10 +25,21 @@ export function AssistantMessage({
   hideToolCalls?: boolean;
   statementCitationTargetsByDocument?: Record<string, CitationTarget[]>;
   hydrateCitationTarget?: (target: CitationTarget) => Promise<CitationTarget>;
-}) {
+}
+
+export const AssistantMessage = memo(function AssistantMessage({
+  message,
+  isLoading,
+  canRegenerate,
+  handleRegenerate,
+  showReasoning = false,
+  hideToolCalls = false,
+  statementCitationTargetsByDocument = emptyStatementCitationTargetsByDocument,
+  hydrateCitationTarget,
+}: AssistantMessageProps) {
   const contentString = contentToString(message);
   const { clearDocumentHighlights, highlightBackendDocumentRegions } =
-    usePdfViewer();
+    usePdfViewerActions();
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
     null,
   );
@@ -46,29 +53,36 @@ export function AssistantMessage({
     statementCitationTargetsByDocument,
   );
 
-  const handleCitationClick = (target: CitationTarget) => {
-    setSelectedCitationId(target.id);
-    clearDocumentHighlights({ type: "all" });
-    void (async () => {
-      try {
-        const hydratedTarget = hydrateCitationTarget
-          ? await hydrateCitationTarget(target)
-          : target;
-        await highlightBackendDocumentRegions(
-          hydratedTarget.documentId,
-          hydratedTarget.regions,
-          {
-            pageIndices: hydratedTarget.pageIndices,
-          },
-        );
-      } catch (error) {
-        toast.error("Unable to load citation highlight.", {
-          description:
-            error instanceof Error ? error.message : "Please try again.",
-        });
-      }
-    })();
-  };
+  const handleCitationClick = useCallback(
+    (target: CitationTarget) => {
+      setSelectedCitationId(target.id);
+      clearDocumentHighlights({ type: "all" });
+      void (async () => {
+        try {
+          const hydratedTarget = hydrateCitationTarget
+            ? await hydrateCitationTarget(target)
+            : target;
+          await highlightBackendDocumentRegions(
+            hydratedTarget.documentId,
+            hydratedTarget.regions,
+            {
+              pageIndices: hydratedTarget.pageIndices,
+            },
+          );
+        } catch (error) {
+          toast.error("Unable to load citation highlight.", {
+            description:
+              error instanceof Error ? error.message : "Please try again.",
+          });
+        }
+      })();
+    },
+    [
+      clearDocumentHighlights,
+      highlightBackendDocumentRegions,
+      hydrateCitationTarget,
+    ],
+  );
 
   if (!contentString && isLoading) return null;
 
@@ -139,7 +153,7 @@ export function AssistantMessage({
       </div>
     </div>
   );
-}
+});
 
 export function AssistantMessageLoading() {
   return (

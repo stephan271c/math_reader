@@ -43,6 +43,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const [viewerState, setViewerStateBase] = useState<ViewerState>(() =>
     createViewerState(),
   );
+  const viewerStateRef = useRef<ViewerState>(viewerState);
   const viewerDocumentsRef = useRef<ViewerState["documents"]>(
     viewerState.documents,
   );
@@ -52,15 +53,20 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const [currentPageByDocument, setCurrentPageByDocument] = useState<
     Record<string, number>
   >({});
+  const currentPageByDocumentRef = useRef<Record<string, number>>(
+    currentPageByDocument,
+  );
 
   const setViewerState = useCallback((update: SetStateAction<ViewerState>) => {
     if (typeof update !== "function") {
+      viewerStateRef.current = update;
       viewerDocumentsRef.current = update.documents;
       setViewerStateBase(update);
       return;
     }
     setViewerStateBase((current) => {
       const next = typeof update === "function" ? update(current) : update;
+      viewerStateRef.current = next;
       viewerDocumentsRef.current = next.documents;
       return next;
     });
@@ -71,11 +77,14 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       if (!Number.isInteger(pageNumber) || pageNumber < 1) {
         return;
       }
-      setCurrentPageByDocument((current) =>
-        current[documentId] === pageNumber
-          ? current
-          : { ...current, [documentId]: pageNumber },
-      );
+      setCurrentPageByDocument((current) => {
+        const next =
+          current[documentId] === pageNumber
+            ? current
+            : { ...current, [documentId]: pageNumber };
+        currentPageByDocumentRef.current = next;
+        return next;
+      });
     },
     [],
   );
@@ -305,6 +314,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       setCurrentPageByDocument((current) => {
         const next = { ...current };
         delete next[documentId];
+        currentPageByDocumentRef.current = next;
         return next;
       });
     },
@@ -313,11 +323,13 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
 
   const resetViewerDocuments = useCallback(() => {
     const emptyViewerState = createViewerState();
+    viewerStateRef.current = emptyViewerState;
     viewerDocumentsRef.current = emptyViewerState.documents;
     for (const runtime of Object.values(pageRestoreByDocumentRef.current)) {
       clearPageOneGuardTimeout(runtime);
     }
     pageRestoreByDocumentRef.current = {};
+    currentPageByDocumentRef.current = {};
     setCurrentPageByDocument({});
     setViewerState(emptyViewerState);
   }, [clearPageOneGuardTimeout, setViewerState]);
@@ -332,7 +344,9 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
     seedDocumentCurrentPage,
     setDocumentCurrentPage,
     setViewerState,
+    currentPageByDocumentRef,
     viewerDocumentsRef,
+    viewerStateRef,
     viewerState,
   };
 }

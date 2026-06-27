@@ -40,7 +40,7 @@ interface UseDocumentHighlightActionsOptions {
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   openBackendDocument: BackendDocumentOpenOperation;
-  projectDocuments: DocumentRead[];
+  projectDocumentsRef: RefObject<DocumentRead[]>;
   scrollRef: RefObject<ScrollCapability | null>;
   setDocumentHighlightRefs: (
     documentId: string,
@@ -55,7 +55,7 @@ export function useDocumentHighlightActions({
   clearDocumentHighlights,
   docManagerRef,
   openBackendDocument,
-  projectDocuments,
+  projectDocumentsRef,
   scrollRef,
   setDocumentHighlightRefs,
   setViewerState,
@@ -140,7 +140,7 @@ export function useDocumentHighlightActions({
         docManager,
         getViewerDocuments: () => viewerDocumentsRef.current,
         openBackendDocument,
-        projectDocuments,
+        projectDocuments: projectDocumentsRef.current,
       });
       if (!openResult.ok) {
         toastBackendOpenFailure(openResult);
@@ -234,7 +234,7 @@ export function useDocumentHighlightActions({
       clearDocumentHighlights,
       docManagerRef,
       openBackendDocument,
-      projectDocuments,
+      projectDocumentsRef,
       scrollDocumentToPage,
       setDocumentHighlightRefs,
       setViewerState,

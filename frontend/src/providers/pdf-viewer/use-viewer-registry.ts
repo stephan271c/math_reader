@@ -50,7 +50,7 @@ interface UseViewerRegistryOptions {
   scheduleAnnotationAutosave: (documentId: string) => void;
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
-  selectedDocumentIdsLength: number;
+  selectedDocumentIdsLengthRef: RefObject<number>;
   setIsReady: Dispatch<SetStateAction<boolean>>;
   setSelectedDocumentIds: (documentIds: string[]) => void;
   setViewerState: Dispatch<SetStateAction<ViewerState>>;
@@ -118,7 +118,7 @@ export function useViewerRegistry({
   scheduleAnnotationAutosave,
   scrollRef,
   seedDocumentCurrentPage,
-  selectedDocumentIdsLength,
+  selectedDocumentIdsLengthRef,
   setIsReady,
   setSelectedDocumentIds,
   setViewerState,
@@ -148,7 +148,7 @@ export function useViewerRegistry({
     if (
       nextState.openDocumentIds.length > 0 ||
       hydratedProjectRef.current === projectId ||
-      selectedDocumentIdsLength === 0
+      selectedDocumentIdsLengthRef.current === 0
     ) {
       const resolvedIds = nextState.openDocumentIds.map((id) =>
         projectSelectionBackendOrLocalViewerDocumentIdForViewerId(nextState, id),
@@ -159,7 +159,7 @@ export function useViewerRegistry({
     docManagerRef,
     hydratedProjectRef,
     projectId,
-    selectedDocumentIdsLength,
+    selectedDocumentIdsLengthRef,
     setSelectedDocumentIds,
     setViewerState,
     viewerDocumentsRef,

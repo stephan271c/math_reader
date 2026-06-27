@@ -3,6 +3,7 @@ import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import type { RefObject } from "react";
 
 import type { DocumentChatAnchorRead, DocumentRead } from "@/lib/backend-api";
+import type { CurrentPdfPageContext } from "@/lib/chat-scope";
 import type {
   DrawableHighlightRegion,
   HighlightRect,
@@ -30,13 +31,22 @@ export type ClearDocumentHighlightsTarget =
   | { type: "backend"; backendDocumentId: string }
   | { type: "viewer"; viewerDocumentId: string };
 
-export interface PdfViewerContextType {
+export interface PdfViewerCurrentContextSnapshot {
+  currentPdfName: string | null;
+  currentPdfDocumentId: string | null;
+  currentPdfPage: CurrentPdfPageContext | null;
+}
+
+export interface PdfViewerStateContextValue {
   viewerKey: string;
   viewerRef: RefObject<PDFViewerRef | null>;
   viewerState: ViewerState;
   currentPageByDocument: Record<string, number>;
   chatAnchorsByDocument: Record<string, DocumentChatAnchorRead[]>;
   isReady: boolean;
+}
+
+export interface PdfViewerActionsContextValue {
   onViewerReady: (registry: PluginRegistry) => void;
   refreshBackendDocumentChatAnchors: (
     backendDocumentId: string,
@@ -73,7 +83,11 @@ export interface PdfViewerContextType {
     options?: { pageIndices?: number[] },
   ) => Promise<void>;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
+  getCurrentPdfContext: () => PdfViewerCurrentContextSnapshot;
 }
+
+export type PdfViewerContextType = PdfViewerStateContextValue &
+  PdfViewerActionsContextValue;
 
 export interface OpenDocumentOptions {
   autoActivate?: boolean;

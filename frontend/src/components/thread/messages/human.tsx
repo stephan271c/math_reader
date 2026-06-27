@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Pencil, X } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 
 import type { HumanChatMessage } from "@/lib/chat-types";
 import {
@@ -12,19 +12,25 @@ import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";
 
-export function HumanMessage({
+const emptyProjectDocuments: SelectionDocumentTitleSource[] = [];
+
+interface HumanMessageProps {
+  messageId: string;
+  message: HumanChatMessage;
+  isLoading: boolean;
+  canEdit?: boolean;
+  onSubmitEdit?: (messageId: string, content: string) => void;
+  projectDocuments?: SelectionDocumentTitleSource[];
+}
+
+export const HumanMessage = memo(function HumanMessage({
+  messageId,
   message,
   isLoading,
   canEdit,
   onSubmitEdit,
-  projectDocuments = [],
-}: {
-  message: HumanChatMessage;
-  isLoading: boolean;
-  canEdit?: boolean;
-  onSubmitEdit?: (content: string) => void;
-  projectDocuments?: SelectionDocumentTitleSource[];
-}) {
+  projectDocuments = emptyProjectDocuments,
+}: HumanMessageProps) {
   const contentString = contentToString(message);
   const selection = message.metadata?.selection;
   const [isEditing, setIsEditing] = useState(false);
@@ -41,7 +47,7 @@ export function HumanMessage({
       setIsEditing(false);
       return;
     }
-    onSubmitEdit?.(nextContent);
+    onSubmitEdit?.(messageId, nextContent);
     setIsEditing(false);
   };
 
@@ -148,4 +154,4 @@ export function HumanMessage({
       </div>
     </div>
   );
-}
+});

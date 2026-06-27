@@ -7,12 +7,8 @@ import {
   type AgentSettingsInput,
   type PendingSelection,
 } from "@/lib/chat-scope";
-import {
-  activeViewerDocumentSnapshot,
-  isPersistableViewerDocument,
-} from "@/lib/pdf-viewer-state";
 import { useSettingsStore } from "@/lib/settings-store";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions } from "@/providers/PdfViewer";
 
 interface UseChatRunContextOptions {
   projectId: string;
@@ -27,32 +23,7 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { viewerState, currentPageByDocument, backendDocumentIdForViewerId } =
-    usePdfViewer();
-
-  const activeViewerDocument = activeViewerDocumentSnapshot(viewerState);
-  const activeDocumentId = viewerState.activeDocumentId;
-  const currentPdfName = activeViewerDocument?.name ?? null;
-  const currentPdfDocumentId =
-    activeDocumentId !== null &&
-    isPersistableViewerDocument(activeViewerDocument)
-      ? backendDocumentIdForViewerId(activeDocumentId)
-      : null;
-  const currentPdfPageNumber =
-    activeDocumentId !== null
-      ? (currentPageByDocument[activeDocumentId] ?? null)
-      : null;
-  const currentPdfPage = useMemo(
-    () =>
-      currentPdfDocumentId && currentPdfPageNumber
-        ? {
-            document_id: currentPdfDocumentId,
-            page_index: currentPdfPageNumber - 1,
-            page_number: currentPdfPageNumber,
-          }
-        : null,
-    [currentPdfDocumentId, currentPdfPageNumber],
-  );
+  const { getCurrentPdfContext } = usePdfViewerActions();
 
   const settingsPayload = useMemo<AgentSettingsInput>(
     () => ({
@@ -72,22 +43,19 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
   );
 
   const buildRunContextForSelection = useCallback(
-    (selection: PendingSelection | null) =>
-      buildRunContext(
+    (selection: PendingSelection | null) => {
+      const { currentPdfName, currentPdfDocumentId, currentPdfPage } =
+        getCurrentPdfContext();
+      return buildRunContext(
         projectId,
         selection,
         currentPdfName,
         currentPdfDocumentId,
         settingsPayload,
         currentPdfPage,
-      ),
-    [
-      currentPdfDocumentId,
-      currentPdfName,
-      currentPdfPage,
-      projectId,
-      settingsPayload,
-    ],
+      );
+    },
+    [getCurrentPdfContext, projectId, settingsPayload],
   );
 
   const buildCurrentRunContext = useCallback(
@@ -96,11 +64,8 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
   );
 
   return {
-    backendDocumentId: currentPdfDocumentId,
     buildCurrentRunContext,
     buildRunContextForSelection,
-    currentPdfName,
-    currentPdfPage,
     settingsPayload,
   };
 }

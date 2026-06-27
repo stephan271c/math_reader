@@ -90,8 +90,10 @@ function createOpenActionsHarness(options: {
     documents: {},
   };
   const viewerDocumentsRef = createRef(viewerState.documents);
+  const viewerStateRef = createRef(viewerState);
   const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
     viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerStateRef.current = viewerState;
     viewerDocumentsRef.current = viewerState.documents;
   };
   const bufferCacheRef =
@@ -123,7 +125,7 @@ function createOpenActionsHarness(options: {
       setViewerState,
       syncFromManager: options.syncFromManager ?? (() => {}),
       viewerDocumentsRef,
-      viewerOpenDocumentIds: viewerState.openDocumentIds,
+      viewerStateRef,
       waitForDocumentManager: async () => options.docManager,
     });
     return null;
@@ -273,7 +275,7 @@ test("citation highlighting stops after explicit backend open failure", async ()
         reason: "pdf-fetch-failed",
         message: "PDF unavailable",
       }),
-      projectDocuments: [documentFixture("backend-doc")],
+      projectDocumentsRef: createRef([documentFixture("backend-doc")]),
       scrollRef: createRef(scroll),
       setDocumentHighlightRefs: (documentId) => {
         highlightRefDocumentIds.push(documentId);

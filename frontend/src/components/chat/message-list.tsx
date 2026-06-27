@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
@@ -70,7 +70,82 @@ interface MessageListProps {
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   onRegenerate: () => void;
   onSubmitEdit: (messageId: string, content: string) => void;
+  onMessageRender?: (messageId: string) => void;
 }
+
+interface HumanMessageRowProps {
+  canEdit: boolean;
+  isLoading: boolean;
+  message: Extract<Message, { role: "user" }>;
+  messageId: string;
+  onMessageRender?: (messageId: string) => void;
+  onSubmitEdit: (messageId: string, content: string) => void;
+  projectDocuments: DocumentRead[];
+}
+
+const HumanMessageRow = memo(function HumanMessageRow({
+  canEdit,
+  isLoading,
+  message,
+  messageId,
+  onMessageRender,
+  onSubmitEdit,
+  projectDocuments,
+}: HumanMessageRowProps) {
+  onMessageRender?.(messageId);
+
+  return (
+    <HumanMessage
+      messageId={messageId}
+      message={message}
+      isLoading={isLoading}
+      canEdit={canEdit}
+      projectDocuments={projectDocuments}
+      onSubmitEdit={canEdit ? onSubmitEdit : undefined}
+    />
+  );
+});
+
+interface AssistantMessageRowProps {
+  canRegenerate: boolean;
+  hideToolCalls: boolean;
+  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
+  isLoading: boolean;
+  message: Extract<Message, { role: "assistant" }>;
+  messageId: string;
+  onMessageRender?: (messageId: string) => void;
+  onRegenerate: () => void;
+  showReasoning: boolean;
+  statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
+}
+
+const AssistantMessageRow = memo(function AssistantMessageRow({
+  canRegenerate,
+  hideToolCalls,
+  hydrateCitationTarget,
+  isLoading,
+  message,
+  messageId,
+  onMessageRender,
+  onRegenerate,
+  showReasoning,
+  statementCitationTargetsByDocument,
+}: AssistantMessageRowProps) {
+  onMessageRender?.(messageId);
+
+  return (
+    <AssistantMessage
+      message={message}
+      isLoading={isLoading}
+      canRegenerate={canRegenerate}
+      handleRegenerate={canRegenerate ? onRegenerate : undefined}
+      hideToolCalls={hideToolCalls}
+      showReasoning={showReasoning}
+      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
+      hydrateCitationTarget={hydrateCitationTarget}
+    />
+  );
+});
 
 export function MessageList(props: MessageListProps) {
   const hasNoAIOrToolMessages = !props.messages.find(
@@ -92,15 +167,15 @@ export function MessageList(props: MessageListProps) {
                 case "user": {
                   const messageId = requireRenderableMessageId(message);
                   return (
-                    <HumanMessage
+                    <HumanMessageRow
                       key={messageId}
+                      messageId={messageId}
                       message={message}
                       isLoading={props.isLoading}
                       canEdit={messageId === props.latestHumanMessageId}
                       projectDocuments={props.projectDocuments}
-                      onSubmitEdit={(content) =>
-                        props.onSubmitEdit(messageId, content)
-                      }
+                      onMessageRender={props.onMessageRender}
+                      onSubmitEdit={props.onSubmitEdit}
                     />
                   );
                 }
@@ -108,20 +183,22 @@ export function MessageList(props: MessageListProps) {
                 case "assistant": {
                   const messageId = requireRenderableMessageId(message);
                   return (
-                    <AssistantMessage
+                    <AssistantMessageRow
                       key={messageId}
+                      messageId={messageId}
                       message={message}
                       isLoading={props.isLoading}
                       canRegenerate={
                         messageId === props.latestAssistantMessageId
                       }
-                      handleRegenerate={props.onRegenerate}
+                      onRegenerate={props.onRegenerate}
                       hideToolCalls={props.hideToolCalls}
                       showReasoning={props.showReasoning}
                       statementCitationTargetsByDocument={
                         props.statementCitationTargetsByDocument
                       }
                       hydrateCitationTarget={props.hydrateCitationTarget}
+                      onMessageRender={props.onMessageRender}
                     />
                   );
                 }

@@ -1,15 +1,31 @@
+import "@/test/dom-test-setup";
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, type Dispatch, type SetStateAction } from "react";
+import {
+  createElement,
+  createRef as createReactRef,
+  memo,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
+import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
+import { render } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
+  createViewerState,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import {
+  PdfViewerActionsContext,
+  PdfViewerStateContext,
+  usePdfViewerActions,
+} from "./PdfViewer";
 import {
   type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
@@ -18,6 +34,10 @@ import {
   type PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
+import type {
+  PdfViewerActionsContextValue,
+  PdfViewerStateContextValue,
+} from "./pdf-viewer/types";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
 import { createRef, documentFixture } from "./pdf-viewer-test-utils";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
@@ -55,6 +75,79 @@ function createRegistry(
     getPlugin: (name) => plugins[name],
   };
 }
+
+const stablePdfActions = {
+  activateDocument: () => {},
+  backendDocumentIdForViewerId: () => null,
+  clearDocumentHighlights: () => {},
+  closeDocument: async () => {},
+  getCurrentPdfContext: () => ({
+    currentPdfDocumentId: null,
+    currentPdfName: null,
+    currentPdfPage: null,
+  }),
+  getPageContentBounds: () => null,
+  getPageRectContentPosition: () => null,
+  highlightBackendDocumentRegions: async () => {},
+  isDocumentOpen: () => false,
+  onViewerReady: () => {},
+  openDocument: async () => {},
+  openLocalDocument: async () => {},
+  refreshBackendDocumentChatAnchors: async () => {},
+  removeChatAnchorsForThread: () => {},
+  retryUpload: () => {},
+  setDocumentCurrentPage: () => {},
+  subscribeToPdfViewportChanges: () => () => {},
+} satisfies PdfViewerActionsContextValue;
+
+function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
+  return {
+    chatAnchorsByDocument:
+      stateVersion === 0 ? {} : { "doc-1": [] },
+    currentPageByDocument:
+      stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
+    isReady: stateVersion > 0,
+    viewerKey: "project-1",
+    viewerRef: createReactRef<PDFViewerRef | null>(),
+    viewerState:
+      stateVersion === 0
+        ? createViewerState()
+        : {
+            activeDocumentId: null,
+            openDocumentIds: [`viewer-doc-${stateVersion}`],
+            documents: {},
+          },
+  };
+}
+
+test("action-only PDF viewer consumers do not rerender on state context churn", () => {
+  let renderCount = 0;
+  const ActionOnlyConsumer = memo(function ActionOnlyConsumer() {
+    usePdfViewerActions();
+    renderCount += 1;
+    return null;
+  });
+
+  function Harness({ stateVersion }: { stateVersion: number }) {
+    return createElement(
+      PdfViewerStateContext.Provider,
+      { value: stateValueFixture(stateVersion) },
+      createElement(
+        PdfViewerActionsContext.Provider,
+        { value: stablePdfActions },
+        createElement(ActionOnlyConsumer),
+      ),
+    );
+  }
+
+  const view = render(createElement(Harness, { stateVersion: 0 }));
+
+  assert.equal(renderCount, 1);
+
+  view.rerender(createElement(Harness, { stateVersion: 1 }));
+
+  assert.equal(renderCount, 1);
+});
 
 test("viewer registry does not register annotation autosave without export capability", () => {
   const annotationListeners: Array<
@@ -114,7 +207,7 @@ test("viewer registry does not register annotation autosave without export capab
       },
       scrollRef: createRef<ScrollCapability | null>(null),
       seedDocumentCurrentPage: () => {},
-      selectedDocumentIdsLength: 0,
+      selectedDocumentIdsLengthRef: createRef(0),
       setIsReady: (action) => {
         isReady = typeof action === "function" ? action(isReady) : action;
       },
@@ -208,7 +301,7 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
           viewerDocumentId: document.id,
         };
       },
-      projectDocuments: [documentFixture("backend-doc")],
+      projectDocumentsRef: createRef([documentFixture("backend-doc")]),
       scrollRef: createRef(scroll),
       setDocumentHighlightRefs: () => {},
       setViewerState,
@@ -303,7 +396,7 @@ test("closed backend document highlights open to a viewer id before highlight be
           viewerDocumentId: document.id,
         };
       },
-      projectDocuments: [documentFixture("backend-doc")],
+      projectDocumentsRef: createRef([documentFixture("backend-doc")]),
       scrollRef: createRef(scroll),
       setDocumentHighlightRefs: () => {},
       setViewerState,

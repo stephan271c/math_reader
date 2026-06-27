@@ -99,8 +99,10 @@ function renderRetryUploadHarness(options: {
 } {
   let viewerState = options.initialViewerState;
   const viewerDocumentsRef = createRef(viewerState.documents);
+  const viewerStateRef = createRef(viewerState);
   const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
     viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerStateRef.current = viewerState;
     viewerDocumentsRef.current = viewerState.documents;
   };
   const selectedDocumentIds: string[][] = [];
@@ -146,7 +148,7 @@ function renderRetryUploadHarness(options: {
       setViewerState,
       syncFromManager: () => {},
       viewerDocumentsRef,
-      viewerOpenDocumentIds: viewerState.openDocumentIds,
+      viewerStateRef,
       waitForDocumentManager: async () => docManager,
     });
     return null;
@@ -206,8 +208,10 @@ function renderOpenLocalDocumentHarness(options: {
   const bufferCacheRef = createRef(new Map<string, ArrayBuffer>());
   const fileCacheRef = createRef(new Map<string, File>());
   const viewerDocumentsRef = createRef(viewerState.documents);
+  const viewerStateRef = createRef(viewerState);
   const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
     viewerState = typeof action === "function" ? action(viewerState) : action;
+    viewerStateRef.current = viewerState;
     viewerDocumentsRef.current = viewerState.documents;
   };
   const syncFromManager = () => {
@@ -321,7 +325,7 @@ function renderOpenLocalDocumentHarness(options: {
       setViewerState,
       syncFromManager,
       viewerDocumentsRef,
-      viewerOpenDocumentIds: viewerState.openDocumentIds,
+      viewerStateRef,
       waitForDocumentManager: async () => {
         waitCalls += 1;
         if (options.switchProjectBeforeReadyTo) {

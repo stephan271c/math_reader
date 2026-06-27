@@ -8,6 +8,10 @@ import test from "node:test";
 import { render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { PdfViewerActionsContext } from "@/providers/PdfViewer";
+import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
+import type { DocumentRead } from "@/lib/backend-api";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
 import type { Message } from "@/lib/chat-types";
 import type { MessageList as MessageListComponent } from "./message-list";
 
@@ -42,6 +46,41 @@ const userMessage: Message = {
   role: "user",
   parts: [{ type: "text", text: "Question" }],
 };
+
+const stablePdfActions = {
+  activateDocument: () => {},
+  backendDocumentIdForViewerId: () => null,
+  clearDocumentHighlights: () => {},
+  closeDocument: async () => {},
+  getCurrentPdfContext: () => ({
+    currentPdfDocumentId: null,
+    currentPdfName: null,
+    currentPdfPage: null,
+  }),
+  getPageContentBounds: () => null,
+  getPageRectContentPosition: () => null,
+  highlightBackendDocumentRegions: async () => {},
+  isDocumentOpen: () => false,
+  onViewerReady: () => {},
+  openDocument: async () => {},
+  openLocalDocument: async () => {},
+  refreshBackendDocumentChatAnchors: async () => {},
+  removeChatAnchorsForThread: () => {},
+  retryUpload: () => {},
+  setDocumentCurrentPage: () => {},
+  subscribeToPdfViewportChanges: () => () => {},
+} satisfies PdfViewerActionsContextValue;
+
+function renderWithPdfActions(
+  MessageList: typeof MessageListComponent,
+  props: MessageListProps,
+) {
+  return createElement(
+    PdfViewerActionsContext.Provider,
+    { value: stablePdfActions },
+    createElement(MessageList, props),
+  );
+}
 
 function propsFixture(events: string[] = []) {
   return {
@@ -109,4 +148,76 @@ test("message list keeps system messages non-renderable", async () => {
   );
 
   assert.equal(view.queryByText("Hidden"), null);
+});
+
+test("message list keeps unchanged row props stable during streaming updates", async () => {
+  const MessageList = await loadMessageList();
+  const renderCounts = new Map<string, number>();
+  const footer = createElement("div");
+  const projectDocuments: DocumentRead[] = [];
+  const statementCitationTargetsByDocument: Record<string, CitationTarget[]> =
+    {};
+  const hydrateCitationTarget = async (target: CitationTarget) => target;
+  const onRegenerate = () => {};
+  const onSubmitEdit = (_messageId: string, _content: string) => {};
+  const onMessageRender = (messageId: string) => {
+    renderCounts.set(messageId, (renderCounts.get(messageId) ?? 0) + 1);
+  };
+  const human: Message = userMessage;
+  const previousAssistant: Message = {
+    id: "a1",
+    role: "assistant",
+    parts: [],
+  };
+  const streamingAssistant: Message = {
+    id: "a2",
+    role: "assistant",
+    parts: [],
+  };
+  const baseProps = {
+    assistantTextReceived: true,
+    chatStarted: true,
+    footer,
+    hideToolCalls: false,
+    hydrateCitationTarget,
+    isLoading: true,
+    latestAssistantMessageId: "a2",
+    latestHumanMessageId: "h1",
+    messages: [human, previousAssistant, streamingAssistant],
+    onMessageRender,
+    onRegenerate,
+    onSubmitEdit,
+    projectDocuments,
+    showReasoning: false,
+    showStalledStreamIndicator: false,
+    statementCitationTargetsByDocument,
+  } satisfies MessageListProps;
+
+  const view = render(renderWithPdfActions(MessageList, baseProps));
+
+  assert.deepEqual(Object.fromEntries(renderCounts), {
+    h1: 1,
+    a1: 1,
+    a2: 1,
+  });
+
+  view.rerender(
+    renderWithPdfActions(MessageList, {
+      ...baseProps,
+      messages: [
+        human,
+        previousAssistant,
+        {
+          ...streamingAssistant,
+          parts: [],
+        },
+      ],
+    }),
+  );
+
+  assert.deepEqual(Object.fromEntries(renderCounts), {
+    h1: 1,
+    a1: 1,
+    a2: 2,
+  });
 });

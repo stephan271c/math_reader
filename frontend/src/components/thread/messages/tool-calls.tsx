@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import type { CitationHighlightTarget } from "@/lib/chat-citation-targets";
 import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat-types";
 import { cn } from "@/lib/utils";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions } from "@/providers/PdfViewer";
 
 type PdfChatPart = UIMessagePart<PdfChatDataParts, PdfChatTools>;
 type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
@@ -41,7 +41,7 @@ export function ToolResult({
   statementSearchHighlightTargets?: CitationHighlightTarget[];
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
-  const { highlightBackendDocumentRegions } = usePdfViewer();
+  const { highlightBackendDocumentRegions } = usePdfViewerActions();
   const isDone = part.state === "output-available";
   const isError = part.state === "output-error";
   const detailId = `tool-call-details-${part.toolCallId}`;

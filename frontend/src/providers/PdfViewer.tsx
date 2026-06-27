@@ -18,7 +18,9 @@ import { useSearchParams } from "next/navigation";
 
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import {
+  activeViewerDocumentSnapshot,
   backendDocumentIdForViewerId as selectBackendDocumentIdForViewerId,
+  isPersistableViewerDocument,
   openViewerDocumentIdForBackendId,
 } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
@@ -41,10 +43,20 @@ import { useViewerDocumentGeometry } from "./pdf-viewer/use-viewer-document-geom
 import { useViewerDocuments } from "./pdf-viewer/use-viewer-documents";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 import { useWorkspacePersistence } from "./pdf-viewer/use-workspace-persistence";
-import type { PdfViewerContextType } from "./pdf-viewer/types";
+import type {
+  PdfViewerActionsContextValue,
+  PdfViewerContextType,
+  PdfViewerStateContextValue,
+} from "./pdf-viewer/types";
 
 export type { PdfViewportRect } from "./pdf-viewer/types";
 
+export const PdfViewerStateContext = createContext<
+  PdfViewerStateContextValue | undefined
+>(undefined);
+export const PdfViewerActionsContext = createContext<
+  PdfViewerActionsContextValue | undefined
+>(undefined);
 const PdfViewerContext = createContext<PdfViewerContextType | undefined>(
   undefined,
 );
@@ -98,10 +110,16 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     seedDocumentCurrentPage,
     setDocumentCurrentPage,
     setViewerState,
+    currentPageByDocumentRef,
     viewerDocumentsRef,
+    viewerStateRef,
     viewerState,
   } = useViewerDocuments({ scrollRef });
   const [isReady, setIsReady] = useState(false);
+  const selectedDocumentIdsLengthRef = useRef(selectedDocumentIds.length);
+  selectedDocumentIdsLengthRef.current = selectedDocumentIds.length;
+  const projectDocumentsRef = useRef(projectDocuments);
+  projectDocumentsRef.current = projectDocuments;
 
   const viewerKey = projectId || "no-project";
 
@@ -166,7 +184,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       scheduleAnnotationAutosave,
       scrollRef,
       seedDocumentCurrentPage,
-      selectedDocumentIdsLength: selectedDocumentIds.length,
+      selectedDocumentIdsLengthRef,
       handleDocumentPageChange,
       setIsReady,
       setSelectedDocumentIds,
@@ -231,7 +249,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     setViewerState,
     syncFromManager,
     viewerDocumentsRef,
-    viewerOpenDocumentIds: viewerState.openDocumentIds,
+    viewerStateRef,
     waitForDocumentManager,
   });
 
@@ -262,7 +280,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearDocumentHighlights,
     docManagerRef,
     openBackendDocument,
-    projectDocuments,
+    projectDocumentsRef,
     scrollRef,
     setDocumentHighlightRefs,
     setViewerState,
@@ -353,7 +371,46 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     }
   }, [pendingSelection, setPendingSelection, viewerState]);
 
-  const value = useMemo(
+  const backendDocumentIdForViewerId = useCallback(
+    (viewerDocumentId: string) =>
+      selectBackendDocumentIdForViewerId(
+        { documents: viewerDocumentsRef.current },
+        viewerDocumentId,
+      ),
+    [viewerDocumentsRef],
+  );
+
+  const getCurrentPdfContext = useCallback(() => {
+    const currentViewerState = viewerStateRef.current;
+    const activeDocument = activeViewerDocumentSnapshot(currentViewerState);
+    const activeDocumentId = currentViewerState.activeDocumentId;
+    const currentPdfDocumentId =
+      activeDocumentId !== null && isPersistableViewerDocument(activeDocument)
+        ? selectBackendDocumentIdForViewerId(
+            { documents: viewerDocumentsRef.current },
+            activeDocumentId,
+          )
+        : null;
+    const currentPdfPageNumber =
+      activeDocumentId !== null
+        ? (currentPageByDocumentRef.current[activeDocumentId] ?? null)
+        : null;
+
+    return {
+      currentPdfName: activeDocument?.name ?? null,
+      currentPdfDocumentId,
+      currentPdfPage:
+        currentPdfDocumentId && currentPdfPageNumber
+          ? {
+              document_id: currentPdfDocumentId,
+              page_index: currentPdfPageNumber - 1,
+              page_number: currentPdfPageNumber,
+            }
+          : null,
+    };
+  }, [currentPageByDocumentRef, viewerDocumentsRef, viewerStateRef]);
+
+  const stateValue = useMemo<PdfViewerStateContextValue>(
     () => ({
       viewerKey,
       viewerRef,
@@ -361,6 +418,18 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       currentPageByDocument,
       chatAnchorsByDocument,
       isReady,
+    }),
+    [
+      chatAnchorsByDocument,
+      currentPageByDocument,
+      isReady,
+      viewerKey,
+      viewerState,
+    ],
+  );
+
+  const actionsValue = useMemo<PdfViewerActionsContextValue>(
+    () => ({
       onViewerReady: handleViewerReady,
       refreshBackendDocumentChatAnchors,
       removeChatAnchorsForThread,
@@ -370,26 +439,25 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       activateDocument,
       closeDocument,
       isDocumentOpen,
-      backendDocumentIdForViewerId: (viewerDocumentId: string) =>
-        selectBackendDocumentIdForViewerId(viewerState, viewerDocumentId),
+      backendDocumentIdForViewerId,
       setDocumentCurrentPage,
       getPageRectContentPosition,
       getPageContentBounds,
       subscribeToPdfViewportChanges,
       highlightBackendDocumentRegions,
       clearDocumentHighlights,
+      getCurrentPdfContext,
     }),
     [
       activateDocument,
-      chatAnchorsByDocument,
+      backendDocumentIdForViewerId,
       clearDocumentHighlights,
       closeDocument,
-      currentPageByDocument,
+      getCurrentPdfContext,
       getPageContentBounds,
       getPageRectContentPosition,
       highlightBackendDocumentRegions,
       isDocumentOpen,
-      isReady,
       handleViewerReady,
       openDocument,
       openLocalDocument,
@@ -398,16 +466,43 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       retryUpload,
       setDocumentCurrentPage,
       subscribeToPdfViewportChanges,
-      viewerKey,
-      viewerState,
     ],
   );
 
-  return (
-    <PdfViewerContext.Provider value={value}>
-      {children}
-    </PdfViewerContext.Provider>
+  const value = useMemo(
+    () => ({ ...stateValue, ...actionsValue }),
+    [actionsValue, stateValue],
   );
+
+  return (
+    <PdfViewerStateContext.Provider value={stateValue}>
+      <PdfViewerActionsContext.Provider value={actionsValue}>
+        <PdfViewerContext.Provider value={value}>
+          {children}
+        </PdfViewerContext.Provider>
+      </PdfViewerActionsContext.Provider>
+    </PdfViewerStateContext.Provider>
+  );
+}
+
+export function usePdfViewerState() {
+  const context = useContext(PdfViewerStateContext);
+  if (!context) {
+    throw new Error(
+      "usePdfViewerState must be used within a PdfViewerProvider",
+    );
+  }
+  return context;
+}
+
+export function usePdfViewerActions() {
+  const context = useContext(PdfViewerActionsContext);
+  if (!context) {
+    throw new Error(
+      "usePdfViewerActions must be used within a PdfViewerProvider",
+    );
+  }
+  return context;
 }
 
 export function usePdfViewer() {

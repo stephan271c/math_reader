@@ -25,7 +25,7 @@ import {
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions } from "@/providers/PdfViewer";
 import { useProject, useSelection } from "@/providers/Project";
 import { useStreamContext } from "@/providers/Stream";
 
@@ -48,7 +48,7 @@ export function ChatPanel() {
 
   const { apiUrl, projectId, projectDocuments } = useProject();
   const { pendingSelection, setPendingSelection } = useSelection();
-  const { clearDocumentHighlights } = usePdfViewer();
+  const { clearDocumentHighlights } = usePdfViewerActions();
   const stream = useStreamContext();
   const messages = stream.messages;
   const isLoading = stream.isLoading;
@@ -103,7 +103,18 @@ export function ChatPanel() {
     }
   }, [isLoading]);
 
-  const handleSubmit = (event: FormEvent) => {
+  const chatStarted = !!threadId || !!messages.length;
+  const latestAssistantMessageId = latestRenderableMessageId(
+    messages,
+    "assistant",
+  );
+  const latestHumanMessageId = latestRenderableMessageId(messages, "user");
+
+  const setActiveRunHumanMessageId = useCallback((messageId: string | null) => {
+    activeRunHumanMessageId.current = messageId;
+  }, []);
+
+  const handleSubmit = useCallback((event: FormEvent) => {
     event.preventDefault();
 
     submitChatPanelDraft({
@@ -114,29 +125,42 @@ export function ChatPanel() {
       isLoading,
       pendingSelection,
       projectId,
-      setActiveRunHumanMessageId: (messageId) => {
-        activeRunHumanMessageId.current = messageId;
-      },
+      setActiveRunHumanMessageId,
       setAssistantTextReceived,
       setInput,
       setPendingSelection,
       showMissingProjectToast: toast.error,
       submit: stream.submit,
     });
-  };
+  }, [
+    buildRunContextForSelection,
+    clearDocumentHighlights,
+    input,
+    isLoading,
+    pendingSelection,
+    projectId,
+    setActiveRunHumanMessageId,
+    setPendingSelection,
+    stream.submit,
+  ]);
 
-  const handleRegenerate = () => {
+  const handleRegenerate = useCallback(() => {
     if (!latestAssistantMessageId || isLoading) return;
     setAssistantTextReceived(false);
     stream.rerun(latestAssistantMessageId, buildCurrentRunContext());
-  };
+  }, [
+    buildCurrentRunContext,
+    isLoading,
+    latestAssistantMessageId,
+    stream.rerun,
+  ]);
 
-  const handleSubmitEdit = (messageId: string, content: string) => {
+  const handleSubmitEdit = useCallback((messageId: string, content: string) => {
     if (isLoading) return;
     activeRunHumanMessageId.current = messageId;
     setAssistantTextReceived(false);
     stream.edit(messageId, content, buildCurrentRunContext());
-  };
+  }, [buildCurrentRunContext, isLoading, stream.edit]);
 
   const handleHideToolCallsChange = useCallback(
     (nextHideToolCalls: boolean) => {
@@ -153,13 +177,6 @@ export function ChatPanel() {
     },
     [showReasoning, setShowReasoning],
   );
-
-  const chatStarted = !!threadId || !!messages.length;
-  const latestAssistantMessageId = latestRenderableMessageId(
-    messages,
-    "assistant",
-  );
-  const latestHumanMessageId = latestRenderableMessageId(messages, "user");
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">

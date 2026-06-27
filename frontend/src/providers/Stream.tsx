@@ -18,7 +18,7 @@ import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import { useProject } from "./Project";
 import { useThreads } from "./Thread";
-import { usePdfViewer } from "./PdfViewer";
+import { usePdfViewerActions } from "./PdfViewer";
 import {
   requireSubmitHumanMessage,
   type StateType,
@@ -84,7 +84,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     registerProjectTransitionResetHandler,
   } = useProject();
   const { loadThreads, upsertThreadAtTop } = useThreads();
-  const { refreshBackendDocumentChatAnchors } = usePdfViewer();
+  const { refreshBackendDocumentChatAnchors } = usePdfViewerActions();
   const [session, setSession] = useState(initialChatSessionState);
   const sessionRef = useRef(initialChatSessionState);
   const abortControllersByRunId = useRef<Map<string, AbortController>>(
