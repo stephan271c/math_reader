@@ -8,6 +8,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { ProjectProvider, SelectionProvider } from "@/providers/Project";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";
 
 export function AppWorkspace({
   initialData,
@@ -15,7 +16,7 @@ export function AppWorkspace({
   initialData?: InitialWorkspaceData | null;
 }) {
   return (
-    <>
+    <WorkspaceQueryClientProvider initialData={initialData}>
       <Toaster />
       <ProjectProvider initialData={initialData}>
         <SelectionProvider>
@@ -28,6 +29,6 @@ export function AppWorkspace({
           </ThreadProvider>
         </SelectionProvider>
       </ProjectProvider>
-    </>
+    </WorkspaceQueryClientProvider>
   );
 }

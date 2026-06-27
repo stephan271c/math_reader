@@ -292,12 +292,14 @@ export async function saveAnnotatedDocumentPdf(
 export async function listDocumentChatAnchors(
   apiUrl: string,
   documentId: string,
+  requestOptions: ApiRequestOptions = {},
 ): Promise<DocumentChatAnchorRead[]> {
   return withRequestError("Failed to load chat anchors", () =>
     listDocumentChatAnchorsRequest({
       baseUrl: apiUrl,
       path: { document_id: documentId },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
 }
@@ -305,12 +307,14 @@ export async function listDocumentChatAnchors(
 export async function listDocumentStatementCatalog(
   apiUrl: string,
   documentId: string,
+  requestOptions: ApiRequestOptions = {},
 ): Promise<DocumentStatementCatalogItem[]> {
   return withRequestError("Failed to load statement catalog", () =>
     listDocumentStatementCatalogRequest({
       baseUrl: apiUrl,
       path: { document_id: documentId },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
 }
@@ -319,12 +323,14 @@ export async function getDocumentStatementDetail(
   apiUrl: string,
   documentId: string,
   statementIndex: number,
+  requestOptions: ApiRequestOptions = {},
 ): Promise<DocumentStatementDetailRead> {
   return withRequestError("Failed to load statement detail", () =>
     getDocumentStatementDetailRequest({
       baseUrl: apiUrl,
       path: { document_id: documentId, statement_index: statementIndex },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
 }

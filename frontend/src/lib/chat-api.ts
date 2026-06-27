@@ -127,12 +127,14 @@ function defaultThreadTitle(text: string): string {
 export async function listChatThreadMessagesForApi(
   apiUrl: string,
   threadId: string,
+  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
 ): Promise<PdfChatMessage[]> {
   try {
     const messages = await listChatThreadMessages({
       baseUrl: apiUrl,
       path: { thread_id: threadId },
       throwOnError: true,
+      ...requestOptions,
     });
     return messages.map(toMessage);
   } catch (error) {
