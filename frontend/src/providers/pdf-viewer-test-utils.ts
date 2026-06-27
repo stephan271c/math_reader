@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
+import type { PdfViewerActionsContextValue } from "./pdf-viewer/types";
 
 export function createRef<T>(current: T): RefObject<T> {
   return { current };
@@ -17,6 +18,35 @@ export function documentFixture(id: string): DocumentRead {
     status: "indexed",
     title: `${id}.pdf`,
     updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+export function createPdfViewerActionsTestValue(
+  overrides: Partial<PdfViewerActionsContextValue> = {},
+): PdfViewerActionsContextValue {
+  return {
+    activateDocument: () => {},
+    backendDocumentIdForViewerId: () => null,
+    clearDocumentHighlights: () => {},
+    closeDocument: async () => {},
+    getCurrentPdfContext: () => ({
+      currentPdfDocumentId: null,
+      currentPdfName: null,
+      currentPdfPage: null,
+    }),
+    getPageContentBounds: () => null,
+    getPageRectContentPosition: () => null,
+    highlightBackendDocumentRegions: async () => {},
+    isDocumentOpen: () => false,
+    onViewerReady: () => {},
+    openDocument: async () => {},
+    openLocalDocument: async () => {},
+    refreshBackendDocumentChatAnchors: async () => {},
+    removeChatAnchorsForThread: () => {},
+    retryUpload: () => {},
+    setDocumentCurrentPage: () => {},
+    subscribeToPdfViewportChanges: () => () => {},
+    ...overrides,
   };
 }
 

@@ -34,12 +34,13 @@ import {
   type PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
-import type {
-  PdfViewerActionsContextValue,
-  PdfViewerStateContextValue,
-} from "./pdf-viewer/types";
+import type { PdfViewerStateContextValue } from "./pdf-viewer/types";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
-import { createRef, documentFixture } from "./pdf-viewer-test-utils";
+import {
+  createPdfViewerActionsTestValue,
+  createRef,
+  documentFixture,
+} from "./pdf-viewer-test-utils";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 
 function createDocumentManager(
@@ -76,29 +77,7 @@ function createRegistry(
   };
 }
 
-const stablePdfActions = {
-  activateDocument: () => {},
-  backendDocumentIdForViewerId: () => null,
-  clearDocumentHighlights: () => {},
-  closeDocument: async () => {},
-  getCurrentPdfContext: () => ({
-    currentPdfDocumentId: null,
-    currentPdfName: null,
-    currentPdfPage: null,
-  }),
-  getPageContentBounds: () => null,
-  getPageRectContentPosition: () => null,
-  highlightBackendDocumentRegions: async () => {},
-  isDocumentOpen: () => false,
-  onViewerReady: () => {},
-  openDocument: async () => {},
-  openLocalDocument: async () => {},
-  refreshBackendDocumentChatAnchors: async () => {},
-  removeChatAnchorsForThread: () => {},
-  retryUpload: () => {},
-  setDocumentCurrentPage: () => {},
-  subscribeToPdfViewportChanges: () => () => {},
-} satisfies PdfViewerActionsContextValue;
+const stablePdfActions = createPdfViewerActionsTestValue();
 
 function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
   return {

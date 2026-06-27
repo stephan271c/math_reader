@@ -12,8 +12,8 @@ import {
   PdfViewerActionsContext,
   PdfViewerStateContext,
 } from "@/providers/PdfViewer";
+import { createPdfViewerActionsTestValue } from "@/providers/pdf-viewer-test-utils";
 import type {
-  PdfViewerActionsContextValue,
   PdfViewerCurrentContextSnapshot,
   PdfViewerStateContextValue,
 } from "@/providers/pdf-viewer/types";
@@ -45,25 +45,9 @@ test("chat run context reads current PDF snapshot only when callbacks run", () =
     currentPdfName: null,
     currentPdfPage: null,
   };
-  const actions = {
-    activateDocument: () => {},
-    backendDocumentIdForViewerId: () => null,
-    clearDocumentHighlights: () => {},
-    closeDocument: async () => {},
+  const actions = createPdfViewerActionsTestValue({
     getCurrentPdfContext: () => snapshot,
-    getPageContentBounds: () => null,
-    getPageRectContentPosition: () => null,
-    highlightBackendDocumentRegions: async () => {},
-    isDocumentOpen: () => false,
-    onViewerReady: () => {},
-    openDocument: async () => {},
-    openLocalDocument: async () => {},
-    refreshBackendDocumentChatAnchors: async () => {},
-    removeChatAnchorsForThread: () => {},
-    retryUpload: () => {},
-    setDocumentCurrentPage: () => {},
-    subscribeToPdfViewportChanges: () => () => {},
-  } satisfies PdfViewerActionsContextValue;
+  });
   let renderCount = 0;
   let buildCurrentRunContext: (() => ChatRunContext) | undefined;
 

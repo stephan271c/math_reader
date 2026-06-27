@@ -70,7 +70,6 @@ interface MessageListProps {
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   onRegenerate: () => void;
   onSubmitEdit: (messageId: string, content: string) => void;
-  onMessageRender?: (messageId: string) => void;
 }
 
 interface HumanMessageRowProps {
@@ -78,7 +77,6 @@ interface HumanMessageRowProps {
   isLoading: boolean;
   message: Extract<Message, { role: "user" }>;
   messageId: string;
-  onMessageRender?: (messageId: string) => void;
   onSubmitEdit: (messageId: string, content: string) => void;
   projectDocuments: DocumentRead[];
 }
@@ -88,12 +86,9 @@ const HumanMessageRow = memo(function HumanMessageRow({
   isLoading,
   message,
   messageId,
-  onMessageRender,
   onSubmitEdit,
   projectDocuments,
 }: HumanMessageRowProps) {
-  onMessageRender?.(messageId);
-
   return (
     <HumanMessage
       messageId={messageId}
@@ -112,8 +107,6 @@ interface AssistantMessageRowProps {
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   isLoading: boolean;
   message: Extract<Message, { role: "assistant" }>;
-  messageId: string;
-  onMessageRender?: (messageId: string) => void;
   onRegenerate: () => void;
   showReasoning: boolean;
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
@@ -125,14 +118,10 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   hydrateCitationTarget,
   isLoading,
   message,
-  messageId,
-  onMessageRender,
   onRegenerate,
   showReasoning,
   statementCitationTargetsByDocument,
 }: AssistantMessageRowProps) {
-  onMessageRender?.(messageId);
-
   return (
     <AssistantMessage
       message={message}
@@ -174,7 +163,6 @@ export function MessageList(props: MessageListProps) {
                       isLoading={props.isLoading}
                       canEdit={messageId === props.latestHumanMessageId}
                       projectDocuments={props.projectDocuments}
-                      onMessageRender={props.onMessageRender}
                       onSubmitEdit={props.onSubmitEdit}
                     />
                   );
@@ -185,7 +173,6 @@ export function MessageList(props: MessageListProps) {
                   return (
                     <AssistantMessageRow
                       key={messageId}
-                      messageId={messageId}
                       message={message}
                       isLoading={props.isLoading}
                       canRegenerate={
@@ -198,7 +185,6 @@ export function MessageList(props: MessageListProps) {
                         props.statementCitationTargetsByDocument
                       }
                       hydrateCitationTarget={props.hydrateCitationTarget}
-                      onMessageRender={props.onMessageRender}
                     />
                   );
                 }
