@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import type { ChatThread } from "@/lib/chat-types";
-import { threadReducer } from "@/providers/Thread";
+import {
+  createInitialThreadState,
+  initialDataMatchesThreadSeed,
+  threadReducer,
+} from "@/providers/Thread";
 import type { ProjectOwnershipToken } from "@/providers/project-transition";
 
 const now = "2026-06-22T12:00:00.000Z";
@@ -47,6 +51,39 @@ test("thread reducer accepts the current project initial load", () => {
   assert.equal(loading.loading, true);
   assert.equal(loaded.loading, false);
   assert.deepEqual(loaded.threads, [thread]);
+});
+
+test("seeded initial thread data aligns with the current project token", () => {
+  const token = projectToken("project-1", 1);
+  const thread = threadFixture("thread-1", "project-1");
+  const initialData = {
+    activeProjectId: "project-1",
+    apiUrl: "api-a",
+    assistantId: "assistant",
+    hasProjectIdQuery: true,
+    projects: [{ id: "project-1", name: "Project 1" }],
+    requestedProjectId: "project-1",
+    threads: [thread],
+  };
+
+  assert.equal(
+    initialDataMatchesThreadSeed(initialData, "api-a", "project-1"),
+    true,
+  );
+  assert.deepEqual(
+    createInitialThreadState({
+      apiUrl: "api-a",
+      initialData,
+      initialProjectToken: token,
+      projectId: "project-1",
+    }),
+    {
+      activeProjectId: "project-1",
+      activeProjectToken: token,
+      loading: false,
+      threads: [thread],
+    },
+  );
 });
 
 test("thread reducer accepts same-source load refreshes", () => {

@@ -4,7 +4,10 @@ import assert from "node:assert/strict";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import {
   PROJECT_TRANSITION_RESET_ORDER,
+  createInitialProjectSessionState,
   initialProjectSessionState,
+  initialDataMatchesProjectSource,
+  planProjectListRestore,
   planProjectTransition,
   projectTokenOwnsProject,
   projectSessionReducer,
@@ -252,6 +255,67 @@ test("project session restores valid query project atomically", () => {
 
   assert.equal(restored.activeProjectId, "project-2");
   assert.equal(restored.projectDocuments.projectId, "project-2");
+});
+
+test("seeded initial project data starts with projects and documents ready", () => {
+  const projectOne = projectFixture("project-1");
+  const documents = [documentFixture("doc-1")];
+  const initialData = {
+    activeProjectId: "project-1",
+    apiUrl: "api-a",
+    assistantId: "assistant",
+    hasProjectIdQuery: true,
+    projectDocuments: documents,
+    projects: [projectOne],
+    requestedProjectId: "project-1",
+  };
+
+  const seeded = createInitialProjectSessionState(initialData, "api-a");
+
+  assert.equal(initialDataMatchesProjectSource(initialData, "api-a"), true);
+  assert.equal(seeded.projectsLoading, false);
+  assert.deepEqual(seeded.projects, [projectOne]);
+  assert.equal(seeded.activeProjectId, "project-1");
+  assert.equal(seeded.projectDocuments.status, "ready");
+  assert.deepEqual(seeded.projectDocuments.documents, documents);
+});
+
+test("project list restore plans invalid query URL correction", () => {
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+
+  assert.deepEqual(
+    planProjectListRestore({
+      hasProjectIdQuery: true,
+      persistedProjectId: "project-2",
+      projects: [projectOne, projectTwo],
+      queryProjectId: "missing-project",
+    }),
+    {
+      requestedProjectId: "project-1",
+      transitionType: "restore-from-query",
+      updateUrl: true,
+    },
+  );
+});
+
+test("project list restore keeps persisted workspace timing when query omits project", () => {
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+
+  assert.deepEqual(
+    planProjectListRestore({
+      hasProjectIdQuery: false,
+      persistedProjectId: "project-2",
+      projects: [projectOne, projectTwo],
+      queryProjectId: "",
+    }),
+    {
+      requestedProjectId: "project-2",
+      transitionType: "restore-from-workspace",
+      updateUrl: true,
+    },
+  );
 });
 
 test("project session keeps persisted workspace restore through source loading without query project", () => {

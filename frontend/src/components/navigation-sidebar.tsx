@@ -68,12 +68,6 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   });
 
   useEffect(() => {
-    loadThreads().catch((error) => {
-      logApiError("Failed to load threads", error);
-    });
-  }, [loadThreads]);
-
-  useEffect(() => {
     setThreadPendingDelete(null);
   }, [projectId]);
 

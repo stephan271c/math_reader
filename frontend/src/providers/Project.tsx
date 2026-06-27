@@ -34,6 +34,7 @@ import {
 } from "@/lib/chat-scope";
 import { isDocumentProcessing } from "@/lib/document-status";
 import { logApiError } from "@/lib/frontend-logger";
+import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { loadActiveProjectDocuments } from "./project-document-load";
 import {
@@ -68,11 +69,105 @@ type ProjectTransitionResetHandlerSets = Record<
   Set<ProjectTransitionResetHandler>
 >;
 
+type ProjectListRestorePlan = {
+  requestedProjectId: string;
+  transitionType: "restore-from-query" | "restore-from-workspace";
+  updateUrl: boolean;
+};
+
 function createProjectTransitionResetHandlerSets(): ProjectTransitionResetHandlerSets {
   return {
     chatState: new Set(),
     threadState: new Set(),
     viewerState: new Set(),
+  };
+}
+
+export function initialDataMatchesProjectSource(
+  initialData: InitialWorkspaceData | null | undefined,
+  apiUrl: string,
+): initialData is InitialWorkspaceData {
+  return Boolean(initialData && initialData.apiUrl === apiUrl);
+}
+
+export function createInitialProjectSessionState(
+  initialData: InitialWorkspaceData | null | undefined,
+  apiUrl: string,
+): ProjectSessionState {
+  if (!initialDataMatchesProjectSource(initialData, apiUrl)) {
+    return initialProjectSessionState;
+  }
+
+  const projectDocuments: ProjectSessionState["projectDocuments"] =
+    initialData.activeProjectId
+      ? {
+          documents: initialData.projectDocuments ?? [],
+          error: null,
+          loadGeneration: 0,
+          projectId: initialData.activeProjectId,
+          projectSourceKey: apiUrl,
+          status: initialData.projectDocuments ? "ready" : "idle",
+        }
+      : {
+          documents: [],
+          error: null,
+          loadGeneration: 0,
+          projectId: "",
+          projectSourceKey: apiUrl,
+          status: "ready" as const,
+        };
+
+  return {
+    activeProjectId: initialData.activeProjectId,
+    projectDocuments,
+    projectSourceKey: apiUrl,
+    projects: initialData.projects,
+    projectsLoading: false,
+  };
+}
+
+export function planProjectListRestore({
+  hasProjectIdQuery,
+  persistedProjectId,
+  projects,
+  queryProjectId,
+}: {
+  hasProjectIdQuery: boolean;
+  persistedProjectId: string | null | undefined;
+  projects: ProjectRead[];
+  queryProjectId: string;
+}): ProjectListRestorePlan {
+  const validProjectIdSet = new Set(projects.map((item) => item.id));
+
+  if (!projects.length) {
+    return {
+      requestedProjectId: "",
+      transitionType: "restore-from-query",
+      updateUrl: hasProjectIdQuery,
+    };
+  }
+
+  if (!queryProjectId) {
+    const restorePersistedProject =
+      !hasProjectIdQuery &&
+      typeof persistedProjectId === "string" &&
+      validProjectIdSet.has(persistedProjectId);
+    return {
+      requestedProjectId: restorePersistedProject
+        ? persistedProjectId!
+        : projects[0].id,
+      transitionType: restorePersistedProject
+        ? "restore-from-workspace"
+        : "restore-from-query",
+      updateUrl: true,
+    };
+  }
+
+  const requestedProjectId = normalizeActiveProjectId(projects, queryProjectId);
+  return {
+    requestedProjectId,
+    transitionType: "restore-from-query",
+    updateUrl: requestedProjectId !== queryProjectId,
   };
 }
 
@@ -102,7 +197,13 @@ interface ProjectContextType {
 
 const ProjectContext = createContext<ProjectContextType | undefined>(undefined);
 
-export function ProjectProvider({ children }: { children: ReactNode }) {
+export function ProjectProvider({
+  children,
+  initialData,
+}: {
+  children: ReactNode;
+  initialData?: InitialWorkspaceData | null;
+}) {
   const [apiUrl] = useQueryState("apiUrl", {
     defaultValue: DEFAULT_API_URL,
   });
@@ -118,15 +219,21 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [, setThreadId] = useQueryState("threadId");
   const searchParams = useSearchParams();
   const hasProjectIdQuery = searchParams.has("projectId");
+  const initialSessionRef = useRef<ProjectSessionState>(
+    createInitialProjectSessionState(initialData, apiUrl),
+  );
+  const initialProjectSeedRef = useRef<InitialWorkspaceData | null>(
+    initialDataMatchesProjectSource(initialData, apiUrl) ? initialData : null,
+  );
   const projectOwnershipTokenRef = useRef<ProjectOwnershipToken>({
-    projectId: queryProjectId,
-    revision: 0,
+    projectId: initialSessionRef.current.activeProjectId || queryProjectId,
+    revision: initialSessionRef.current.activeProjectId ? 1 : 0,
   });
 
   const [session, setSession] = useState<ProjectSessionState>(
-    initialProjectSessionState,
+    initialSessionRef.current,
   );
-  const sessionRef = useRef<ProjectSessionState>(initialProjectSessionState);
+  const sessionRef = useRef<ProjectSessionState>(initialSessionRef.current);
   const pendingProjectIdRef = useRef<string | null>(null);
   const documentLoadGenerationRef = useRef(0);
   const projectTransitionResetHandlersRef =
@@ -304,6 +411,43 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const projectSourceKey = apiUrl;
+
+    const restoreProjects = (items: ProjectRead[]) => {
+      const restorePlan = planProjectListRestore({
+        hasProjectIdQuery,
+        persistedProjectId: useWorkspaceStateStore.getState().activeProjectId,
+        projects: items,
+        queryProjectId,
+      });
+
+      commitActiveProjectTransition(
+        {
+          type: restorePlan.transitionType,
+          requestedProjectId: restorePlan.requestedProjectId,
+          projectSourceKey,
+          projects: items,
+        },
+        { updateUrl: restorePlan.updateUrl },
+      );
+    };
+
+    const initialProjectSeed = initialProjectSeedRef.current;
+    if (initialProjectSeed?.apiUrl === apiUrl) {
+      initialProjectSeedRef.current = null;
+      restoreProjects(initialProjectSeed.projects);
+      return;
+    }
+    initialProjectSeedRef.current = null;
+
+    const currentSession = sessionRef.current;
+    if (
+      currentSession.projectSourceKey === projectSourceKey &&
+      !currentSession.projectsLoading
+    ) {
+      restoreProjects(currentSession.projects);
+      return;
+    }
+
     commitActiveProjectTransition({
       type: "project-source-loading",
       projectSourceKey,
@@ -311,45 +455,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     listProjects(apiUrl)
       .then((items) => {
         if (cancelled) return;
-        const validProjectIdSet = new Set(items.map((item) => item.id));
-
-        let nextProjectId = "";
-        let updateUrl = false;
-        let transitionType: "restore-from-query" | "restore-from-workspace" =
-          "restore-from-query";
-
-        if (!items.length) {
-          updateUrl = hasProjectIdQuery;
-        } else if (!queryProjectId) {
-          const persistedProjectId =
-            useWorkspaceStateStore.getState().activeProjectId;
-          nextProjectId =
-            !hasProjectIdQuery &&
-            persistedProjectId &&
-            validProjectIdSet.has(persistedProjectId)
-              ? persistedProjectId
-              : items[0].id;
-          updateUrl = true;
-          transitionType =
-            !hasProjectIdQuery &&
-            persistedProjectId &&
-            validProjectIdSet.has(persistedProjectId)
-              ? "restore-from-workspace"
-              : "restore-from-query";
-        } else {
-          nextProjectId = normalizeActiveProjectId(items, queryProjectId);
-          updateUrl = nextProjectId !== queryProjectId;
-        }
-
-        commitActiveProjectTransition(
-          {
-            type: transitionType,
-            requestedProjectId: nextProjectId,
-            projectSourceKey,
-            projects: items,
-          },
-          { updateUrl },
-        );
+        restoreProjects(items);
       })
       .catch((error) => {
         if (cancelled) return;

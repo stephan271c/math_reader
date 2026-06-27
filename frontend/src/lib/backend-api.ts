@@ -91,9 +91,18 @@ async function withRequestError<T>(
   }
 }
 
-export async function listProjects(apiUrl: string): Promise<ProjectRead[]> {
+type ApiRequestOptions = Pick<RequestInit, "cache" | "signal">;
+
+export async function listProjects(
+  apiUrl: string,
+  requestOptions: ApiRequestOptions = {},
+): Promise<ProjectRead[]> {
   return withRequestError("Failed to load projects", () =>
-    listProjectsRequest({ baseUrl: apiUrl, throwOnError: true }),
+    listProjectsRequest({
+      baseUrl: apiUrl,
+      throwOnError: true,
+      ...requestOptions,
+    }),
   );
 }
 
@@ -155,12 +164,14 @@ export async function deleteProject(
 export async function listProjectDocuments(
   apiUrl: string,
   projectId: string,
+  requestOptions: ApiRequestOptions = {},
 ): Promise<DocumentRead[]> {
   return withRequestError("Failed to load project documents", () =>
     listProjectDocumentsRequest({
       baseUrl: apiUrl,
       path: { project_id: projectId },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
 }

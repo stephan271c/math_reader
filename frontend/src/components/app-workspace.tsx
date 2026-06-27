@@ -7,14 +7,19 @@ import { ThreadProvider } from "@/providers/Thread";
 import { Toaster } from "@/components/ui/sonner";
 import { ProjectProvider, SelectionProvider } from "@/providers/Project";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
+import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 
-export function AppWorkspace() {
+export function AppWorkspace({
+  initialData,
+}: {
+  initialData?: InitialWorkspaceData | null;
+}) {
   return (
     <>
       <Toaster />
-      <ProjectProvider>
+      <ProjectProvider initialData={initialData}>
         <SelectionProvider>
-          <ThreadProvider>
+          <ThreadProvider initialData={initialData}>
             <PdfViewerProvider>
               <StreamProvider>
                 <ReaderWorkspace />

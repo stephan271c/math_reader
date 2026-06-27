@@ -70,12 +70,14 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
 export async function listProjectChatThreadsForApi(
   apiUrl: string,
   projectId: string,
+  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
 ): Promise<ChatThread[]> {
   try {
     return await listProjectChatThreads({
       baseUrl: apiUrl,
       path: { project_id: projectId },
       throwOnError: true,
+      ...requestOptions,
     });
   } catch (error) {
     throw toApiError(error, "Failed to load threads");

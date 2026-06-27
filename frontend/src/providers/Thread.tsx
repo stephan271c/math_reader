@@ -3,13 +3,17 @@ import {
   useContext,
   ReactNode,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useReducer,
+  useRef,
 } from "react";
 
 import { listProjectChatThreadsForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
+import { logApiError } from "@/lib/frontend-logger";
+import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useProject } from "./Project";
 import {
   projectTokenOwnsProject,
@@ -173,7 +177,54 @@ export function threadReducer(
   }
 }
 
-export function ThreadProvider({ children }: { children: ReactNode }) {
+export function initialDataMatchesThreadSeed(
+  initialData: InitialWorkspaceData | null | undefined,
+  apiUrl: string,
+  projectId: string,
+): initialData is InitialWorkspaceData & { threads: ChatThread[] } {
+  return Boolean(
+    initialData &&
+      initialData.apiUrl === apiUrl &&
+      initialData.activeProjectId === projectId &&
+      initialData.threads,
+  );
+}
+
+export function createInitialThreadState({
+  apiUrl,
+  initialData,
+  initialProjectToken,
+  projectId,
+}: {
+  apiUrl: string;
+  initialData: InitialWorkspaceData | null | undefined;
+  initialProjectToken: ProjectOwnershipToken;
+  projectId: string;
+}): ThreadState {
+  const ownsProject = projectTokenOwnsProject(initialProjectToken, projectId);
+  const seededThreads = initialDataMatchesThreadSeed(
+    initialData,
+    apiUrl,
+    projectId,
+  )
+    ? initialData.threads
+    : [];
+
+  return {
+    activeProjectId: projectId,
+    activeProjectToken: ownsProject ? initialProjectToken : null,
+    loading: false,
+    threads: ownsProject ? seededThreads : [],
+  };
+}
+
+export function ThreadProvider({
+  children,
+  initialData,
+}: {
+  children: ReactNode;
+  initialData?: InitialWorkspaceData | null;
+}) {
   const {
     apiUrl,
     getProjectOwnershipToken,
@@ -181,15 +232,21 @@ export function ThreadProvider({ children }: { children: ReactNode }) {
     registerProjectTransitionResetHandler,
   } = useProject();
   const initialProjectToken = getProjectOwnershipToken();
-  const [state, dispatch] = useReducer(threadReducer, {
-    activeProjectId: projectId,
-    activeProjectToken:
-      projectTokenOwnsProject(initialProjectToken, projectId)
-        ? initialProjectToken
-        : null,
-    loading: false,
-    threads: [],
-  });
+  const initialThreadStateRef = useRef<ThreadState>(
+    createInitialThreadState({
+      apiUrl,
+      initialData,
+      initialProjectToken,
+      projectId,
+    }),
+  );
+  const skipSeededInitialLoadRef = useRef(
+    initialDataMatchesThreadSeed(initialData, apiUrl, projectId),
+  );
+  const [state, dispatch] = useReducer(
+    threadReducer,
+    initialThreadStateRef.current,
+  );
 
   useLayoutEffect(() => {
     return registerProjectTransitionResetHandler(
@@ -243,6 +300,26 @@ export function ThreadProvider({ children }: { children: ReactNode }) {
       throw error;
     }
   }, [apiUrl, getProjectOwnershipToken, projectId]);
+
+  useEffect(() => {
+    if (state.activeProjectId !== projectId) {
+      return;
+    }
+    if (!projectId) {
+      return;
+    }
+    if (
+      skipSeededInitialLoadRef.current &&
+      initialDataMatchesThreadSeed(initialData, apiUrl, projectId)
+    ) {
+      skipSeededInitialLoadRef.current = false;
+      return;
+    }
+
+    loadThreads().catch((error) => {
+      logApiError("Failed to load threads", error);
+    });
+  }, [apiUrl, initialData, loadThreads, projectId, state.activeProjectId]);
 
   const removeThread = useCallback(
     (threadId: string, projectToken = getProjectOwnershipToken()) => {

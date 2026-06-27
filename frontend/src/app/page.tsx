@@ -1,10 +1,22 @@
 import React, { Suspense } from "react";
 import { AppWorkspace } from "@/components/app-workspace";
+import {
+  loadInitialWorkspaceData,
+  type WorkspaceSearchParams,
+} from "@/lib/initial-workspace-data";
 
-export default function DemoPage(): React.ReactNode {
+export const dynamic = "force-dynamic";
+
+export default async function DemoPage({
+  searchParams,
+}: {
+  searchParams: Promise<WorkspaceSearchParams>;
+}): Promise<React.ReactNode> {
+  const initialData = await loadInitialWorkspaceData(await searchParams);
+
   return (
     <Suspense fallback={<WorkspaceLoading />}>
-      <AppWorkspace />
+      <AppWorkspace initialData={initialData} />
     </Suspense>
   );
 }
