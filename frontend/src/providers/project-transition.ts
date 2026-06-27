@@ -65,6 +65,11 @@ export type ProjectTransitionCommand =
   | {
       project: ProjectRead;
       projectSourceKey: string;
+      type: "activate-project";
+    }
+  | {
+      project: ProjectRead;
+      projectSourceKey: string;
       type: "create-active-project";
     }
   | { projectId: string; projectSourceKey: string; type: "delete-project" }
@@ -187,6 +192,13 @@ function transitionStateForCommand(
   command: ProjectTransitionCommand,
 ): ProjectSessionState {
   switch (command.type) {
+    case "activate-project": {
+      const projects = [
+        command.project,
+        ...state.projects.filter((item) => item.id !== command.project.id),
+      ];
+      return applyActiveProjectId({ ...state, projects }, command.project.id);
+    }
     case "create-active-project": {
       const projects = [
         command.project,

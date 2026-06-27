@@ -47,7 +47,7 @@ export interface PdfViewerContextType {
     document: DocumentRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
-  openLocalDocument: (file: File) => Promise<string | null>;
+  openLocalDocument: (file: File) => Promise<void>;
   retryUpload: (viewerDocumentId: string) => void;
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;

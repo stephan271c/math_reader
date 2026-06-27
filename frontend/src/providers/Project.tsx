@@ -93,6 +93,7 @@ interface ProjectContextType {
   projectDocuments: DocumentRead[];
   projectDocumentsLoaded: boolean;
   loading: boolean;
+  activateProject: (project: ProjectRead) => void;
   createProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
@@ -477,6 +478,20 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     [setDocumentIdsQuery],
   );
 
+  const activateProject = useCallback(
+    (project: ProjectRead) => {
+      const projectSourceKey = apiUrl;
+      commitActiveProjectTransition(
+        { type: "activate-project", project, projectSourceKey },
+        {
+          resetScopedQuery: true,
+          updateUrl: true,
+        },
+      );
+    },
+    [apiUrl, commitActiveProjectTransition],
+  );
+
   const createProject = useCallback(
     async (name: string): Promise<ProjectRead> => {
       const trimmedName = name.trim();
@@ -564,6 +579,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         session.projectDocuments.status === "ready" ||
         session.projectDocuments.status === "error",
       loading: session.projectsLoading,
+      activateProject,
       createProject,
       deleteProject,
       renameProject,
@@ -583,6 +599,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       session.projectDocuments.documents,
       session.projectDocuments.status,
       session.projectsLoading,
+      activateProject,
       createProject,
       deleteProject,
       renameProject,

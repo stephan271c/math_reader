@@ -46,6 +46,7 @@ import type { ProjectOwnershipToken } from "../project-transition";
 
 interface UseDocumentOpenActionsOptions {
   apiUrl: string;
+  activateProject: (project: ProjectRead) => void;
   bufferCacheRef: RefObject<Map<string, ArrayBuffer>>;
   createProject: (name: string) => Promise<ProjectRead>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
@@ -54,7 +55,6 @@ interface UseDocumentOpenActionsOptions {
   getProjectOwnershipToken: () => ProjectOwnershipToken;
   isProjectOwnershipTokenCurrent: (token: ProjectOwnershipToken) => boolean;
   openingRef: RefObject<Set<string>>;
-  projectId: string;
   refreshBackendDocumentChatAnchors: (
     backendDocumentId: string,
     options?: ChatAnchorRefreshOptions,
@@ -65,6 +65,7 @@ interface UseDocumentOpenActionsOptions {
   syncFromManager: () => void;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
   viewerOpenDocumentIds: string[];
+  waitForDocumentManager: () => Promise<DocumentManagerCapability | null>;
 }
 
 export function uploadFinishedToastForDocument(
@@ -191,6 +192,7 @@ function reportLocalUploadRetryPreconditionFailure({
 
 export function useDocumentOpenActions({
   apiUrl,
+  activateProject,
   bufferCacheRef,
   createProject,
   docManagerRef,
@@ -199,7 +201,6 @@ export function useDocumentOpenActions({
   getProjectOwnershipToken,
   isProjectOwnershipTokenCurrent,
   openingRef,
-  projectId,
   refreshBackendDocumentChatAnchors,
   refreshProjectDocuments,
   setSelectedDocumentIds,
@@ -207,6 +208,7 @@ export function useDocumentOpenActions({
   syncFromManager,
   viewerDocumentsRef,
   viewerOpenDocumentIds,
+  waitForDocumentManager,
 }: UseDocumentOpenActionsOptions) {
   const openBackendDocument = useCallback(
     async (
@@ -488,59 +490,73 @@ export function useDocumentOpenActions({
   );
 
   const openLocalDocument = useCallback(
-    async (file: File): Promise<string | null> => {
+    async (file: File): Promise<void> => {
       const initialProjectOwnershipToken = getProjectOwnershipToken();
-      let isCurrent = () =>
+      const isInitialProjectCurrent = () =>
         isProjectOwnershipTokenCurrent(initialProjectOwnershipToken);
-      const docManager = docManagerRef.current;
+      let projectOwnershipToken = initialProjectOwnershipToken;
+      let docManager = docManagerRef.current;
       if (!docManager) {
         toast.error("PDF viewer is still initializing.");
-        return null;
+        return;
       }
 
-      if (!projectId) {
+      if (!projectOwnershipToken.projectId) {
+        let targetProject: ProjectRead;
         try {
           const desiredName = projectNameFromFileName(file.name);
-          let project = await getProjectByName(apiUrl, desiredName);
-          if (!isCurrent()) {
-            return null;
+          const existingProject = await getProjectByName(apiUrl, desiredName);
+          if (!isInitialProjectCurrent()) {
+            return;
           }
-          if (!project) {
+          if (existingProject) {
+            targetProject = existingProject;
+            activateProject(targetProject);
+          } else {
             try {
-              project = await createProject(desiredName);
-              const createdProjectOwnershipToken = getProjectOwnershipToken();
-              isCurrent = () =>
-                isProjectOwnershipTokenCurrent(createdProjectOwnershipToken);
+              targetProject = await createProject(desiredName);
             } catch (error) {
               if (isApiErrorCode(error, "project_name_conflict")) {
-                project = await getProjectByName(apiUrl, desiredName);
-                if (!isCurrent()) {
-                  return null;
+                if (!isInitialProjectCurrent()) {
+                  return;
                 }
+                const conflictingProject = await getProjectByName(
+                  apiUrl,
+                  desiredName,
+                );
+                if (!isInitialProjectCurrent()) {
+                  return;
+                }
+                if (!conflictingProject) throw error;
+                targetProject = conflictingProject;
+                activateProject(targetProject);
+              } else {
+                throw error;
               }
-              if (!project) throw error;
             }
           }
-          if (!isCurrent()) {
-            return null;
+
+          projectOwnershipToken = getProjectOwnershipToken();
+          const isTargetProjectCurrent = () =>
+            isProjectOwnershipTokenCurrent(projectOwnershipToken);
+          if (
+            !isTargetProjectCurrent() ||
+            projectOwnershipToken.projectId !== targetProject.id
+          ) {
+            return;
           }
-          const document = await uploadProjectDocument(
-            apiUrl,
-            project.id,
-            file,
-            file.name,
-            extractionSettings,
-          );
-          if (!isCurrent()) {
-            return null;
+
+          docManager = await waitForDocumentManager();
+          if (!isTargetProjectCurrent()) {
+            return;
           }
-          refreshProjectDocuments(project.id);
-          setSelectedDocumentIds([document.id]);
-          showUploadFinishedToast(file.name, document);
-          return document.id;
+          if (!docManager) {
+            toast.error("PDF viewer is still initializing.");
+            return;
+          }
         } catch (error) {
-          if (!isCurrent()) {
-            return null;
+          if (!isInitialProjectCurrent()) {
+            return;
           }
           logApiError("Failed to upload document", error);
           const message =
@@ -548,17 +564,19 @@ export function useDocumentOpenActions({
           toast.error("Upload failed", {
             description: message,
           });
-          return null;
+          return;
         }
       }
 
+      const isCurrent = () =>
+        isProjectOwnershipTokenCurrent(projectOwnershipToken);
       const tempId = crypto.randomUUID();
       const uploadAttemptId = crypto.randomUUID();
 
       try {
         const buffer = await file.arrayBuffer();
         if (!isCurrent()) {
-          return null;
+          return;
         }
         bufferCacheRef.current.set(tempId, buffer);
         fileCacheRef.current.set(tempId, file);
@@ -590,19 +608,18 @@ export function useDocumentOpenActions({
         );
 
         if (!isCurrent()) {
-          return null;
+          return;
         }
         syncFromManager();
         uploadLocalDocument(tempId, file, {
           failureToastDescription: (message) =>
             `The PDF is viewable locally, but backend upload failed. ${message}`,
+          projectOwnershipToken,
           uploadAttemptId,
         });
-
-        return tempId;
       } catch (error) {
         if (!isCurrent()) {
-          return null;
+          return;
         }
         const message =
           error instanceof Error ? error.message : "Unable to open the PDF.";
@@ -620,25 +637,23 @@ export function useDocumentOpenActions({
         );
         syncFromManager();
         toast.error("Failed to open PDF", { description: message });
-        return null;
       }
     },
     [
       apiUrl,
+      activateProject,
       bufferCacheRef,
       createProject,
       docManagerRef,
-      extractionSettings,
       fileCacheRef,
       getProjectOwnershipToken,
       isProjectOwnershipTokenCurrent,
-      projectId,
-      refreshProjectDocuments,
       setSelectedDocumentIds,
       setViewerState,
       syncFromManager,
       uploadLocalDocument,
       viewerDocumentsRef,
+      waitForDocumentManager,
     ],
   );
 

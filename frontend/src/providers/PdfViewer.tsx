@@ -28,6 +28,7 @@ import type {
   AnnotationCapability,
   DocumentManagerCapability,
   ExportCapability,
+  PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import { useAnnotationAutosave } from "./pdf-viewer/use-annotation-autosave";
 import { useChatAnchors } from "./pdf-viewer/use-chat-anchors";
@@ -61,6 +62,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const openingRef = useRef<Set<string>>(new Set());
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const fileCacheRef = useRef<Map<string, File>>(new Map());
+  const documentManagerWaitersRef = useRef<
+    Set<(docManager: DocumentManagerCapability | null) => void>
+  >(new Set());
 
   const {
     apiUrl,
@@ -69,6 +73,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectDocumentsLoaded,
     selectedDocumentIds,
     setSelectedDocumentIds,
+    activateProject,
     createProject,
     getProjectOwnershipToken,
     isProjectOwnershipTokenCurrent,
@@ -171,6 +176,36 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       viewportRef,
     });
 
+  const resolveDocumentManagerWaiters = useCallback(
+    (docManager: DocumentManagerCapability | null) => {
+      const waiters = Array.from(documentManagerWaitersRef.current);
+      documentManagerWaitersRef.current.clear();
+      for (const resolve of waiters) {
+        resolve(docManager);
+      }
+    },
+    [],
+  );
+
+  const waitForDocumentManager = useCallback(() => {
+    const docManager = docManagerRef.current;
+    if (docManager) {
+      return Promise.resolve(docManager);
+    }
+
+    return new Promise<DocumentManagerCapability | null>((resolve) => {
+      documentManagerWaitersRef.current.add(resolve);
+    });
+  }, []);
+
+  const handleViewerReady = useCallback(
+    (registry: PluginRegistry) => {
+      onViewerReady(registry);
+      resolveDocumentManagerWaiters(docManagerRef.current);
+    },
+    [onViewerReady, resolveDocumentManagerWaiters],
+  );
+
   const {
     activateDocument,
     closeDocument,
@@ -181,6 +216,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     retryUpload,
   } = useDocumentOpenActions({
     apiUrl,
+    activateProject,
     bufferCacheRef,
     createProject,
     docManagerRef,
@@ -189,7 +225,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     getProjectOwnershipToken,
     isProjectOwnershipTokenCurrent,
     openingRef,
-    projectId,
     refreshBackendDocumentChatAnchors,
     refreshProjectDocuments,
     setSelectedDocumentIds,
@@ -197,6 +232,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     syncFromManager,
     viewerDocumentsRef,
     viewerOpenDocumentIds: viewerState.openDocumentIds,
+    waitForDocumentManager,
   });
 
   useEffect(() => {
@@ -294,8 +330,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     () => () => {
       clearSubscriptions();
       clearAutosaveTimers();
+      resolveDocumentManagerWaiters(null);
     },
-    [clearAutosaveTimers, clearSubscriptions],
+    [clearAutosaveTimers, clearSubscriptions, resolveDocumentManagerWaiters],
   );
 
   useEffect(() => {
@@ -324,7 +361,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       currentPageByDocument,
       chatAnchorsByDocument,
       isReady,
-      onViewerReady,
+      onViewerReady: handleViewerReady,
       refreshBackendDocumentChatAnchors,
       removeChatAnchorsForThread,
       openDocument,
@@ -353,7 +390,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       highlightBackendDocumentRegions,
       isDocumentOpen,
       isReady,
-      onViewerReady,
+      handleViewerReady,
       openDocument,
       openLocalDocument,
       refreshBackendDocumentChatAnchors,

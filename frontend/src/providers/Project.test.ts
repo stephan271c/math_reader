@@ -121,6 +121,33 @@ test("project session creates and selects active project atomically", () => {
   assert.equal(created.projectDocuments.status, "idle");
 });
 
+test("project session activates fetched project by upserting and selecting it", () => {
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+  const transition = planProjectTransition(
+    loadedProjectState([projectOne], "project-1"),
+    {
+      type: "activate-project",
+      project: projectTwo,
+      projectSourceKey: "api-a",
+    },
+    { resetScopedQuery: true, updateUrl: true },
+  );
+  const activated = transition.state;
+
+  assert.deepEqual(activated.projects, [projectTwo, projectOne]);
+  assert.equal(activated.activeProjectId, "project-2");
+  assert.equal(activated.projectDocuments.projectId, "project-2");
+  assert.equal(activated.projectDocuments.status, "idle");
+  assert.deepEqual(transition.effects.effects, [
+    { type: "reset-scopes" },
+    { type: "reset-scoped-query" },
+    { type: "persist-workspace-project", projectId: "project-2" },
+    { type: "update-url-project", projectId: "project-2" },
+    { type: "refresh-documents", projectId: "project-2" },
+  ]);
+});
+
 test("project session deletes active project and selects fallback atomically", () => {
   const projectOne = projectFixture("project-1");
   const projectTwo = projectFixture("project-2");

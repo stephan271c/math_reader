@@ -104,6 +104,7 @@ function createOpenActionsHarness(options: {
   function Harness() {
     controls = useDocumentOpenActions({
       apiUrl: "http://api.test",
+      activateProject: () => {},
       bufferCacheRef,
       createProject: async () => ({ id: "project-1" }) as ProjectRead,
       docManagerRef: createRef(options.docManager),
@@ -113,7 +114,6 @@ function createOpenActionsHarness(options: {
       isProjectOwnershipTokenCurrent: () =>
         options.isProjectCurrent ? options.isProjectCurrent() : true,
       openingRef,
-      projectId: "project-1",
       refreshBackendDocumentChatAnchors:
         options.refreshBackendDocumentChatAnchors ?? (async () => {}),
       refreshProjectDocuments: () => {},
@@ -124,6 +124,7 @@ function createOpenActionsHarness(options: {
       syncFromManager: options.syncFromManager ?? (() => {}),
       viewerDocumentsRef,
       viewerOpenDocumentIds: viewerState.openDocumentIds,
+      waitForDocumentManager: async () => options.docManager,
     });
     return null;
   }
