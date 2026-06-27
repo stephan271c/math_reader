@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PdfAnnotationSubtype } from "@embedpdf/models";
 
-import type { RegionGeometry } from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import {
   buildRestoredTransientHighlight,
   buildTransientHighlightsFromRegions,
@@ -21,12 +21,8 @@ function sequenceIdFactory(...ids: string[]): () => string {
 }
 
 test("transient region highlights group by first-seen page order and build the full annotation payload", () => {
-  const regions: RegionGeometry[] = [
+  const regions: DrawableHighlightRegion[] = [
     { page_index: 2, bbox_2d: [10, 10, 20, 30] },
-    { page_index: 1, bbox_2d: null },
-    { page_index: -1, bbox_2d: [0, 0, 1, 1] },
-    { page_index: 1.5, bbox_2d: [0, 0, 1, 1] },
-    { page_index: 0 },
     { page_index: 0, bbox_2d: [5, 6, 8, 10] },
     { page_index: 2, bbox_2d: [15, 5, 30, 35] },
   ];
@@ -77,19 +73,11 @@ test("transient region highlights group by first-seen page order and build the f
   });
 });
 
-test("transient region highlights return empty results for invalid or missing geometry", () => {
-  const highlights = buildTransientHighlightsFromRegions(
-    [
-      { page_index: 0 },
-      { page_index: 1, bbox_2d: null },
-      { page_index: -1, bbox_2d: [1, 2, 3, 4] },
-      { page_index: 2.25, bbox_2d: [1, 2, 3, 4] },
-    ],
-    {
-      contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
-      idFactory: sequenceIdFactory("unused"),
-    },
-  );
+test("transient region highlights return empty results for no drawable regions", () => {
+  const highlights = buildTransientHighlightsFromRegions([], {
+    contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
+    idFactory: sequenceIdFactory("unused"),
+  });
 
   assert.deepEqual(highlights, []);
 });

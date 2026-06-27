@@ -128,11 +128,28 @@ export const ragSourcesDataSchema = z
   })
   .strict() satisfies z.ZodType<RagSourcesData, z.ZodTypeDef, unknown>;
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 export function decodeStatementSearchSourceData(
   value: unknown,
 ): StatementSearchSourceData | null {
   const parsed = statementSearchSourceDataSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
+}
+
+export function decodeStatementSearchSourceDataPart(
+  part: unknown,
+): StatementSearchSourceData | null {
+  if (
+    !isObject(part) ||
+    part.type !== "data-statement-search-source" ||
+    !("data" in part)
+  ) {
+    return null;
+  }
+  return decodeStatementSearchSourceData(part.data);
 }
 
 export function decodeRagSourcesData(value: unknown): RagSourcesData | null {

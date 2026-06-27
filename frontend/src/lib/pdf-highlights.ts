@@ -8,8 +8,6 @@ export interface SourceHighlightRegion {
   line_index?: number | null;
 }
 
-export type RegionGeometry = SourceHighlightRegion;
-
 export interface DrawableHighlightRegion {
   page_index: number;
   bbox_2d: HighlightBBox;

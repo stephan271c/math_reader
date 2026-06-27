@@ -7,7 +7,7 @@ import {
   decodePageIndices,
   decodePdfRegions,
   decodeRagSourcesData,
-  decodeStatementSearchSourceData,
+  decodeStatementSearchSourceDataPart,
 } from "@/lib/chat-citation-contracts";
 import type {
   RagSourceData,
@@ -323,7 +323,7 @@ export function citationTargetsFromMessageParts(
       continue;
     }
 
-    const statementData = statementSearchSourceDataFromPart(part);
+    const statementData = decodeStatementSearchSourceDataPart(part);
     if (statementData) {
       const source =
         statementCitationSourceFromStatementSearchSource(statementData);
@@ -343,19 +343,6 @@ function ragSourcesDataFromPart(part: unknown): RagSourcesData | null {
     return null;
   }
   return decodeRagSourcesData(part.data);
-}
-
-function statementSearchSourceDataFromPart(
-  part: unknown,
-): StatementSearchSourceData | null {
-  if (
-    !isObject(part) ||
-    part.type !== "data-statement-search-source" ||
-    !("data" in part)
-  ) {
-    return null;
-  }
-  return decodeStatementSearchSourceData(part.data);
 }
 
 function uniquePageIndicesFromRegions(

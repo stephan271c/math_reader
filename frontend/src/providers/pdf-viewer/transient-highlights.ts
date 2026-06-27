@@ -3,8 +3,8 @@ import { PdfAnnotationSubtype } from "@embedpdf/models";
 import {
   regionToHighlightRect,
   unionHighlightRects,
+  type DrawableHighlightRegion,
   type HighlightRect,
-  type RegionGeometry,
 } from "@/lib/pdf-highlights";
 import type { ViewerHighlightAnnotationRef } from "./types";
 
@@ -96,32 +96,14 @@ function buildTransientHighlightAnnotation({
   };
 }
 
-function isDrawableRegion(
-  region: RegionGeometry,
-): region is RegionGeometry & { bbox_2d: NonNullable<RegionGeometry["bbox_2d"]> } {
-  return (
-    Number.isInteger(region.page_index) &&
-    region.page_index >= 0 &&
-    Boolean(region.bbox_2d)
-  );
-}
-
 export function buildTransientHighlightsFromRegions(
-  regions: readonly RegionGeometry[],
+  regions: readonly DrawableHighlightRegion[],
   options: BuildTransientHighlightOptions,
 ): TransientHighlightBuildResult[] {
   const grouped = new Map<number, HighlightRect[]>();
   regions.forEach((region) => {
-    if (!isDrawableRegion(region)) {
-      return;
-    }
     const existing = grouped.get(region.page_index) ?? [];
-    existing.push(
-      regionToHighlightRect({
-        page_index: region.page_index,
-        bbox_2d: region.bbox_2d,
-      }),
-    );
+    existing.push(regionToHighlightRect(region));
     grouped.set(region.page_index, existing);
   });
 

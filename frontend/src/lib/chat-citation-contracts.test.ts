@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   decodeRagSourcesData,
   decodeStatementSearchSourceData,
+  decodeStatementSearchSourceDataPart,
 } from "@/lib/chat-citation-contracts";
 
 const validRagSource = {
@@ -18,6 +19,23 @@ const validRagSource = {
   pageIndices: [0],
   line_regions: [],
   pdf_regions: [],
+};
+
+const validStatementSearchSource = {
+  toolCallId: "call-statement",
+  document_id: "doc-1",
+  document_title: "Alpha Notes",
+  statement_index: 4,
+  name: "Lemma 4.4",
+  targets: [
+    {
+      kind: "statement",
+      label: "Highlight statement",
+      page_indices: [2],
+      line_regions: [],
+      pdf_regions: [],
+    },
+  ],
 };
 
 function withoutKey<T extends Record<string, unknown>, K extends keyof T>(
@@ -121,11 +139,7 @@ test("decodeRagSourcesData rejects malformed numeric and region fields", () => {
 test("decodeStatementSearchSourceData rejects malformed source targets", () => {
   assert.equal(
     decodeStatementSearchSourceData({
-      toolCallId: "call-statement",
-      document_id: "doc-1",
-      document_title: "Alpha Notes",
-      statement_index: 4,
-      name: "Lemma 4.4",
+      ...validStatementSearchSource,
       targets: [
         {
           kind: "statement",
@@ -135,6 +149,43 @@ test("decodeStatementSearchSourceData rejects malformed source targets", () => {
           pdf_regions: [],
         },
       ],
+    }),
+    null,
+  );
+});
+
+test("decodeStatementSearchSourceDataPart owns statement search source part decoding", () => {
+  assert.deepEqual(
+    decodeStatementSearchSourceDataPart({
+      type: "data-statement-search-source",
+      id: "call-statement",
+      data: validStatementSearchSource,
+    }),
+    validStatementSearchSource,
+  );
+  assert.equal(
+    decodeStatementSearchSourceDataPart({
+      type: "text",
+      data: validStatementSearchSource,
+    }),
+    null,
+  );
+  assert.equal(
+    decodeStatementSearchSourceDataPart({
+      type: "data-statement-search-source",
+      id: "call-statement",
+      data: {
+        ...validStatementSearchSource,
+        targets: [
+          {
+            kind: "statement",
+            label: "Highlight statement",
+            page_indices: [2, "3"],
+            line_regions: [],
+            pdf_regions: [],
+          },
+        ],
+      },
     }),
     null,
   );

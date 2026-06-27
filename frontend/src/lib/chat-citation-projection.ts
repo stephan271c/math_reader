@@ -1,4 +1,4 @@
-import { decodeStatementSearchSourceData } from "@/lib/chat-citation-contracts";
+import { decodeStatementSearchSourceDataPart } from "@/lib/chat-citation-contracts";
 import { CitationIndex, mergeCitationTargets } from "@/lib/chat-citation-index";
 import { fallbackSourceRow, renderSourceRow } from "@/lib/chat-citation-labels";
 import type { AnnotatedCitationMarkdown } from "@/lib/chat-citation-markdown";
@@ -6,7 +6,6 @@ import { annotateMarkdownWithCitationIndexForProjection } from "@/lib/chat-citat
 import {
   citationHighlightTargetsFromStatementSearchSource,
   citationTargetsFromMessageParts,
-  isObject,
   type CitationHighlightTarget,
   type CitationTarget,
 } from "@/lib/chat-citation-targets";
@@ -93,23 +92,10 @@ function statementSearchSourcePartsByToolCallId(
 ): Record<string, StatementSearchSourceData> {
   const output: Record<string, StatementSearchSourceData> = {};
   for (const part of parts) {
-    const data = statementSearchSourceDataFromPart(part);
+    const data = decodeStatementSearchSourceDataPart(part);
     if (data) output[data.toolCallId] = data;
   }
   return output;
-}
-
-function statementSearchSourceDataFromPart(
-  part: unknown,
-): StatementSearchSourceData | null {
-  if (
-    !isObject(part) ||
-    part.type !== "data-statement-search-source" ||
-    !("data" in part)
-  ) {
-    return null;
-  }
-  return decodeStatementSearchSourceData(part.data);
 }
 
 function statementSearchHighlightTargetsByToolCallId(
