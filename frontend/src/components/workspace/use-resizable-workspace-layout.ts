@@ -15,12 +15,15 @@ import {
   resizeRightPanelWidth,
   resizeWorkspacePanelFromPointer,
   type WorkspaceResizeTarget,
-  workspaceGridTemplateColumns,
+  workspaceGridStyle,
+  workspaceLayoutCssVariables,
   writeWorkspaceLayoutStorage,
 } from "@/components/workspace/workspace-layout-model";
 
 type ResizeState = {
   target: WorkspaceResizeTarget;
+  pointerId: number;
+  pointerTarget: HTMLButtonElement;
   startX: number;
   startLeftWidth: number;
   startRightWidth: number;
@@ -41,6 +44,76 @@ export function useResizableWorkspaceLayout() {
     useState<WorkspaceResizeTarget | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const resizeStateRef = useRef<ResizeState | null>(null);
+  const livePanelWidthsRef = useRef({
+    leftPanelWidth: DEFAULT_WORKSPACE_LAYOUT.leftPanelWidth,
+    rightPanelWidth: DEFAULT_WORKSPACE_LAYOUT.rightPanelWidth,
+  });
+  const pendingAnimationFrameRef = useRef<number | null>(null);
+
+  const applyWorkspaceCssVariables = useCallback(
+    ({
+      leftPanelCollapsed: nextLeftPanelCollapsed,
+      leftPanelWidth: nextLeftPanelWidth,
+      rightPanelWidth: nextRightPanelWidth,
+    }: {
+      leftPanelCollapsed: boolean;
+      leftPanelWidth: number;
+      rightPanelWidth: number;
+    }) => {
+      const workspace = workspaceRef.current;
+      if (!workspace) return;
+
+      const cssVariables = workspaceLayoutCssVariables({
+        leftPanelCollapsed: nextLeftPanelCollapsed,
+        leftPanelWidth: nextLeftPanelWidth,
+        rightPanelWidth: nextRightPanelWidth,
+      });
+      workspace.style.setProperty(
+        "--workspace-left-width",
+        cssVariables["--workspace-left-width"],
+      );
+      workspace.style.setProperty(
+        "--workspace-right-width",
+        cssVariables["--workspace-right-width"],
+      );
+    },
+    [],
+  );
+
+  const cancelPendingAnimationFrame = useCallback(() => {
+    const pendingAnimationFrame = pendingAnimationFrameRef.current;
+    if (pendingAnimationFrame === null) return;
+
+    window.cancelAnimationFrame(pendingAnimationFrame);
+    pendingAnimationFrameRef.current = null;
+  }, []);
+
+  const scheduleWorkspaceCssVariableUpdate = useCallback(
+    (nextWidths: { leftPanelWidth: number; rightPanelWidth: number }) => {
+      if (pendingAnimationFrameRef.current !== null) return;
+
+      pendingAnimationFrameRef.current = window.requestAnimationFrame(() => {
+        pendingAnimationFrameRef.current = null;
+        const liveWidths = livePanelWidthsRef.current;
+        applyWorkspaceCssVariables({
+          leftPanelCollapsed,
+          leftPanelWidth: liveWidths.leftPanelWidth,
+          rightPanelWidth: liveWidths.rightPanelWidth,
+        });
+      });
+
+      livePanelWidthsRef.current = nextWidths;
+    },
+    [applyWorkspaceCssVariables, leftPanelCollapsed],
+  );
+
+  const releasePointerCapture = useCallback((resizeState: ResizeState) => {
+    if (!resizeState.pointerTarget.hasPointerCapture?.(resizeState.pointerId)) {
+      return;
+    }
+
+    resizeState.pointerTarget.releasePointerCapture(resizeState.pointerId);
+  }, []);
 
   const getWorkspaceWidth = useCallback(() => {
     return (
@@ -78,6 +151,10 @@ export function useResizableWorkspaceLayout() {
     setLeftPanelCollapsed(storedLayout.leftPanelCollapsed);
     setLayoutStorageLoaded(true);
   }, []);
+
+  useEffect(() => {
+    livePanelWidthsRef.current = { leftPanelWidth, rightPanelWidth };
+  }, [leftPanelWidth, rightPanelWidth]);
 
   useEffect(() => {
     if (!layoutStorageLoaded) return;
@@ -150,16 +227,27 @@ export function useResizableWorkspaceLayout() {
         workspaceWidth: getWorkspaceWidth(),
       });
 
-      if (resizeState.target === "left") {
-        setLeftPanelWidth(nextWidths.leftPanelWidth);
-      } else {
-        setRightPanelWidth(nextWidths.rightPanelWidth);
-      }
+      livePanelWidthsRef.current = nextWidths;
+      scheduleWorkspaceCssVariableUpdate(nextWidths);
     };
 
     const handlePointerUp = () => {
-      resizeStateRef.current = null;
+      const resizeState = resizeStateRef.current;
+      const nextWidths = livePanelWidthsRef.current;
+
+      if (resizeState) {
+        releasePointerCapture(resizeState);
+      }
+      cancelPendingAnimationFrame();
+      applyWorkspaceCssVariables({
+        leftPanelCollapsed,
+        leftPanelWidth: nextWidths.leftPanelWidth,
+        rightPanelWidth: nextWidths.rightPanelWidth,
+      });
+      setLeftPanelWidth(nextWidths.leftPanelWidth);
+      setRightPanelWidth(nextWidths.rightPanelWidth);
       setResizingTarget(null);
+      resizeStateRef.current = null;
     };
 
     window.addEventListener("pointermove", handlePointerMove);
@@ -170,8 +258,21 @@ export function useResizableWorkspaceLayout() {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerUp);
+      const resizeState = resizeStateRef.current;
+      if (resizeState) {
+        releasePointerCapture(resizeState);
+      }
+      cancelPendingAnimationFrame();
     };
-  }, [getWorkspaceWidth, leftPanelCollapsed, resizingTarget]);
+  }, [
+    applyWorkspaceCssVariables,
+    cancelPendingAnimationFrame,
+    getWorkspaceWidth,
+    leftPanelCollapsed,
+    releasePointerCapture,
+    resizingTarget,
+    scheduleWorkspaceCssVariableUpdate,
+  ]);
 
   useEffect(() => {
     if (!resizingTarget) return;
@@ -196,10 +297,13 @@ export function useResizableWorkspaceLayout() {
       event.currentTarget.setPointerCapture(event.pointerId);
       resizeStateRef.current = {
         target,
+        pointerId: event.pointerId,
+        pointerTarget: event.currentTarget,
         startX: event.clientX,
         startLeftWidth: leftPanelWidth,
         startRightWidth: rightPanelWidth,
       };
+      livePanelWidthsRef.current = { leftPanelWidth, rightPanelWidth };
       setResizingTarget(target);
     },
     [leftPanelWidth, rightPanelWidth],
@@ -234,7 +338,7 @@ export function useResizableWorkspaceLayout() {
     [getWorkspaceWidth, leftPanelCollapsed, leftPanelWidth],
   );
 
-  const gridTemplateColumns = workspaceGridTemplateColumns({
+  const workspaceStyle = workspaceGridStyle({
     leftPanelCollapsed,
     leftPanelWidth,
     rightPanelWidth,
@@ -243,11 +347,11 @@ export function useResizableWorkspaceLayout() {
   return {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
-    gridTemplateColumns,
     leftPanelCollapsed,
     resizingTarget,
     setLeftPanelCollapsed,
     startResize,
     workspaceRef,
+    workspaceStyle,
   };
 }

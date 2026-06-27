@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
+import type { ActiveMobilePanel } from "@/components/workspace/workspace-layout-model";
 
 import { ReaderWorkspaceShell } from "./reader-workspace-shell";
 
@@ -102,12 +103,13 @@ function ReaderWorkspaceShellHarness({
   onChatMount: () => void;
   onNavigationMount: () => void;
 }) {
-  const [chatMobileOpen, setChatMobileOpen] = useState(false);
-  const [navigationMobileOpen, setNavigationMobileOpen] = useState(false);
+  const [activeMobilePanel, setActiveMobilePanel] =
+    useState<ActiveMobilePanel>(null);
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
 
   return (
     <ReaderWorkspaceShell
+      activeMobilePanel={activeMobilePanel}
       activeDocumentLabel="A document"
       activeProjectLabel="A project"
       center={
@@ -117,22 +119,19 @@ function ReaderWorkspaceShellHarness({
         </div>
       }
       chat={<ChatOwner onMount={onChatMount} />}
-      chatMobileOpen={chatMobileOpen}
       leftPanelCollapsed={leftPanelCollapsed}
       navigation={
         <NavigationOwner
           onMount={onNavigationMount}
-          onNavigate={() => setNavigationMobileOpen(false)}
+          onNavigate={() => setActiveMobilePanel(null)}
         />
       }
-      navigationMobileOpen={navigationMobileOpen}
       resizingTarget={null}
       onAdjustLeftPanelWidth={() => {}}
       onAdjustRightPanelWidth={() => {}}
-      onChatMobileOpenChange={setChatMobileOpen}
+      onActiveMobilePanelChange={setActiveMobilePanel}
       onCollapseNavigation={() => setLeftPanelCollapsed(true)}
       onExpandNavigation={() => setLeftPanelCollapsed(false)}
-      onNavigationMobileOpenChange={setNavigationMobileOpen}
       onStartResize={() => {}}
     />
   );
@@ -143,8 +142,8 @@ function ReaderWorkspaceShellOverlayHarness({
 }: {
   navigation: ReactNode;
 }) {
-  const [chatMobileOpen, setChatMobileOpen] = useState(false);
-  const [navigationMobileOpen, setNavigationMobileOpen] = useState(false);
+  const [activeMobilePanel, setActiveMobilePanel] =
+    useState<ActiveMobilePanel>(null);
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const setOverlayPortalRef = useCallback((element: HTMLDivElement | null) => {
@@ -154,6 +153,7 @@ function ReaderWorkspaceShellOverlayHarness({
   return (
     <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
       <ReaderWorkspaceShell
+        activeMobilePanel={activeMobilePanel}
         activeDocumentLabel="A document"
         activeProjectLabel="A project"
         center={
@@ -168,17 +168,14 @@ function ReaderWorkspaceShellOverlayHarness({
             <button type="button">Send chat message</button>
           </div>
         }
-        chatMobileOpen={chatMobileOpen}
         leftPanelCollapsed={false}
         navigation={navigation}
-        navigationMobileOpen={navigationMobileOpen}
         resizingTarget={null}
         onAdjustLeftPanelWidth={() => {}}
         onAdjustRightPanelWidth={() => {}}
-        onChatMobileOpenChange={setChatMobileOpen}
+        onActiveMobilePanelChange={setActiveMobilePanel}
         onCollapseNavigation={() => {}}
         onExpandNavigation={() => {}}
-        onNavigationMobileOpenChange={setNavigationMobileOpen}
         onStartResize={() => {}}
       />
       <div data-testid="overlay-portal-container" ref={setOverlayPortalRef} />

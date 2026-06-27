@@ -7,9 +7,11 @@ import {
   resizeLeftPanelWidth,
   resizeRightPanelWidth,
   resizeWorkspacePanelFromPointer,
+  WORKSPACE_GRID_TEMPLATE_COLUMNS,
   WORKSPACE_LAYOUT_STORAGE_KEYS,
   WORKSPACE_RESIZE_STEP,
-  workspaceGridTemplateColumns,
+  workspaceGridStyle,
+  workspaceLayoutCssVariables,
   writeWorkspaceLayoutStorage,
 } from "./workspace-layout-model";
 
@@ -154,21 +156,42 @@ test("workspace pointer resize adjusts the targeted panel only", () => {
   );
 });
 
-test("workspace grid columns reflect left panel collapse state", () => {
-  assert.equal(
-    workspaceGridTemplateColumns({
+test("workspace layout css variables reflect left panel collapse state", () => {
+  assert.deepEqual(
+    workspaceLayoutCssVariables({
       leftPanelCollapsed: false,
       leftPanelWidth: 320,
       rightPanelWidth: 420,
     }),
-    "320px minmax(0, 1fr) 420px",
+    {
+      "--workspace-left-width": "320px",
+      "--workspace-right-width": "420px",
+    },
   );
-  assert.equal(
-    workspaceGridTemplateColumns({
+  assert.deepEqual(
+    workspaceLayoutCssVariables({
       leftPanelCollapsed: true,
       leftPanelWidth: 320,
       rightPanelWidth: 420,
     }),
-    "48px minmax(0, 1fr) 420px",
+    {
+      "--workspace-left-width": "48px",
+      "--workspace-right-width": "420px",
+    },
+  );
+});
+
+test("workspace grid style uses stable css variable columns", () => {
+  assert.deepEqual(
+    workspaceGridStyle({
+      leftPanelCollapsed: false,
+      leftPanelWidth: 336,
+      rightPanelWidth: 404,
+    }),
+    {
+      "--workspace-left-width": "336px",
+      "--workspace-right-width": "404px",
+      gridTemplateColumns: WORKSPACE_GRID_TEMPLATE_COLUMNS,
+    },
   );
 });

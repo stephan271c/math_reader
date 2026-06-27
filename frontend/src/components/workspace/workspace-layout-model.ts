@@ -8,6 +8,8 @@ const RIGHT_PANEL_MAX = 620;
 const CENTER_PANEL_MIN = 480;
 
 export const WORKSPACE_RESIZE_STEP = 16;
+export const WORKSPACE_GRID_TEMPLATE_COLUMNS =
+  "var(--workspace-left-width) minmax(0, 1fr) var(--workspace-right-width)";
 
 export const WORKSPACE_LAYOUT_STORAGE_KEYS = {
   leftWidth: "math-reader:left-panel-width",
@@ -16,6 +18,7 @@ export const WORKSPACE_LAYOUT_STORAGE_KEYS = {
 } as const;
 
 export type WorkspaceResizeTarget = "left" | "right";
+export type ActiveMobilePanel = "navigation" | "chat" | null;
 
 export type WorkspacePanelWidths = {
   leftPanelWidth: number;
@@ -24,6 +27,15 @@ export type WorkspacePanelWidths = {
 
 export type WorkspaceLayoutSnapshot = WorkspacePanelWidths & {
   leftPanelCollapsed: boolean;
+};
+
+export type WorkspaceLayoutCssVariables = {
+  "--workspace-left-width": string;
+  "--workspace-right-width": string;
+};
+
+export type WorkspaceLayoutStyle = WorkspaceLayoutCssVariables & {
+  gridTemplateColumns: string;
 };
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayoutSnapshot = {
@@ -255,14 +267,26 @@ export function resizeWorkspacePanelFromPointer({
   };
 }
 
-export function workspaceGridTemplateColumns({
+export function workspaceLayoutCssVariables({
   leftPanelCollapsed,
   leftPanelWidth,
   rightPanelWidth,
-}: WorkspaceLayoutSnapshot) {
+}: WorkspaceLayoutSnapshot): WorkspaceLayoutCssVariables {
   const leftColumnWidth = leftPanelCollapsed
     ? LEFT_PANEL_COLLAPSED_WIDTH
     : leftPanelWidth;
 
-  return `${leftColumnWidth}px minmax(0, 1fr) ${rightPanelWidth}px`;
+  return {
+    "--workspace-left-width": `${leftColumnWidth}px`,
+    "--workspace-right-width": `${rightPanelWidth}px`,
+  };
+}
+
+export function workspaceGridStyle(
+  layout: WorkspaceLayoutSnapshot,
+): WorkspaceLayoutStyle {
+  return {
+    ...workspaceLayoutCssVariables(layout),
+    gridTemplateColumns: WORKSPACE_GRID_TEMPLATE_COLUMNS,
+  };
 }

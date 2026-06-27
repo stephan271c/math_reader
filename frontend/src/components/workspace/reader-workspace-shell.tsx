@@ -15,27 +15,26 @@ import { MobileWorkspaceHeader } from "@/components/workspace/mobile-workspace-s
 import { ResizeHandle } from "@/components/workspace/resize-handle";
 import { WorkspaceMobileDrawer } from "@/components/workspace/workspace-mobile-drawer";
 import {
+  type ActiveMobilePanel,
   WORKSPACE_RESIZE_STEP,
   type WorkspaceResizeTarget,
 } from "@/components/workspace/workspace-layout-model";
 import { cn } from "@/lib/utils";
 
 interface ReaderWorkspaceShellProps {
+  activeMobilePanel: ActiveMobilePanel;
   activeDocumentLabel: string;
   activeProjectLabel: string;
   center: ReactNode;
   chat: ReactNode;
-  chatMobileOpen: boolean;
   leftPanelCollapsed: boolean;
   navigation: ReactNode;
-  navigationMobileOpen: boolean;
   resizingTarget: WorkspaceResizeTarget | null;
   onAdjustLeftPanelWidth: (delta: number) => void;
   onAdjustRightPanelWidth: (delta: number) => void;
-  onChatMobileOpenChange: (open: boolean) => void;
+  onActiveMobilePanelChange: (panel: ActiveMobilePanel) => void;
   onCollapseNavigation: () => void;
   onExpandNavigation: () => void;
-  onNavigationMobileOpenChange: (open: boolean) => void;
   onStartResize: (
     target: WorkspaceResizeTarget,
     event: ReactPointerEvent<HTMLButtonElement>,
@@ -99,31 +98,23 @@ function handleRightResizeKeyDown(
 }
 
 export function ReaderWorkspaceShell({
+  activeMobilePanel,
   activeDocumentLabel,
   activeProjectLabel,
   center,
   chat,
-  chatMobileOpen,
   leftPanelCollapsed,
   navigation,
-  navigationMobileOpen,
   resizingTarget,
   onAdjustLeftPanelWidth,
   onAdjustRightPanelWidth,
-  onChatMobileOpenChange,
+  onActiveMobilePanelChange,
   onCollapseNavigation,
   onExpandNavigation,
-  onNavigationMobileOpenChange,
   onStartResize,
 }: ReaderWorkspaceShellProps) {
   const isDesktop = useIsDesktopViewport();
-  const activeMobileDrawer = !isDesktop
-    ? chatMobileOpen
-      ? "chat"
-      : navigationMobileOpen
-        ? "navigation"
-        : null
-    : null;
+  const activeMobileDrawer = isDesktop ? null : activeMobilePanel;
   const navigationDrawerActive = activeMobileDrawer === "navigation";
   const chatDrawerActive = activeMobileDrawer === "chat";
   const mobileDrawerOpen = activeMobileDrawer !== null;
@@ -131,25 +122,8 @@ export function ReaderWorkspaceShell({
   const desktopOnlyControlProps = getInertProps(!isDesktop);
 
   const closeMobileDrawers = useCallback(() => {
-    onNavigationMobileOpenChange(false);
-    onChatMobileOpenChange(false);
-  }, [onChatMobileOpenChange, onNavigationMobileOpenChange]);
-
-  const setNavigationMobileOpen = useCallback(
-    (open: boolean) => {
-      if (open) onChatMobileOpenChange(false);
-      onNavigationMobileOpenChange(open);
-    },
-    [onChatMobileOpenChange, onNavigationMobileOpenChange],
-  );
-
-  const setChatMobileOpen = useCallback(
-    (open: boolean) => {
-      if (open) onNavigationMobileOpenChange(false);
-      onChatMobileOpenChange(open);
-    },
-    [onChatMobileOpenChange, onNavigationMobileOpenChange],
-  );
+    onActiveMobilePanelChange(null);
+  }, [onActiveMobilePanelChange]);
 
   return (
     <>
@@ -161,8 +135,8 @@ export function ReaderWorkspaceShell({
         <MobileWorkspaceHeader
           activeDocumentLabel={activeDocumentLabel}
           activeProjectLabel={activeProjectLabel}
-          onOpenChat={() => setChatMobileOpen(true)}
-          onOpenNavigation={() => setNavigationMobileOpen(true)}
+          onOpenChat={() => onActiveMobilePanelChange("chat")}
+          onOpenNavigation={() => onActiveMobilePanelChange("navigation")}
         />
       </div>
 
@@ -179,7 +153,7 @@ export function ReaderWorkspaceShell({
         closeLabel="Close navigation panel"
         isDesktop={isDesktop}
         mobileChrome="header"
-        onClose={() => setNavigationMobileOpen(false)}
+        onClose={closeMobileDrawers}
         open={navigationDrawerActive}
         side="left"
         title="Navigation"
@@ -253,7 +227,7 @@ export function ReaderWorkspaceShell({
         closeLabel="Close chat panel"
         isDesktop={isDesktop}
         mobileChrome="floating"
-        onClose={() => setChatMobileOpen(false)}
+        onClose={closeMobileDrawers}
         open={chatDrawerActive}
         side="right"
         title="Chat"

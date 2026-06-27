@@ -8,6 +8,7 @@ import { NavigationSidebar } from "@/components/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/components/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/components/workspace/use-resizable-workspace-layout";
+import type { ActiveMobilePanel } from "@/components/workspace/workspace-layout-model";
 import { activeViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
 import { cn } from "@/lib/utils";
 import { usePdfViewer } from "@/providers/PdfViewer";
@@ -36,19 +37,19 @@ function PdfViewerCenterLoading() {
 }
 
 export function ReaderWorkspace() {
-  const [leftMobileOpen, setLeftMobileOpen] = useState(false);
-  const [chatMobileOpen, setChatMobileOpen] = useState(false);
+  const [activeMobilePanel, setActiveMobilePanel] =
+    useState<ActiveMobilePanel>(null);
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
-    gridTemplateColumns,
     leftPanelCollapsed,
     resizingTarget,
     setLeftPanelCollapsed,
     startResize,
     workspaceRef,
+    workspaceStyle,
   } = useResizableWorkspaceLayout();
   const { projects, projectId } = useProject();
   const { viewerState } = usePdfViewer();
@@ -75,26 +76,24 @@ export function ReaderWorkspace() {
           "flex h-screen w-full flex-col overflow-hidden bg-workspace-gradient text-slate-950 lg:grid",
           resizingTarget && "cursor-col-resize",
         )}
-        style={{ gridTemplateColumns }}
+        style={workspaceStyle}
       >
         <ReaderWorkspaceShell
+          activeMobilePanel={activeMobilePanel}
           activeDocumentLabel={activeDocumentLabel}
           activeProjectLabel={activeProjectLabel}
           center={<PdfViewerCenter />}
           chat={<ChatPanel />}
-          chatMobileOpen={chatMobileOpen}
           leftPanelCollapsed={leftPanelCollapsed}
           navigation={
-            <NavigationSidebar onNavigate={() => setLeftMobileOpen(false)} />
+            <NavigationSidebar onNavigate={() => setActiveMobilePanel(null)} />
           }
-          navigationMobileOpen={leftMobileOpen}
           resizingTarget={resizingTarget}
           onAdjustLeftPanelWidth={adjustLeftPanelWidth}
           onAdjustRightPanelWidth={adjustRightPanelWidth}
-          onChatMobileOpenChange={setChatMobileOpen}
+          onActiveMobilePanelChange={setActiveMobilePanel}
           onCollapseNavigation={() => setLeftPanelCollapsed(true)}
           onExpandNavigation={() => setLeftPanelCollapsed(false)}
-          onNavigationMobileOpenChange={setLeftMobileOpen}
           onStartResize={startResize}
         />
 
