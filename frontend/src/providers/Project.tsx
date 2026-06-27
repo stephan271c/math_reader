@@ -222,46 +222,54 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const executeProjectTransitionEffects = useCallback(
     (plan: ProjectTransitionEffectPlan) => {
+      const { context } = plan;
       const projectToken = advanceProjectOwnershipToken(
-        plan.nextProjectId,
-        plan.projectContextChanged,
+        context.nextProjectId,
+        context.forceProjectOwnershipRevision,
       );
       const resetContext = {
-        nextProjectId: plan.nextProjectId,
-        previousProjectId: plan.previousProjectId,
-        projectChanged: plan.projectChanged,
-        projectSourceChanged: plan.projectSourceChanged,
+        nextProjectId: context.nextProjectId,
+        previousProjectId: context.previousProjectId,
+        projectChanged: context.projectChanged,
+        projectSourceChanged: context.projectSourceChanged,
         projectToken,
       };
 
-      if (plan.validWorkspaceProjectIds) {
-        pruneWorkspaceProjects(plan.validWorkspaceProjectIds);
-      }
-      for (const projectIdToRemove of plan.removeWorkspaceProjectIds) {
-        removeProjectWorkspace(projectIdToRemove);
-      }
-      for (const operation of PROJECT_TRANSITION_RESET_ORDER) {
-        if (!plan.resetOperations[operation]) {
-          continue;
+      for (const effect of plan.effects) {
+        switch (effect.type) {
+          case "prune-workspace-projects":
+            pruneWorkspaceProjects(effect.validProjectIds);
+            break;
+          case "remove-project-workspace":
+            removeProjectWorkspace(effect.projectId);
+            break;
+          case "reset-scopes":
+            for (const operation of PROJECT_TRANSITION_RESET_ORDER) {
+              for (const reset of Array.from(
+                projectTransitionResetHandlersRef.current[operation],
+              )) {
+                reset(resetContext);
+              }
+            }
+            break;
+          case "reset-scoped-query":
+            resetScopedProjectQuery();
+            break;
+          case "persist-workspace-project":
+            setWorkspaceActiveProjectId(effect.projectId);
+            break;
+          case "update-url-project":
+            pendingProjectIdRef.current = effect.projectId;
+            _setProjectId(effect.projectId);
+            break;
+          case "refresh-documents":
+            refreshDocumentsForProject(effect.projectId);
+            break;
+          default: {
+            const exhaustiveEffect: never = effect;
+            return exhaustiveEffect;
+          }
         }
-        for (const reset of Array.from(
-          projectTransitionResetHandlersRef.current[operation],
-        )) {
-          reset(resetContext);
-        }
-      }
-      if (plan.resetScopedQuery) {
-        resetScopedProjectQuery();
-      }
-      if (plan.persistWorkspace) {
-        setWorkspaceActiveProjectId(plan.nextProjectId || null);
-      }
-      if (plan.updateUrl) {
-        pendingProjectIdRef.current = plan.nextProjectId;
-        _setProjectId(plan.nextProjectId);
-      }
-      if (plan.refreshDocuments) {
-        refreshDocumentsForProject(plan.nextProjectId);
       }
     },
     [

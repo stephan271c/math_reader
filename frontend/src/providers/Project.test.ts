@@ -65,12 +65,11 @@ test("project session active selection owns document state reset", () => {
   assert.deepEqual(selectedProjectTwo.projectDocuments.documents, []);
   assert.equal(selectedProjectTwo.projectDocuments.projectId, "project-2");
   assert.equal(selectedProjectTwo.projectDocuments.status, "idle");
-  assert.deepEqual(transition.effects.resetOperations, {
-    chatState: true,
-    threadState: true,
-    viewerState: true,
-  });
-  assert.equal(transition.effects.refreshDocuments, true);
+  assert.deepEqual(transition.effects.effects, [
+    { type: "reset-scopes" },
+    { type: "persist-workspace-project", projectId: "project-2" },
+    { type: "refresh-documents", projectId: "project-2" },
+  ]);
 });
 
 test("project transition reset order names provider ownership", () => {
@@ -140,8 +139,14 @@ test("project session deletes active project and selects fallback atomically", (
   assert.equal(deleted.activeProjectId, "project-2");
   assert.equal(deleted.projectDocuments.projectId, "project-2");
   assert.equal(deleted.projectDocuments.status, "idle");
-  assert.deepEqual(transition.effects.removeWorkspaceProjectIds, ["project-1"]);
-  assert.equal(transition.effects.resetScopedQuery, true);
+  assert.deepEqual(transition.effects.effects, [
+    { type: "remove-project-workspace", projectId: "project-1" },
+    { type: "reset-scopes" },
+    { type: "reset-scoped-query" },
+    { type: "persist-workspace-project", projectId: "project-2" },
+    { type: "update-url-project", projectId: "project-2" },
+    { type: "refresh-documents", projectId: "project-2" },
+  ]);
 });
 
 test("project session deletes inactive project without changing active project", () => {
@@ -161,30 +166,36 @@ test("project session deletes inactive project without changing active project",
   assert.deepEqual(deleted.projects, [projectOne]);
   assert.equal(deleted.activeProjectId, "project-1");
   assert.equal(deleted.projectDocuments.projectId, "project-1");
-  assert.deepEqual(transition.effects.resetOperations, {
-    chatState: false,
-    threadState: false,
-    viewerState: false,
-  });
-  assert.deepEqual(transition.effects.removeWorkspaceProjectIds, ["project-2"]);
-  assert.equal(transition.effects.updateUrl, false);
+  assert.deepEqual(transition.effects.effects, [
+    { type: "remove-project-workspace", projectId: "project-2" },
+    { type: "persist-workspace-project", projectId: "project-1" },
+  ]);
 });
 
 test("project session deletes last active project into empty project state", () => {
   const projectOne = projectFixture("project-1");
-  const deleted = planProjectTransition(
+  const transition = planProjectTransition(
     loadedProjectState([projectOne], "project-1"),
     {
       type: "delete-project",
       projectId: "project-1",
       projectSourceKey: "api-a",
     },
-  ).state;
+    { resetScopedQuery: true, updateUrl: true },
+  );
+  const deleted = transition.state;
 
   assert.deepEqual(deleted.projects, []);
   assert.equal(deleted.activeProjectId, "");
   assert.equal(deleted.projectDocuments.projectId, "");
   assert.equal(deleted.projectDocuments.status, "ready");
+  assert.deepEqual(transition.effects.effects, [
+    { type: "remove-project-workspace", projectId: "project-1" },
+    { type: "reset-scopes" },
+    { type: "reset-scoped-query" },
+    { type: "persist-workspace-project", projectId: null },
+    { type: "update-url-project", projectId: "" },
+  ]);
 });
 
 test("project session switches project through normalized transition", () => {
@@ -225,7 +236,7 @@ test("project session keeps persisted workspace restore through source loading w
     projectSourceKey: "api-a",
   });
 
-  assert.equal(sourceLoading.effects.persistWorkspace, false);
+  assert.deepEqual(sourceLoading.effects.effects, []);
 
   const restored = planProjectTransition(
     sourceLoading.state,
@@ -243,8 +254,16 @@ test("project session keeps persisted workspace restore through source loading w
     restored.state.projectDocuments.projectId,
     persistedActiveProjectId,
   );
-  assert.equal(restored.effects.updateUrl, true);
-  assert.equal(restored.effects.persistWorkspace, true);
+  assert.deepEqual(restored.effects.effects, [
+    {
+      type: "prune-workspace-projects",
+      validProjectIds: ["project-1", "project-2"],
+    },
+    { type: "reset-scopes" },
+    { type: "persist-workspace-project", projectId: "project-2" },
+    { type: "update-url-project", projectId: "project-2" },
+    { type: "refresh-documents", projectId: "project-2" },
+  ]);
 });
 
 test("project session accepts current-source project list after source loading changes ownership", () => {
@@ -268,15 +287,18 @@ test("project session accepts current-source project list after source loading c
   assert.deepEqual(sourceLoading.state.projectDocuments.documents, []);
   assert.equal(sourceLoading.state.projectDocuments.projectId, "project-1");
   assert.equal(sourceLoading.state.projectDocuments.status, "idle");
-  assert.equal(sourceLoading.effects.projectChanged, false);
-  assert.equal(sourceLoading.effects.projectSourceChanged, true);
-  assert.equal(sourceLoading.effects.refreshDocuments, true);
-  assert.equal(sourceLoading.effects.resetScopedQuery, true);
-  assert.deepEqual(sourceLoading.effects.resetOperations, {
-    chatState: true,
-    threadState: true,
-    viewerState: true,
+  assert.deepEqual(sourceLoading.effects.context, {
+    forceProjectOwnershipRevision: true,
+    nextProjectId: "project-1",
+    previousProjectId: "project-1",
+    projectChanged: false,
+    projectSourceChanged: true,
   });
+  assert.deepEqual(sourceLoading.effects.effects, [
+    { type: "reset-scopes" },
+    { type: "reset-scoped-query" },
+    { type: "refresh-documents", projectId: "project-1" },
+  ]);
 
   const transition = planProjectTransition(sourceLoading.state, {
     type: "restore-from-query",
@@ -291,15 +313,20 @@ test("project session accepts current-source project list after source loading c
   assert.equal(transition.state.projectsLoading, false);
   assert.equal(transition.state.projectDocuments.projectId, "project-1");
   assert.equal(transition.state.projectDocuments.status, "idle");
-  assert.equal(transition.effects.projectChanged, false);
-  assert.equal(transition.effects.projectSourceChanged, false);
-  assert.equal(transition.effects.refreshDocuments, false);
-  assert.equal(transition.effects.resetScopedQuery, false);
-  assert.deepEqual(transition.effects.resetOperations, {
-    chatState: false,
-    threadState: false,
-    viewerState: false,
+  assert.deepEqual(transition.effects.context, {
+    forceProjectOwnershipRevision: false,
+    nextProjectId: "project-1",
+    previousProjectId: "project-1",
+    projectChanged: false,
+    projectSourceChanged: false,
   });
+  assert.deepEqual(transition.effects.effects, [
+    {
+      type: "prune-workspace-projects",
+      validProjectIds: ["project-1"],
+    },
+    { type: "persist-workspace-project", projectId: "project-1" },
+  ]);
 });
 
 test("project session rejects stale project list restore completions after source change", () => {
@@ -328,9 +355,14 @@ test("project session rejects stale project list restore completions after sourc
     assert.deepEqual(transition.state.projects, [projectOne]);
     assert.equal(transition.state.activeProjectId, "project-1");
     assert.equal(transition.state.projectSourceKey, "api-b");
-    assert.equal(transition.effects.projectContextChanged, false);
-    assert.equal(transition.effects.updateUrl, false);
-    assert.equal(transition.effects.validWorkspaceProjectIds, null);
+    assert.deepEqual(transition.effects.context, {
+      forceProjectOwnershipRevision: false,
+      nextProjectId: "project-1",
+      previousProjectId: "project-1",
+      projectChanged: false,
+      projectSourceChanged: false,
+    });
+    assert.deepEqual(transition.effects.effects, []);
   }
 });
 
@@ -386,14 +418,18 @@ test("project session invalidates source ownership as soon as source loading sta
   assert.deepEqual(transition.state.projectDocuments.documents, []);
   assert.equal(transition.state.projectDocuments.projectId, "project-1");
   assert.equal(transition.state.projectDocuments.projectSourceKey, "api-b");
-  assert.equal(transition.effects.projectSourceChanged, true);
-  assert.equal(transition.effects.projectContextChanged, true);
-  assert.equal(transition.effects.refreshDocuments, true);
-  assert.deepEqual(transition.effects.resetOperations, {
-    chatState: true,
-    threadState: true,
-    viewerState: true,
+  assert.deepEqual(transition.effects.context, {
+    forceProjectOwnershipRevision: true,
+    nextProjectId: "project-1",
+    previousProjectId: "project-1",
+    projectChanged: false,
+    projectSourceChanged: true,
   });
+  assert.deepEqual(transition.effects.effects, [
+    { type: "reset-scopes" },
+    { type: "reset-scoped-query" },
+    { type: "refresh-documents", projectId: "project-1" },
+  ]);
 
   const staleLoaded = projectSessionReducer(transition.state, {
     type: "documentsLoaded",
@@ -458,8 +494,14 @@ test("project session rejects old-source project create completion after source 
   assert.deepEqual(transition.state.projects, [projectOne]);
   assert.equal(transition.state.activeProjectId, "project-1");
   assert.equal(transition.state.projectSourceKey, "api-b");
-  assert.equal(transition.effects.projectContextChanged, false);
-  assert.equal(transition.effects.updateUrl, false);
+  assert.deepEqual(transition.effects.context, {
+    forceProjectOwnershipRevision: false,
+    nextProjectId: "project-1",
+    previousProjectId: "project-1",
+    projectChanged: false,
+    projectSourceChanged: false,
+  });
+  assert.deepEqual(transition.effects.effects, []);
 });
 
 test("project session rejects old-source project rename completion after source change", () => {
@@ -516,8 +558,14 @@ test("project session rejects old-source project delete completion after source 
   assert.deepEqual(transition.state.projects, [projectOne, projectTwo]);
   assert.equal(transition.state.activeProjectId, "project-1");
   assert.equal(transition.state.projectSourceKey, "api-b");
-  assert.deepEqual(transition.effects.removeWorkspaceProjectIds, []);
-  assert.equal(transition.effects.updateUrl, false);
+  assert.deepEqual(transition.effects.context, {
+    forceProjectOwnershipRevision: false,
+    nextProjectId: "project-1",
+    previousProjectId: "project-1",
+    projectChanged: false,
+    projectSourceChanged: false,
+  });
+  assert.deepEqual(transition.effects.effects, []);
 });
 
 test("project session accepts silent document refresh success for the owned generation", () => {
@@ -657,8 +705,22 @@ test("project session keeps scoped query during initial restore hydration", () =
     projects: [projectOne],
   });
 
-  assert.equal(transition.effects.projectSourceChanged, true);
-  assert.equal(transition.effects.resetScopedQuery, false);
+  assert.deepEqual(transition.effects.context, {
+    forceProjectOwnershipRevision: true,
+    nextProjectId: "project-1",
+    previousProjectId: "",
+    projectChanged: true,
+    projectSourceChanged: true,
+  });
+  assert.deepEqual(transition.effects.effects, [
+    {
+      type: "prune-workspace-projects",
+      validProjectIds: ["project-1"],
+    },
+    { type: "reset-scopes" },
+    { type: "persist-workspace-project", projectId: "project-1" },
+    { type: "refresh-documents", projectId: "project-1" },
+  ]);
 });
 
 test("project session normalizes invalid query project to a valid project", () => {
@@ -717,9 +779,31 @@ test("project session restores valid workspace project atomically", () => {
 
   assert.equal(restored.activeProjectId, "project-2");
   assert.equal(restored.projectDocuments.projectId, "project-2");
-  assert.deepEqual(transition.effects.validWorkspaceProjectIds, [
-    "project-1",
-    "project-2",
+  assert.deepEqual(transition.effects.effects, [
+    {
+      type: "prune-workspace-projects",
+      validProjectIds: ["project-1", "project-2"],
+    },
+    { type: "reset-scopes" },
+    { type: "persist-workspace-project", projectId: "project-2" },
+    { type: "refresh-documents", projectId: "project-2" },
+  ]);
+});
+
+test("project session prunes workspace entries on empty restore", () => {
+  const transition = planProjectTransition(initialProjectSessionState, {
+    type: "restore-from-workspace",
+    requestedProjectId: "deleted-project",
+    projectSourceKey: "api-a",
+    projects: [],
+  });
+
+  assert.equal(transition.state.activeProjectId, "");
+  assert.equal(transition.state.projectDocuments.projectId, "");
+  assert.equal(transition.state.projectDocuments.status, "ready");
+  assert.deepEqual(transition.effects.effects, [
+    { type: "prune-workspace-projects", validProjectIds: [] },
+    { type: "persist-workspace-project", projectId: null },
   ]);
 });
 

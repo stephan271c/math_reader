@@ -49,11 +49,6 @@ export const PROJECT_TRANSITION_RESET_ORDER = [
 export type ProjectTransitionResetOperation =
   (typeof PROJECT_TRANSITION_RESET_ORDER)[number];
 
-export type ProjectTransitionResetOperations = Record<
-  ProjectTransitionResetOperation,
-  boolean
->;
-
 export type ProjectTransitionResetContext = {
   nextProjectId: string;
   previousProjectId: string;
@@ -94,19 +89,26 @@ export type ProjectTransitionOptions = {
   updateUrl?: boolean;
 };
 
-export type ProjectTransitionEffectPlan = {
+export type ProjectTransitionContext = {
+  forceProjectOwnershipRevision: boolean;
   nextProjectId: string;
-  persistWorkspace: boolean;
   previousProjectId: string;
   projectChanged: boolean;
-  projectContextChanged: boolean;
   projectSourceChanged: boolean;
-  refreshDocuments: boolean;
-  removeWorkspaceProjectIds: string[];
-  resetOperations: ProjectTransitionResetOperations;
-  resetScopedQuery: boolean;
-  updateUrl: boolean;
-  validWorkspaceProjectIds: string[] | null;
+};
+
+export type ProjectTransitionEffect =
+  | { type: "prune-workspace-projects"; validProjectIds: string[] }
+  | { type: "remove-project-workspace"; projectId: string }
+  | { type: "reset-scopes" }
+  | { type: "reset-scoped-query" }
+  | { type: "persist-workspace-project"; projectId: string | null }
+  | { type: "update-url-project"; projectId: string }
+  | { type: "refresh-documents"; projectId: string };
+
+export type ProjectTransitionEffectPlan = {
+  context: ProjectTransitionContext;
+  effects: ProjectTransitionEffect[];
 };
 
 export type ProjectTransitionResult = {
@@ -270,22 +272,14 @@ function noopProjectTransitionResult(
 ): ProjectTransitionResult {
   return {
     effects: {
-      nextProjectId: state.activeProjectId,
-      persistWorkspace: false,
-      previousProjectId: state.activeProjectId,
-      projectChanged: false,
-      projectContextChanged: false,
-      projectSourceChanged: false,
-      refreshDocuments: false,
-      removeWorkspaceProjectIds: [],
-      resetOperations: {
-        chatState: false,
-        threadState: false,
-        viewerState: false,
+      context: {
+        forceProjectOwnershipRevision: false,
+        nextProjectId: state.activeProjectId,
+        previousProjectId: state.activeProjectId,
+        projectChanged: false,
+        projectSourceChanged: false,
       },
-      resetScopedQuery: false,
-      updateUrl: false,
-      validWorkspaceProjectIds: null,
+      effects: [],
     },
     state,
   };
@@ -343,26 +337,54 @@ export function planProjectTransition(
   const updateUrl =
     Boolean(options.updateUrl) &&
     (command.type !== "delete-project" || projectChanged);
+  const refreshDocuments =
+    Boolean(nextState.activeProjectId) && projectContextChanged;
+  const effects: ProjectTransitionEffect[] = [];
+
+  if (validWorkspaceProjectIds) {
+    effects.push({
+      type: "prune-workspace-projects",
+      validProjectIds: validWorkspaceProjectIds,
+    });
+  }
+  for (const projectId of removeWorkspaceProjectIds) {
+    effects.push({ type: "remove-project-workspace", projectId });
+  }
+  if (projectContextChanged) {
+    effects.push({ type: "reset-scopes" });
+  }
+  if (resetScopedQuery) {
+    effects.push({ type: "reset-scoped-query" });
+  }
+  if (persistWorkspace) {
+    effects.push({
+      type: "persist-workspace-project",
+      projectId: nextState.activeProjectId || null,
+    });
+  }
+  if (updateUrl) {
+    effects.push({
+      type: "update-url-project",
+      projectId: nextState.activeProjectId,
+    });
+  }
+  if (refreshDocuments) {
+    effects.push({
+      type: "refresh-documents",
+      projectId: nextState.activeProjectId,
+    });
+  }
 
   return {
     effects: {
-      nextProjectId: nextState.activeProjectId,
-      persistWorkspace,
-      previousProjectId: state.activeProjectId,
-      projectChanged,
-      projectContextChanged,
-      projectSourceChanged,
-      refreshDocuments:
-        Boolean(nextState.activeProjectId) && projectContextChanged,
-      removeWorkspaceProjectIds,
-      resetOperations: {
-        chatState: projectContextChanged,
-        threadState: projectContextChanged,
-        viewerState: projectContextChanged,
+      context: {
+        forceProjectOwnershipRevision: projectContextChanged,
+        nextProjectId: nextState.activeProjectId,
+        previousProjectId: state.activeProjectId,
+        projectChanged,
+        projectSourceChanged,
       },
-      resetScopedQuery,
-      updateUrl,
-      validWorkspaceProjectIds,
+      effects,
     },
     state: nextState,
   };
