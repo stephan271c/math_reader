@@ -4,17 +4,13 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import { PdfAnnotationSubtype } from "@embedpdf/models";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import {
   highlightScrollTargetFromRegions,
-  regionToHighlightRect,
-  unionHighlightRects,
   type DrawableHighlightRegion,
-  type HighlightRect,
 } from "@/lib/pdf-highlights";
 import {
   applyViewerActiveDocument,
@@ -29,6 +25,10 @@ import type {
   AnnotationCapability,
   DocumentManagerCapability,
 } from "./embedpdf-capabilities";
+import {
+  buildTransientHighlightsFromRegions,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
 import type {
   ClearDocumentHighlightsTarget,
   ScrollPageTargetOptions,
@@ -123,11 +123,6 @@ export function useDocumentHighlightActions({
       const docManager = docManagerRef.current;
       const annotation = annotationRef.current;
 
-      const pageRects = regions.map((region) => ({
-        pageIndex: region.page_index,
-        rect: regionToHighlightRect(region),
-      }));
-
       const scrollTarget = highlightScrollTargetFromRegions(regions);
       const firstPageIndex =
         scrollTarget?.pageIndex ??
@@ -174,7 +169,11 @@ export function useDocumentHighlightActions({
         applyViewerActiveDocument(current, viewerDocumentId),
       );
 
-      if (!pageRects.length) {
+      const highlights = buildTransientHighlightsFromRegions(regions, {
+        contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
+      });
+
+      if (!highlights.length) {
         if (firstPageIndex !== undefined) {
           scrollDocumentToPage(
             viewerDocumentId,
@@ -201,38 +200,12 @@ export function useDocumentHighlightActions({
       }
 
       const scope = annotation.forDocument(viewerDocumentId);
-      const refs: ViewerHighlightAnnotationRef[] = [];
-      const grouped = new Map<number, HighlightRect[]>();
-      pageRects.forEach(({ pageIndex, rect }) => {
-        const existing = grouped.get(pageIndex) ?? [];
-        existing.push(rect);
-        grouped.set(pageIndex, existing);
-      });
-
-      grouped.forEach((segmentRects, pageIndex) => {
-        const rect = unionHighlightRects(segmentRects);
-        if (!rect) {
-          return;
-        }
-
-        const id = `math-reader-highlight-${crypto.randomUUID()}`;
-        scope.createAnnotation(pageIndex, {
-          id,
-          type: PdfAnnotationSubtype.HIGHLIGHT,
-          pageIndex,
-          rect,
-          segmentRects,
-          opacity: 0.32,
-          strokeColor: "#f59e0b",
-          contents: "Math Reader highlight",
-          author: "Math Reader",
-          custom: {
-            source: "math-reader-highlight",
-            transient: true,
-          },
-        });
-        refs.push({ id, pageIndex, rect, segmentRects });
-      });
+      const refs: ViewerHighlightAnnotationRef[] = highlights.map(
+        ({ pageIndex, annotation, ref }) => {
+          scope.createAnnotation(pageIndex, annotation);
+          return ref;
+        },
+      );
 
       setDocumentHighlightRefs(viewerDocumentId, refs);
       if (process.env.NODE_ENV !== "production") {

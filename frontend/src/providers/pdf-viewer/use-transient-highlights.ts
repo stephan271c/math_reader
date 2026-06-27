@@ -1,17 +1,16 @@
-import { PdfAnnotationSubtype } from "@embedpdf/models";
 import { useCallback, useRef, type RefObject } from "react";
 
-import {
-  regionToHighlightRect,
-  unionHighlightRects,
-  type DrawableHighlightRegion,
-  type HighlightRect,
-} from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import {
   viewerDocumentIdsForBackendId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { AnnotationCapability } from "./embedpdf-capabilities";
+import {
+  buildRestoredTransientHighlight,
+  buildTransientHighlightsFromRegions,
+  TRANSIENT_HIGHLIGHT_CONTENTS,
+} from "./transient-highlights";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
@@ -85,23 +84,9 @@ export function useTransientHighlights({
       const restored: ViewerHighlightAnnotationRef[] = [];
 
       refs.forEach((ref) => {
-        const id = `math-reader-highlight-${crypto.randomUUID()}`;
-        scope.createAnnotation(ref.pageIndex, {
-          id,
-          type: PdfAnnotationSubtype.HIGHLIGHT,
-          pageIndex: ref.pageIndex,
-          rect: ref.rect,
-          segmentRects: ref.segmentRects,
-          opacity: 0.32,
-          strokeColor: "#f59e0b",
-          contents: "Math Reader highlight",
-          author: "Math Reader",
-          custom: {
-            source: "math-reader-highlight",
-            transient: true,
-          },
-        });
-        restored.push({ ...ref, id });
+        const highlight = buildRestoredTransientHighlight(ref);
+        scope.createAnnotation(highlight.pageIndex, highlight.annotation);
+        restored.push(highlight.ref);
       });
 
       highlightRefs.current[documentId] = restored;
@@ -121,47 +106,20 @@ export function useTransientHighlights({
         return;
       }
 
-      const pageRects = regions.map((region) => ({
-        pageIndex: region.page_index,
-        rect: regionToHighlightRect(region),
-      }));
-      if (!pageRects.length) {
+      const highlights = buildTransientHighlightsFromRegions(regions, {
+        contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
+      });
+      if (!highlights.length) {
         return;
       }
 
       const scope = annotation.forDocument(documentId);
-      const refs: ViewerHighlightAnnotationRef[] = [];
-      const grouped = new Map<number, HighlightRect[]>();
-      pageRects.forEach(({ pageIndex, rect }) => {
-        const existing = grouped.get(pageIndex) ?? [];
-        existing.push(rect);
-        grouped.set(pageIndex, existing);
-      });
-
-      grouped.forEach((segmentRects, pageIndex) => {
-        const rect = unionHighlightRects(segmentRects);
-        if (!rect) {
-          return;
-        }
-
-        const id = `math-reader-highlight-${crypto.randomUUID()}`;
-        scope.createAnnotation(pageIndex, {
-          id,
-          type: PdfAnnotationSubtype.HIGHLIGHT,
-          pageIndex,
-          rect,
-          segmentRects,
-          opacity: 0.32,
-          strokeColor: "#f59e0b",
-          contents: "Math Reader expanded selection",
-          author: "Math Reader",
-          custom: {
-            source: "math-reader-highlight",
-            transient: true,
-          },
-        });
-        refs.push({ id, pageIndex, rect, segmentRects });
-      });
+      const refs: ViewerHighlightAnnotationRef[] = highlights.map(
+        ({ pageIndex, annotation, ref }) => {
+          scope.createAnnotation(pageIndex, annotation);
+          return ref;
+        },
+      );
       setDocumentHighlightRefs(documentId, refs);
     },
     [annotationRef, clearDocumentHighlights, setDocumentHighlightRefs],

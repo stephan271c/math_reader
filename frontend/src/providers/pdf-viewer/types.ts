@@ -84,6 +84,7 @@ export interface ViewerHighlightAnnotationRef {
   pageIndex: number;
   rect: HighlightRect;
   segmentRects: HighlightRect[];
+  contents: string;
 }
 
 export type ScrollPageTargetOptions = Pick<
