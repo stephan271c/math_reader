@@ -1,5 +1,5 @@
 import React, { Suspense } from "react";
-import { AppWorkspace } from "@/components/app-workspace";
+import { WorkspacePage } from "@/views/WorkspacePage";
 import {
   loadInitialWorkspaceData,
   type WorkspaceSearchParams,
@@ -28,7 +28,7 @@ async function WorkspaceWithInitialData({
 }) {
   const initialData = await loadInitialWorkspaceData(searchParams);
 
-  return <AppWorkspace initialData={initialData} />;
+  return <WorkspacePage initialData={initialData} />;
 }
 
 function WorkspaceLoading() {

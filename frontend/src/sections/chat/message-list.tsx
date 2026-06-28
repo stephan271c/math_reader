@@ -8,8 +8,8 @@ import { Button } from "@/components/ui/button";
 import {
   AssistantMessage,
   AssistantMessageLoading,
-} from "@/components/thread/messages/ai";
-import { HumanMessage } from "@/components/thread/messages/human";
+} from "@/sections/chat/thread/messages/ai";
+import { HumanMessage } from "@/sections/chat/thread/messages/human";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
 import type { Message } from "@/lib/chat-types";

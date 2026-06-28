@@ -21,7 +21,7 @@ export function ResizeHandle(props: {
       onPointerDown={props.onPointerDown}
       onKeyDown={props.onKeyDown}
       className={cn(
-        "absolute top-0 z-30 hidden h-full w-3 cursor-col-resize items-center justify-center text-slate-400 outline-none transition-colors hover:bg-[#2F6868]/8 hover:text-[#2F6868] focus-visible:bg-[#2F6868]/10 focus-visible:text-[#2F6868] lg:flex",
+        "absolute top-0 z-30 flex h-full w-3 cursor-col-resize items-center justify-center text-slate-400 outline-none transition-colors hover:bg-[#2F6868]/8 hover:text-[#2F6868] focus-visible:bg-[#2F6868]/10 focus-visible:text-[#2F6868]",
         "-left-1.5",
         props.active && "bg-[#2F6868]/10 text-[#2F6868]",
       )}

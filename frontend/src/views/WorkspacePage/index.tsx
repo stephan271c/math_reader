@@ -1,7 +1,6 @@
 "use client";
 
-import React from "react";
-import { ReaderWorkspace } from "@/components/reader-workspace";
+import { ReaderWorkspace } from "@/sections/workspace/reader-workspace";
 import { StreamProvider } from "@/providers/Stream";
 import { Toaster } from "@/components/ui/sonner";
 import { useProjectWorkspaceSync } from "@/providers/Project";
@@ -10,19 +9,19 @@ import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";
 import { usePendingSelectionTestHelper } from "@/providers/selection";
 
-export function AppWorkspace({
+export function WorkspacePage({
   initialData,
 }: {
   initialData?: InitialWorkspaceData | null;
 }) {
   return (
     <WorkspaceQueryClientProvider initialData={initialData}>
-      <AppWorkspaceRuntime />
+      <WorkspacePageRuntime />
     </WorkspaceQueryClientProvider>
   );
 }
 
-function AppWorkspaceRuntime() {
+function WorkspacePageRuntime() {
   usePendingSelectionTestHelper();
   useProjectWorkspaceSync();
 

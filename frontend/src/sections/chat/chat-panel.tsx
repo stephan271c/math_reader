@@ -11,14 +11,14 @@ import { v4 as uuidv4 } from "uuid";
 import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
-import { ChatComposer } from "@/components/chat/chat-composer";
-import { ChatHeader } from "@/components/chat/chat-header";
-import { showStreamErrorToastOnce } from "@/components/chat/chat-panel-error-toast";
-import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
-import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
-import { latestRenderableMessageId } from "@/components/chat/renderable-message-id";
-import { useChatRunContext } from "@/components/chat/use-chat-run-context";
-import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
+import { ChatComposer } from "@/sections/chat/chat-composer";
+import { ChatHeader } from "@/sections/chat/chat-header";
+import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast";
+import { MessageList, ScrollToBottom } from "@/sections/chat/message-list";
+import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
+import { latestRenderableMessageId } from "@/sections/chat/renderable-message-id";
+import { useChatRunContext } from "@/sections/chat/use-chat-run-context";
+import { useStatementCitationTargets } from "@/sections/chat/use-statement-citation-targets";
 import {
   backendSelectionForChat,
   buildHumanMessage,

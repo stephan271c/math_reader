@@ -19,7 +19,7 @@ import {
   workspaceGridStyle,
   workspaceLayoutCssVariables,
   writeWorkspaceLayoutStorage,
-} from "@/components/workspace/workspace-layout-model";
+} from "@/sections/workspace/workspace-layout-model";
 
 type ResizeState = {
   target: WorkspaceResizeTarget;

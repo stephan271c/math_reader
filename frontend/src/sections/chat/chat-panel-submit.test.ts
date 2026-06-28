@@ -196,7 +196,7 @@ function LazyChatPanel() {
 
   useEffect(() => {
     let mounted = true;
-    void import("@/components/chat-panel").then(({ ChatPanel }) => {
+    void import("@/sections/chat/chat-panel").then(({ ChatPanel }) => {
       if (mounted) {
         setComponent(createElement(ChatPanel));
       }

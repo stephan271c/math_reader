@@ -5,7 +5,7 @@ import { PDFViewer, type PDFViewerConfig } from "@embedpdf/react-pdf-viewer";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
-import { ChatAnchorOverlay } from "@/components/pdf-chat-anchor-overlay";
+import { ChatAnchorOverlay } from "@/sections/pdf-viewer/pdf-chat-anchor-overlay";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
 

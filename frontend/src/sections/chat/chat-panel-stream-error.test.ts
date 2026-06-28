@@ -133,7 +133,7 @@ function installNextImageTestDouble() {
 
 test("ChatPanel shows one stream failure toast at the UI boundary", async (t) => {
   installNextImageTestDouble();
-  const { ChatPanel } = await import("@/components/chat-panel");
+  const { ChatPanel } = await import("@/sections/chat/chat-panel");
   let runtimeControls: RuntimeControls | null = null;
   const toastCount = toast.getToasts().length;
   const originalConsoleError = console.error;

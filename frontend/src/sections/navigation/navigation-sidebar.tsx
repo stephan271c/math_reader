@@ -5,20 +5,20 @@ import { useQueryState } from "nuqs";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { DocumentUpload } from "@/components/document-upload";
+import { DocumentUpload } from "@/sections/navigation/document-upload";
 import {
   DocumentsHeader,
   ThreadsHeader,
-} from "@/components/navigation/sidebar-mode-header";
-import { deleteThreadWithCache } from "@/components/navigation/delete-thread";
-import { ProjectDocumentList } from "@/components/navigation/project-document-list";
-import { ProjectSwitcher } from "@/components/navigation/project-switcher";
-import { ThreadDeleteDialog } from "@/components/navigation/thread-delete-dialog";
+} from "@/sections/navigation/sidebar-mode-header";
+import { deleteThreadWithCache } from "@/sections/navigation/delete-thread";
+import { ProjectDocumentList } from "@/sections/navigation/project-document-list";
+import { ProjectSwitcher } from "@/sections/navigation/project-switcher";
+import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
 import {
   ThreadList,
   type ThreadListItem,
-} from "@/components/navigation/thread-list";
-import { useDocumentProcessingRetry } from "@/components/navigation/use-document-processing-retry";
+} from "@/sections/navigation/thread-list";
+import { useDocumentProcessingRetry } from "@/sections/navigation/use-document-processing-retry";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectThreads } from "@/hooks/use-server-state";
 import { logApiError } from "@/lib/frontend-logger";

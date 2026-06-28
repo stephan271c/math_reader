@@ -15,7 +15,7 @@ import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
-import { NavigationSidebar } from "@/components/navigation-sidebar";
+import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";

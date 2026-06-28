@@ -9,8 +9,8 @@ import remarkMath from "remark-math";
 import { lazy, Suspense, useMemo, useState, type FC } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
-import { CitationButton } from "@/components/thread/citation-button";
-import { TooltipIconButton } from "@/components/thread/tooltip-icon-button";
+import { CitationButton } from "@/sections/chat/thread/citation-button";
+import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import { citationUrlTransform } from "@/lib/chat-citation-markdown";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
 import { cn } from "@/lib/utils";
@@ -30,7 +30,7 @@ interface SyntaxHighlighterProps {
 
 const LazySyntaxHighlighter = lazy(async () => {
   const { SyntaxHighlighter } =
-    await import("@/components/thread/syntax-highlighter");
+    await import("@/sections/chat/thread/syntax-highlighter");
   return { default: SyntaxHighlighter };
 });
 

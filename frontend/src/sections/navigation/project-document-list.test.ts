@@ -13,12 +13,12 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { ProjectDocumentList } from "./navigation/project-document-list";
+import { ProjectDocumentList } from "./project-document-list";
 import {
   buildLocalDocumentListItems,
   buildProjectDocumentListItems,
   getLocalViewerDocuments,
-} from "./navigation/project-document-list-contracts";
+} from "./project-document-list-contracts";
 
 type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
 

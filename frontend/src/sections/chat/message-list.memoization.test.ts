@@ -44,8 +44,8 @@ const rowMockUrl = "data:text/javascript,${encodeURIComponent(rowMockSource)}";
 
 export async function resolve(specifier, context, nextResolve) {
   if (
-    specifier === "@/components/thread/messages/ai" ||
-    specifier === "@/components/thread/messages/human"
+    specifier === "@/sections/chat/thread/messages/ai" ||
+    specifier === "@/sections/chat/thread/messages/human"
   ) {
     return {
       url: rowMockUrl,

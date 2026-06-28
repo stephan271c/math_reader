@@ -1,22 +1,18 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useState } from "react";
 
-import { ChatPanel } from "@/components/chat-panel";
-import { NavigationSidebar } from "@/components/navigation-sidebar";
+import { ChatPanel } from "@/sections/chat/chat-panel";
+import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
-import { ReaderWorkspaceShell } from "@/components/workspace/reader-workspace-shell";
-import { useResizableWorkspaceLayout } from "@/components/workspace/use-resizable-workspace-layout";
-import type { ActiveMobilePanel } from "@/components/workspace/workspace-layout-model";
-import { activeViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
+import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
 import { cn } from "@/lib/utils";
-import { usePdfViewer } from "@/providers/PdfViewer";
-import { useProject } from "@/providers/Project";
 
 const PdfViewerCenter = dynamic(
   () =>
-    import("@/components/pdf-viewer-center").then((mod) => mod.PdfViewerCenter),
+    import("@/sections/pdf-viewer/pdf-viewer-center").then((mod) => mod.PdfViewerCenter),
   {
     ssr: false,
     loading: () => <PdfViewerCenterLoading />,
@@ -37,8 +33,6 @@ function PdfViewerCenterLoading() {
 }
 
 export function ReaderWorkspace() {
-  const [activeMobilePanel, setActiveMobilePanel] =
-    useState<ActiveMobilePanel>(null);
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const {
@@ -51,21 +45,10 @@ export function ReaderWorkspace() {
     workspaceRef,
     workspaceStyle,
   } = useResizableWorkspaceLayout();
-  const { projects, projectId } = useProject();
-  const { viewerState } = usePdfViewer();
-
-  const activeProject = useMemo(
-    () => projects.find((project) => project.id === projectId),
-    [projectId, projects],
-  );
-  const activeDocument = activeViewerDocumentSnapshot(viewerState);
 
   const setOverlayPortalRef = useCallback((element: HTMLDivElement | null) => {
     setOverlayPortalContainer(element);
   }, []);
-
-  const activeProjectLabel = activeProject?.name || "Math Reader";
-  const activeDocumentLabel = activeDocument?.name || "PDF Workspace";
 
   return (
     <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
@@ -73,25 +56,19 @@ export function ReaderWorkspace() {
         ref={workspaceRef}
         data-testid="reader-workspace"
         className={cn(
-          "flex h-screen w-full flex-col overflow-hidden bg-workspace-gradient text-slate-950 lg:grid",
+          "grid h-screen w-full overflow-hidden bg-workspace-gradient text-slate-950",
           resizingTarget && "cursor-col-resize",
         )}
         style={workspaceStyle}
       >
         <ReaderWorkspaceShell
-          activeMobilePanel={activeMobilePanel}
-          activeDocumentLabel={activeDocumentLabel}
-          activeProjectLabel={activeProjectLabel}
           center={<PdfViewerCenter />}
           chat={<ChatPanel />}
           leftPanelCollapsed={leftPanelCollapsed}
-          navigation={
-            <NavigationSidebar onNavigate={() => setActiveMobilePanel(null)} />
-          }
+          navigation={<NavigationSidebar />}
           resizingTarget={resizingTarget}
           onAdjustLeftPanelWidth={adjustLeftPanelWidth}
           onAdjustRightPanelWidth={adjustRightPanelWidth}
-          onActiveMobilePanelChange={setActiveMobilePanel}
           onCollapseNavigation={() => setLeftPanelCollapsed(true)}
           onExpandNavigation={() => setLeftPanelCollapsed(false)}
           onStartResize={startResize}

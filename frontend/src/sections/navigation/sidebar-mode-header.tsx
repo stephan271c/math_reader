@@ -2,7 +2,7 @@
 
 import { ArrowLeft, FolderOpen, SquarePen } from "lucide-react";
 
-import { SettingsDialog } from "@/components/settings-dialog";
+import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import { Button } from "@/components/ui/button";
 
 interface ThreadsHeaderProps {

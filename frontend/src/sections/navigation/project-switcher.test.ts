@@ -451,8 +451,13 @@ test("rename blur saves once and escape cancels without saving", async () => {
   assert.ok(view.getByRole("button", { name: "Rename project Blur Saved" }));
 });
 
-test("rename failure followed by blur is not swallowed", async () => {
+test("rename failure followed by blur is not swallowed", async (t) => {
   const renameCalls: Array<{ id: string; name: string }> = [];
+  const originalConsoleError = console.error;
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = () => {};
   const props = {
     activeProject: alpha,
     createProject: async (name: string) => projectFixture("created", name),

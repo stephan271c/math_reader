@@ -8,7 +8,7 @@ import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
 import { usePdfViewerActions } from "@/providers/PdfViewer";
-import { CitationButton } from "@/components/thread/citation-button";
+import { CitationButton } from "@/sections/chat/thread/citation-button";
 import { useAssistantCitations } from "./use-assistant-citations";
 
 const emptyStatementCitationTargetsByDocument: Record<

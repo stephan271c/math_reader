@@ -18,7 +18,7 @@ async function expectWorkspaceFullscreen(page: Page, fullscreen: boolean) {
     .toBe(fullscreen ? "reader-workspace" : null);
 }
 
-test("workspace layout controls resize, collapse, fullscreen, and mobile sheets", async ({
+test("workspace layout controls resize, collapse, and fullscreen", async ({
   page,
 }) => {
   const runtimeErrors: string[] = [];
@@ -87,21 +87,11 @@ test("workspace layout controls resize, collapse, fullscreen, and mobile sheets"
   await page.keyboard.press("F11");
   await expectWorkspaceFullscreen(page, false);
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Open navigation panel" }).click();
-  await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
-  await page.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByRole("dialog", { name: "Navigation" })).toBeHidden();
-
-  await page.getByRole("button", { name: "Open chat panel" }).click();
-  await expect(page.getByRole("dialog", { name: "Chat" })).toBeVisible();
   const switchIds = await page
     .locator('[role="switch"]')
     .evaluateAll((switches) => switches.map((item) => item.id));
   expect(switchIds.every(Boolean)).toBe(true);
   expect(new Set(switchIds).size).toBe(switchIds.length);
-  await page.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByRole("dialog", { name: "Chat" })).toBeHidden();
   expect(
     runtimeErrors.some((message) =>
       message.includes("Maximum update depth exceeded"),

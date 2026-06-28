@@ -18,7 +18,6 @@ export const WORKSPACE_LAYOUT_STORAGE_KEYS = {
 } as const;
 
 export type WorkspaceResizeTarget = "left" | "right";
-export type ActiveMobilePanel = "navigation" | "chat" | null;
 
 export type WorkspacePanelWidths = {
   leftPanelWidth: number;
