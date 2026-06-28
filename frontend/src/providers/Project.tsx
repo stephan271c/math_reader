@@ -76,6 +76,9 @@ export interface ProjectWorkspace {
   activateProject: (project: ProjectRead) => void;
   createProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
+  isCreatingProject: boolean;
+  isDeletingProject: boolean;
+  isRenamingProject: boolean;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
 }
@@ -393,6 +396,16 @@ export function useProject(): ProjectWorkspace {
     [activeProjectId, apiUrl, queryClient],
   );
 
+  const isCreatingProject =
+    createProjectMutation.isPending &&
+    createProjectMutation.variables?.apiUrl === apiUrl;
+  const isDeletingProject =
+    deleteProjectMutation.isPending &&
+    deleteProjectMutation.variables?.apiUrl === apiUrl;
+  const isRenamingProject =
+    renameProjectMutation.isPending &&
+    renameProjectMutation.variables?.apiUrl === apiUrl;
+
   return useMemo<ProjectWorkspace>(
     () => ({
       apiUrl,
@@ -410,6 +423,9 @@ export function useProject(): ProjectWorkspace {
       activateProject,
       createProject,
       deleteProject,
+      isCreatingProject,
+      isDeletingProject,
+      isRenamingProject,
       renameProject,
       refreshProjectDocuments,
     }),
@@ -421,6 +437,9 @@ export function useProject(): ProjectWorkspace {
       createProject,
       deleteProject,
       documentIds,
+      isCreatingProject,
+      isDeletingProject,
+      isRenamingProject,
       projectDocuments,
       projectDocumentsLoaded,
       projects,

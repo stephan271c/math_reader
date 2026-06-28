@@ -54,6 +54,9 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     createProject,
     deleteProject,
     renameProject,
+    isCreatingProject,
+    isDeletingProject,
+    isRenamingProject,
     projects,
     projectDocuments,
     loading,
@@ -187,6 +190,9 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               activeProject={activeProject}
               createProject={createProject}
               deleteProject={deleteProject}
+              isCreatingProject={isCreatingProject}
+              isDeletingProject={isDeletingProject}
+              isRenamingProject={isRenamingProject}
               loading={loading}
               projectId={projectId}
               projects={projects}

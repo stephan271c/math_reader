@@ -30,6 +30,9 @@ interface ProjectSwitcherProps {
   activeProject: ProjectRead | null;
   createProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
+  isCreatingProject: boolean;
+  isDeletingProject: boolean;
+  isRenamingProject: boolean;
   loading: boolean;
   projectId: string;
   projects: ProjectRead[];
@@ -41,8 +44,6 @@ type ProjectSwitcherProject = {
   id: string;
   name: string;
 };
-
-type PendingOperation = "create" | "rename" | "delete" | null;
 
 function projectIdentity(project: ProjectRead): ProjectSwitcherProject {
   return { id: project.id, name: project.name };
@@ -60,26 +61,31 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const ignoreProjectRenameBlurRef = useRef(false);
   const [createDraftOpen, setCreateDraftOpen] = useState(false);
   const [createName, setCreateName] = useState("");
-  const [renamingProject, setRenamingProject] =
-    useState<ProjectSwitcherProject | null>(null);
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(
+    null,
+  );
   const [renameName, setRenameName] = useState("");
   const [pendingDeleteProject, setPendingDeleteProject] =
     useState<ProjectSwitcherProject | null>(null);
-  const [pendingOperation, setPendingOperation] =
-    useState<PendingOperation>(null);
 
   const activeProject = props.activeProject
     ? projectIdentity(props.activeProject)
     : null;
   const activeProjectId = activeProject?.id;
-  const activeProjectName = activeProject?.name;
+  const renamingProject = renamingProjectId
+    ? (props.projects.find((project) => project.id === renamingProjectId) ??
+      (props.activeProject?.id === renamingProjectId
+        ? props.activeProject
+        : null))
+    : null;
+  const renamingProjectExists = !!renamingProject;
   const requiresProject = !props.loading && props.projects.length === 0;
   const showingCreate = requiresProject || createDraftOpen;
-  const createPending = pendingOperation === "create";
-  const renamePending = pendingOperation === "rename";
-  const deletePending = pendingOperation === "delete";
+  const createPending = props.isCreatingProject;
+  const renamePending = props.isRenamingProject;
+  const deletePending = props.isDeletingProject;
   const projectControlId =
-    showingCreate || renamingProject ? "projectName" : "projectTitle";
+    showingCreate || renamingProjectId ? "projectName" : "projectTitle";
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,36 +100,22 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   }, [showingCreate]);
 
   useEffect(() => {
-    if (!renamingProject) return;
+    if (!renamingProjectId) return;
     const animationFrame = window.requestAnimationFrame(() => {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     });
     return () => window.cancelAnimationFrame(animationFrame);
-  }, [renamingProject?.id]);
+  }, [renamingProjectId]);
 
   useEffect(() => {
-    if (!renamingProject) return;
-    if (
-      !activeProjectId ||
-      activeProjectName === undefined ||
-      activeProjectId !== renamingProject.id
-    ) {
+    if (!renamingProjectId) return;
+    if (!renamingProjectExists || activeProjectId !== renamingProjectId) {
       ignoreProjectRenameBlurRef.current = true;
-      setRenamingProject(null);
+      setRenamingProjectId(null);
       setRenameName("");
-      return;
     }
-    if (activeProjectName !== renamingProject.name) {
-      setRenamingProject({ id: activeProjectId, name: activeProjectName });
-      setRenameName(activeProjectName);
-    }
-  }, [
-    activeProjectId,
-    activeProjectName,
-    renamingProject?.id,
-    renamingProject?.name,
-  ]);
+  }, [activeProjectId, renamingProjectExists, renamingProjectId]);
 
   useEffect(() => {
     if (requiresProject || createDraftOpen) return;
@@ -135,14 +127,9 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
     setCreateName("");
   };
 
-  const runIfMounted = (sideEffect: () => void) => {
-    if (!mountedRef.current) return;
-    sideEffect();
-  };
-
   const cancelRenameDraft = () => {
     ignoreProjectRenameBlurRef.current = true;
-    setRenamingProject(null);
+    setRenamingProjectId(null);
     setRenameName("");
   };
 
@@ -151,7 +138,6 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
     const name = normalizeProjectNameDraft(createName);
     if (!name || createPending) return;
 
-    setPendingOperation("create");
     try {
       await props.createProject(name);
       if (!mountedRef.current) return;
@@ -163,12 +149,6 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
         error instanceof Error ? error.message : "Project creation failed.";
       toast.error("Could not create project", {
         description: message,
-      });
-    } finally {
-      runIfMounted(() => {
-        setPendingOperation((current) =>
-          current === "create" ? null : current,
-        );
       });
     }
   };
@@ -184,13 +164,17 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const startRename = () => {
     if (!activeProject || props.loading || deletePending) return;
     ignoreProjectRenameBlurRef.current = false;
-    setRenamingProject(activeProject);
+    setRenamingProjectId(activeProject.id);
     setRenameName(activeProject.name);
   };
 
   const submitRenameDraft = async () => {
-    if (!renamingProject || renamePending) {
+    if (!renamingProjectId || renamePending) {
       ignoreProjectRenameBlurRef.current = false;
+      return;
+    }
+    if (!renamingProject) {
+      cancelRenameDraft();
       return;
     }
 
@@ -200,9 +184,8 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
       return;
     }
 
-    setPendingOperation("rename");
     try {
-      await props.renameProject(renamingProject.id, name);
+      await props.renameProject(renamingProjectId, name);
       if (!mountedRef.current) return;
       cancelRenameDraft();
     } catch (error) {
@@ -214,12 +197,6 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
         description: message,
       });
       ignoreProjectRenameBlurRef.current = false;
-    } finally {
-      runIfMounted(() => {
-        setPendingOperation((current) =>
-          current === "rename" ? null : current,
-        );
-      });
     }
   };
 
@@ -250,7 +227,6 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const confirmDelete = async () => {
     if (!pendingDeleteProject || deletePending) return;
     const targetProject = pendingDeleteProject;
-    setPendingOperation("delete");
     try {
       await props.deleteProject(targetProject.id);
       if (!mountedRef.current) return;
@@ -265,12 +241,6 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
         error instanceof Error ? error.message : "Project deletion failed.";
       toast.error("Could not delete project", {
         description: message,
-      });
-    } finally {
-      runIfMounted(() => {
-        setPendingOperation((current) =>
-          current === "delete" ? null : current,
-        );
       });
     }
   };
