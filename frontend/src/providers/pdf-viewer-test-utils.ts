@@ -41,8 +41,6 @@ export function createPdfViewerActionsTestValue(
     onViewerReady: () => {},
     openDocument: async () => {},
     openLocalDocument: async () => {},
-    refreshBackendDocumentChatAnchors: async () => {},
-    removeChatAnchorsForThread: () => {},
     retryUpload: () => {},
     setDocumentCurrentPage: () => {},
     subscribeToPdfViewportChanges: () => () => {},

@@ -20,6 +20,7 @@ import type {
   AnnotationCapability,
   DocumentManagerCapability,
 } from "./pdf-viewer/embedpdf-capabilities";
+import type { BackendDocumentOpenResult } from "./pdf-viewer/backend-document-open";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
 import { useDocumentOpenActions } from "./pdf-viewer/use-document-open-actions";
@@ -69,19 +70,16 @@ function createDocumentManager(
 function createOpenActionsHarness(options: {
   bufferCacheRef?: RefObject<Map<string, ArrayBuffer>>;
   docManager: DocumentManagerCapability;
-  fileCacheRef?: RefObject<Map<string, File>>;
   initialViewerState?: ViewerState;
   isProjectCurrent?: () => boolean;
-  openingRef?: RefObject<Set<string>>;
-  refreshBackendDocumentChatAnchors?: (documentId: string) => Promise<void>;
+  openingPromisesRef?: RefObject<Map<string, Promise<BackendDocumentOpenResult>>>;
   selectedDocumentIds?: string[][];
   syncFromManager?: () => void;
 }): {
   bufferCacheRef: RefObject<Map<string, ArrayBuffer>>;
   controls: ReturnType<typeof useDocumentOpenActions>;
-  fileCacheRef: RefObject<Map<string, File>>;
   getViewerState: () => ViewerState;
-  openingRef: RefObject<Set<string>>;
+  openingPromisesRef: RefObject<Map<string, Promise<BackendDocumentOpenResult>>>;
   selectedDocumentIds: string[][];
 } {
   let viewerState: ViewerState = options.initialViewerState ?? {
@@ -98,8 +96,9 @@ function createOpenActionsHarness(options: {
   };
   const bufferCacheRef =
     options.bufferCacheRef ?? createRef(new Map<string, ArrayBuffer>());
-  const fileCacheRef = options.fileCacheRef ?? createRef(new Map<string, File>());
-  const openingRef = options.openingRef ?? createRef(new Set<string>());
+  const openingPromisesRef =
+    options.openingPromisesRef ??
+    createRef(new Map<string, Promise<BackendDocumentOpenResult>>());
   const selectedDocumentIds = options.selectedDocumentIds ?? [];
   let controls!: ReturnType<typeof useDocumentOpenActions>;
 
@@ -111,19 +110,22 @@ function createOpenActionsHarness(options: {
       createProject: async () => ({ id: "project-1" }) as ProjectRead,
       docManagerRef: createRef(options.docManager),
       extractionSettings: extractionSettingsFixture(),
-      fileCacheRef,
-      getProjectOwnershipToken: () => ({ projectId: "project-1", revision: 1 }),
-      isProjectOwnershipTokenCurrent: () =>
+      getAdapterGeneration: () => 1,
+      getCurrentProjectId: () => "project-1",
+      isAdapterGenerationCurrent: () =>
         options.isProjectCurrent ? options.isProjectCurrent() : true,
-      openingRef,
-      refreshBackendDocumentChatAnchors:
-        options.refreshBackendDocumentChatAnchors ?? (async () => {}),
+      openingPromisesRef,
+      projectId: "project-1",
       refreshProjectDocuments: () => {},
+      removeLocalUpload: () => {},
+      setLocalUploadStatus: () => {},
+      setLocalUploadStatusForAttempt: () => false,
       setSelectedDocumentIds: (documentIds) => {
         selectedDocumentIds.push(documentIds);
       },
       setViewerState,
       syncFromManager: options.syncFromManager ?? (() => {}),
+      upsertLocalUpload: () => {},
       viewerDocumentsRef,
       viewerStateRef,
       waitForDocumentManager: async () => options.docManager,
@@ -136,9 +138,8 @@ function createOpenActionsHarness(options: {
   return {
     bufferCacheRef,
     controls,
-    fileCacheRef,
     getViewerState: () => viewerState,
-    openingRef,
+    openingPromisesRef,
     selectedDocumentIds,
   };
 }
@@ -314,7 +315,7 @@ test("openBackendDocument returns pdf-fetch-failed before viewer open is attempt
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { controls, getViewerState, openingRef } = createOpenActionsHarness({
+  const { controls, getViewerState, openingPromisesRef } = createOpenActionsHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
@@ -331,7 +332,7 @@ test("openBackendDocument returns pdf-fetch-failed before viewer open is attempt
     message: "PDF unavailable",
   });
   assert.equal(openBufferCalls, 0);
-  assert.equal(openingRef.current.has("backend-doc"), false);
+  assert.equal(openingPromisesRef.current.has("backend-doc"), false);
   assert.equal(getViewerState().documents["backend-doc"]?.status, "error");
   assert.equal(getViewerState().documents["backend-doc"]?.error, "PDF unavailable");
   assert.equal(consoleError.mock.callCount(), 1);
@@ -349,7 +350,7 @@ test("openBackendDocument returns viewer-open-failed after successful PDF fetch"
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { controls, getViewerState, openingRef } = createOpenActionsHarness({
+  const { controls, getViewerState, openingPromisesRef } = createOpenActionsHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
@@ -371,7 +372,7 @@ test("openBackendDocument returns viewer-open-failed after successful PDF fetch"
   });
   assert.equal(fetchCalls, 1);
   assert.equal(openBufferCalls, 1);
-  assert.equal(openingRef.current.has("backend-doc"), false);
+  assert.equal(openingPromisesRef.current.has("backend-doc"), false);
   assert.equal(getViewerState().documents["backend-doc"]?.status, "error");
   assert.equal(
     getViewerState().documents["backend-doc"]?.error,
@@ -389,17 +390,13 @@ test("openBackendDocument keeps successful open result when post-open sync throw
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  let refreshedBackendDocumentIds: string[] = [];
-  const { controls, getViewerState, openingRef } = createOpenActionsHarness({
+  const { controls, getViewerState, openingPromisesRef } = createOpenActionsHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
         return { toPromise: async () => undefined };
       },
     }),
-    refreshBackendDocumentChatAnchors: async (documentId) => {
-      refreshedBackendDocumentIds.push(documentId);
-    },
     syncFromManager: () => {
       throw new Error("Manager sync failed");
     },
@@ -413,86 +410,62 @@ test("openBackendDocument keeps successful open result when post-open sync throw
     viewerDocumentId: "backend-doc",
   });
   assert.equal(openBufferCalls, 1);
-  assert.equal(openingRef.current.has("backend-doc"), false);
-  assert.deepEqual(refreshedBackendDocumentIds, ["backend-doc"]);
+  assert.equal(openingPromisesRef.current.has("backend-doc"), false);
   assert.notEqual(getViewerState().documents["backend-doc"]?.status, "error");
   assert.equal(getViewerState().documents["backend-doc"]?.error, null);
   assert.equal(consoleError.mock.callCount(), 1);
 });
 
-test("openBackendDocument keeps successful open result when chat-anchor refresh throws", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const consoleError = t.mock.method(console, "error", () => {});
-  globalThis.fetch = async () =>
-    new Response(new Uint8Array([1, 2, 3]), { status: 200 });
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  let openBufferCalls = 0;
-  let syncCalls = 0;
-  const { controls, getViewerState, openingRef } = createOpenActionsHarness({
-    docManager: createDocumentManager({
-      openDocumentBuffer: () => {
-        openBufferCalls += 1;
-        return { toPromise: async () => undefined };
-      },
-    }),
-    refreshBackendDocumentChatAnchors: async () => {
-      throw new Error("Chat anchor refresh failed");
-    },
-    syncFromManager: () => {
-      syncCalls += 1;
-    },
-  });
-
-  const result = await controls.openBackendDocument(documentFixture("backend-doc"));
-
-  assert.deepEqual(result, {
-    ok: true,
-    status: "opened",
-    viewerDocumentId: "backend-doc",
-  });
-  assert.equal(openBufferCalls, 1);
-  assert.equal(syncCalls, 1);
-  assert.equal(openingRef.current.has("backend-doc"), false);
-  assert.notEqual(getViewerState().documents["backend-doc"]?.status, "error");
-  assert.equal(getViewerState().documents["backend-doc"]?.error, null);
-  assert.equal(consoleError.mock.callCount(), 1);
-});
-
-test("openBackendDocument returns open-in-progress when the backend id is already opening", async (t) => {
+test("openBackendDocument dedupes concurrent opens with a shared promise", async (t) => {
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;
+  const pdfResponse = createDeferred<Response>();
   globalThis.fetch = async () => {
     fetchCalls += 1;
-    throw new Error("fetch should not run");
+    return pdfResponse.promise;
   };
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const openingRef = createRef(new Set(["backend-doc"]));
-  const { controls, getViewerState } = createOpenActionsHarness({
+  let opened = false;
+  const { controls, getViewerState, openingPromisesRef } =
+    createOpenActionsHarness({
     docManager: createDocumentManager({
+      isDocumentOpen: (documentId) => opened && documentId === "backend-doc",
       openDocumentBuffer: () => {
         openBufferCalls += 1;
-        return { toPromise: async () => undefined };
+        return {
+          toPromise: async () => {
+            opened = true;
+          },
+        };
       },
     }),
-    openingRef,
   });
 
-  const result = await controls.openBackendDocument(documentFixture("backend-doc"));
+  const firstOpen = controls.openBackendDocument(documentFixture("backend-doc"));
+  await waitFor(() => assert.equal(fetchCalls, 1));
+  const secondOpen = controls.openBackendDocument(documentFixture("backend-doc"));
+  assert.equal(openingPromisesRef.current.has("backend-doc"), true);
+  pdfResponse.resolve(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
 
-  assert.deepEqual(result, {
-    ok: false,
-    reason: "open-in-progress",
-    message: "Document is already opening.",
-  });
-  assert.equal(fetchCalls, 0);
-  assert.equal(openBufferCalls, 0);
-  assert.equal(openingRef.current.has("backend-doc"), true);
-  assert.equal(getViewerState().documents["backend-doc"], undefined);
+  assert.deepEqual(await Promise.all([firstOpen, secondOpen]), [
+    {
+      ok: true,
+      status: "opened",
+      viewerDocumentId: "backend-doc",
+    },
+    {
+      ok: true,
+      status: "opened",
+      viewerDocumentId: "backend-doc",
+    },
+  ]);
+  assert.equal(fetchCalls, 1);
+  assert.equal(openBufferCalls, 1);
+  assert.equal(openingPromisesRef.current.has("backend-doc"), false);
+  assert.notEqual(getViewerState().documents["backend-doc"], undefined);
 });
 
 test("openDocument keeps UI-safe fetch failure behavior", async (t) => {
@@ -592,14 +565,6 @@ test("closeDocument remains UI-safe when sync throws after manager close", async
   const bufferCacheRef = createRef(
     new Map<string, ArrayBuffer>([["backend-doc", new ArrayBuffer(3)]]),
   );
-  const fileCacheRef = createRef(
-    new Map<string, File>([
-      [
-        "backend-doc",
-        new File(["pdf"], "Backend.pdf", { type: "application/pdf" }),
-      ],
-    ]),
-  );
   let closeCalls = 0;
   const { controls } = createOpenActionsHarness({
     bufferCacheRef,
@@ -612,7 +577,6 @@ test("closeDocument remains UI-safe when sync throws after manager close", async
       }),
       isDocumentOpen: (documentId) => documentId === "backend-doc",
     }),
-    fileCacheRef,
     syncFromManager: () => {
       throw new Error("Manager sync failed");
     },
@@ -622,7 +586,6 @@ test("closeDocument remains UI-safe when sync throws after manager close", async
 
   assert.equal(closeCalls, 1);
   assert.equal(bufferCacheRef.current.has("backend-doc"), false);
-  assert.equal(fileCacheRef.current.has("backend-doc"), false);
   assert.equal(consoleError.mock.callCount(), 1);
 });
 
@@ -641,10 +604,10 @@ test("stale project completion avoids post-stale open side effects", async (t) =
   let isProjectCurrent = true;
   let openBufferCalls = 0;
   const syncEvents: string[] = [];
-  const refreshedBackendDocumentIds: string[] = [];
-  const openingRef = createRef(new Set<string>());
+  const openingPromisesRef = createRef(
+    new Map<string, Promise<BackendDocumentOpenResult>>(),
+  );
   const bufferCacheRef = createRef(new Map<string, ArrayBuffer>());
-  const fileCacheRef = createRef(new Map<string, File>());
   const selectedDocumentIds: string[][] = [];
   const {
     controls,
@@ -658,12 +621,8 @@ test("stale project completion avoids post-stale open side effects", async (t) =
         return { toPromise: async () => undefined };
       },
     }),
-    fileCacheRef,
     isProjectCurrent: () => isProjectCurrent,
-    openingRef,
-    refreshBackendDocumentChatAnchors: async (documentId) => {
-      refreshedBackendDocumentIds.push(documentId);
-    },
+    openingPromisesRef,
     selectedDocumentIds,
     syncFromManager: () => {
       syncEvents.push("sync");
@@ -673,7 +632,7 @@ test("stale project completion avoids post-stale open side effects", async (t) =
   const openResult = controls.openBackendDocument(documentFixture("backend-doc"));
   await waitFor(() => assert.equal(fetchCalls, 1));
   assert.deepEqual(recordedSelectedDocumentIds, [["backend-doc"]]);
-  assert.equal(openingRef.current.has("backend-doc"), true);
+  assert.equal(openingPromisesRef.current.has("backend-doc"), true);
 
   isProjectCurrent = false;
   pdfResponse.resolve(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
@@ -685,11 +644,9 @@ test("stale project completion avoids post-stale open side effects", async (t) =
   });
   assert.equal(openBufferCalls, 0);
   assert.deepEqual(recordedSelectedDocumentIds, [["backend-doc"]]);
-  assert.equal(openingRef.current.has("backend-doc"), false);
+  assert.equal(openingPromisesRef.current.has("backend-doc"), false);
   assert.equal(bufferCacheRef.current.size, 0);
-  assert.equal(fileCacheRef.current.size, 0);
   assert.deepEqual(syncEvents, []);
-  assert.deepEqual(refreshedBackendDocumentIds, []);
   assert.equal(getViewerState().documents["backend-doc"]?.status, "loading");
   assert.equal(toast.getToasts().length, toastCount);
 });

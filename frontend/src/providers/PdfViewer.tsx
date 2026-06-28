@@ -5,7 +5,6 @@ import {
   use,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,7 +23,8 @@ import {
   openViewerDocumentIdForBackendId,
 } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import { useProject, useSelection } from "@/providers/Project";
+import { useProject } from "@/providers/Project";
+import { useSelection } from "@/providers/selection";
 import type {
   AnnotationAutosaveCapabilities,
   AnnotationCapability,
@@ -32,8 +32,8 @@ import type {
   ExportCapability,
   PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
+import type { BackendDocumentOpenResult } from "./pdf-viewer/backend-document-open";
 import { useAnnotationAutosave } from "./pdf-viewer/use-annotation-autosave";
-import { useChatAnchors } from "./pdf-viewer/use-chat-anchors";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
 import { useDocumentOpenActions } from "./pdf-viewer/use-document-open-actions";
 import { useProjectDocumentHydration } from "./pdf-viewer/use-project-document-hydration";
@@ -71,9 +71,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const viewportRef = useRef<ViewportCapability | null>(null);
   const exportRef = useRef<ExportCapability | null>(null);
   const hydratedProjectRef = useRef<string | null>(null);
-  const openingRef = useRef<Set<string>>(new Set());
+  const adapterGenerationRef = useRef(0);
+  const openingPromisesRef = useRef<
+    Map<string, Promise<BackendDocumentOpenResult>>
+  >(new Map());
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const fileCacheRef = useRef<Map<string, File>>(new Map());
   const documentManagerWaitersRef = useRef<
     Set<(docManager: DocumentManagerCapability | null) => void>
   >(new Set());
@@ -87,15 +89,29 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     setSelectedDocumentIds,
     activateProject,
     createProject,
-    getProjectOwnershipToken,
-    isProjectOwnershipTokenCurrent,
-    registerProjectTransitionResetHandler,
     refreshProjectDocuments,
   } = useProject();
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
   const searchParams = useSearchParams();
   const hasDocumentIdsQuery = searchParams.has("documentIds");
   const persistedWorkspace = useWorkspaceStateStore((state) =>
     projectId ? state.projects[projectId] : undefined,
+  );
+  const resetTransientWorkspaceState = useWorkspaceStateStore(
+    (state) => state.resetTransientWorkspaceState,
+  );
+  const upsertLocalUpload = useWorkspaceStateStore(
+    (state) => state.upsertLocalUpload,
+  );
+  const setLocalUploadStatus = useWorkspaceStateStore(
+    (state) => state.setLocalUploadStatus,
+  );
+  const setLocalUploadStatusForAttempt = useWorkspaceStateStore(
+    (state) => state.setLocalUploadStatusForAttempt,
+  );
+  const removeLocalUpload = useWorkspaceStateStore(
+    (state) => state.removeLocalUpload,
   );
   const extractionSettings = useExtractionSettings();
   const { pendingSelection, setPendingSelection } = useSelection();
@@ -124,14 +140,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const viewerKey = projectId || "no-project";
 
   const {
-    chatAnchorsByDocument,
-    clearChatAnchors,
-    clearChatAnchorsForViewerDocument,
-    refreshBackendDocumentChatAnchors,
-    removeChatAnchorsForThread,
-  } = useChatAnchors({ apiUrl, viewerDocumentsRef });
-
-  const {
     clearDocumentHighlights,
     clearHighlightState,
     highlightOpenDocumentRegions,
@@ -150,7 +158,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearDocumentHighlights,
     highlightRefs,
     restoreDocumentHighlights,
-    setViewerState,
     viewerState,
     viewerDocumentsRef,
   });
@@ -172,7 +179,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       annotationAutosaveRef,
       annotationRef,
       clearAnnotationAutosaveState,
-      clearChatAnchorsForDocument: clearChatAnchorsForViewerDocument,
       clearDocumentCurrentPage,
       clearDocumentHighlights,
       clearPendingSelectionForDocument,
@@ -186,6 +192,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       seedDocumentCurrentPage,
       selectedDocumentIdsLengthRef,
       handleDocumentPageChange,
+      removeLocalUpload,
       setIsReady,
       setSelectedDocumentIds,
       setViewerState,
@@ -224,6 +231,16 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     [onViewerReady, resolveDocumentManagerWaiters],
   );
 
+  const getAdapterGeneration = useCallback(
+    () => adapterGenerationRef.current,
+    [],
+  );
+  const isAdapterGenerationCurrent = useCallback(
+    (generation: number) => adapterGenerationRef.current === generation,
+    [],
+  );
+  const getCurrentProjectId = useCallback(() => projectIdRef.current, []);
+
   const {
     activateDocument,
     closeDocument,
@@ -239,15 +256,19 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     createProject,
     docManagerRef,
     extractionSettings,
-    fileCacheRef,
-    getProjectOwnershipToken,
-    isProjectOwnershipTokenCurrent,
-    openingRef,
-    refreshBackendDocumentChatAnchors,
+    getAdapterGeneration,
+    getCurrentProjectId,
+    isAdapterGenerationCurrent,
+    openingPromisesRef,
+    projectId,
     refreshProjectDocuments,
+    removeLocalUpload,
+    setLocalUploadStatus,
+    setLocalUploadStatusForAttempt,
     setSelectedDocumentIds,
     setViewerState,
     syncFromManager,
+    upsertLocalUpload,
     viewerDocumentsRef,
     viewerStateRef,
     waitForDocumentManager,
@@ -295,37 +316,35 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     exportRef.current = null;
     scrollRef.current = null;
     viewportRef.current = null;
-    openingRef.current.clear();
+    openingPromisesRef.current.clear();
     hydratedProjectRef.current = null;
     cancelPendingSelectionRequests();
-    setPendingSelection(null);
+    resetTransientWorkspaceState();
     setIsReady(false);
     annotationRef.current = null;
     clearHighlightState();
     bufferCacheRef.current.clear();
-    fileCacheRef.current.clear();
-    clearChatAnchors();
     resetViewerDocuments();
   }, [
     cancelPendingSelectionRequests,
     clearAutosaveTimers,
-    clearChatAnchors,
     clearHighlightState,
     clearSubscriptions,
     resetViewerDocuments,
-    setPendingSelection,
+    resetTransientWorkspaceState,
   ]);
 
-  useLayoutEffect(() => {
-    return registerProjectTransitionResetHandler("viewerState", () => {
-      resetProjectViewerState();
-    });
-  }, [registerProjectTransitionResetHandler, resetProjectViewerState]);
+  useEffect(() => {
+    adapterGenerationRef.current += 1;
+    resetProjectViewerState();
+  }, [apiUrl, projectId, resetProjectViewerState]);
 
   useProjectDocumentHydration({
     activateDocument,
+    getAdapterGeneration,
     hasDocumentIdsQuery,
     hydratedProjectRef,
+    isAdapterGenerationCurrent,
     isReady,
     openDocument,
     persistedWorkspace,
@@ -416,11 +435,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       viewerRef,
       viewerState,
       currentPageByDocument,
-      chatAnchorsByDocument,
       isReady,
     }),
     [
-      chatAnchorsByDocument,
       currentPageByDocument,
       isReady,
       viewerKey,
@@ -431,8 +448,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const actionsValue = useMemo<PdfViewerActionsContextValue>(
     () => ({
       onViewerReady: handleViewerReady,
-      refreshBackendDocumentChatAnchors,
-      removeChatAnchorsForThread,
       openDocument,
       openLocalDocument,
       retryUpload,
@@ -461,8 +476,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       handleViewerReady,
       openDocument,
       openLocalDocument,
-      refreshBackendDocumentChatAnchors,
-      removeChatAnchorsForThread,
       retryUpload,
       setDocumentCurrentPage,
       subscribeToPdfViewportChanges,

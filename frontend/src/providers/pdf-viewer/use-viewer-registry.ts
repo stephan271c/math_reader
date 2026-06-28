@@ -37,7 +37,6 @@ interface UseViewerRegistryOptions {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   annotationRef: RefObject<AnnotationCapability | null>;
   clearAnnotationAutosaveState: (documentId: string) => void;
-  clearChatAnchorsForDocument: (documentId: string) => void;
   clearDocumentCurrentPage: (documentId: string) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   clearPendingSelectionForDocument: (documentId: string) => void;
@@ -46,6 +45,7 @@ interface UseViewerRegistryOptions {
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
   hydratedProjectRef: RefObject<string | null>;
   projectId: string;
+  removeLocalUpload: (tempId: string) => void;
   restorePendingDocumentPage: (documentId: string) => boolean;
   scheduleAnnotationAutosave: (documentId: string) => void;
   scrollRef: RefObject<ScrollCapability | null>;
@@ -105,7 +105,6 @@ export function useViewerRegistry({
   annotationAutosaveRef,
   annotationRef,
   clearAnnotationAutosaveState,
-  clearChatAnchorsForDocument,
   clearDocumentCurrentPage,
   clearDocumentHighlights,
   clearPendingSelectionForDocument,
@@ -114,6 +113,7 @@ export function useViewerRegistry({
   handleDocumentPageChange,
   hydratedProjectRef,
   projectId,
+  removeLocalUpload,
   restorePendingDocumentPage,
   scheduleAnnotationAutosave,
   scrollRef,
@@ -267,10 +267,10 @@ export function useViewerRegistry({
           });
           clearAnnotationAutosaveState(documentId);
           clearDocumentCurrentPage(documentId);
+          removeLocalUpload(documentId);
           setViewerState((current) =>
             applyViewerClosedDocument(current, documentId),
           );
-          clearChatAnchorsForDocument(documentId);
           syncFromManager();
         }),
         docManager.onActiveDocumentChanged(() => {
@@ -305,7 +305,6 @@ export function useViewerRegistry({
       annotationAutosaveRef,
       annotationRef,
       clearAnnotationAutosaveState,
-      clearChatAnchorsForDocument,
       clearDocumentCurrentPage,
       clearDocumentHighlights,
       clearPendingSelectionForDocument,
@@ -314,6 +313,7 @@ export function useViewerRegistry({
       exportRef,
       handleDocumentPageChange,
       registerDocumentError,
+      removeLocalUpload,
       restorePendingDocumentPage,
       scheduleAnnotationAutosave,
       scrollRef,

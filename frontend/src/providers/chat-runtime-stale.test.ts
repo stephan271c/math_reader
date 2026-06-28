@@ -1,0 +1,352 @@
+import "@/test/dom-test-setup";
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { flushSync } from "react-dom";
+import { act, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
+
+import type { ChatThread, Message } from "@/lib/chat-types";
+import { queryKeys } from "@/lib/query-keys";
+import {
+  apiUrl,
+  assistantMessage,
+  createDeferred,
+  createQueryClient,
+  defaultFetchResponse,
+  humanMessage,
+  initialWorkspaceData,
+  installFetchMock,
+  renderRuntime,
+  runContext,
+  threadFixture,
+  type ProjectControls,
+  type RouteControls,
+  type RuntimeControls,
+  type RuntimeSnapshot,
+} from "./chat-runtime-test-utils";
+
+test("stale run failure does not rollback cache after a newer run starts", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  const initialMessages = [
+    humanMessage("human-old", "old prompt"),
+    assistantMessage("assistant-old", "old answer"),
+  ];
+  queryClient.setQueryData(
+    queryKeys.threadMessages(apiUrl, "thread-1"),
+    initialMessages,
+  );
+  const rerunFailure = createDeferred<Response>();
+  let runtimeControls: RuntimeControls | null = null;
+  const originalFetch = globalThis.fetch;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname ===
+        "/api/v1/chat/threads/thread-1/messages/assistant-old/rerun/stream"
+    ) {
+      return rerunFailure.promise;
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      return new Promise<Response>(() => {});
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.rerun("assistant-old", runContext("project-1"));
+  });
+
+  assert.deepEqual(
+    queryClient
+      .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-1"))
+      ?.map((message) => message.id),
+    ["human-old"],
+  );
+
+  await act(async () => {
+    runtimeControls?.submit(
+      { messages: [humanMessage("human-new", "new prompt")] },
+      {
+        context: runContext("project-1"),
+      },
+    );
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-1"))
+        ?.map((message) => message.id),
+      ["human-old", "human-new"],
+    ),
+  );
+
+  await act(async () => {
+    rerunFailure.reject(new Error("late rerun failure"));
+    await rerunFailure.promise.catch(() => {});
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-1"))
+        ?.map((message) => message.id),
+      ["human-old", "human-new"],
+    ),
+  );
+});
+
+test("first submit does not expose a thread resolved after project switch", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const createThread = createDeferred<Response>();
+  const urlUpdates: string[] = [];
+  let projectControls: ProjectControls | null = null;
+  let runtimeControls: RuntimeControls | null = null;
+  const originalFetch = globalThis.fetch;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return createThread.promise;
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+    }).toString(),
+    onProjectControls: (controls) => {
+      projectControls = controls;
+    },
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onUrlUpdate: (event) => {
+      urlUpdates.push(event.searchParams.toString());
+    },
+    queryClient,
+  });
+
+  await waitFor(() => {
+    assert.ok(projectControls);
+    assert.ok(runtimeControls);
+  });
+
+  await act(async () => {
+    runtimeControls?.submit(
+      { messages: [humanMessage("human-first", "first prompt")] },
+      {
+        context: runContext("project-1"),
+      },
+    );
+  });
+
+  await act(async () => {
+    flushSync(() => {
+      projectControls?.setProjectId("project-2");
+    });
+  });
+
+  const staleThread = threadFixture("thread-stale", "project-1");
+  await act(async () => {
+    createThread.resolve(Response.json(staleThread));
+    await createThread.promise;
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-stale")),
+    undefined,
+  );
+  assert.equal(
+    queryClient
+      .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
+      ?.some((thread) => thread.id === "thread-stale"),
+    false,
+  );
+  assert.equal(
+    urlUpdates.some(
+      (searchParams) =>
+        new URLSearchParams(searchParams).get("threadId") === "thread-stale",
+    ),
+    false,
+  );
+});
+
+const staleCreateFailureScopes = [
+  {
+    name: "project switch",
+    switchScope: async ({
+      projectControls,
+    }: {
+      projectControls: ProjectControls | null;
+      routeControls: RouteControls | null;
+      urlUpdates: string[];
+    }) => {
+      flushSync(() => {
+        projectControls?.setProjectId("project-2");
+      });
+    },
+  },
+  {
+    name: "API URL switch",
+    switchScope: async ({
+      routeControls,
+      urlUpdates,
+    }: {
+      projectControls: ProjectControls | null;
+      routeControls: RouteControls | null;
+      urlUpdates: string[];
+    }) => {
+      routeControls?.setApiUrl("http://api.changed.test");
+      await waitFor(() =>
+        assert.equal(
+          urlUpdates.some(
+            (searchParams) =>
+              new URLSearchParams(searchParams).get("apiUrl") ===
+              "http://api.changed.test",
+          ),
+          true,
+        ),
+      );
+    },
+  },
+] as const;
+
+for (const { name, switchScope } of staleCreateFailureScopes) {
+  test(`stale first submit create failure after ${name} does not log or toast`, async (t) => {
+    const initialData = initialWorkspaceData("project-1");
+    const queryClient = createQueryClient(initialData);
+    const createThread = createDeferred<Response>();
+    const consoleErrors: unknown[][] = [];
+    const snapshots: RuntimeSnapshot[] = [];
+    const toastCount = toast.getToasts().length;
+    const urlUpdates: string[] = [];
+    let projectControls: ProjectControls | null = null;
+    let routeControls: RouteControls | null = null;
+    let runtimeControls: RuntimeControls | null = null;
+    const originalConsoleError = console.error;
+
+    t.after(() => {
+      console.error = originalConsoleError;
+    });
+    console.error = (...args: unknown[]) => {
+      consoleErrors.push(args);
+    };
+    installFetchMock(t, (request) => {
+      const url = new URL(request.url);
+      if (
+        request.method === "POST" &&
+        url.pathname === "/api/v1/projects/project-1/chat/threads"
+      ) {
+        return createThread.promise;
+      }
+      const defaultResponse = defaultFetchResponse(request);
+      if (defaultResponse) {
+        return defaultResponse;
+      }
+      return new Response("Unexpected request", { status: 500 });
+    });
+
+    renderRuntime({
+      initialData,
+      initialSearchParams: new URLSearchParams({
+        apiUrl,
+        assistantId: "assistant-1",
+        projectId: "project-1",
+      }).toString(),
+      onProjectControls: (controls) => {
+        projectControls = controls;
+      },
+      onRouteControls: (controls) => {
+        routeControls = controls;
+      },
+      onRuntimeControls: (controls) => {
+        runtimeControls = controls;
+      },
+      onRuntimeSnapshot: (snapshot) => {
+        snapshots.push(snapshot);
+      },
+      onUrlUpdate: (event) => {
+        urlUpdates.push(event.searchParams.toString());
+      },
+      queryClient,
+    });
+
+    await waitFor(() => {
+      assert.ok(projectControls);
+      assert.ok(routeControls);
+      assert.ok(runtimeControls);
+    });
+
+    await act(async () => {
+      runtimeControls?.submit(
+        { messages: [humanMessage("human-first", "first prompt")] },
+        {
+          context: runContext("project-1"),
+        },
+      );
+    });
+
+    await act(async () => {
+      await switchScope({ projectControls, routeControls, urlUpdates });
+      createThread.reject(new Error("stale create failed"));
+      await createThread.promise.catch(() => {});
+    });
+
+    await waitFor(() => {
+      assert.equal(snapshots.at(-1)?.error, null);
+      assert.equal(snapshots.at(-1)?.isLoading, false);
+    });
+    assert.equal(toast.getToasts().length, toastCount);
+    assert.equal(
+      consoleErrors.some((args) => args[0] === "Chat request failed"),
+      false,
+    );
+  });
+}

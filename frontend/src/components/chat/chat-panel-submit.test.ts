@@ -230,9 +230,6 @@ test("chat panel submit with active project executes submit side effects in orde
   });
   assert.deepEqual(submittedPayload, { messages: [expectedMessage] });
   assert.equal(submittedOptions?.context, context);
-  assert.deepEqual(submittedOptions?.optimisticValues?.({ messages: [] }), {
-    messages: [expectedMessage],
-  });
   assert.deepEqual(state, {
     activeRunHumanMessageId: "h1",
     assistantTextReceived: false,

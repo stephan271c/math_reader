@@ -81,8 +81,6 @@ const stablePdfActions = createPdfViewerActionsTestValue();
 
 function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
   return {
-    chatAnchorsByDocument:
-      stateVersion === 0 ? {} : { "doc-1": [] },
     currentPageByDocument:
       stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
     isReady: stateVersion > 0,
@@ -171,7 +169,6 @@ test("viewer registry does not register annotation autosave without export capab
       annotationAutosaveRef,
       annotationRef,
       clearAnnotationAutosaveState: () => {},
-      clearChatAnchorsForDocument: () => {},
       clearDocumentCurrentPage: () => {},
       clearDocumentHighlights: () => {},
       clearPendingSelectionForDocument: () => {},
@@ -180,6 +177,7 @@ test("viewer registry does not register annotation autosave without export capab
       handleDocumentPageChange: () => {},
       hydratedProjectRef: createRef<string | null>(null),
       projectId: "project-1",
+      removeLocalUpload: () => {},
       restorePendingDocumentPage: () => false,
       scheduleAnnotationAutosave: (documentId) => {
         scheduledDocumentId = documentId;

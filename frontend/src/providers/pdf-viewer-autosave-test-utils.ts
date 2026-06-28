@@ -1,22 +1,14 @@
 import assert from "node:assert/strict";
-import {
-  createElement,
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-} from "react";
+import { createElement, type RefObject } from "react";
 import { render } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import {
-  applyAnnotationSaveQueued,
-  applyAnnotationSaveStarted,
   applyLocalUploadFailed,
   applyLocalUploadStarted,
   applyLocalUploadSynced,
   createLocalUploadViewerDocumentSnapshot,
-  type ViewerDocumentAnnotationSaveState,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type {
@@ -39,52 +31,6 @@ export const annotationCapability: AnnotationCapability = {
     createAnnotation: () => ({}),
   }),
 };
-
-export function annotationStatus(
-  state: ViewerState,
-): ViewerDocumentAnnotationSaveState["status"] | undefined {
-  return state.documents["doc-1"]?.annotationSave.status;
-}
-
-export function annotationSaveRevision(state: ViewerState): number | undefined {
-  const annotationSave = state.documents["doc-1"]?.annotationSave;
-  return annotationSave && "revision" in annotationSave
-    ? annotationSave.revision
-    : undefined;
-}
-
-export function createAutosaveState(): {
-  getViewerState: () => ViewerState;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
-} {
-  let viewerState: ViewerState = applyAnnotationSaveQueued(
-    applyAnnotationSaveStarted(
-      {
-        activeDocumentId: "doc-1",
-        openDocumentIds: ["doc-1"],
-        documents: {
-          "doc-1": createLocalUploadViewerDocumentSnapshot({
-            viewerId: "doc-1",
-            name: "Document.pdf",
-            status: "loaded",
-            error: null,
-            upload: { status: "synced", backendDocumentId: "backend-doc-1" },
-          }),
-        },
-      },
-      "doc-1",
-    ),
-    "doc-1",
-  );
-  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
-    viewerState = typeof action === "function" ? action(viewerState) : action;
-  };
-
-  return {
-    getViewerState: () => viewerState,
-    setViewerState,
-  };
-}
 
 export function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
@@ -145,31 +91,24 @@ export function createAutosaveHarness({
   exportApi = exportCapability,
   highlightRefs = {},
   restoreDocumentHighlights = () => {},
-  queueStateUpdates = false,
   uploadState = "synced",
 }: {
   annotation?: AnnotationCapability | null;
   clearDocumentHighlights?: (target: ClearDocumentHighlightsTarget) => void;
   exportApi?: ExportCapability | null;
   highlightRefs?: Record<string, ViewerHighlightAnnotationRef[]>;
-  queueStateUpdates?: boolean;
   restoreDocumentHighlights?: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
   uploadState?: AutosaveUploadStatus;
 } = {}): {
-  annotationRef: RefObject<AnnotationCapability | null>;
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   controls: AutosaveControls;
-  exportRef: RefObject<ExportCapability | null>;
-  flushQueuedStateUpdates: () => void;
   getViewerState: () => ViewerState;
-  queuedStateUpdateCount: () => number;
   replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
     backendDocumentId: string,
   ) => void;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
   setUploadStatus: (status: AutosaveUploadStatus) => void;
 } {
   let viewerState: ViewerState = {
@@ -179,42 +118,20 @@ export function createAutosaveHarness({
       "doc-1": createAutosaveHarnessDocument(uploadState),
     },
   };
-  const viewerStateRef = createRef(viewerState);
   const viewerDocumentsRef = createRef(viewerState.documents);
-  const queuedStateUpdates: SetStateAction<ViewerState>[] = [];
-  let renderedHarness: ReturnType<typeof render> | null = null;
-  const commitViewerState = (nextState: ViewerState) => {
-    viewerState = nextState;
-    viewerStateRef.current = viewerState;
-    viewerDocumentsRef.current = viewerState.documents;
-    renderedHarness?.rerender(createElement(Harness));
-  };
-  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
-    if (queueStateUpdates) {
-      queuedStateUpdates.push(action);
-      return;
-    }
-    commitViewerState(
-      typeof action === "function" ? action(viewerState) : action,
-    );
-  };
-  const flushQueuedStateUpdates = () => {
-    while (queuedStateUpdates.length) {
-      const action = queuedStateUpdates.shift();
-      assert.ok(action);
-      commitViewerState(
-        typeof action === "function" ? action(viewerState) : action,
-      );
-    }
-  };
-  const annotationRef = createRef<AnnotationCapability | null>(annotation);
-  const exportRef = createRef<ExportCapability | null>(exportApi);
   const annotationAutosaveRef =
     createRef<AnnotationAutosaveCapabilities | null>(
       annotation && exportApi ? { annotation, exportApi } : null,
     );
   const highlightRefsRef = createRef(highlightRefs);
   let controls: AutosaveControls | null = null;
+  let renderedHarness: ReturnType<typeof render> | null = null;
+
+  function rerender(nextState: ViewerState) {
+    viewerState = nextState;
+    viewerDocumentsRef.current = viewerState.documents;
+    renderedHarness?.rerender(createElement(Harness));
+  }
 
   function Harness() {
     controls = useAnnotationAutosave({
@@ -223,7 +140,6 @@ export function createAutosaveHarness({
       clearDocumentHighlights,
       highlightRefs: highlightRefsRef,
       restoreDocumentHighlights,
-      setViewerState,
       viewerState,
       viewerDocumentsRef,
     });
@@ -234,13 +150,9 @@ export function createAutosaveHarness({
   assert.ok(controls);
 
   return {
-    annotationRef,
     annotationAutosaveRef,
     controls,
-    exportRef,
-    flushQueuedStateUpdates,
     getViewerState: () => viewerState,
-    queuedStateUpdateCount: () => queuedStateUpdates.length,
     replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
       backendDocumentId,
     ) => {
@@ -257,24 +169,24 @@ export function createAutosaveHarness({
           }),
         },
       };
-      viewerStateRef.current = viewerState;
     },
-    setViewerState,
     setUploadStatus: (status) => {
-      setViewerState((current) => {
-        if (status === "synced") {
-          return applyLocalUploadSynced(current, "doc-1", "backend-doc-1");
-        }
-        if (status === "error") {
-          return applyLocalUploadFailed(current, "doc-1", "Upload failed.");
-        }
-        return applyLocalUploadStarted(
-          current,
+      if (status === "synced") {
+        rerender(applyLocalUploadSynced(viewerState, "doc-1", "backend-doc-1"));
+        return;
+      }
+      if (status === "error") {
+        rerender(applyLocalUploadFailed(viewerState, "doc-1", "Upload failed."));
+        return;
+      }
+      rerender(
+        applyLocalUploadStarted(
+          viewerState,
           "doc-1",
           undefined,
           "upload-attempt-1",
-        );
-      });
+        ),
+      );
     },
   };
 }

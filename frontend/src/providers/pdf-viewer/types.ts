@@ -2,7 +2,7 @@ import type { ScrollToPageOptions } from "@embedpdf/plugin-scroll";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import type { RefObject } from "react";
 
-import type { DocumentChatAnchorRead, DocumentRead } from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/backend-api";
 import type { CurrentPdfPageContext } from "@/lib/chat-scope";
 import type {
   DrawableHighlightRegion,
@@ -22,10 +22,6 @@ export interface PdfViewportRect {
   };
 }
 
-export interface ChatAnchorRefreshOptions {
-  isCurrent?: () => boolean;
-}
-
 export type ClearDocumentHighlightsTarget =
   | { type: "all" }
   | { type: "backend"; backendDocumentId: string }
@@ -42,17 +38,11 @@ export interface PdfViewerStateContextValue {
   viewerRef: RefObject<PDFViewerRef | null>;
   viewerState: ViewerState;
   currentPageByDocument: Record<string, number>;
-  chatAnchorsByDocument: Record<string, DocumentChatAnchorRead[]>;
   isReady: boolean;
 }
 
 export interface PdfViewerActionsContextValue {
   onViewerReady: (registry: PluginRegistry) => void;
-  refreshBackendDocumentChatAnchors: (
-    backendDocumentId: string,
-    options?: ChatAnchorRefreshOptions,
-  ) => Promise<void>;
-  removeChatAnchorsForThread: (threadId: string) => void;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,

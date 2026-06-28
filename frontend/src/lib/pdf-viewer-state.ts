@@ -8,38 +8,11 @@ export type ViewerDocumentUploadState =
   | { status: "synced"; backendDocumentId: string }
   | { status: "error"; message?: string };
 
-export type ViewerDocumentAnnotationPendingWork = "dirty" | "queued";
-
-export type ViewerDocumentAnnotationSaveState =
-  | { status: "idle"; revision?: number }
-  | { status: "dirty"; revision?: number }
-  | { status: "queued"; revision?: number }
-  | {
-      status: "saving";
-      operationId: string;
-      revision?: number;
-      pending?: ViewerDocumentAnnotationPendingWork;
-    }
-  | { status: "saved"; revision: number }
-  | { status: "error"; revision?: number }
-  | { status: "deferred-by-upload"; revision?: number; operationId?: string };
-
-export type ViewerDocumentIdleAnnotationSaveState = Extract<
-  ViewerDocumentAnnotationSaveState,
-  { status: "idle" }
->;
-
-type ViewerDocumentUploadDeferredAnnotationSaveState = Extract<
-  ViewerDocumentAnnotationSaveState,
-  { status: "idle" | "deferred-by-upload" }
->;
-
 interface ViewerDocumentSessionBase {
   id: string;
   name?: string;
   status: ViewerDocumentStatus;
   error: string | null;
-  annotationSave: ViewerDocumentAnnotationSaveState;
 }
 
 export interface ProjectViewerDocumentSession extends ViewerDocumentSessionBase {
@@ -51,13 +24,11 @@ export interface ProjectViewerDocumentSession extends ViewerDocumentSessionBase 
 export interface UploadingLocalViewerDocumentSession extends ViewerDocumentSessionBase {
   source: "local-upload";
   upload: { status: "uploading"; attemptId: string };
-  annotationSave: ViewerDocumentUploadDeferredAnnotationSaveState;
 }
 
 export interface FailedLocalViewerDocumentSession extends ViewerDocumentSessionBase {
   source: "local-upload";
   upload: { status: "error"; message?: string };
-  annotationSave: ViewerDocumentUploadDeferredAnnotationSaveState;
 }
 
 export interface SyncedLocalViewerDocumentSession extends ViewerDocumentSessionBase {
@@ -103,57 +74,6 @@ export function createViewerState(): ViewerState {
   };
 }
 
-function idleAnnotationSave(
-  revision?: number,
-): ViewerDocumentIdleAnnotationSaveState {
-  return revision === undefined
-    ? { status: "idle" }
-    : { status: "idle", revision };
-}
-
-function revisionForAnnotationSave(
-  annotationSave: ViewerDocumentAnnotationSaveState | undefined,
-): number | undefined {
-  return annotationSave && "revision" in annotationSave
-    ? annotationSave.revision
-    : undefined;
-}
-
-function annotationSaveForUploadTransition(
-  current: ViewerDocumentSession,
-  upload:
-    | UploadingLocalViewerDocumentSession["upload"]
-    | FailedLocalViewerDocumentSession["upload"],
-): ViewerDocumentUploadDeferredAnnotationSaveState;
-function annotationSaveForUploadTransition(
-  current: ViewerDocumentSession,
-  upload: SyncedLocalViewerDocumentSession["upload"],
-): ViewerDocumentAnnotationSaveState;
-function annotationSaveForUploadTransition(
-  current: ViewerDocumentSession,
-  upload: ViewerDocumentUploadState,
-): ViewerDocumentAnnotationSaveState {
-  if (upload.status !== "synced") {
-    const revision = revisionForAnnotationSave(current.annotationSave);
-    if (
-      current.annotationSave.status === "dirty" ||
-      current.annotationSave.status === "queued" ||
-      current.annotationSave.status === "saving" ||
-      current.annotationSave.status === "deferred-by-upload"
-    ) {
-      return deferredAnnotationSave(current.annotationSave);
-    }
-    return idleAnnotationSave();
-  }
-  if (current.annotationSave.status === "deferred-by-upload") {
-    const revision = revisionForAnnotationSave(current.annotationSave);
-    return revision === undefined
-      ? { status: "queued" }
-      : { status: "queued", revision };
-  }
-  return current.annotationSave;
-}
-
 function withLoadSnapshot(
   document: ViewerDocumentSession,
   load: ViewerDocumentLoadSnapshot,
@@ -184,7 +104,6 @@ export function createProjectViewerDocumentSnapshot(options: {
   name?: string;
   status: ViewerDocumentStatus;
   error: string | null;
-  annotationSave?: ViewerDocumentAnnotationSaveState;
 }): ProjectViewerDocumentSession {
   return {
     id: options.id,
@@ -194,7 +113,6 @@ export function createProjectViewerDocumentSnapshot(options: {
     source: "project",
     backendDocumentId: options.id,
     upload: { status: "idle" },
-    annotationSave: options.annotationSave ?? idleAnnotationSave(),
   };
 }
 
@@ -208,19 +126,16 @@ interface LocalUploadViewerDocumentSnapshotOptionsBase {
 export type UploadingLocalViewerDocumentSnapshotOptions =
   LocalUploadViewerDocumentSnapshotOptionsBase & {
     upload: UploadingLocalViewerDocumentSession["upload"];
-    annotationSave?: ViewerDocumentUploadDeferredAnnotationSaveState;
   };
 
 export type FailedLocalViewerDocumentSnapshotOptions =
   LocalUploadViewerDocumentSnapshotOptionsBase & {
     upload: FailedLocalViewerDocumentSession["upload"];
-    annotationSave?: ViewerDocumentUploadDeferredAnnotationSaveState;
   };
 
 export type SyncedLocalViewerDocumentSnapshotOptions =
   LocalUploadViewerDocumentSnapshotOptionsBase & {
     upload: SyncedLocalViewerDocumentSession["upload"];
-    annotationSave?: ViewerDocumentAnnotationSaveState;
   };
 
 export type LocalUploadViewerDocumentSnapshotOptions =
@@ -272,20 +187,17 @@ export function createLocalUploadViewerDocumentSnapshot(
     return {
       ...base,
       upload: options.upload,
-      annotationSave: options.annotationSave ?? idleAnnotationSave(),
     };
   }
   if (isFailedLocalViewerDocumentSnapshotOptions(options)) {
     return {
       ...base,
       upload: options.upload,
-      annotationSave: options.annotationSave ?? idleAnnotationSave(),
     };
   }
   return {
     ...base,
     upload: options.upload,
-    annotationSave: options.annotationSave ?? idleAnnotationSave(),
   };
 }
 
@@ -400,25 +312,6 @@ export function viewerDocumentMatchesBackendDocumentId(
   );
 }
 
-function requirePersistableDocument(
-  state: Pick<ViewerState, "documents">,
-  viewerDocumentId: string,
-  transitionName: string,
-): PersistableViewerDocumentSession {
-  const current = state.documents[viewerDocumentId];
-  if (!current) {
-    throw new Error(
-      `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires an existing persistable document.`,
-    );
-  }
-  if (!isPersistableViewerDocument(current)) {
-    throw new Error(
-      `Viewer state invariant violated: ${transitionName} for document "${viewerDocumentId}" requires a persistable document.`,
-    );
-  }
-  return current;
-}
-
 function applyLocalUploadStartedTransition(
   state: ViewerState,
   viewerDocumentId: string,
@@ -438,9 +331,6 @@ function applyLocalUploadStartedTransition(
       status: current?.status ?? "loaded",
       error: null,
       upload,
-      annotationSave: current
-        ? annotationSaveForUploadTransition(current, upload)
-        : idleAnnotationSave(),
     }),
   );
 }
@@ -479,7 +369,6 @@ export function applyLocalUploadSynced(
       status: current.status,
       error: null,
       upload,
-      annotationSave: annotationSaveForUploadTransition(current, upload),
     }),
   );
 }
@@ -504,218 +393,7 @@ export function applyLocalUploadFailed(
       status: current.status,
       error: current.error,
       upload,
-      annotationSave: annotationSaveForUploadTransition(current, upload),
     }),
-  );
-}
-
-function updateStrictAnnotationSave(
-  state: ViewerState,
-  viewerDocumentId: string,
-  transitionName: string,
-  nextAnnotationSave: (
-    current: PersistableViewerDocumentSession,
-  ) => ViewerDocumentAnnotationSaveState,
-): ViewerState {
-  const current = requirePersistableDocument(
-    state,
-    viewerDocumentId,
-    transitionName,
-  );
-  return upsertViewerDocument(state, {
-    ...current,
-    annotationSave: nextAnnotationSave(current),
-  });
-}
-
-function updateExistingAnnotationSave(
-  state: ViewerState,
-  viewerDocumentId: string,
-  nextAnnotationSave: (
-    current: PersistableViewerDocumentSession,
-  ) => ViewerDocumentAnnotationSaveState,
-): ViewerState {
-  const current = state.documents[viewerDocumentId];
-  if (!current) return state;
-  if (!isPersistableViewerDocument(current)) {
-    return upsertViewerDocument(state, {
-      ...current,
-      annotationSave: deferredAnnotationSave(current.annotationSave),
-    });
-  }
-  return upsertViewerDocument(state, {
-    ...current,
-    annotationSave: nextAnnotationSave(current),
-  });
-}
-
-function deferredAnnotationSave(
-  current: ViewerDocumentAnnotationSaveState,
-): ViewerDocumentUploadDeferredAnnotationSaveState {
-  const revision = revisionForAnnotationSave(current);
-  const operationId =
-    current.status === "saving" ? current.operationId : undefined;
-  return {
-    status: "deferred-by-upload",
-    ...(revision === undefined ? {} : { revision }),
-    ...(operationId === undefined ? {} : { operationId }),
-  };
-}
-
-function dirtyAnnotationSave(
-  current: ViewerDocumentAnnotationSaveState,
-): ViewerDocumentAnnotationSaveState {
-  const revision = revisionForAnnotationSave(current);
-  if (current.status === "saving") {
-    return current.pending === "queued"
-      ? current
-      : { ...current, pending: "dirty" };
-  }
-  return revision === undefined
-    ? { status: "dirty" }
-    : { status: "dirty", revision };
-}
-
-function queuedAnnotationSave(
-  current: ViewerDocumentAnnotationSaveState,
-): ViewerDocumentAnnotationSaveState {
-  const revision = revisionForAnnotationSave(current);
-  if (current.status === "saving") {
-    return { ...current, pending: "queued" };
-  }
-  return revision === undefined
-    ? { status: "queued" }
-    : { status: "queued", revision };
-}
-
-function pendingAnnotationSaveAfterCompletion(
-  current: ViewerDocumentAnnotationSaveState,
-  revision?: number,
-): ViewerDocumentAnnotationSaveState | null {
-  const nextRevision = revision ?? revisionForAnnotationSave(current);
-  const pendingStatus =
-    current.status === "saving" ? current.pending : current.status;
-  if (pendingStatus === "dirty") {
-    return nextRevision === undefined
-      ? { status: "dirty" }
-      : { status: "dirty", revision: nextRevision };
-  }
-  if (pendingStatus === "queued") {
-    return nextRevision === undefined
-      ? { status: "queued" }
-      : { status: "queued", revision: nextRevision };
-  }
-  return null;
-}
-
-export function applyAnnotationChanged(
-  state: ViewerState,
-  viewerDocumentId: string,
-): ViewerState {
-  return updateExistingAnnotationSave(state, viewerDocumentId, (current) =>
-    dirtyAnnotationSave(current.annotationSave),
-  );
-}
-
-export function applyAnnotationSaveQueued(
-  state: ViewerState,
-  viewerDocumentId: string,
-): ViewerState {
-  return updateExistingAnnotationSave(state, viewerDocumentId, (current) =>
-    queuedAnnotationSave(current.annotationSave),
-  );
-}
-
-export function applyAnnotationSaveStarted(
-  state: ViewerState,
-  viewerDocumentId: string,
-  operationId = `${viewerDocumentId}:annotation-save`,
-): ViewerState {
-  return updateStrictAnnotationSave(
-    state,
-    viewerDocumentId,
-    "annotation save start",
-    (current) =>
-      current.annotationSave.status === "saving"
-        ? current.annotationSave
-        : {
-            status: "saving",
-            operationId,
-            revision: revisionForAnnotationSave(current.annotationSave),
-          },
-  );
-}
-
-export function applyAnnotationSaveSucceeded(
-  state: ViewerState,
-  viewerDocumentId: string,
-  revision: number,
-): ViewerState {
-  return updateStrictAnnotationSave(
-    state,
-    viewerDocumentId,
-    "annotation save success",
-    (current) =>
-      pendingAnnotationSaveAfterCompletion(
-        current.annotationSave,
-        revision,
-      ) ?? {
-        status: "saved",
-        revision,
-      },
-  );
-}
-
-export function applyAnnotationSaveFailed(
-  state: ViewerState,
-  viewerDocumentId: string,
-): ViewerState {
-  return updateStrictAnnotationSave(
-    state,
-    viewerDocumentId,
-    "annotation save failure",
-    (current) =>
-      pendingAnnotationSaveAfterCompletion(current.annotationSave) ?? {
-        status: "error",
-        revision: revisionForAnnotationSave(current.annotationSave),
-      },
-  );
-}
-
-export function applyAnnotationSaveStartFailed(
-  state: ViewerState,
-  viewerDocumentId: string,
-): ViewerState {
-  return updateStrictAnnotationSave(
-    state,
-    viewerDocumentId,
-    "annotation save start failure",
-    (current) => ({
-      status: "error",
-      revision: revisionForAnnotationSave(current.annotationSave),
-    }),
-  );
-}
-
-export function applyAnnotationSaveDeferredByUpload(
-  state: ViewerState,
-  viewerDocumentId: string,
-): ViewerState {
-  return updateExistingAnnotationSave(state, viewerDocumentId, (current) =>
-    deferredAnnotationSave(current.annotationSave),
-  );
-}
-
-export function hasPendingAnnotationSave(
-  state: Pick<ViewerState, "documents">,
-  viewerDocumentId: string,
-): boolean {
-  const status = state.documents[viewerDocumentId]?.annotationSave.status;
-  return (
-    status === "dirty" ||
-    status === "queued" ||
-    status === "saving" ||
-    status === "deferred-by-upload"
   );
 }
 

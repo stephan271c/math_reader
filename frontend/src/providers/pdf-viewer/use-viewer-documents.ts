@@ -1,14 +1,16 @@
 import {
   useCallback,
   useRef,
-  useState,
   type RefObject,
   type SetStateAction,
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
 import { createViewerState, type ViewerState } from "@/lib/pdf-viewer-state";
-import { isValidWorkspacePageNumber } from "@/lib/workspace-state-store";
+import {
+  isValidWorkspacePageNumber,
+  useWorkspaceStateStore,
+} from "@/lib/workspace-state-store";
 import {
   clearPageOneGuardIfCurrent,
   createPageRestoreState,
@@ -40,8 +42,21 @@ function canArmPageOneGuard(): boolean {
 }
 
 export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
-  const [viewerState, setViewerStateBase] = useState<ViewerState>(() =>
-    createViewerState(),
+  const viewerState = useWorkspaceStateStore((state) => state.viewerState);
+  const storeSetViewerState = useWorkspaceStateStore(
+    (state) => state.setViewerState,
+  );
+  const currentPageByDocument = useWorkspaceStateStore(
+    (state) => state.currentPageByDocument,
+  );
+  const storeSetDocumentCurrentPage = useWorkspaceStateStore(
+    (state) => state.setDocumentCurrentPage,
+  );
+  const storeClearDocumentCurrentPage = useWorkspaceStateStore(
+    (state) => state.clearDocumentCurrentPage,
+  );
+  const storeClearCurrentPages = useWorkspaceStateStore(
+    (state) => state.clearCurrentPages,
   );
   const viewerStateRef = useRef<ViewerState>(viewerState);
   const viewerDocumentsRef = useRef<ViewerState["documents"]>(
@@ -50,43 +65,30 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const pageRestoreByDocumentRef = useRef<Record<string, PageRestoreRuntime>>(
     {},
   );
-  const [currentPageByDocument, setCurrentPageByDocument] = useState<
-    Record<string, number>
-  >({});
   const currentPageByDocumentRef = useRef<Record<string, number>>(
     currentPageByDocument,
   );
+  viewerStateRef.current = viewerState;
+  viewerDocumentsRef.current = viewerState.documents;
+  currentPageByDocumentRef.current = currentPageByDocument;
 
   const setViewerState = useCallback((update: SetStateAction<ViewerState>) => {
-    if (typeof update !== "function") {
-      viewerStateRef.current = update;
-      viewerDocumentsRef.current = update.documents;
-      setViewerStateBase(update);
-      return;
-    }
-    setViewerStateBase((current) => {
-      const next = typeof update === "function" ? update(current) : update;
-      viewerStateRef.current = next;
-      viewerDocumentsRef.current = next.documents;
-      return next;
-    });
-  }, []);
+    storeSetViewerState(update);
+    const next = useWorkspaceStateStore.getState().viewerState;
+    viewerStateRef.current = next;
+    viewerDocumentsRef.current = next.documents;
+  }, [storeSetViewerState]);
 
   const setDocumentCurrentPage = useCallback(
     (documentId: string, pageNumber: number) => {
       if (!Number.isInteger(pageNumber) || pageNumber < 1) {
         return;
       }
-      setCurrentPageByDocument((current) => {
-        const next =
-          current[documentId] === pageNumber
-            ? current
-            : { ...current, [documentId]: pageNumber };
-        currentPageByDocumentRef.current = next;
-        return next;
-      });
+      storeSetDocumentCurrentPage(documentId, pageNumber);
+      currentPageByDocumentRef.current =
+        useWorkspaceStateStore.getState().currentPageByDocument;
     },
-    [],
+    [storeSetDocumentCurrentPage],
   );
 
   const getPageRestoreRuntime = useCallback((documentId: string) => {
@@ -311,14 +313,11 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
         clearPageOneGuardTimeout(runtime);
         delete pageRestoreByDocumentRef.current[documentId];
       }
-      setCurrentPageByDocument((current) => {
-        const next = { ...current };
-        delete next[documentId];
-        currentPageByDocumentRef.current = next;
-        return next;
-      });
+      storeClearDocumentCurrentPage(documentId);
+      currentPageByDocumentRef.current =
+        useWorkspaceStateStore.getState().currentPageByDocument;
     },
-    [clearPageOneGuardTimeout],
+    [clearPageOneGuardTimeout, storeClearDocumentCurrentPage],
   );
 
   const resetViewerDocuments = useCallback(() => {
@@ -329,10 +328,11 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       clearPageOneGuardTimeout(runtime);
     }
     pageRestoreByDocumentRef.current = {};
-    currentPageByDocumentRef.current = {};
-    setCurrentPageByDocument({});
+    storeClearCurrentPages();
+    currentPageByDocumentRef.current =
+      useWorkspaceStateStore.getState().currentPageByDocument;
     setViewerState(emptyViewerState);
-  }, [clearPageOneGuardTimeout, setViewerState]);
+  }, [clearPageOneGuardTimeout, setViewerState, storeClearCurrentPages]);
 
   return {
     clearDocumentCurrentPage,

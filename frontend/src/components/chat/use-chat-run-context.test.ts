@@ -21,8 +21,6 @@ import { useChatRunContext } from "./use-chat-run-context";
 
 function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
   return {
-    chatAnchorsByDocument:
-      stateVersion === 0 ? {} : { "doc-1": [] },
     currentPageByDocument:
       stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
     isReady: true,

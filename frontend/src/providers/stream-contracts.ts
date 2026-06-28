@@ -11,7 +11,6 @@ export type SubmitPayload = {
 
 export type SubmitOptions = {
   context: ChatRunContext;
-  optimisticValues?: (prev: StateType) => StateType;
 };
 
 export function requireSubmitHumanMessage(payload: SubmitPayload): Message {

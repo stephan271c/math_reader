@@ -26,7 +26,8 @@ import {
 } from "@/lib/chat-scope";
 import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
 import { usePdfViewerActions } from "@/providers/PdfViewer";
-import { useProject, useSelection } from "@/providers/Project";
+import { useProject } from "@/providers/Project";
+import { useSelection } from "@/providers/selection";
 import { useStreamContext } from "@/providers/Stream";
 
 const STREAM_STALL_MS = 500;

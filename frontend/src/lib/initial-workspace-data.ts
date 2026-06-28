@@ -7,7 +7,7 @@ import {
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
 import { listProjectChatThreadsForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
-import { normalizeActiveProjectId } from "@/providers/project-transition";
+import { normalizeActiveProjectId } from "@/lib/projects";
 
 export type WorkspaceSearchParams = Record<
   string,

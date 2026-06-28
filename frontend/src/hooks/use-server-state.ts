@@ -1,6 +1,10 @@
 "use client";
 
-import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  type UseQueryOptions,
+} from "@tanstack/react-query";
 
 import {
   getDocumentStatementDetail,
@@ -19,7 +23,11 @@ import {
   listProjectChatThreadsForApi,
 } from "@/lib/chat-api";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat-types";
+import { isDocumentProcessing } from "@/lib/document-status";
 import { queryKeys } from "@/lib/query-keys";
+
+const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
+const STATEMENT_DETAIL_STALE_TIME_MS = 60_000;
 
 type ServerQueryOptions<TData> = Omit<
   UseQueryOptions<TData, Error, TData, readonly unknown[]>,
@@ -57,6 +65,10 @@ export function useProjectDocuments(
     queryKey: queryKeys.projectDocuments(apiUrl, projectId),
     queryFn: ({ signal }) => listProjectDocuments(apiUrl, projectId, { signal }),
     enabled: queryEnabled([apiUrl, projectId], options?.enabled),
+    refetchInterval: (query) =>
+      query.state.data?.some(isDocumentProcessing)
+        ? DOCUMENT_STATUS_POLL_INTERVAL_MS
+        : false,
   });
 }
 
@@ -109,10 +121,38 @@ export function useDocumentStatementCatalog(
 ) {
   return useQuery<DocumentStatementCatalogItem[], Error>({
     ...options,
+    ...documentStatementCatalogQueryOptions(apiUrl, documentId),
+    enabled: queryEnabled([apiUrl, documentId], options?.enabled),
+  });
+}
+
+export function documentStatementCatalogQueryOptions(
+  apiUrl: string,
+  documentId: string,
+) {
+  return queryOptions<DocumentStatementCatalogItem[], Error>({
     queryKey: queryKeys.documentStatementCatalog(apiUrl, documentId),
     queryFn: ({ signal }) =>
       listDocumentStatementCatalog(apiUrl, documentId, { signal }),
-    enabled: queryEnabled([apiUrl, documentId], options?.enabled),
+  });
+}
+
+export function documentStatementDetailQueryOptions(
+  apiUrl: string,
+  documentId: string,
+  statementIndex: number,
+) {
+  return queryOptions<DocumentStatementDetailRead, Error>({
+    queryKey: queryKeys.documentStatementDetail(
+      apiUrl,
+      documentId,
+      statementIndex,
+    ),
+    queryFn: ({ signal }) =>
+      getDocumentStatementDetail(apiUrl, documentId, statementIndex, {
+        signal,
+      }),
+    staleTime: STATEMENT_DETAIL_STALE_TIME_MS,
   });
 }
 
@@ -124,15 +164,7 @@ export function useDocumentStatementDetail(
 ) {
   return useQuery<DocumentStatementDetailRead, Error>({
     ...options,
-    queryKey: queryKeys.documentStatementDetail(
-      apiUrl,
-      documentId,
-      statementIndex,
-    ),
-    queryFn: ({ signal }) =>
-      getDocumentStatementDetail(apiUrl, documentId, statementIndex, {
-        signal,
-      }),
+    ...documentStatementDetailQueryOptions(apiUrl, documentId, statementIndex),
     enabled:
       queryEnabled([apiUrl, documentId], options?.enabled) &&
       Number.isInteger(statementIndex) &&

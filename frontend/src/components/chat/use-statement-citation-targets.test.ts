@@ -1,0 +1,146 @@
+import "@/test/dom-test-setup";
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
+
+import type { CitationTarget } from "@/lib/chat-citation-targets";
+import type { Message } from "@/lib/chat-types";
+import { useStatementCitationTargets } from "./use-statement-citation-targets";
+
+const apiUrl = "http://api.test";
+
+function assistantMessage(documentId: string): Message {
+  return {
+    id: "assistant-1",
+    role: "assistant",
+    parts: [],
+    metadata: {
+      citation_context: {
+        current_pdf_document_id: documentId,
+      },
+    },
+  } as Message;
+}
+
+function installFetchMock(t: { after: (fn: () => void) => void }) {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    calls.push(`${request.method} ${url.pathname}`);
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/documents/doc-1/statement-catalog"
+    ) {
+      return Response.json([
+        {
+          document_id: "doc-1",
+          document_title: "Paper.pdf",
+          name: "Theorem A",
+          page_indices: [0],
+          line_regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+          pdf_regions: [{ page_index: 0, bbox_2d: [5, 6, 7, 8] }],
+          statement_index: 3,
+        },
+      ]);
+    }
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/documents/doc-1/statements/3"
+    ) {
+      return Response.json({
+        document_id: "doc-1",
+        document_title: "Paper.pdf",
+        name: "Theorem A",
+        page_indices: [4],
+        line_regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
+        pdf_regions: [{ page_index: 4, bbox_2d: [5, 6, 7, 8] }],
+        statement_index: 3,
+        statement_text: "Detailed theorem text.",
+      });
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  return calls;
+}
+
+test("useStatementCitationTargets loads catalogs and hydrates statement detail through query cache", async (t) => {
+  const calls = installFetchMock(t);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  let controls: ReturnType<typeof useStatementCitationTargets> | null = null;
+  function currentControls(): ReturnType<typeof useStatementCitationTargets> {
+    assert.ok(controls);
+    return controls;
+  }
+
+  function Harness() {
+    controls = useStatementCitationTargets({
+      apiUrl,
+      messages: [assistantMessage("doc-1")],
+    });
+    return null;
+  }
+
+  t.after(() => {
+    queryClient.clear();
+  });
+
+  const view = render(
+    createElement(QueryClientProvider, {
+      client: queryClient,
+      children: createElement(Harness),
+    }),
+  );
+
+  await waitFor(() => {
+    assert.equal(
+      currentControls().statementCitationTargetsByDocument["doc-1"]?.length,
+      1,
+    );
+  });
+  assert.deepEqual(
+    currentControls().statementCitationTargetsByDocument["doc-1"]?.map(
+      (target) => target.name,
+    ),
+    ["Theorem A"],
+  );
+
+  const detailTarget: CitationTarget = {
+    documentId: "doc-1",
+    id: "doc-1:statement:3",
+    kind: "statement",
+    label: "Theorem A",
+    name: "Theorem A",
+    pageIndices: [],
+    regions: [],
+    statementIndex: 3,
+  };
+
+  const firstHydrated =
+    await currentControls().hydrateStatementCitationTarget(detailTarget);
+  const secondHydrated =
+    await currentControls().hydrateStatementCitationTarget(detailTarget);
+
+  assert.deepEqual(firstHydrated?.pageIndices, [4]);
+  assert.deepEqual(secondHydrated?.pageIndices, [4]);
+  assert.equal(
+    calls.filter(
+      (call) => call === "GET /api/v1/documents/doc-1/statements/3",
+    ).length,
+    1,
+  );
+  view.unmount();
+  queryClient.clear();
+});

@@ -1,37 +1,39 @@
 "use client";
 
-import { useMemo } from "react";
 import { MessageCircle } from "lucide-react";
 import { useQueryState } from "nuqs";
 
+import { useDocumentChatAnchors } from "@/hooks/use-server-state";
+import type { DocumentChatAnchorRead } from "@/lib/backend-api";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions, usePdfViewerState } from "@/providers/PdfViewer";
+import { useProject } from "@/providers/Project";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
+
+const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 
 export function ChatAnchorOverlay() {
   const [, setThreadId] = useQueryState("threadId");
+  const { apiUrl } = useProject();
+  const { viewerRef, viewerState } = usePdfViewerState();
   const {
-    viewerRef,
-    viewerState,
-    chatAnchorsByDocument,
     backendDocumentIdForViewerId,
     getPageRectContentPosition,
     getPageContentBounds,
     subscribeToPdfViewportChanges,
-  } = usePdfViewer();
+  } = usePdfViewerActions();
   const activeDocumentId = viewerState.activeDocumentId;
   const backendDocumentId = activeDocumentId
     ? backendDocumentIdForViewerId(activeDocumentId)
     : null;
-  const anchors = useMemo(
-    () =>
-      backendDocumentId ? (chatAnchorsByDocument[backendDocumentId] ?? []) : [],
-    [backendDocumentId, chatAnchorsByDocument],
-  );
+  const anchorsQuery = useDocumentChatAnchors(apiUrl, backendDocumentId ?? "", {
+    enabled: Boolean(backendDocumentId),
+  });
+  const anchors = anchorsQuery.data ?? EMPTY_CHAT_ANCHORS;
 
   const { overlayRef, positions } = useChatAnchorPositions({
     activeDocumentId,

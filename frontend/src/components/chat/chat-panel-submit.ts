@@ -52,12 +52,7 @@ export function submitChatPanelDraft(options: {
 
   const payload: SubmitPayload = { messages: [newHumanMessage] };
 
-  options.submit(payload, {
-    context,
-    optimisticValues: (prev) => ({
-      messages: [...prev.messages, newHumanMessage],
-    }),
-  });
+  options.submit(payload, { context });
 
   options.setInput("");
   if (options.pendingSelection) {

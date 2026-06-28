@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryState } from "nuqs";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { DocumentUpload } from "@/components/document-upload";
 import {
   DocumentsHeader,
   ThreadsHeader,
 } from "@/components/navigation/sidebar-mode-header";
+import { deleteThreadWithCache } from "@/components/navigation/delete-thread";
 import { ProjectDocumentList } from "@/components/navigation/project-document-list";
 import { ProjectSwitcher } from "@/components/navigation/project-switcher";
 import { ThreadDeleteDialog } from "@/components/navigation/thread-delete-dialog";
@@ -18,21 +20,23 @@ import {
 } from "@/components/navigation/thread-list";
 import { useDocumentProcessingRetry } from "@/components/navigation/use-document-processing-retry";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
-import { deleteProjectChatThreadForApi } from "@/lib/chat-api";
+import { useProjectThreads } from "@/hooks/use-server-state";
 import { logApiError } from "@/lib/frontend-logger";
 import { threadPreview } from "@/lib/thread-preview";
 import { usePdfViewer } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
-import { useThreads } from "@/providers/Thread";
 
 type SidebarMode = "threads" | "projects";
 
 export function NavigationSidebar(props: { onNavigate?: () => void }) {
+  const queryClient = useQueryClient();
   const [mode, setMode] = useState<SidebarMode>("threads");
   const [threadId, setThreadId] = useQueryState("threadId");
+  const latestThreadIdRef = useRef<string | null>(threadId);
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<ThreadListItem | null>(null);
   const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
+  latestThreadIdRef.current = threadId;
 
   const {
     apiUrl,
@@ -40,15 +44,15 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     setProjectId,
     createProject,
     deleteProject,
-    getProjectOwnershipToken,
-    isProjectOwnershipTokenCurrent,
     renameProject,
     projects,
     projectDocuments,
     loading,
     refreshProjectDocuments,
   } = useProject();
-  const { loadThreads, removeThread, threads, threadsLoading } = useThreads();
+  const threadsQuery = useProjectThreads(apiUrl, projectId);
+  const threads = threadsQuery.data ?? [];
+  const threadsLoading = threadsQuery.isLoading;
   const {
     viewerState,
     openDocument,
@@ -57,7 +61,6 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     activateDocument,
     closeDocument,
     isReady,
-    removeChatAnchorsForThread,
   } = usePdfViewer();
   const extractionSettings = useExtractionSettings();
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
@@ -87,37 +90,32 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const handleDeleteThread = async () => {
     if (!threadPendingDelete || deletingThreadId) return;
     const target = threadPendingDelete;
-    const targetProjectToken = getProjectOwnershipToken();
+    const request = {
+      apiUrl,
+      projectId,
+      threadId: target.id,
+    };
 
     setDeletingThreadId(target.id);
     try {
-      await deleteProjectChatThreadForApi(apiUrl, projectId, target.id);
-      if (!isProjectOwnershipTokenCurrent(targetProjectToken)) {
-        setThreadPendingDelete(null);
-        return;
-      }
-      removeThread(target.id, targetProjectToken);
-      removeChatAnchorsForThread(target.id);
-      if (threadId === target.id) {
-        await setThreadId(null);
-      }
+      await deleteThreadWithCache({
+        clearThreadId: async () => {
+          await setThreadId(null);
+        },
+        getCurrentThreadId: () => latestThreadIdRef.current,
+        queryClient,
+        request,
+      });
       setThreadPendingDelete(null);
       toast.success("Thread deleted", {
         description: "The thread and its messages were removed.",
       });
     } catch (error) {
       logApiError("Failed to delete thread", error);
-      if (!isProjectOwnershipTokenCurrent(targetProjectToken)) {
-        setThreadPendingDelete(null);
-        return;
-      }
       const message =
         error instanceof Error ? error.message : "Thread deletion failed.";
       toast.error("Could not delete thread", {
         description: message,
-      });
-      loadThreads().catch((refreshError) => {
-        logApiError("Failed to refresh threads", refreshError);
       });
     } finally {
       setDeletingThreadId(null);

@@ -2,51 +2,66 @@ import React, {
   createContext,
   use,
   useCallback,
-  ReactNode,
+  type ReactNode,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
+import { toast } from "sonner";
 
-import { listChatThreadMessagesForApi } from "@/lib/chat-api";
+import { useThreadMessages } from "@/hooks/use-server-state";
+import {
+  createDocumentChatAnchor,
+  type DocumentChatAnchorCreate,
+  type DocumentChatAnchorRead,
+} from "@/lib/backend-api";
+import {
+  createProjectChatThreadForApi,
+  editChatMessage,
+  readChatSse,
+  rerunChatMessage,
+  streamChatRun,
+  type ChatUiMessageStream,
+} from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
-import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
+import {
+  buildChatRunContextWithPdfDelta,
+  type ChatPdfContextSnapshot,
+} from "@/lib/chat-pdf-context-delta";
+import {
+  appendOrReplaceHumanMessage,
+  patchThreadMessages,
+  setThreadMessages,
+} from "@/lib/chat-message-cache";
+import {
+  contentToString,
+  removeMessageAndFollowing,
+  replaceHumanMessageAndRemoveFollowing,
+  upsertStreamingAssistantMessage,
+} from "@/lib/chat-stream-state";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
+import { queryKeys } from "@/lib/query-keys";
+import {
+  invalidateProjectThreads,
+  upsertProjectThread,
+} from "@/lib/thread-list-cache";
 import { useProject } from "./Project";
-import { useThreads } from "./Thread";
-import { usePdfViewerActions } from "./PdfViewer";
 import {
   requireSubmitHumanMessage,
   type StateType,
   type SubmitOptions,
   type SubmitPayload,
 } from "./stream-contracts";
-import {
-  commitChatRunControllerThread,
-  createChatMutationRunner,
-  stopChatRunControllers,
-  type ChatRunControllerStore,
-} from "./stream-provider-actions";
-import {
-  chatSessionReducer,
-  initialChatSessionState,
-  type ChatSessionAction,
-} from "./chat-session-state";
 
 export type {
   StateType,
   SubmitOptions,
   SubmitPayload,
 } from "./stream-contracts";
-
-export {
-  chatSessionReducer,
-  initialChatSessionState,
-} from "./chat-session-state";
 
 interface StreamContextType {
   messages: Message[];
@@ -66,238 +81,507 @@ interface StreamContextType {
   setBranch: () => void;
 }
 
+type ChatRuntimeStatus = "idle" | "creatingThread" | "streaming" | "error";
+
+type ChatRuntimeState = {
+  activeRunId: string | null;
+  error: Error | null;
+  status: ChatRuntimeStatus;
+};
+
+type ActiveRunRef = {
+  apiUrl: string;
+  controller: AbortController;
+  projectId: string;
+  runId: string;
+  threadId: string | null;
+};
+
+type PendingMessagesState = {
+  apiUrl: string;
+  messages: Message[];
+  projectId: string;
+};
+
+type SubmitAnchorPlan = {
+  documentId: string;
+  payload: Omit<DocumentChatAnchorCreate, "thread_id">;
+};
+
 const StreamContext = createContext<StreamContextType | undefined>(undefined);
 
 const EMPTY_MESSAGES: Message[] = [];
+const initialRuntimeState: ChatRuntimeState = {
+  activeRunId: null,
+  error: null,
+  status: "idle",
+};
 const getMessagesMetadata = () => undefined;
 const setBranch = () => undefined;
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "AbortError"
+  );
+}
+
+function toError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+function pdfContextKey(apiUrl: string, threadId: string): string {
+  return `${apiUrl}\u0000${threadId}`;
+}
+
+function createSubmitAnchorPlan(
+  humanMessage: Message,
+  context: ChatRunContext,
+): SubmitAnchorPlan | null {
+  const selection = context.selection;
+  if (!selection || !humanMessage.id) {
+    return null;
+  }
+
+  return {
+    documentId: selection.document_id,
+    payload: {
+      message_id: humanMessage.id,
+      pages: selection.pages,
+      selected_text: selection.text,
+      sentence_indices: selection.sentence_indices ?? null,
+      source_offsets: selection.source_offsets ?? null,
+    },
+  };
+}
 
 export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   children,
 }) => {
   const [threadId, setThreadId] = useQueryState("threadId");
-  const {
-    apiUrl,
-    getProjectOwnershipToken,
-    isProjectOwnershipTokenCurrent,
-    projectId,
-    registerProjectTransitionResetHandler,
-  } = useProject();
-  const { loadThreads, upsertThreadAtTop } = useThreads();
-  const { refreshBackendDocumentChatAnchors } = usePdfViewerActions();
-  const [session, setSession] = useState(initialChatSessionState);
-  const sessionRef = useRef(initialChatSessionState);
-  const abortControllersByRunId = useRef<Map<string, AbortController>>(
-    new Map(),
-  );
-  const pendingRunIds = useRef<Set<string>>(new Set());
-  const runIdsByThread = useRef<Map<string, string>>(new Map());
-  const nextChatRunSequence = useRef(0);
-  const skipInitialFetchForThreadId = useRef<string | null>(null);
+  const { apiUrl, projectId } = useProject();
+  const queryClient = useQueryClient();
+  const messagesQuery = useThreadMessages(apiUrl, threadId ?? "", {
+    enabled: Boolean(threadId),
+  });
+  const [runtime, setRuntime] = useState<ChatRuntimeState>(initialRuntimeState);
+  const [pendingMessages, setPendingMessages] =
+    useState<PendingMessagesState | null>(null);
+  const activeRunRef = useRef<ActiveRunRef | null>(null);
+  const currentScopeRef = useRef({ apiUrl, projectId });
+  currentScopeRef.current = { apiUrl, projectId };
+  const previousEffectScopeRef = useRef({ apiUrl, projectId });
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
-  const controllerStore = useMemo<ChatRunControllerStore>(
-    () => ({
-      abortControllersByRunId: abortControllersByRunId.current,
-      pendingRunIds: pendingRunIds.current,
-      runIdsByThread: runIdsByThread.current,
-    }),
-    [],
-  );
+  const nextChatRunSequence = useRef(0);
 
-  const messages = useMemo(
-    () =>
-      threadId
-        ? (session.messagesByThread[threadId] ?? EMPTY_MESSAGES)
-        : session.pendingProjectId === projectId
-          ? session.pendingMessages
-          : EMPTY_MESSAGES,
-    [
-      projectId,
-      session.messagesByThread,
-      session.pendingMessages,
-      session.pendingProjectId,
-      threadId,
-    ],
-  );
-  const error = threadId ? (session.errorByThread[threadId] ?? null) : null;
-  const runState = threadId
-    ? (session.runStateByThread[threadId] ?? "idle")
-    : session.pendingProjectId === projectId
-      ? session.pendingRunState
-      : "idle";
-  const isLoading = runState === "creatingThread" || runState === "streaming";
+  const messages = useMemo(() => {
+    if (threadId) {
+      return messagesQuery.data ?? EMPTY_MESSAGES;
+    }
+    if (
+      pendingMessages &&
+      pendingMessages.apiUrl === apiUrl &&
+      pendingMessages.projectId === projectId
+    ) {
+      return pendingMessages.messages;
+    }
+    return EMPTY_MESSAGES;
+  }, [apiUrl, messagesQuery.data, pendingMessages, projectId, threadId]);
+
+  const error =
+    runtime.error ?? (threadId ? (messagesQuery.error ?? null) : null);
+  const isLoading =
+    runtime.status === "creatingThread" || runtime.status === "streaming";
 
   const createChatRunId = useCallback(() => {
     nextChatRunSequence.current += 1;
     return `chat-run-${nextChatRunSequence.current}`;
   }, []);
 
-  const dispatch = useCallback((action: ChatSessionAction) => {
-    const previousSession = sessionRef.current;
-    const nextSession = chatSessionReducer(previousSession, action);
-    sessionRef.current = nextSession;
-    setSession(nextSession);
-    return nextSession !== previousSession;
+  const isRunCurrent = useCallback((runId: string) => {
+    return activeRunRef.current?.runId === runId;
   }, []);
 
-  useEffect(() => {
-    const projectOwnershipToken = getProjectOwnershipToken();
-    const actionProjectId = projectOwnershipToken.projectId;
-    dispatch({
-      type: "activeThreadChanged",
-      projectId: actionProjectId,
-      projectToken: projectOwnershipToken,
-      threadId: threadId ?? null,
-    });
-    if (!threadId) {
-      return;
+  const abortActiveRun = useCallback(() => {
+    const activeRun = activeRunRef.current;
+    if (activeRun) {
+      activeRun.controller.abort();
+      activeRunRef.current = null;
     }
-    commitChatRunControllerThread(controllerStore, threadId);
-    if (skipInitialFetchForThreadId.current === threadId) {
-      skipInitialFetchForThreadId.current = null;
-      return;
-    }
-    let cancelled = false;
-    listChatThreadMessagesForApi(apiUrl, threadId)
-      .then((items) => {
-        if (!cancelled) {
-          dispatch({
-            type: "messagesLoaded",
-            projectId: actionProjectId,
-            projectToken: projectOwnershipToken,
-            threadId,
-            messages: items,
-          });
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          logApiError("Failed to load chat messages", err);
-          dispatch({
-            type: "messagesLoadFailed",
-            projectId: actionProjectId,
-            projectToken: projectOwnershipToken,
-            threadId,
-            error: err instanceof Error ? err : new Error(String(err)),
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    apiUrl,
-    controllerStore,
-    dispatch,
-    getProjectOwnershipToken,
-    projectId,
-    threadId,
-  ]);
+    setRuntime(initialRuntimeState);
+  }, []);
 
-  const stop = useCallback(() => {
-    const targetThreadId = threadId ?? null;
-    const runId = targetThreadId
-      ? session.runIdByThread[targetThreadId]
-      : session.pendingRunId;
-    if (runId) {
-      const projectOwnershipToken = getProjectOwnershipToken();
-      dispatch({
-        type: "runStopped",
-        projectId: projectOwnershipToken.projectId,
-        projectToken: projectOwnershipToken,
+  const startRun = useCallback(
+    (
+      targetThreadId: string | null,
+      status: Exclude<ChatRuntimeStatus, "idle" | "error">,
+    ) => {
+      const currentRun = activeRunRef.current;
+      if (currentRun) {
+        currentRun.controller.abort();
+      }
+
+      const runId = createChatRunId();
+      const controller = new AbortController();
+      activeRunRef.current = {
+        apiUrl,
+        controller,
+        projectId,
         runId,
         threadId: targetThreadId,
-      });
-    }
-    stopChatRunControllers(controllerStore, targetThreadId);
-  }, [
-    controllerStore,
-    getProjectOwnershipToken,
-    dispatch,
-    session.pendingRunId,
-    session.runIdByThread,
-    threadId,
-  ]);
+      };
+      setRuntime({ activeRunId: runId, error: null, status });
+      return { runId };
+    },
+    [apiUrl, createChatRunId, projectId],
+  );
 
-  useLayoutEffect(() => {
-    return registerProjectTransitionResetHandler("chatState", (transition) => {
-      for (const runId of pendingRunIds.current) {
-        const controller = abortControllersByRunId.current.get(runId);
-        if (controller) {
-          controller.abort();
+  const finishRunAsIdle = useCallback(
+    (runId: string) => {
+      if (!isRunCurrent(runId)) {
+        return;
+      }
+      activeRunRef.current = null;
+      setRuntime(initialRuntimeState);
+    },
+    [isRunCurrent],
+  );
+
+  const failRun = useCallback(
+    (runId: string, error: Error) => {
+      if (!isRunCurrent(runId)) {
+        return;
+      }
+      activeRunRef.current = null;
+      setRuntime({ activeRunId: null, error, status: "error" });
+      toast.error("Chat request failed", {
+        description: error.message,
+      });
+    },
+    [isRunCurrent],
+  );
+
+  const refreshThreadMetadata = useCallback(
+    (runApiUrl: string, runProjectId: string) => {
+      void invalidateProjectThreads(queryClient, {
+        apiUrl: runApiUrl,
+        projectId: runProjectId,
+      }).catch((error) => {
+        logApiError("Failed to refresh threads", error);
+      });
+    },
+    [queryClient],
+  );
+
+  const createAnchorForSubmit = useCallback(
+    (
+      runApiUrl: string,
+      runProjectId: string,
+      threadIdForAnchor: string,
+      submitAnchor: SubmitAnchorPlan | null,
+    ) => {
+      if (!submitAnchor) {
+        return;
+      }
+
+      const isCurrentScope = () =>
+        currentScopeRef.current.apiUrl === runApiUrl &&
+        currentScopeRef.current.projectId === runProjectId;
+      const anchorPayload: DocumentChatAnchorCreate = {
+        thread_id: threadIdForAnchor,
+        ...submitAnchor.payload,
+      };
+
+      createDocumentChatAnchor(
+        runApiUrl,
+        submitAnchor.documentId,
+        anchorPayload,
+      )
+        .then((anchor) => {
+          if (
+            !isCurrentScope() ||
+            anchor.document_id !== submitAnchor.documentId ||
+            anchor.thread_id !== threadIdForAnchor
+          ) {
+            return;
+          }
+          queryClient.setQueryData<DocumentChatAnchorRead[]>(
+            queryKeys.documentChatAnchors(runApiUrl, submitAnchor.documentId),
+            (anchors = []) => [
+              anchor,
+              ...anchors.filter((item) => item.id !== anchor.id),
+            ],
+          );
+        })
+        .catch((error) => {
+          if (!isCurrentScope()) {
+            return;
+          }
+          logApiError("Failed to create chat anchor", error);
+          const message =
+            error instanceof Error
+              ? error.message
+              : "Unable to create chat anchor.";
+          toast.warning("Chat anchor was not saved", {
+            description: message,
+          });
+        });
+    },
+    [queryClient],
+  );
+
+  const consumeStream = useCallback(
+    async (
+      runId: string,
+      runApiUrl: string,
+      runThreadId: string,
+      source: ChatUiMessageStream,
+    ) => {
+      for await (const assistant of readChatSse(source)) {
+        if (!isRunCurrent(runId)) {
+          return;
         }
+        if (assistant.parts.length === 0) {
+          continue;
+        }
+        patchThreadMessages(
+          queryClient,
+          runApiUrl,
+          runThreadId,
+          (currentMessages) =>
+            upsertStreamingAssistantMessage(currentMessages, assistant),
+        );
       }
-      pendingRunIds.current.clear();
-      for (const controller of abortControllersByRunId.current.values()) {
-        controller.abort();
-      }
-      abortControllersByRunId.current.clear();
-      runIdsByThread.current.clear();
-      dispatch({
-        type: "activeProjectChanged",
-        projectId: transition.nextProjectId,
-        projectToken: transition.projectToken,
-      });
-      lastSentPdfContextByThread.current.clear();
-    });
-  }, [dispatch, registerProjectTransitionResetHandler]);
+    },
+    [isRunCurrent, queryClient],
+  );
 
-  const chatMutationRunner = useMemo(
-    () =>
-      createChatMutationRunner({
-        apiUrl,
-        controllerStore,
-        dispatch,
-        isProjectCurrent: isProjectOwnershipTokenCurrent,
-        lastSentPdfContextByThread: lastSentPdfContextByThread.current,
-        loadThreads,
-        markThreadMessagesPreloaded: (activeThreadId) => {
-          skipInitialFetchForThreadId.current = activeThreadId;
-        },
-        refreshBackendDocumentChatAnchors,
-        selectThread: setThreadId,
-        upsertThreadAtTop,
-      }),
+  const runStream = useCallback(
+    async (options: {
+      context: ChatRunContext;
+      request: (
+        context: ChatRunContext,
+        signal: AbortSignal,
+      ) => Promise<ChatUiMessageStream>;
+      rollbackMessages?: Message[];
+      runApiUrl: string;
+      runId: string;
+      runProjectId: string;
+      runThreadId: string;
+      submitAnchor?: SubmitAnchorPlan | null;
+    }) => {
+      const {
+        context,
+        request,
+        rollbackMessages,
+        runApiUrl,
+        runId,
+        runProjectId,
+        runThreadId,
+        submitAnchor = null,
+      } = options;
+      const activeRun = activeRunRef.current;
+      if (!activeRun || activeRun.runId !== runId) {
+        return;
+      }
+
+      try {
+        const pdfContextCacheKey = pdfContextKey(runApiUrl, runThreadId);
+        const pdfDelta = buildChatRunContextWithPdfDelta(
+          context,
+          lastSentPdfContextByThread.current.get(pdfContextCacheKey),
+        );
+        const source = await request(
+          pdfDelta.context,
+          activeRun.controller.signal,
+        );
+        if (!isRunCurrent(runId)) {
+          return;
+        }
+        lastSentPdfContextByThread.current.set(
+          pdfContextCacheKey,
+          pdfDelta.nextSnapshot,
+        );
+        createAnchorForSubmit(
+          runApiUrl,
+          runProjectId,
+          runThreadId,
+          submitAnchor,
+        );
+        await consumeStream(runId, runApiUrl, runThreadId, source);
+        if (!isRunCurrent(runId)) {
+          return;
+        }
+        refreshThreadMetadata(runApiUrl, runProjectId);
+        finishRunAsIdle(runId);
+      } catch (error) {
+        if (isAbortError(error)) {
+          finishRunAsIdle(runId);
+          return;
+        }
+        if (!isRunCurrent(runId)) {
+          return;
+        }
+        const nextError = toError(error);
+        logApiError("Chat request failed", error);
+        if (rollbackMessages) {
+          setThreadMessages(
+            queryClient,
+            runApiUrl,
+            runThreadId,
+            rollbackMessages,
+          );
+        }
+        failRun(runId, nextError);
+      }
+    },
     [
-      apiUrl,
-      controllerStore,
-      dispatch,
-      isProjectOwnershipTokenCurrent,
-      loadThreads,
-      refreshBackendDocumentChatAnchors,
-      setThreadId,
-      upsertThreadAtTop,
+      consumeStream,
+      createAnchorForSubmit,
+      failRun,
+      finishRunAsIdle,
+      isRunCurrent,
+      queryClient,
+      refreshThreadMetadata,
     ],
   );
+
+  useEffect(() => {
+    const previousScope = previousEffectScopeRef.current;
+    if (
+      previousScope.apiUrl !== apiUrl ||
+      previousScope.projectId !== projectId
+    ) {
+      abortActiveRun();
+      setPendingMessages(null);
+      lastSentPdfContextByThread.current.clear();
+    }
+    previousEffectScopeRef.current = { apiUrl, projectId };
+  }, [abortActiveRun, apiUrl, projectId]);
+
+  const stop = useCallback(() => {
+    abortActiveRun();
+  }, [abortActiveRun]);
 
   const submit = useCallback(
     (payload: SubmitPayload, options: SubmitOptions) => {
       const humanMessage = requireSubmitHumanMessage(payload);
-      const context = options.context;
-      const projectOwnershipToken = getProjectOwnershipToken();
-      if (!projectOwnershipToken.projectId) {
+      const trimmedMessage = contentToString(humanMessage).trim();
+      if (!trimmedMessage) {
+        return;
+      }
+      if (!projectId) {
         throw new Error("Cannot submit chat run: active project is required.");
       }
 
-      const runId = createChatRunId();
-      chatMutationRunner.submit({
-        context,
+      const submitAnchor = createSubmitAnchorPlan(
         humanMessage,
-        messages,
-        optimisticValues: options.optimisticValues,
-        projectId: projectOwnershipToken.projectId,
-        projectToken: projectOwnershipToken,
-        runId,
-        threadId: threadId ?? null,
-      });
+        options.context,
+      );
+
+      if (threadId) {
+        const { runId } = startRun(threadId, "streaming");
+        patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
+          appendOrReplaceHumanMessage(currentMessages, humanMessage),
+        );
+        void runStream({
+          context: options.context,
+          request: (context, signal) =>
+            streamChatRun(
+              apiUrl,
+              threadId,
+              trimmedMessage,
+              context,
+              humanMessage.id,
+              signal,
+            ),
+          runApiUrl: apiUrl,
+          runId,
+          runProjectId: projectId,
+          runThreadId: threadId,
+          submitAnchor,
+        });
+        return;
+      }
+
+      const pending = [humanMessage];
+      const { runId } = startRun(null, "creatingThread");
+      setPendingMessages({ apiUrl, messages: pending, projectId });
+
+      void (async () => {
+        const activeRun = activeRunRef.current;
+        if (!activeRun || activeRun.runId !== runId) {
+          return;
+        }
+        try {
+          const thread = await createProjectChatThreadForApi(
+            apiUrl,
+            projectId,
+            trimmedMessage,
+            activeRun.controller.signal,
+          );
+          if (
+            !isRunCurrent(runId) ||
+            currentScopeRef.current.apiUrl !== apiUrl ||
+            currentScopeRef.current.projectId !== projectId
+          ) {
+            return;
+          }
+          upsertProjectThread(queryClient, { apiUrl, projectId }, thread);
+          setThreadMessages(queryClient, apiUrl, thread.id, pending);
+          activeRun.threadId = thread.id;
+          setPendingMessages(null);
+          setRuntime({ activeRunId: runId, error: null, status: "streaming" });
+          void setThreadId(thread.id);
+          await runStream({
+            context: options.context,
+            request: (context, signal) =>
+              streamChatRun(
+                apiUrl,
+                thread.id,
+                trimmedMessage,
+                context,
+                humanMessage.id,
+                signal,
+              ),
+            runApiUrl: apiUrl,
+            runId,
+            runProjectId: projectId,
+            runThreadId: thread.id,
+            submitAnchor,
+          });
+        } catch (error) {
+          if (isAbortError(error)) {
+            finishRunAsIdle(runId);
+            return;
+          }
+          if (
+            !isRunCurrent(runId) ||
+            currentScopeRef.current.apiUrl !== apiUrl ||
+            currentScopeRef.current.projectId !== projectId
+          ) {
+            return;
+          }
+          const nextError = toError(error);
+          logApiError("Chat request failed", error);
+          failRun(runId, nextError);
+        }
+      })();
     },
     [
-      chatMutationRunner,
-      createChatRunId,
-      getProjectOwnershipToken,
-      messages,
+      apiUrl,
+      failRun,
+      finishRunAsIdle,
+      isRunCurrent,
+      projectId,
+      queryClient,
+      runStream,
+      setThreadId,
+      startRun,
       threadId,
     ],
   );
@@ -305,24 +589,39 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const rerun = useCallback(
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
-      const runId = createChatRunId();
-      const projectOwnershipToken = getProjectOwnershipToken();
-      chatMutationRunner.rerun({
+
+      const previousMessages = messages;
+      const nextMessages = removeMessageAndFollowing(
+        previousMessages,
         assistantMessageId,
+      );
+      const { runId } = startRun(threadId, "streaming");
+      setThreadMessages(queryClient, apiUrl, threadId, nextMessages);
+      void runStream({
         context,
-        messages,
-        projectId: projectOwnershipToken.projectId,
-        projectToken: projectOwnershipToken,
+        request: (nextContext, signal) =>
+          rerunChatMessage(
+            apiUrl,
+            threadId,
+            assistantMessageId,
+            nextContext,
+            signal,
+          ),
+        rollbackMessages: previousMessages,
+        runApiUrl: apiUrl,
         runId,
-        threadId,
+        runProjectId: projectId,
+        runThreadId: threadId,
       });
     },
     [
-      chatMutationRunner,
-      createChatRunId,
-      getProjectOwnershipToken,
+      apiUrl,
       isLoading,
       messages,
+      projectId,
+      queryClient,
+      runStream,
+      startRun,
       threadId,
     ],
   );
@@ -332,25 +631,41 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       if (!threadId || isLoading) return;
       const trimmedMessage = message.trim();
       if (!trimmedMessage) return;
-      const runId = createChatRunId();
-      const projectOwnershipToken = getProjectOwnershipToken();
-      chatMutationRunner.edit({
-        context,
+
+      const previousMessages = messages;
+      const nextMessages = replaceHumanMessageAndRemoveFollowing(
+        previousMessages,
         humanMessageId,
-        message: trimmedMessage,
-        messages,
-        projectId: projectOwnershipToken.projectId,
-        projectToken: projectOwnershipToken,
+        trimmedMessage,
+      );
+      const { runId } = startRun(threadId, "streaming");
+      setThreadMessages(queryClient, apiUrl, threadId, nextMessages);
+      void runStream({
+        context,
+        request: (nextContext, signal) =>
+          editChatMessage(
+            apiUrl,
+            threadId,
+            humanMessageId,
+            trimmedMessage,
+            nextContext,
+            signal,
+          ),
+        rollbackMessages: previousMessages,
+        runApiUrl: apiUrl,
         runId,
-        threadId,
+        runProjectId: projectId,
+        runThreadId: threadId,
       });
     },
     [
-      chatMutationRunner,
-      createChatRunId,
-      getProjectOwnershipToken,
+      apiUrl,
       isLoading,
       messages,
+      projectId,
+      queryClient,
+      runStream,
+      startRun,
       threadId,
     ],
   );

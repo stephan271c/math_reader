@@ -3,13 +3,6 @@ import assert from "node:assert/strict";
 
 import {
   activeViewerDocumentSnapshot,
-  applyAnnotationChanged,
-  applyAnnotationSaveDeferredByUpload,
-  applyAnnotationSaveFailed,
-  applyAnnotationSaveQueued,
-  applyAnnotationSaveStartFailed,
-  applyAnnotationSaveStarted,
-  applyAnnotationSaveSucceeded,
   applyLocalUploadFailed,
   applyLocalUploadStarted,
   applyLocalUploadSynced,
@@ -22,7 +15,6 @@ import {
   createProjectViewerDocumentSnapshot,
   createViewerDocumentFromLoadSnapshot,
   createViewerState,
-  hasPendingAnnotationSave,
   isBackendDocumentOpen,
   isPersistableViewerDocument,
   localUploadCanRetry,
@@ -175,7 +167,6 @@ test("local upload start creates the upload session", () => {
     status: "uploading",
     attemptId: "upload-attempt-1",
   });
-  assert.deepEqual(document.annotationSave, { status: "idle" });
 });
 
 test("local upload start records provided attempt identity", () => {
@@ -246,24 +237,20 @@ test("synced local uploads resolve through backend selectors", () => {
   );
 });
 
-test("retrying a synced local upload clears backend identity and save state", () => {
-  const synced = applyAnnotationSaveSucceeded(
-    applyLocalUploadSynced(
-      upsertViewerDocument(
-        createViewerState(),
-        createLocalUploadViewerDocumentSnapshot({
-          viewerId: "viewer-temp",
-          name: "Local.pdf",
-          status: "loaded",
-          error: null,
-          upload: { status: "synced", backendDocumentId: "backend-doc" },
-        }),
-      ),
-      "viewer-temp",
-      "backend-doc",
+test("retrying a synced local upload clears backend identity", () => {
+  const synced = applyLocalUploadSynced(
+    upsertViewerDocument(
+      createViewerState(),
+      createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+        upload: { status: "synced", backendDocumentId: "backend-doc" },
+      }),
     ),
     "viewer-temp",
-    3,
+    "backend-doc",
   );
 
   const retrying = applyLocalUploadStarted(
@@ -276,7 +263,6 @@ test("retrying a synced local upload clears backend identity and save state", ()
 
   assert.equal(backendDocumentIdForViewerDocument(document), null);
   assert.equal(isPersistableViewerDocument(document), false);
-  assert.deepEqual(document.annotationSave, { status: "idle" });
 });
 
 test("upload failure remains locally viewable and retryable", () => {
@@ -351,7 +337,6 @@ test("manager load snapshots preserve canonical session identity", () => {
     status: "loaded",
     error: null,
     upload: { status: "synced", backendDocumentId: "backend-doc" },
-    annotationSave: { status: "saved", revision: 2 },
   });
 
   const preserved = createViewerDocumentFromLoadSnapshot(
@@ -368,294 +353,4 @@ test("manager load snapshots preserve canonical session identity", () => {
   assert.equal(preserved.name, "Manager.pdf");
   assert.equal(preserved.status, "error");
   assert.equal(backendDocumentIdForViewerDocument(preserved), "backend-doc");
-  assert.deepEqual(preserved.annotationSave, {
-    status: "saved",
-    revision: 2,
-  });
-});
-
-test("strict annotation save transitions require a persistable document", () => {
-  const localOnly = upsertViewerDocument(
-    createViewerState(),
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: "viewer-temp",
-      name: "Local.pdf",
-      status: "loaded",
-      error: null,
-      upload: { status: "error", message: "Upload failed." },
-    }),
-  );
-
-  assert.throws(() => applyAnnotationSaveStarted(localOnly, "viewer-temp"), {
-    message:
-      'Viewer state invariant violated: annotation save start for document "viewer-temp" requires a persistable document.',
-  });
-  assert.throws(
-    () => applyAnnotationSaveSucceeded(localOnly, "viewer-temp", 1),
-    {
-      message:
-        'Viewer state invariant violated: annotation save success for document "viewer-temp" requires a persistable document.',
-    },
-  );
-  assert.throws(() => applyAnnotationSaveFailed(localOnly, "viewer-temp"), {
-    message:
-      'Viewer state invariant violated: annotation save failure for document "viewer-temp" requires a persistable document.',
-  });
-  assert.throws(
-    () => applyAnnotationSaveStartFailed(localOnly, "viewer-temp"),
-    {
-      message:
-        'Viewer state invariant violated: annotation save start failure for document "viewer-temp" requires a persistable document.',
-    },
-  );
-});
-
-test("strict annotation save transitions require an existing document", () => {
-  const empty = createViewerState();
-
-  assert.throws(() => applyAnnotationSaveStarted(empty, "missing-doc"), {
-    message:
-      'Viewer state invariant violated: annotation save start for document "missing-doc" requires an existing persistable document.',
-  });
-  assert.throws(() => applyAnnotationSaveSucceeded(empty, "missing-doc", 1), {
-    message:
-      'Viewer state invariant violated: annotation save success for document "missing-doc" requires an existing persistable document.',
-  });
-  assert.throws(() => applyAnnotationSaveFailed(empty, "missing-doc"), {
-    message:
-      'Viewer state invariant violated: annotation save failure for document "missing-doc" requires an existing persistable document.',
-  });
-  assert.throws(() => applyAnnotationSaveStartFailed(empty, "missing-doc"), {
-    message:
-      'Viewer state invariant violated: annotation save start failure for document "missing-doc" requires an existing persistable document.',
-  });
-});
-
-test("annotation save transitions update persistable sessions and pending selector", () => {
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  const dirty = applyAnnotationChanged(project, "backend-doc");
-  const queued = applyAnnotationSaveQueued(dirty, "backend-doc");
-  const saving = applyAnnotationSaveStarted(queued, "backend-doc");
-  const saved = applyAnnotationSaveSucceeded(saving, "backend-doc", 1);
-
-  assert.deepEqual(dirty.documents["backend-doc"]?.annotationSave, {
-    status: "dirty",
-  });
-  assert.equal(hasPendingAnnotationSave(dirty, "backend-doc"), true);
-  assert.deepEqual(queued.documents["backend-doc"]?.annotationSave, {
-    status: "queued",
-  });
-  assert.equal(hasPendingAnnotationSave(queued, "backend-doc"), true);
-  assert.deepEqual(saving.documents["backend-doc"]?.annotationSave, {
-    status: "saving",
-    operationId: "backend-doc:annotation-save",
-    revision: undefined,
-  });
-  assert.equal(hasPendingAnnotationSave(saving, "backend-doc"), true);
-  assert.deepEqual(saved.documents["backend-doc"]?.annotationSave, {
-    status: "saved",
-    revision: 1,
-  });
-  assert.equal(hasPendingAnnotationSave(saved, "backend-doc"), false);
-});
-
-test("annotation save success preserves queued work created during in-flight save", () => {
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  const saving = applyAnnotationSaveStarted(
-    applyAnnotationSaveQueued(project, "backend-doc"),
-    "backend-doc",
-  );
-  const queuedAgain = applyAnnotationSaveQueued(saving, "backend-doc");
-  const saved = applyAnnotationSaveSucceeded(queuedAgain, "backend-doc", 1);
-
-  assert.deepEqual(queuedAgain.documents["backend-doc"]?.annotationSave, {
-    status: "saving",
-    operationId: "backend-doc:annotation-save",
-    revision: undefined,
-    pending: "queued",
-  });
-  assert.deepEqual(saved.documents["backend-doc"]?.annotationSave, {
-    status: "queued",
-    revision: 1,
-  });
-  assert.equal(hasPendingAnnotationSave(saved, "backend-doc"), true);
-});
-
-test("annotation save success preserves dirty debounce work created during in-flight save", () => {
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  const saving = applyAnnotationSaveStarted(
-    applyAnnotationSaveQueued(project, "backend-doc"),
-    "backend-doc",
-  );
-  const dirtyAgain = applyAnnotationChanged(saving, "backend-doc");
-  const saved = applyAnnotationSaveSucceeded(dirtyAgain, "backend-doc", 1);
-
-  assert.deepEqual(dirtyAgain.documents["backend-doc"]?.annotationSave, {
-    status: "saving",
-    operationId: "backend-doc:annotation-save",
-    revision: undefined,
-    pending: "dirty",
-  });
-  assert.deepEqual(saved.documents["backend-doc"]?.annotationSave, {
-    status: "dirty",
-    revision: 1,
-  });
-  assert.equal(hasPendingAnnotationSave(saved, "backend-doc"), true);
-});
-
-test("annotation changes on upload-pending and failed local sessions defer save", () => {
-  const uploading = upsertViewerDocument(
-    createViewerState(),
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: "viewer-temp",
-      name: "Local.pdf",
-      status: "loaded",
-      error: null,
-      upload: { status: "uploading", attemptId: "upload-attempt-1" },
-    }),
-  );
-  const deferred = applyAnnotationChanged(uploading, "viewer-temp");
-  const failed = applyLocalUploadFailed(
-    deferred,
-    "viewer-temp",
-    "Upload failed.",
-  );
-  const synced = applyLocalUploadSynced(failed, "viewer-temp", "backend-doc");
-
-  assert.deepEqual(deferred.documents["viewer-temp"]?.annotationSave, {
-    status: "deferred-by-upload",
-  });
-  assert.equal(hasPendingAnnotationSave(deferred, "viewer-temp"), true);
-  assert.deepEqual(failed.documents["viewer-temp"]?.annotationSave, {
-    status: "deferred-by-upload",
-  });
-  assert.equal(hasPendingAnnotationSave(failed, "viewer-temp"), true);
-  assert.deepEqual(synced.documents["viewer-temp"]?.annotationSave, {
-    status: "queued",
-  });
-  assert.equal(hasPendingAnnotationSave(synced, "viewer-temp"), true);
-});
-
-test("annotation save failure without queued work clears pending save", () => {
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  const failed = applyAnnotationSaveFailed(
-    applyAnnotationSaveStarted(project, "backend-doc"),
-    "backend-doc",
-  );
-
-  assert.deepEqual(failed.documents["backend-doc"]?.annotationSave, {
-    status: "error",
-    revision: undefined,
-  });
-  assert.equal(hasPendingAnnotationSave(failed, "backend-doc"), false);
-});
-
-test("annotation save start failure clears scheduled dirty save", () => {
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  const dirty = applyAnnotationChanged(project, "backend-doc");
-  const failed = applyAnnotationSaveStartFailed(dirty, "backend-doc");
-
-  assert.deepEqual(failed.documents["backend-doc"]?.annotationSave, {
-    status: "error",
-    revision: undefined,
-  });
-  assert.equal(hasPendingAnnotationSave(failed, "backend-doc"), false);
-});
-
-test("annotation save failure preserves dirty debounce work created during in-flight save", () => {
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  const saving = applyAnnotationSaveStarted(
-    applyAnnotationSaveQueued(project, "backend-doc"),
-    "backend-doc",
-  );
-  const dirtyAgain = applyAnnotationChanged(saving, "backend-doc");
-  const failed = applyAnnotationSaveFailed(dirtyAgain, "backend-doc");
-
-  assert.deepEqual(dirtyAgain.documents["backend-doc"]?.annotationSave, {
-    status: "saving",
-    operationId: "backend-doc:annotation-save",
-    revision: undefined,
-    pending: "dirty",
-  });
-  assert.deepEqual(failed.documents["backend-doc"]?.annotationSave, {
-    status: "dirty",
-  });
-  assert.equal(hasPendingAnnotationSave(failed, "backend-doc"), true);
-});
-
-test("annotation save deferral transition marks pending save explicitly", () => {
-  const localOnly = upsertViewerDocument(
-    createViewerState(),
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: "viewer-temp",
-      name: "Local.pdf",
-      status: "loaded",
-      error: null,
-      upload: { status: "error", message: "Upload failed." },
-    }),
-  );
-
-  const deferred = applyAnnotationSaveDeferredByUpload(
-    localOnly,
-    "viewer-temp",
-  );
-
-  assert.deepEqual(deferred.documents["viewer-temp"]?.annotationSave, {
-    status: "deferred-by-upload",
-  });
-  assert.equal(hasPendingAnnotationSave(deferred, "viewer-temp"), true);
 });

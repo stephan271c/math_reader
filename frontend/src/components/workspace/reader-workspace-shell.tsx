@@ -44,10 +44,7 @@ interface ReaderWorkspaceShellProps {
 const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
 
 function useIsDesktopViewport() {
-  const [isDesktop, setIsDesktop] = useState(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return false;
-    return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
-  });
+  const [isDesktop, setIsDesktop] = useState(true);
 
   useEffect(() => {
     if (!window.matchMedia) return;

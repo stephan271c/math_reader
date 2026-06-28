@@ -1,16 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo } from "react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 
 import {
-  getDocumentStatementDetail,
-  listDocumentStatementCatalog,
-} from "@/lib/backend-api";
+  documentStatementCatalogQueryOptions,
+  documentStatementDetailQueryOptions,
+} from "@/hooks/use-server-state";
 import {
   citationDocumentIdsFromKey,
   citationDocumentIdsFromMessages,
   citationDocumentIdsKey,
-  nextCitationDocumentIdsToLoad,
 } from "@/lib/chat-citation-documents";
 import {
   citationTargetFromStatementDetail,
@@ -29,96 +29,33 @@ export function useStatementCitationTargets(
   options: UseStatementCitationTargetsOptions,
 ) {
   const { apiUrl, messages } = options;
-  const [
-    statementCitationTargetsByDocument,
-    setStatementCitationTargetsByDocument,
-  ] = useState<Record<string, CitationTarget[]>>({});
-  const statementCitationLoadedDocumentIds = useRef<Set<string>>(new Set());
-  const statementCitationInFlightDocumentIds = useRef<Set<string>>(new Set());
-  const statementDetailTargets = useRef<Map<string, CitationTarget>>(new Map());
-  const statementDetailRequests = useRef<Map<string, Promise<CitationTarget>>>(
-    new Map(),
-  );
-  const statementCitationApiGeneration = useRef(0);
+  const queryClient = useQueryClient();
 
   const statementCitationDocumentIdKey = useMemo(
     () => citationDocumentIdsKey(citationDocumentIdsFromMessages(messages)),
     [messages],
   );
+  const documentIds = useMemo(
+    () => citationDocumentIdsFromKey(statementCitationDocumentIdKey),
+    [statementCitationDocumentIdKey],
+  );
 
-  useEffect(() => {
-    statementCitationLoadedDocumentIds.current.clear();
-    statementCitationInFlightDocumentIds.current.clear();
-    statementDetailTargets.current.clear();
-    statementDetailRequests.current.clear();
-    statementCitationApiGeneration.current += 1;
-    setStatementCitationTargetsByDocument({});
-  }, [apiUrl]);
+  const catalogQueries = useQueries({
+    queries: documentIds.map((documentId) => ({
+      ...documentStatementCatalogQueryOptions(apiUrl, documentId),
+      enabled: Boolean(apiUrl && documentId),
+    })),
+  });
 
-  useEffect(() => {
-    const documentIds = citationDocumentIdsFromKey(
-      statementCitationDocumentIdKey,
-    );
-    if (!documentIds.length) {
-      statementCitationLoadedDocumentIds.current.clear();
-      statementCitationInFlightDocumentIds.current.clear();
-      setStatementCitationTargetsByDocument({});
-      return;
-    }
-
-    const pendingDocumentIds = nextCitationDocumentIdsToLoad(
-      documentIds,
-      statementCitationLoadedDocumentIds.current,
-      statementCitationInFlightDocumentIds.current,
-    );
-    if (!pendingDocumentIds.length) return;
-
-    const generation = statementCitationApiGeneration.current;
-    pendingDocumentIds.forEach((documentId) => {
-      statementCitationInFlightDocumentIds.current.add(documentId);
+  const statementCitationTargetsByDocument = useMemo(() => {
+    const targetsByDocument: Record<string, CitationTarget[]> = {};
+    documentIds.forEach((documentId, index) => {
+      targetsByDocument[documentId] = citationTargetsFromStatementCatalog(
+        catalogQueries[index]?.data ?? [],
+      );
     });
-
-    let cancelled = false;
-    Promise.all(
-      pendingDocumentIds.map(async (documentId) => {
-        try {
-          const items = await listDocumentStatementCatalog(apiUrl, documentId);
-          return [
-            documentId,
-            citationTargetsFromStatementCatalog(items),
-          ] as const;
-        } catch (error) {
-          logApiError("Failed to load statement citation catalog", error);
-          return [documentId, []] as const;
-        }
-      }),
-    )
-      .then((entries) => {
-        if (
-          cancelled ||
-          generation !== statementCitationApiGeneration.current
-        ) {
-          return;
-        }
-        setStatementCitationTargetsByDocument((current) => ({
-          ...current,
-          ...Object.fromEntries(entries),
-        }));
-        entries.forEach(([documentId]) => {
-          statementCitationLoadedDocumentIds.current.add(documentId);
-        });
-      })
-      .finally(() => {
-        if (generation !== statementCitationApiGeneration.current) return;
-        pendingDocumentIds.forEach((documentId) => {
-          statementCitationInFlightDocumentIds.current.delete(documentId);
-        });
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [apiUrl, statementCitationDocumentIdKey]);
+    return targetsByDocument;
+  }, [catalogQueries, documentIds]);
 
   const hydrateStatementCitationTarget = useCallback(
     async (target: CitationTarget): Promise<CitationTarget> => {
@@ -131,55 +68,21 @@ export function useStatementCitationTargets(
         return target;
       }
 
-      const cacheKey = `${target.documentId}:${target.statementIndex}`;
-      const cachedTarget = statementDetailTargets.current.get(cacheKey);
-      if (cachedTarget) return cachedTarget;
-
-      const generation = statementCitationApiGeneration.current;
-      let request = statementDetailRequests.current.get(cacheKey);
-      if (!request) {
-        const detailRequest = getDocumentStatementDetail(
-          apiUrl,
-          target.documentId,
-          target.statementIndex,
-        )
-          .then((detail) => {
-            const hydratedTarget = citationTargetFromStatementDetail(detail);
-            if (generation === statementCitationApiGeneration.current) {
-              statementDetailTargets.current.set(cacheKey, hydratedTarget);
-              setStatementCitationTargetsByDocument((current) => {
-                const documentTargets = current[target.documentId] ?? [];
-                if (!documentTargets.some((item) => item.id === target.id)) {
-                  return current;
-                }
-                return {
-                  ...current,
-                  [target.documentId]: documentTargets.map((item) =>
-                    item.id === target.id ? hydratedTarget : item,
-                  ),
-                };
-              });
-            }
-            return hydratedTarget;
-          })
-          .catch((error) => {
-            logApiError("Failed to load statement citation detail", error);
-            throw error;
-          })
-          .finally(() => {
-            if (
-              statementDetailRequests.current.get(cacheKey) === detailRequest
-            ) {
-              statementDetailRequests.current.delete(cacheKey);
-            }
-          });
-        request = detailRequest;
-        statementDetailRequests.current.set(cacheKey, request);
+      try {
+        const detail = await queryClient.fetchQuery(
+          documentStatementDetailQueryOptions(
+            apiUrl,
+            target.documentId,
+            target.statementIndex,
+          ),
+        );
+        return citationTargetFromStatementDetail(detail);
+      } catch (error) {
+        logApiError("Failed to load statement citation detail", error);
+        throw error;
       }
-
-      return await request;
     },
-    [apiUrl],
+    [apiUrl, queryClient],
   );
 
   return {
