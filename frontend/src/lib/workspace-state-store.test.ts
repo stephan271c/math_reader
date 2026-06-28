@@ -272,7 +272,6 @@ test("persist partialize allowlists only persisted workspace fields", () => {
   state.setPendingSelection(pendingSelectionFixture());
   state.openLocalUploadDocument({
     viewerDocumentId: "temp-1",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
@@ -328,15 +327,13 @@ test("close document clears dependent transient state by viewer and backend iden
   store.setViewerDocumentOrder(["viewer-1", "doc-2"]);
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-1",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
     openDocumentIds: ["viewer-1", "doc-2"],
   });
-  store.completeLocalUploadAttempt({
+  store.completeLocalUpload({
     viewerDocumentId: "viewer-1",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     backendDocumentId: "doc-1",
@@ -390,7 +387,7 @@ test("opening viewer document snapshot does not publish open ids without snapsho
         name: "Local.pdf",
         status: "loading",
         error: null,
-        upload: { status: "uploading", attemptId: "attempt-1" },
+        upload: { status: "uploading" },
       }),
       ["backend-doc", "viewer-temp"],
     );
@@ -444,14 +441,12 @@ test("guarded local upload actions retain retry file objects", () => {
   store.openLocalUploadDocument({
     viewerDocumentId: " temp-1 ",
     projectId: " project-1 ",
-    attemptId: "attempt-1",
     fileName: "Local.pdf",
     file,
     openDocumentIds: [" temp-1 "],
   });
-  const result = store.completeLocalUploadAttempt({
+  const result = store.completeLocalUpload({
     viewerDocumentId: "temp-1",
-    attemptId: "attempt-1",
     projectId: " project-1 ",
     fileName: "Local.pdf",
     backendDocumentId: "doc-1",
@@ -482,16 +477,14 @@ test("local upload open failure marks current viewer document load as errored", 
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file,
     openDocumentIds: ["viewer-temp"],
   });
 
-  const result = store.failLocalUploadOpenAttempt({
+  const result = store.failLocalUploadOpen({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     message: "Viewer rejected local PDF",
@@ -525,7 +518,6 @@ test("local upload open failure does not recreate missing viewer snapshots", () 
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file,
@@ -537,9 +529,8 @@ test("local upload open failure does not recreate missing viewer snapshots", () 
     documents: {},
   });
 
-  const result = store.failLocalUploadOpenAttempt({
+  const result = store.failLocalUploadOpen({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     message: "Viewer rejected local PDF",
@@ -561,7 +552,6 @@ test("local upload completion applies from viewer attempt without a draft", () =
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
@@ -569,9 +559,8 @@ test("local upload completion applies from viewer attempt without a draft", () =
   });
   store.clearAllLocalUploads();
 
-  const result = store.completeLocalUploadAttempt({
+  const result = store.completeLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     backendDocumentId: "backend-doc",
@@ -599,7 +588,6 @@ test("local upload failure applies from viewer attempt without a draft", () => {
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
@@ -607,9 +595,8 @@ test("local upload failure applies from viewer attempt without a draft", () => {
   });
   store.clearAllLocalUploads();
 
-  const result = store.failLocalUploadAttempt({
+  const result = store.failLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     message: "Upload failed.",
@@ -629,55 +616,80 @@ test("local upload failure applies from viewer attempt without a draft", () => {
   );
 });
 
-test("guarded local upload completion refuses stale viewer attempts", () => {
+test("local upload completion applies current uploading preview", () => {
   const store = useWorkspaceStateStore.getState();
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-current",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
     openDocumentIds: ["viewer-temp"],
   });
 
-  const result = store.completeLocalUploadAttempt({
+  const result = store.completeLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-stale",
     projectId: "project-1",
     fileName: "Local.pdf",
     backendDocumentId: "backend-doc",
   });
 
-  assert.deepEqual(result, { applied: false });
+  assert.deepEqual(result, {
+    applied: true,
+    backendDocumentId: "backend-doc",
+  });
   assert.equal(
     useWorkspaceStateStore.getState().viewerState.documents["viewer-temp"]
       ?.upload.status,
-    "uploading",
+    "synced",
   );
 });
 
-test("guarded local upload failure refuses stale viewer attempts", () => {
+test("local upload failure applies current uploading preview", () => {
   const store = useWorkspaceStateStore.getState();
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-current",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
     openDocumentIds: ["viewer-temp"],
   });
 
-  const result = store.failLocalUploadAttempt({
+  const result = store.failLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-stale",
     projectId: "project-1",
     fileName: "Local.pdf",
     message: "Upload failed.",
   });
 
-  assert.deepEqual(result, { applied: false });
+  assert.deepEqual(result, { applied: true });
+  assert.equal(
+    useWorkspaceStateStore.getState().viewerState.documents["viewer-temp"]
+      ?.upload.status,
+    "error",
+  );
+});
+
+test("local upload retry start refuses an in-flight preview", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file: localFile(),
+    openDocumentIds: ["viewer-temp"],
+  });
+
+  const started = store.startLocalUploadRetry({
+    viewerDocumentId: "viewer-temp",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file: localFile(),
+  });
+
+  assert.equal(started, false);
   assert.equal(
     useWorkspaceStateStore.getState().viewerState.documents["viewer-temp"]
       ?.upload.status,
@@ -691,23 +703,20 @@ test("guarded local upload completion refuses stale terminal viewer state", () =
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file,
     openDocumentIds: ["viewer-temp"],
   });
-  store.failLocalUploadAttempt({
+  store.failLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     message: "Upload failed.",
   });
 
-  const result = store.completeLocalUploadAttempt({
+  const result = store.completeLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     backendDocumentId: "backend-doc",
@@ -727,7 +736,6 @@ test("guarded local upload completion refuses missing viewer snapshots", () => {
 
   store.openLocalUploadDocument({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file,
@@ -739,9 +747,8 @@ test("guarded local upload completion refuses missing viewer snapshots", () => {
     openDocumentIds: [],
   });
 
-  const result = store.completeLocalUploadAttempt({
+  const result = store.completeLocalUpload({
     viewerDocumentId: "viewer-temp",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     backendDocumentId: "backend-doc",
@@ -782,7 +789,6 @@ test("active project changes reset transient workspace state", () => {
   store.setPendingSelection(pendingSelectionFixture());
   store.openLocalUploadDocument({
     viewerDocumentId: "temp-1",
-    attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),

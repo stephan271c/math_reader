@@ -5,31 +5,45 @@ import {
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { ClearDocumentHighlightsTarget } from "./types";
 
-export type ClosedViewerDocumentCleanupVersions = Map<string, number>;
+export type ClosedViewerDocumentIdentity = {
+  viewerDocumentId: string;
+  backendDocumentId: string | null;
+};
+
+export function closedViewerDocumentIdentity({
+  viewerDocumentId,
+  viewerDocuments,
+}: {
+  viewerDocumentId: string;
+  viewerDocuments: ViewerState["documents"];
+}): ClosedViewerDocumentIdentity {
+  return {
+    viewerDocumentId,
+    backendDocumentId: backendDocumentIdForViewerId(
+      { documents: viewerDocuments },
+      viewerDocumentId,
+    ),
+  };
+}
 
 interface CleanupClosedViewerDocumentOptions {
   clearAnnotationAutosaveState: (documentId: string) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   clearDocumentPageRestoreRuntime: (documentId: string) => void;
+  identity: ClosedViewerDocumentIdentity;
   projectId: string;
   syncViewerStoreRefs: () => void;
-  viewerDocumentId: string;
-  viewerDocuments: ViewerState["documents"];
 }
 
 export function cleanupClosedViewerDocument({
   clearAnnotationAutosaveState,
   clearDocumentHighlights,
   clearDocumentPageRestoreRuntime,
+  identity,
   projectId,
   syncViewerStoreRefs,
-  viewerDocumentId,
-  viewerDocuments,
 }: CleanupClosedViewerDocumentOptions) {
-  const backendDocumentId = backendDocumentIdForViewerId(
-    { documents: viewerDocuments },
-    viewerDocumentId,
-  );
+  const { backendDocumentId, viewerDocumentId } = identity;
   clearDocumentHighlights({
     type: "viewer",
     viewerDocumentId,
@@ -42,21 +56,4 @@ export function cleanupClosedViewerDocument({
     backendDocumentId,
   });
   syncViewerStoreRefs();
-}
-
-export function closedViewerDocumentCleanupVersion(
-  cleanupVersions: ClosedViewerDocumentCleanupVersions,
-  viewerDocumentId: string,
-): number {
-  return cleanupVersions.get(viewerDocumentId) ?? 0;
-}
-
-export function recordClosedViewerDocumentCleanup(
-  cleanupVersions: ClosedViewerDocumentCleanupVersions,
-  viewerDocumentId: string,
-): void {
-  cleanupVersions.set(
-    viewerDocumentId,
-    closedViewerDocumentCleanupVersion(cleanupVersions, viewerDocumentId) + 1,
-  );
 }

@@ -40,7 +40,6 @@ export interface ClosedViewerDocumentIdentity {
 
 export interface OpenLocalUploadDocumentInput {
   viewerDocumentId: string;
-  attemptId: string;
   projectId: string;
   fileName: string;
   file: File;
@@ -49,29 +48,26 @@ export interface OpenLocalUploadDocumentInput {
 
 export interface StartLocalUploadRetryInput {
   viewerDocumentId: string;
-  attemptId: string;
   projectId: string;
   fileName: string;
   file: File;
 }
 
-export interface CompleteLocalUploadAttemptInput {
+export interface CompleteLocalUploadInput {
   viewerDocumentId: string;
-  attemptId: string;
   backendDocumentId: string;
   fileName: string;
   projectId: string;
 }
 
-export interface FailLocalUploadAttemptInput {
+export interface FailLocalUploadInput {
   viewerDocumentId: string;
-  attemptId: string;
   message: string;
   fileName: string;
   projectId: string;
 }
 
-export type FailLocalUploadOpenAttemptInput = FailLocalUploadAttemptInput;
+export type FailLocalUploadOpenInput = FailLocalUploadInput;
 
 export interface LocalUploadAttemptResult {
   applied: boolean;

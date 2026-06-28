@@ -15,17 +15,6 @@ export type PageRestoreTimingOptions = {
   armPageOneGuard: boolean;
 };
 
-export type ReportedPageUpdate = {
-  acceptedPageNumber: number | null;
-  state: PageRestoreState;
-};
-
-export type PageRestoreSeed = {
-  pageNumber: number | null;
-  shouldAttemptPendingRestore: boolean;
-  state: PageRestoreState;
-};
-
 export function createPageRestoreState(): PageRestoreState {
   return {
     pendingPageNumber: null,
@@ -46,7 +35,7 @@ function pageOneGuardForRestoredPage(
   };
 }
 
-export function requestPageRestore(
+export function rememberPageRestoreTarget(
   pageNumber: number,
   options: PageRestoreTimingOptions,
 ): PageRestoreState {
@@ -56,18 +45,19 @@ export function requestPageRestore(
   };
 }
 
-export function recordSuccessfulPageRestore(
+export function rememberSuccessfulPageRestore(
   state: PageRestoreState,
   pageNumber: number,
   options: PageRestoreTimingOptions,
 ): PageRestoreState {
   return {
     ...state,
+    pendingPageNumber: null,
     pageOneGuard: pageOneGuardForRestoredPage(pageNumber, options),
   };
 }
 
-export function clearExpiredPageOneGuard(
+export function clearExpiredStalePageOneGuard(
   state: PageRestoreState,
   nowMs: number,
 ): PageRestoreState {
@@ -113,87 +103,85 @@ export function pendingPageRestoreTarget(
   return state.pendingPageNumber;
 }
 
-export function shouldRetryPendingPageRestore(
+export function shouldRetryPageRestoreAfterReport(
   state: PageRestoreState,
   pageNumber: number,
 ): boolean {
   const pendingPageNumber = state.pendingPageNumber;
-  return pendingPageNumber !== null && pageNumber !== pendingPageNumber;
+  return (
+    pendingPageNumber !== null && pendingPageNumber > 1 && pageNumber === 1
+  );
 }
 
-export function recordReportedPage(
+export function shouldStoreReportedPage(
+  state: PageRestoreState,
+  pageNumber: number,
+  nowMs: number,
+): boolean {
+  const pendingPageNumber = state.pendingPageNumber;
+  if (pendingPageNumber !== null) {
+    return pendingPageNumber === pageNumber;
+  }
+
+  const stateWithFreshGuard = clearExpiredStalePageOneGuard(state, nowMs);
+  const guard = stateWithFreshGuard.pageOneGuard;
+  if (!guard) {
+    return true;
+  }
+
+  return !(pageNumber === 1 && guard.restoredPageNumber > 1);
+}
+
+export function pageRestoreStateAfterReportedPage(
   state: PageRestoreState,
   pageNumber: number,
   options: PageRestoreTimingOptions,
-): ReportedPageUpdate {
+): PageRestoreState {
   const pendingPageNumber = state.pendingPageNumber;
   if (pendingPageNumber !== null) {
-    if (pageNumber === pendingPageNumber) {
-      return {
-        acceptedPageNumber: pageNumber,
-        state: {
-          pendingPageNumber: null,
-          pageOneGuard: pageOneGuardForRestoredPage(pageNumber, options),
-        },
-      };
+    if (pendingPageNumber !== pageNumber) {
+      return state;
     }
     return {
-      acceptedPageNumber: null,
-      state,
+      pendingPageNumber: null,
+      pageOneGuard: pageOneGuardForRestoredPage(pageNumber, options),
     };
   }
 
-  const stateWithFreshGuard = clearExpiredPageOneGuard(state, options.nowMs);
-  const guard = stateWithFreshGuard.pageOneGuard;
-  if (!guard) {
-    return {
-      acceptedPageNumber: pageNumber,
-      state: stateWithFreshGuard,
-    };
+  const stateWithFreshGuard = clearExpiredStalePageOneGuard(
+    state,
+    options.nowMs,
+  );
+  if (!stateWithFreshGuard.pageOneGuard) {
+    return stateWithFreshGuard;
   }
-
-  const nextState = {
+  if (
+    pageNumber === 1 &&
+    stateWithFreshGuard.pageOneGuard.restoredPageNumber > 1
+  ) {
+    return stateWithFreshGuard;
+  }
+  return {
     ...stateWithFreshGuard,
     pageOneGuard: null,
   };
-  if (pageNumber === 1 && guard.restoredPageNumber > 1) {
-    return {
-      acceptedPageNumber: null,
-      state: nextState,
-    };
-  }
-
-  return {
-    acceptedPageNumber: pageNumber,
-    state: nextState,
-  };
 }
 
-export function pageRestoreSeed(
+export function restoredPageGuardTarget(
   state: PageRestoreState,
   nowMs: number,
-): PageRestoreSeed {
-  if (state.pendingPageNumber !== null) {
-    return {
-      pageNumber: state.pendingPageNumber,
-      shouldAttemptPendingRestore: true,
-      state,
-    };
-  }
-
-  const stateWithFreshGuard = clearExpiredPageOneGuard(state, nowMs);
+): { pageNumber: number | null; state: PageRestoreState } {
+  const stateWithFreshGuard = clearExpiredStalePageOneGuard(state, nowMs);
   const guard = stateWithFreshGuard.pageOneGuard;
   if (guard) {
     return {
       pageNumber: guard.restoredPageNumber,
-      shouldAttemptPendingRestore: false,
       state: stateWithFreshGuard,
     };
   }
 
   return {
     pageNumber: null,
-    shouldAttemptPendingRestore: false,
     state: stateWithFreshGuard,
   };
 }

@@ -7,7 +7,6 @@ import {
   createLocalUploadViewerDocumentSnapshot,
 } from "@/lib/pdf-viewer-state";
 import { jsonResponse } from "@/lib/test-fetch";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
   renderRetryUploadHarness,
   retryableLocalUploadState,
@@ -18,7 +17,7 @@ import {
   waitFor,
 } from "./pdf-viewer-test-utils";
 
-test("local upload completion skips side effects when sync transition is not applied", async (t) => {
+test("local upload completion refreshes project documents after the viewer document changes", async (t) => {
   const originalFetch = globalThis.fetch;
   const uploadResponse = createDeferred<Response>();
   let uploadCalls = 0;
@@ -38,9 +37,6 @@ test("local upload completion skips side effects when sync transition is not app
 
   harness.controls.retryUpload("viewer-temp");
   await waitFor(() => assert.equal(uploadCalls, 1));
-  const draftBeforeCompletion = {
-    ...useWorkspaceStateStore.getState().localUploadsById["viewer-temp"],
-  };
 
   harness.setViewerState((current) => ({
     ...current,
@@ -64,16 +60,11 @@ test("local upload completion skips side effects when sync transition is not app
     backendDocumentIdForViewerId(harness.getViewerState(), "viewer-temp"),
     "backend-replacement",
   );
-  assert.deepEqual(harness.invalidatedProjectDocuments, []);
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().localUploadsById["viewer-temp"],
-    draftBeforeCompletion,
-  );
+  assert.deepEqual(harness.invalidatedProjectDocuments, ["project-1"]);
   assert.equal(toast.getToasts().length, toastCount);
 });
 
-test("local upload failure skips draft update when failure transition is not applied", async (t) => {
+test("local upload failure does not write success data after the viewer document changes", async (t) => {
   const originalFetch = globalThis.fetch;
   const uploadResponse = createDeferred<Response>();
   let uploadCalls = 0;
@@ -93,9 +84,6 @@ test("local upload failure skips draft update when failure transition is not app
 
   harness.controls.retryUpload("viewer-temp");
   await waitFor(() => assert.equal(uploadCalls, 1));
-  const draftBeforeCompletion = {
-    ...useWorkspaceStateStore.getState().localUploadsById["viewer-temp"],
-  };
 
   harness.setViewerState((current) => ({
     ...current,
@@ -127,10 +115,5 @@ test("local upload failure skips draft update when failure transition is not app
     "backend-replacement",
   );
   assert.deepEqual(harness.invalidatedProjectDocuments, []);
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().localUploadsById["viewer-temp"],
-    draftBeforeCompletion,
-  );
   assert.equal(toast.getToasts().length, toastCount);
 });

@@ -40,9 +40,9 @@ import {
 import type {
   ClearPendingSelectionDocumentIdentity,
   ClosedViewerDocumentIdentity,
-  CompleteLocalUploadAttemptInput,
-  FailLocalUploadAttemptInput,
-  FailLocalUploadOpenAttemptInput,
+  CompleteLocalUploadInput,
+  FailLocalUploadInput,
+  FailLocalUploadOpenInput,
   LocalUploadAttemptResult,
   LocalUploadDraft,
   OpenLocalUploadDocumentInput,
@@ -55,9 +55,9 @@ import type {
 export type {
   ClearPendingSelectionDocumentIdentity,
   ClosedViewerDocumentIdentity,
-  CompleteLocalUploadAttemptInput,
-  FailLocalUploadAttemptInput,
-  FailLocalUploadOpenAttemptInput,
+  CompleteLocalUploadInput,
+  FailLocalUploadInput,
+  FailLocalUploadOpenInput,
   LocalUploadAttemptResult,
   LocalUploadDraft,
   OpenLocalUploadDocumentInput,
@@ -113,15 +113,15 @@ export interface WorkspaceActions {
   clearDocumentCurrentPage: (documentId: string) => void;
   clearCurrentPages: () => void;
   openLocalUploadDocument: (input: OpenLocalUploadDocumentInput) => void;
-  startLocalUploadRetry: (input: StartLocalUploadRetryInput) => void;
-  completeLocalUploadAttempt: (
-    input: CompleteLocalUploadAttemptInput,
+  startLocalUploadRetry: (input: StartLocalUploadRetryInput) => boolean;
+  completeLocalUpload: (
+    input: CompleteLocalUploadInput,
   ) => LocalUploadAttemptResult;
-  failLocalUploadAttempt: (
-    input: FailLocalUploadAttemptInput,
+  failLocalUpload: (
+    input: FailLocalUploadInput,
   ) => LocalUploadAttemptResult;
-  failLocalUploadOpenAttempt: (
-    input: FailLocalUploadOpenAttemptInput,
+  failLocalUploadOpen: (
+    input: FailLocalUploadOpenInput,
   ) => LocalUploadAttemptResult;
   markLocalUploadRetryUnavailable: (
     viewerDocumentId: string,
@@ -478,7 +478,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           name: input.fileName,
           status: "loading",
           error: null,
-          upload: { status: "uploading", attemptId: input.attemptId },
+          upload: { status: "uploading" },
         });
         set((state) => ({
           viewerState: applyViewerActiveDocument(
@@ -504,6 +504,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           input.viewerDocumentId,
         );
         const projectId = requireProjectWorkspaceId(input.projectId);
+        let started = false;
         set((state) => {
           const document = state.viewerState.documents[viewerDocumentId];
           if (
@@ -512,6 +513,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           ) {
             return state;
           }
+          started = true;
           return {
             viewerState: upsertViewerDocument(
               state.viewerState,
@@ -520,7 +522,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
                 name: document.name ?? input.fileName,
                 status: document.status,
                 error: document.error,
-                upload: { status: "uploading", attemptId: input.attemptId },
+                upload: { status: "uploading" },
               }),
             ),
             localUploadsById: {
@@ -534,8 +536,9 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
             },
           };
         });
+        return started;
       },
-      completeLocalUploadAttempt: (input) => {
+      completeLocalUpload: (input) => {
         const viewerDocumentId = requireLocalUploadTempId(
           input.viewerDocumentId,
         );
@@ -549,8 +552,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           if (
             !document ||
             document.source !== "local-upload" ||
-            document.upload.status !== "uploading" ||
-            document.upload.attemptId !== input.attemptId
+            document.upload.status !== "uploading"
           ) {
             return state;
           }
@@ -572,7 +574,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         });
         return result;
       },
-      failLocalUploadAttempt: (input) => {
+      failLocalUpload: (input) => {
         const viewerDocumentId = requireLocalUploadTempId(
           input.viewerDocumentId,
         );
@@ -583,8 +585,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           if (
             !document ||
             document.source !== "local-upload" ||
-            document.upload.status !== "uploading" ||
-            document.upload.attemptId !== input.attemptId
+            document.upload.status !== "uploading"
           ) {
             return state;
           }
@@ -606,7 +607,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         });
         return result;
       },
-      failLocalUploadOpenAttempt: (input) => {
+      failLocalUploadOpen: (input) => {
         const viewerDocumentId = requireLocalUploadTempId(
           input.viewerDocumentId,
         );
@@ -617,8 +618,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
           if (
             !document ||
             document.source !== "local-upload" ||
-            document.upload.status !== "uploading" ||
-            document.upload.attemptId !== input.attemptId
+            document.upload.status !== "uploading"
           ) {
             return state;
           }

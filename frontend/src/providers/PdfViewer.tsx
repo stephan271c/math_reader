@@ -79,9 +79,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     Map<string, Promise<BackendDocumentOpenResult>>
   >(new Map());
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const closedViewerDocumentCleanupVersionsRef = useRef(
-    new Map<string, number>(),
-  );
   const documentManagerWaitersRef = useRef<
     Set<(docManager: DocumentManagerCapability | null) => void>
   >(new Set());
@@ -164,31 +161,34 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       viewerDocumentsRef,
     });
 
-  const { clearSubscriptions, onViewerReady, syncFromManager } =
-    useViewerRegistry({
-      annotationAutosaveRef,
-      annotationRef,
-      clearAnnotationAutosaveState,
-      clearDocumentPageRestoreRuntime,
-      clearDocumentHighlights,
-      closedViewerDocumentCleanupVersionsRef,
-      docManagerRef,
-      exportRef,
-      hydratedProjectRef,
-      projectId,
-      restorePendingDocumentPage,
-      scheduleAnnotationAutosave,
-      scrollRef,
-      seedDocumentCurrentPage,
-      selectedDocumentIdsLengthRef,
-      handleDocumentPageChange,
-      setIsReady,
-      setSelectedDocumentIds,
-      syncPendingSelection,
-      syncViewerStoreRefs,
-      viewerDocumentsRef,
-      viewportRef,
-    });
+  const {
+    clearSubscriptions,
+    closeViewerDocument,
+    onViewerReady,
+    syncFromManager,
+  } = useViewerRegistry({
+    annotationAutosaveRef,
+    annotationRef,
+    clearAnnotationAutosaveState,
+    clearDocumentPageRestoreRuntime,
+    clearDocumentHighlights,
+    docManagerRef,
+    exportRef,
+    hydratedProjectRef,
+    projectId,
+    restorePendingDocumentPage,
+    scheduleAnnotationAutosave,
+    scrollRef,
+    seedDocumentCurrentPage,
+    selectedDocumentIdsLengthRef,
+    handleDocumentPageChange,
+    setIsReady,
+    setSelectedDocumentIds,
+    syncPendingSelection,
+    syncViewerStoreRefs,
+    viewerDocumentsRef,
+    viewportRef,
+  });
 
   const resolveDocumentManagerWaiters = useCallback(
     (docManager: DocumentManagerCapability | null) => {
@@ -263,15 +263,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const { activateDocument, closeDocument, isDocumentOpen } =
     useViewerDocumentControls({
       bufferCacheRef,
-      clearAnnotationAutosaveState,
-      clearDocumentHighlights,
-      clearDocumentPageRestoreRuntime,
-      closedViewerDocumentCleanupVersionsRef,
+      closeViewerDocument,
       docManagerRef,
-      projectId,
       syncFromManager,
       syncViewerStoreRefs,
-      viewerDocumentsRef,
       viewerStateRef,
     });
 

@@ -164,9 +164,6 @@ test("viewer registry does not register annotation autosave without export capab
       clearAnnotationAutosaveState: () => {},
       clearDocumentPageRestoreRuntime: () => {},
       clearDocumentHighlights: () => {},
-      closedViewerDocumentCleanupVersionsRef: createRef(
-        new Map<string, number>(),
-      ),
       docManagerRef: createRef<DocumentManagerCapability | null>(null),
       exportRef,
       handleDocumentPageChange: () => {},
@@ -268,9 +265,6 @@ test("viewer registry adapter close event owns observable cleanup", () => {
       clearDocumentHighlights: (target) => {
         clearedHighlights.push(target);
       },
-      closedViewerDocumentCleanupVersionsRef: createRef(
-        new Map<string, number>(),
-      ),
       docManagerRef: createRef<DocumentManagerCapability | null>(null),
       exportRef: createRef<ExportCapability | null>(null),
       handleDocumentPageChange: () => {},

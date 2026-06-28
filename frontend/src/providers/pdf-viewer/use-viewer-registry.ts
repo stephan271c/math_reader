@@ -22,6 +22,7 @@ import {
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
   readViewerCapabilities,
+  taskToPromise,
   type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type DocumentManagerCapability,
@@ -31,11 +32,12 @@ import {
   type ExportCapability,
   type PluginRegistry,
 } from "./embedpdf-capabilities";
+import { syncFromManagerSafely } from "./document-open-action-helpers";
 import type { ClearDocumentHighlightsTarget } from "./types";
 import {
+  closedViewerDocumentIdentity,
   cleanupClosedViewerDocument,
-  recordClosedViewerDocumentCleanup,
-  type ClosedViewerDocumentCleanupVersions,
+  type ClosedViewerDocumentIdentity,
 } from "./viewer-close-cleanup";
 
 interface UseViewerRegistryOptions {
@@ -44,7 +46,6 @@ interface UseViewerRegistryOptions {
   clearAnnotationAutosaveState: (documentId: string) => void;
   clearDocumentPageRestoreRuntime: (documentId: string) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  closedViewerDocumentCleanupVersionsRef: RefObject<ClosedViewerDocumentCleanupVersions>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
@@ -111,7 +112,6 @@ export function useViewerRegistry({
   clearAnnotationAutosaveState,
   clearDocumentPageRestoreRuntime,
   clearDocumentHighlights,
-  closedViewerDocumentCleanupVersionsRef,
   docManagerRef,
   exportRef,
   handleDocumentPageChange,
@@ -130,6 +130,17 @@ export function useViewerRegistry({
   viewportRef,
 }: UseViewerRegistryOptions) {
   const unsubscribeRef = useRef<(() => void)[]>([]);
+  const pendingCloseFinalizersRef = useRef<
+    Map<
+      string,
+      {
+        identity: ClosedViewerDocumentIdentity;
+        finalized: boolean;
+        generation: number;
+      }
+    >
+  >(new Map());
+  const documentOpenGenerationRef = useRef<Map<string, number>>(new Map());
 
   const clearSubscriptions = useCallback(() => {
     unsubscribeRef.current.forEach((unsubscribe) => unsubscribe());
@@ -190,6 +201,137 @@ export function useViewerRegistry({
     [syncViewerStoreRefs, viewerDocumentsRef],
   );
 
+  const currentDocumentOpenGeneration = useCallback((documentId: string) => {
+    return documentOpenGenerationRef.current.get(documentId) ?? 0;
+  }, []);
+
+  const advanceDocumentOpenGeneration = useCallback(
+    (documentId: string) => {
+      documentOpenGenerationRef.current.set(
+        documentId,
+        currentDocumentOpenGeneration(documentId) + 1,
+      );
+    },
+    [currentDocumentOpenGeneration],
+  );
+
+  const finalizeClosedDocument = useCallback(
+    ({
+      identity,
+      source,
+    }: {
+      identity: ClosedViewerDocumentIdentity;
+      source: "adapter-event" | "fallback";
+    }): boolean => {
+      let pendingClose = pendingCloseFinalizersRef.current.get(
+        identity.viewerDocumentId,
+      );
+      if (
+        source === "adapter-event" &&
+        pendingClose?.finalized &&
+        pendingClose.generation !==
+          currentDocumentOpenGeneration(identity.viewerDocumentId)
+      ) {
+        pendingCloseFinalizersRef.current.delete(identity.viewerDocumentId);
+        if (docManagerRef.current?.isDocumentOpen(identity.viewerDocumentId)) {
+          return false;
+        }
+        pendingClose = undefined;
+      }
+      if (
+        source === "adapter-event" &&
+        !pendingClose &&
+        docManagerRef.current?.isDocumentOpen(identity.viewerDocumentId)
+      ) {
+        return false;
+      }
+      if (pendingClose?.finalized) {
+        if (source === "adapter-event") {
+          pendingCloseFinalizersRef.current.delete(identity.viewerDocumentId);
+        }
+        return false;
+      }
+      if (pendingClose) {
+        pendingClose.finalized = true;
+        if (source === "adapter-event") {
+          pendingCloseFinalizersRef.current.delete(identity.viewerDocumentId);
+        }
+      }
+      const cleanupIdentity = pendingClose?.identity ?? identity;
+      cleanupClosedViewerDocument({
+        clearAnnotationAutosaveState,
+        clearDocumentHighlights,
+        clearDocumentPageRestoreRuntime,
+        identity: cleanupIdentity,
+        projectId,
+        syncViewerStoreRefs,
+      });
+      return true;
+    },
+    [
+      clearAnnotationAutosaveState,
+      clearDocumentHighlights,
+      clearDocumentPageRestoreRuntime,
+      currentDocumentOpenGeneration,
+      docManagerRef,
+      projectId,
+      syncViewerStoreRefs,
+    ],
+  );
+
+  const closeViewerDocument = useCallback(
+    async (documentId: string): Promise<boolean> => {
+      const docManager = docManagerRef.current;
+      if (!docManager || !docManager.isDocumentOpen(documentId)) {
+        return false;
+      }
+
+      const identity = closedViewerDocumentIdentity({
+        viewerDocumentId: documentId,
+        viewerDocuments: viewerDocumentsRef.current,
+      });
+      const generation = currentDocumentOpenGeneration(documentId);
+      pendingCloseFinalizersRef.current.set(documentId, {
+        identity,
+        finalized: false,
+        generation,
+      });
+
+      let closeSucceeded = false;
+      try {
+        await taskToPromise(docManager.closeDocument(documentId));
+        closeSucceeded = true;
+      } finally {
+        if (!closeSucceeded) {
+          pendingCloseFinalizersRef.current.delete(documentId);
+        }
+        const pendingClose = pendingCloseFinalizersRef.current.get(documentId);
+        if (
+          pendingClose?.identity === identity &&
+          pendingClose.generation === generation
+        ) {
+          const finalized = finalizeClosedDocument({
+            identity,
+            source: "fallback",
+          });
+          if (!finalized) {
+            pendingCloseFinalizersRef.current.delete(documentId);
+          }
+          syncFromManagerSafely(syncFromManager);
+        }
+      }
+
+      return true;
+    },
+    [
+      docManagerRef,
+      finalizeClosedDocument,
+      currentDocumentOpenGeneration,
+      syncFromManager,
+      viewerDocumentsRef,
+    ],
+  );
+
   const onViewerReady = useCallback(
     (registry: PluginRegistry) => {
       clearSubscriptions();
@@ -240,25 +382,26 @@ export function useViewerRegistry({
 
       unsubscribeRef.current = [
         docManager.onDocumentOpened((document) => {
+          const pendingClose = pendingCloseFinalizersRef.current.get(
+            document.id,
+          );
+          if (!pendingClose?.finalized) {
+            pendingCloseFinalizersRef.current.delete(document.id);
+          }
+          advanceDocumentOpenGeneration(document.id);
           syncFromManager();
           if (!restorePendingDocumentPage(document.id)) {
             seedDocumentCurrentPage(document.id);
           }
         }),
         docManager.onDocumentClosed((documentId) => {
-          cleanupClosedViewerDocument({
-            clearAnnotationAutosaveState,
-            clearDocumentHighlights,
-            clearDocumentPageRestoreRuntime,
-            projectId,
-            viewerDocumentId: documentId,
-            viewerDocuments: viewerDocumentsRef.current,
-            syncViewerStoreRefs,
+          finalizeClosedDocument({
+            identity: closedViewerDocumentIdentity({
+              viewerDocumentId: documentId,
+              viewerDocuments: viewerDocumentsRef.current,
+            }),
+            source: "adapter-event",
           });
-          recordClosedViewerDocumentCleanup(
-            closedViewerDocumentCleanupVersionsRef.current,
-            documentId,
-          );
           syncFromManager();
         }),
         docManager.onActiveDocumentChanged(() => {
@@ -292,13 +435,14 @@ export function useViewerRegistry({
     [
       annotationAutosaveRef,
       annotationRef,
+      advanceDocumentOpenGeneration,
       clearAnnotationAutosaveState,
       clearDocumentPageRestoreRuntime,
       clearDocumentHighlights,
-      closedViewerDocumentCleanupVersionsRef,
       clearSubscriptions,
       docManagerRef,
       exportRef,
+      finalizeClosedDocument,
       handleDocumentPageChange,
       projectId,
       registerDocumentError,
@@ -316,6 +460,7 @@ export function useViewerRegistry({
 
   return {
     clearSubscriptions,
+    closeViewerDocument,
     onViewerReady,
     syncFromManager,
   };

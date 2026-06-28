@@ -10,45 +10,39 @@ import React, {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
-import { toast } from "sonner";
 
 import { useThreadMessages } from "@/hooks/use-server-state";
 import {
-  createDocumentChatAnchor,
-  type DocumentChatAnchorCreate,
-  type DocumentChatAnchorRead,
-} from "@/lib/backend-api";
-import {
-  createProjectChatThreadForApi,
   editChatMessage,
-  readChatSse,
   rerunChatMessage,
   streamChatRun,
-  type ChatUiMessageStream,
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
+import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import {
-  buildChatRunContextWithPdfDelta,
-  type ChatPdfContextSnapshot,
-} from "@/lib/chat-pdf-context-delta";
-import {
-  appendOrReplaceHumanMessage,
   patchThreadMessages,
   setThreadMessages,
 } from "@/lib/chat-message-cache";
 import {
-  contentToString,
-  removeMessageAndFollowing,
-  replaceHumanMessageAndRemoveFollowing,
-  upsertStreamingAssistantMessage,
+  isAbortError,
+  runChatStream,
+  toError,
+  type ChatStreamRequest,
+} from "@/lib/chat-stream-runner";
+import {
+  appendOrReplaceHumanMessage,
+  planEditMessages,
+  planRerunMessages,
+  prepareSubmittedHumanMessage,
 } from "@/lib/chat-stream-state";
+import {
+  createAnchorForSubmit,
+  createSubmitAnchorPlan,
+  type SubmitAnchorPlan,
+} from "@/lib/chat-submit-anchor";
+import { createFirstChatThread } from "@/lib/chat-thread-bootstrap";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
-import { queryKeys } from "@/lib/query-keys";
-import {
-  invalidateProjectThreads,
-  upsertProjectThread,
-} from "@/lib/thread-list-cache";
 import { useProject } from "./Project";
 import {
   requireSubmitHumanMessage,
@@ -87,9 +81,7 @@ type ChatRuntimeState = {
 };
 
 type ActiveRunRef = {
-  apiUrl: string;
   controller: AbortController;
-  projectId: string;
   runId: string;
 };
 
@@ -97,11 +89,6 @@ type PendingMessagesState = {
   apiUrl: string;
   messages: Message[];
   projectId: string;
-};
-
-type SubmitAnchorPlan = {
-  documentId: string;
-  payload: Omit<DocumentChatAnchorCreate, "thread_id">;
 };
 
 const StreamContext = createContext<StreamContextType | undefined>(undefined);
@@ -113,44 +100,6 @@ const initialRuntimeState: ChatRuntimeState = {
 };
 const getMessagesMetadata = () => undefined;
 const setBranch = () => undefined;
-
-function isAbortError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    error.name === "AbortError"
-  );
-}
-
-function toError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
-
-function pdfContextKey(apiUrl: string, threadId: string): string {
-  return `${apiUrl}\u0000${threadId}`;
-}
-
-function createSubmitAnchorPlan(
-  humanMessage: Message,
-  context: ChatRunContext,
-): SubmitAnchorPlan | null {
-  const selection = context.selection;
-  if (!selection || !humanMessage.id) {
-    return null;
-  }
-
-  return {
-    documentId: selection.document_id,
-    payload: {
-      message_id: humanMessage.id,
-      pages: selection.pages,
-      selected_text: selection.text,
-      sentence_indices: selection.sentence_indices ?? null,
-      source_offsets: selection.source_offsets ?? null,
-    },
-  };
-}
 
 export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   children,
@@ -209,26 +158,21 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     setRuntime(initialRuntimeState);
   }, []);
 
-  const startRun = useCallback(
-    () => {
-      const currentRun = activeRunRef.current;
-      if (currentRun) {
-        currentRun.controller.abort();
-      }
+  const startRun = useCallback(() => {
+    const currentRun = activeRunRef.current;
+    if (currentRun) {
+      currentRun.controller.abort();
+    }
 
-      const runId = createChatRunId();
-      const controller = new AbortController();
-      activeRunRef.current = {
-        apiUrl,
-        controller,
-        projectId,
-        runId,
-      };
-      setRuntime({ error: null, isLoading: true });
-      return { runId };
-    },
-    [apiUrl, createChatRunId, projectId],
-  );
+    const runId = createChatRunId();
+    const controller = new AbortController();
+    activeRunRef.current = {
+      controller,
+      runId,
+    };
+    setRuntime({ error: null, isLoading: true });
+    return { runId };
+  }, [createChatRunId]);
 
   const finishRunAsIdle = useCallback(
     (runId: string) => {
@@ -252,108 +196,17 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     [isRunCurrent],
   );
 
-  const refreshThreadMetadata = useCallback(
-    (runApiUrl: string, runProjectId: string) => {
-      void invalidateProjectThreads(queryClient, {
-        apiUrl: runApiUrl,
-        projectId: runProjectId,
-      }).catch((error) => {
-        logApiError("Failed to refresh threads", error);
-      });
-    },
-    [queryClient],
-  );
-
-  const createAnchorForSubmit = useCallback(
-    (
-      runApiUrl: string,
-      runProjectId: string,
-      threadIdForAnchor: string,
-      submitAnchor: SubmitAnchorPlan | null,
-    ) => {
-      if (!submitAnchor) {
-        return;
-      }
-
-      const isCurrentScope = () =>
-        currentScopeRef.current.apiUrl === runApiUrl &&
-        currentScopeRef.current.projectId === runProjectId;
-      const anchorPayload: DocumentChatAnchorCreate = {
-        thread_id: threadIdForAnchor,
-        ...submitAnchor.payload,
-      };
-
-      createDocumentChatAnchor(
-        runApiUrl,
-        submitAnchor.documentId,
-        anchorPayload,
-      )
-        .then((anchor) => {
-          if (
-            !isCurrentScope() ||
-            anchor.document_id !== submitAnchor.documentId ||
-            anchor.thread_id !== threadIdForAnchor
-          ) {
-            return;
-          }
-          queryClient.setQueryData<DocumentChatAnchorRead[]>(
-            queryKeys.documentChatAnchors(runApiUrl, submitAnchor.documentId),
-            (anchors = []) => [
-              anchor,
-              ...anchors.filter((item) => item.id !== anchor.id),
-            ],
-          );
-        })
-        .catch((error) => {
-          if (!isCurrentScope()) {
-            return;
-          }
-          logApiError("Failed to create chat anchor", error);
-          const message =
-            error instanceof Error
-              ? error.message
-              : "Unable to create chat anchor.";
-          toast.warning("Chat anchor was not saved", {
-            description: message,
-          });
-        });
-    },
-    [queryClient],
-  );
-
-  const consumeStream = useCallback(
-    async (
-      runId: string,
-      runApiUrl: string,
-      runThreadId: string,
-      source: ChatUiMessageStream,
-    ) => {
-      for await (const assistant of readChatSse(source)) {
-        if (!isRunCurrent(runId)) {
-          return;
-        }
-        if (assistant.parts.length === 0) {
-          continue;
-        }
-        patchThreadMessages(
-          queryClient,
-          runApiUrl,
-          runThreadId,
-          (currentMessages) =>
-            upsertStreamingAssistantMessage(currentMessages, assistant),
-        );
-      }
-    },
-    [isRunCurrent, queryClient],
+  const isScopeCurrent = useCallback(
+    (runApiUrl: string, runProjectId: string) =>
+      currentScopeRef.current.apiUrl === runApiUrl &&
+      currentScopeRef.current.projectId === runProjectId,
+    [],
   );
 
   const runStream = useCallback(
     async (options: {
       context: ChatRunContext;
-      request: (
-        context: ChatRunContext,
-        signal: AbortSignal,
-      ) => Promise<ChatUiMessageStream>;
+      request: ChatStreamRequest;
       rollbackMessages?: Message[];
       runApiUrl: string;
       runId: string;
@@ -376,65 +229,36 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         return;
       }
 
-      try {
-        const pdfContextCacheKey = pdfContextKey(runApiUrl, runThreadId);
-        const pdfDelta = buildChatRunContextWithPdfDelta(
-          context,
-          lastSentPdfContextByThread.current.get(pdfContextCacheKey),
-        );
-        const source = await request(
-          pdfDelta.context,
-          activeRun.controller.signal,
-        );
-        if (!isRunCurrent(runId)) {
-          return;
-        }
-        lastSentPdfContextByThread.current.set(
-          pdfContextCacheKey,
-          pdfDelta.nextSnapshot,
-        );
-        createAnchorForSubmit(
-          runApiUrl,
-          runProjectId,
-          runThreadId,
-          submitAnchor,
-        );
-        await consumeStream(runId, runApiUrl, runThreadId, source);
-        if (!isRunCurrent(runId)) {
-          return;
-        }
-        refreshThreadMetadata(runApiUrl, runProjectId);
-        finishRunAsIdle(runId);
-      } catch (error) {
-        if (isAbortError(error)) {
-          finishRunAsIdle(runId);
-          return;
-        }
-        if (!isRunCurrent(runId)) {
-          return;
-        }
-        const nextError = toError(error);
-        logApiError("Chat request failed", error);
-        if (rollbackMessages) {
-          setThreadMessages(
+      const result = await runChatStream({
+        apiUrl: runApiUrl,
+        context,
+        isCurrentRun: () => isRunCurrent(runId),
+        onStreamStarted: () =>
+          createAnchorForSubmit({
+            apiUrl: runApiUrl,
+            isCurrentScope: () => isScopeCurrent(runApiUrl, runProjectId),
             queryClient,
-            runApiUrl,
-            runThreadId,
-            rollbackMessages,
-          );
-        }
-        failRun(runId, nextError);
+            submitAnchor,
+            threadId: runThreadId,
+          }),
+        pdfContextSnapshots: lastSentPdfContextByThread.current,
+        projectId: runProjectId,
+        queryClient,
+        request,
+        rollbackMessages,
+        signal: activeRun.controller.signal,
+        threadId: runThreadId,
+      });
+
+      if (result.status === "completed" || result.status === "aborted") {
+        finishRunAsIdle(runId);
+        return;
+      }
+      if (result.status === "failed") {
+        failRun(runId, result.error);
       }
     },
-    [
-      consumeStream,
-      createAnchorForSubmit,
-      failRun,
-      finishRunAsIdle,
-      isRunCurrent,
-      queryClient,
-      refreshThreadMetadata,
-    ],
+    [failRun, finishRunAsIdle, isRunCurrent, isScopeCurrent, queryClient],
   );
 
   useEffect(() => {
@@ -457,8 +281,8 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const submit = useCallback(
     (payload: SubmitPayload, options: SubmitOptions) => {
       const humanMessage = requireSubmitHumanMessage(payload);
-      const trimmedMessage = contentToString(humanMessage).trim();
-      if (!trimmedMessage) {
+      const submitPlan = prepareSubmittedHumanMessage(humanMessage);
+      if (!submitPlan) {
         return;
       }
       if (!projectId) {
@@ -466,14 +290,14 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       }
 
       const submitAnchor = createSubmitAnchorPlan(
-        humanMessage,
+        submitPlan.humanMessage,
         options.context,
       );
 
       if (threadId) {
         const { runId } = startRun();
         patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
-          appendOrReplaceHumanMessage(currentMessages, humanMessage),
+          appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
         );
         void runStream({
           context: options.context,
@@ -481,9 +305,9 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
             streamChatRun(
               apiUrl,
               threadId,
-              trimmedMessage,
+              submitPlan.trimmedMessage,
               context,
-              humanMessage.id,
+              submitPlan.humanMessage.id,
               signal,
             ),
           runApiUrl: apiUrl,
@@ -495,9 +319,12 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         return;
       }
 
-      const pending = [humanMessage];
       const { runId } = startRun();
-      setPendingMessages({ apiUrl, messages: pending, projectId });
+      setPendingMessages({
+        apiUrl,
+        messages: submitPlan.pendingMessages,
+        projectId,
+      });
 
       void (async () => {
         const activeRun = activeRunRef.current;
@@ -505,21 +332,19 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           return;
         }
         try {
-          const thread = await createProjectChatThreadForApi(
+          const thread = await createFirstChatThread({
             apiUrl,
+            isCurrentScope: () =>
+              isRunCurrent(runId) && isScopeCurrent(apiUrl, projectId),
+            pendingMessages: submitPlan.pendingMessages,
             projectId,
-            trimmedMessage,
-            activeRun.controller.signal,
-          );
-          if (
-            !isRunCurrent(runId) ||
-            currentScopeRef.current.apiUrl !== apiUrl ||
-            currentScopeRef.current.projectId !== projectId
-          ) {
+            queryClient,
+            signal: activeRun.controller.signal,
+            title: submitPlan.trimmedMessage,
+          });
+          if (!thread) {
             return;
           }
-          upsertProjectThread(queryClient, { apiUrl, projectId }, thread);
-          setThreadMessages(queryClient, apiUrl, thread.id, pending);
           setPendingMessages(null);
           void setThreadId(thread.id);
           await runStream({
@@ -528,9 +353,9 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
               streamChatRun(
                 apiUrl,
                 thread.id,
-                trimmedMessage,
+                submitPlan.trimmedMessage,
                 context,
-                humanMessage.id,
+                submitPlan.humanMessage.id,
                 signal,
               ),
             runApiUrl: apiUrl,
@@ -544,11 +369,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
             finishRunAsIdle(runId);
             return;
           }
-          if (
-            !isRunCurrent(runId) ||
-            currentScopeRef.current.apiUrl !== apiUrl ||
-            currentScopeRef.current.projectId !== projectId
-          ) {
+          if (!isRunCurrent(runId) || !isScopeCurrent(apiUrl, projectId)) {
             return;
           }
           const nextError = toError(error);
@@ -562,6 +383,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       failRun,
       finishRunAsIdle,
       isRunCurrent,
+      isScopeCurrent,
       projectId,
       queryClient,
       runStream,
@@ -575,13 +397,9 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
 
-      const previousMessages = messages;
-      const nextMessages = removeMessageAndFollowing(
-        previousMessages,
-        assistantMessageId,
-      );
+      const rerunPlan = planRerunMessages(messages, assistantMessageId);
       const { runId } = startRun();
-      setThreadMessages(queryClient, apiUrl, threadId, nextMessages);
+      setThreadMessages(queryClient, apiUrl, threadId, rerunPlan.nextMessages);
       void runStream({
         context,
         request: (nextContext, signal) =>
@@ -592,7 +410,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
             nextContext,
             signal,
           ),
-        rollbackMessages: previousMessages,
+        rollbackMessages: rerunPlan.rollbackMessages,
         runApiUrl: apiUrl,
         runId,
         runProjectId: projectId,
@@ -614,17 +432,10 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   const edit = useCallback(
     (humanMessageId: string, message: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
-      const trimmedMessage = message.trim();
-      if (!trimmedMessage) return;
-
-      const previousMessages = messages;
-      const nextMessages = replaceHumanMessageAndRemoveFollowing(
-        previousMessages,
-        humanMessageId,
-        trimmedMessage,
-      );
+      const editPlan = planEditMessages(messages, humanMessageId, message);
+      if (!editPlan) return;
       const { runId } = startRun();
-      setThreadMessages(queryClient, apiUrl, threadId, nextMessages);
+      setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
       void runStream({
         context,
         request: (nextContext, signal) =>
@@ -632,11 +443,11 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
             apiUrl,
             threadId,
             humanMessageId,
-            trimmedMessage,
+            editPlan.trimmedMessage,
             nextContext,
             signal,
           ),
-        rollbackMessages: previousMessages,
+        rollbackMessages: editPlan.rollbackMessages,
         runApiUrl: apiUrl,
         runId,
         runProjectId: projectId,

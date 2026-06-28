@@ -101,7 +101,7 @@ test("canonical constructors create valid project-backed and local sessions", ()
     name: "Uploading.pdf",
     status: "loaded",
     error: null,
-    upload: { status: "uploading", attemptId: "upload-attempt-1" },
+    upload: { status: "uploading" },
   });
   const failed = createLocalUploadViewerDocumentSnapshot({
     viewerId: "viewer-failed",
@@ -132,7 +132,7 @@ test("local-only documents are not persistable", () => {
     name: "Uploading.pdf",
     status: "loaded",
     error: null,
-    upload: { status: "uploading", attemptId: "upload-attempt-1" },
+    upload: { status: "uploading" },
   });
   const failed = createLocalUploadViewerDocumentSnapshot({
     viewerId: "viewer-failed",
@@ -155,7 +155,6 @@ test("local upload start creates the upload session", () => {
     createViewerState(),
     "viewer-temp",
     "Local.pdf",
-    "upload-attempt-1",
   );
   const document = started.documents["viewer-temp"];
 
@@ -165,23 +164,20 @@ test("local upload start creates the upload session", () => {
   assert.equal(document.upload.status, "uploading");
   assert.deepEqual(document.upload, {
     status: "uploading",
-    attemptId: "upload-attempt-1",
   });
 });
 
-test("local upload start records provided attempt identity", () => {
+test("local upload start records display-only uploading state", () => {
   const started = applyLocalUploadStarted(
     createViewerState(),
     "viewer-temp",
     "Local.pdf",
-    "upload-attempt-1",
   );
   const document = started.documents["viewer-temp"];
 
   assert.equal(document.source, "local-upload");
   assert.deepEqual(document.upload, {
     status: "uploading",
-    attemptId: "upload-attempt-1",
   });
 });
 
@@ -194,7 +190,7 @@ test("synced local uploads resolve through backend selectors", () => {
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading", attemptId: "upload-attempt-1" },
+        upload: { status: "uploading" },
       }),
     ),
     "viewer-temp",
@@ -257,7 +253,6 @@ test("retrying a synced local upload clears backend identity", () => {
     synced,
     "viewer-temp",
     undefined,
-    "upload-attempt-2",
   );
   const document = retrying.documents["viewer-temp"];
 
@@ -274,7 +269,7 @@ test("upload failure remains locally viewable and retryable", () => {
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading", attemptId: "upload-attempt-1" },
+        upload: { status: "uploading" },
       }),
     ),
     "viewer-temp",

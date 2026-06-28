@@ -4,7 +4,7 @@ export type ViewerDocumentStatus = "loading" | "loaded" | "error";
 
 export type ViewerDocumentUploadState =
   | { status: "idle" }
-  | { status: "uploading"; attemptId: string }
+  | { status: "uploading" }
   | { status: "synced"; backendDocumentId: string }
   | { status: "error"; message?: string };
 
@@ -23,7 +23,7 @@ export interface ProjectViewerDocumentSession extends ViewerDocumentSessionBase 
 
 export interface UploadingLocalViewerDocumentSession extends ViewerDocumentSessionBase {
   source: "local-upload";
-  upload: { status: "uploading"; attemptId: string };
+  upload: { status: "uploading" };
 }
 
 export interface FailedLocalViewerDocumentSession extends ViewerDocumentSessionBase {
@@ -316,12 +316,10 @@ function applyLocalUploadStartedTransition(
   state: ViewerState,
   viewerDocumentId: string,
   fallbackName: string | undefined,
-  uploadAttemptId: string,
 ): ViewerState {
   const current = state.documents[viewerDocumentId];
   const upload: UploadingLocalViewerDocumentSession["upload"] = {
     status: "uploading",
-    attemptId: uploadAttemptId,
   };
   return upsertViewerDocument(
     state,
@@ -339,13 +337,11 @@ export function applyLocalUploadStarted(
   state: ViewerState,
   viewerDocumentId: string,
   fallbackName: string | undefined,
-  uploadAttemptId: string,
 ): ViewerState {
   return applyLocalUploadStartedTransition(
     state,
     viewerDocumentId,
     fallbackName,
-    uploadAttemptId,
   );
 }
 

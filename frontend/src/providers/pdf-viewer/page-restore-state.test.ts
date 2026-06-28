@@ -3,15 +3,16 @@ import test from "node:test";
 
 import {
   PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
-  clearExpiredPageOneGuard,
+  clearExpiredStalePageOneGuard,
   clearPageOneGuardIfCurrent,
   createPageRestoreState,
-  pageRestoreSeed,
+  pageRestoreStateAfterReportedPage,
   pendingPageRestoreTarget,
-  recordReportedPage,
-  recordSuccessfulPageRestore,
-  requestPageRestore,
-  shouldRetryPendingPageRestore,
+  rememberPageRestoreTarget,
+  rememberSuccessfulPageRestore,
+  restoredPageGuardTarget,
+  shouldRetryPageRestoreAfterReport,
+  shouldStoreReportedPage,
   type PageRestoreTimingOptions,
 } from "./page-restore-state";
 
@@ -29,35 +30,33 @@ function serverTime(nowMs: number): PageRestoreTimingOptions {
   };
 }
 
-test("restore requests record a pending target and arm the page-one guard for pages after one", () => {
-  const state = requestPageRestore(3, browserTime(10));
+test("page restore remembers a pending target and guards restored pages after page one", () => {
+  const state = rememberPageRestoreTarget(3, browserTime(10));
 
-  assert.deepEqual(state, {
-    pendingPageNumber: 3,
-    pageOneGuard: {
-      restoredPageNumber: 3,
-      expiresAtMs: 10 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
-    },
+  assert.equal(pendingPageRestoreTarget(state), 3);
+  assert.deepEqual(state.pageOneGuard, {
+    restoredPageNumber: 3,
+    expiresAtMs: 10 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
   });
 });
 
-test("restore requests for page one and non-browser restores clear the page-one guard", () => {
-  assert.deepEqual(requestPageRestore(1, browserTime(10)), {
+test("page one and non-browser restores do not arm the stale page-one guard", () => {
+  assert.deepEqual(rememberPageRestoreTarget(1, browserTime(10)), {
     pendingPageNumber: 1,
     pageOneGuard: null,
   });
-  assert.deepEqual(requestPageRestore(3, serverTime(10)), {
+  assert.deepEqual(rememberPageRestoreTarget(3, serverTime(10)), {
     pendingPageNumber: 3,
     pageOneGuard: null,
   });
 });
 
-test("successful restore attempts preserve pending target and replace the guard", () => {
-  const requested = requestPageRestore(4, browserTime(0));
-  const restored = recordSuccessfulPageRestore(requested, 4, browserTime(25));
+test("successful restore attempts replace the stale page-one guard", () => {
+  const requested = rememberPageRestoreTarget(4, browserTime(0));
+  const restored = rememberSuccessfulPageRestore(requested, 4, browserTime(25));
 
   assert.deepEqual(restored, {
-    pendingPageNumber: 4,
+    pendingPageNumber: null,
     pageOneGuard: {
       restoredPageNumber: 4,
       expiresAtMs: 25 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
@@ -65,124 +64,150 @@ test("successful restore attempts preserve pending target and replace the guard"
   });
 });
 
-test("successful restore attempts for page one clear an existing guard", () => {
-  const requested = requestPageRestore(5, browserTime(0));
-  const restored = recordSuccessfulPageRestore(requested, 1, browserTime(25));
+test("matching pending page reports are stored and clear the pending target", () => {
+  const requested = rememberPageRestoreTarget(6, browserTime(0));
 
-  assert.deepEqual(restored, {
-    pendingPageNumber: 5,
-    pageOneGuard: null,
-  });
+  assert.equal(shouldStoreReportedPage(requested, 6, 40), true);
+  assert.deepEqual(
+    pageRestoreStateAfterReportedPage(requested, 6, browserTime(40)),
+    {
+      pendingPageNumber: null,
+      pageOneGuard: {
+        restoredPageNumber: 6,
+        expiresAtMs: 40 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
+      },
+    },
+  );
 });
 
-test("reported matching pending page accepts the page, clears pending, and arms the guard", () => {
-  const requested = requestPageRestore(6, browserTime(0));
-  const update = recordReportedPage(requested, 6, browserTime(40));
+test("mismatched pending reports retry restore and leave pending target untouched", () => {
+  const requested = rememberPageRestoreTarget(7, browserTime(0));
 
-  assert.equal(update.acceptedPageNumber, 6);
-  assert.equal(update.state.pendingPageNumber, null);
-  assert.deepEqual(update.state.pageOneGuard, {
-    restoredPageNumber: 6,
-    expiresAtMs: 40 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
-  });
+  assert.equal(shouldRetryPageRestoreAfterReport(requested, 1), true);
+  assert.equal(shouldRetryPageRestoreAfterReport(requested, 7), false);
+  assert.equal(shouldStoreReportedPage(requested, 1, 10), false);
+  assert.equal(shouldStoreReportedPage(requested, 2, 10), false);
+  assert.equal(
+    pageRestoreStateAfterReportedPage(requested, 1, browserTime(10)),
+    requested,
+  );
+  assert.equal(
+    pageRestoreStateAfterReportedPage(requested, 2, browserTime(10)),
+    requested,
+  );
 });
 
-test("reported stale page asks the caller to retry a pending restore", () => {
-  const requested = requestPageRestore(7, browserTime(0));
+test("matching reports after a pending restore are accepted as completed restores", () => {
+  const requested = rememberPageRestoreTarget(7, browserTime(0));
 
-  assert.equal(pendingPageRestoreTarget(requested), 7);
-  assert.equal(shouldRetryPendingPageRestore(requested, 1), true);
-  assert.equal(shouldRetryPendingPageRestore(requested, 7), false);
+  assert.equal(shouldRetryPageRestoreAfterReport(requested, 7), false);
+  assert.equal(shouldStoreReportedPage(requested, 7, 10), true);
+  assert.deepEqual(
+    pageRestoreStateAfterReportedPage(requested, 7, browserTime(10)),
+    {
+      pendingPageNumber: null,
+      pageOneGuard: {
+        restoredPageNumber: 7,
+        expiresAtMs: 10 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS,
+      },
+    },
+  );
 });
 
-test("recording a mismatched pending page leaves the pending target untouched", () => {
-  const requested = requestPageRestore(7, browserTime(0));
-  const update = recordReportedPage(requested, 1, browserTime(10));
-
-  assert.equal(update.acceptedPageNumber, null);
-  assert.equal(update.state, requested);
-});
-
-test("page-one guard ignores the first page-one report before expiry", () => {
-  const state = recordSuccessfulPageRestore(
+test("stale immediate page-one reports after non-page-one restore are ignored until the guard expires", () => {
+  const state = rememberSuccessfulPageRestore(
     createPageRestoreState(),
     3,
     browserTime(0),
   );
-  const update = recordReportedPage(state, 1, browserTime(999));
 
-  assert.equal(update.acceptedPageNumber, null);
-  assert.deepEqual(update.state, {
-    pendingPageNumber: null,
-    pageOneGuard: null,
-  });
-});
-
-test("page-one guard accepts non-page-one reports and clears the guard", () => {
-  const state = recordSuccessfulPageRestore(
-    createPageRestoreState(),
-    3,
-    browserTime(0),
-  );
-  const update = recordReportedPage(state, 2, browserTime(500));
-
-  assert.equal(update.acceptedPageNumber, 2);
-  assert.deepEqual(update.state, {
-    pendingPageNumber: null,
-    pageOneGuard: null,
-  });
-});
-
-test("expired page-one guard accepts page one and clears the guard", () => {
-  const state = recordSuccessfulPageRestore(
-    createPageRestoreState(),
-    3,
-    browserTime(0),
-  );
-  const update = recordReportedPage(
+  assert.equal(shouldStoreReportedPage(state, 1, 999), false);
+  const afterFirstStaleReport = pageRestoreStateAfterReportedPage(
     state,
     1,
-    browserTime(PAGE_RESTORE_STALE_EVENT_WINDOW_MS),
+    browserTime(999),
   );
+  assert.deepEqual(afterFirstStaleReport, state);
 
-  assert.equal(update.acceptedPageNumber, 1);
-  assert.deepEqual(update.state, {
-    pendingPageNumber: null,
-    pageOneGuard: null,
-  });
+  assert.equal(shouldStoreReportedPage(afterFirstStaleReport, 1, 999), false);
+  assert.deepEqual(
+    pageRestoreStateAfterReportedPage(
+      afterFirstStaleReport,
+      1,
+      browserTime(999),
+    ),
+    state,
+  );
 });
 
-test("page restore seed prioritizes pending target, then active guard, then no restore state", () => {
-  const pending = requestPageRestore(8, browserTime(0));
-  assert.deepEqual(pageRestoreSeed(pending, 500), {
-    pageNumber: 8,
-    shouldAttemptPendingRestore: true,
-    state: pending,
-  });
+test("normal reports after a restore are stored and clear the stale guard", () => {
+  const state = rememberSuccessfulPageRestore(
+    createPageRestoreState(),
+    3,
+    browserTime(0),
+  );
 
-  const guarded = recordSuccessfulPageRestore(
+  assert.equal(shouldStoreReportedPage(state, 2, 500), true);
+  assert.deepEqual(
+    pageRestoreStateAfterReportedPage(state, 2, browserTime(500)),
+    {
+      pendingPageNumber: null,
+      pageOneGuard: null,
+    },
+  );
+});
+
+test("expired stale page-one guard accepts page one and clears the guard", () => {
+  const state = rememberSuccessfulPageRestore(
+    createPageRestoreState(),
+    3,
+    browserTime(0),
+  );
+
+  assert.equal(
+    shouldStoreReportedPage(state, 1, PAGE_RESTORE_STALE_EVENT_WINDOW_MS),
+    true,
+  );
+  assert.deepEqual(
+    pageRestoreStateAfterReportedPage(
+      state,
+      1,
+      browserTime(PAGE_RESTORE_STALE_EVENT_WINDOW_MS),
+    ),
+    {
+      pendingPageNumber: null,
+      pageOneGuard: null,
+    },
+  );
+});
+
+test("seeding current page uses pending target first, then active restore guard", () => {
+  const pending = rememberPageRestoreTarget(8, browserTime(0));
+  assert.equal(pendingPageRestoreTarget(pending), 8);
+
+  const guarded = rememberSuccessfulPageRestore(
     createPageRestoreState(),
     4,
     browserTime(0),
   );
-  assert.deepEqual(pageRestoreSeed(guarded, 500), {
+  assert.deepEqual(restoredPageGuardTarget(guarded, 500), {
     pageNumber: 4,
-    shouldAttemptPendingRestore: false,
     state: guarded,
   });
-
-  assert.deepEqual(pageRestoreSeed(guarded, PAGE_RESTORE_STALE_EVENT_WINDOW_MS), {
-    pageNumber: null,
-    shouldAttemptPendingRestore: false,
-    state: {
-      pendingPageNumber: null,
-      pageOneGuard: null,
+  assert.deepEqual(
+    restoredPageGuardTarget(guarded, PAGE_RESTORE_STALE_EVENT_WINDOW_MS),
+    {
+      pageNumber: null,
+      state: {
+        pendingPageNumber: null,
+        pageOneGuard: null,
+      },
     },
-  });
+  );
 });
 
 test("expired guard cleanup and timeout guard clearing do not clear newer guards", () => {
-  const older = recordSuccessfulPageRestore(
+  const older = rememberSuccessfulPageRestore(
     createPageRestoreState(),
     3,
     browserTime(0),
@@ -190,9 +215,9 @@ test("expired guard cleanup and timeout guard clearing do not clear newer guards
   const olderGuard = older.pageOneGuard;
   assert.ok(olderGuard);
 
-  const newer = recordSuccessfulPageRestore(older, 5, browserTime(200));
-  assert.equal(clearExpiredPageOneGuard(older, 999), older);
-  assert.deepEqual(clearExpiredPageOneGuard(older, 1000), {
+  const newer = rememberSuccessfulPageRestore(older, 5, browserTime(200));
+  assert.equal(clearExpiredStalePageOneGuard(older, 999), older);
+  assert.deepEqual(clearExpiredStalePageOneGuard(older, 1000), {
     pendingPageNumber: null,
     pageOneGuard: null,
   });

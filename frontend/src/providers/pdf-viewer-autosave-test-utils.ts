@@ -77,7 +77,7 @@ function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
   }
   return createLocalUploadViewerDocumentSnapshot({
     ...options,
-    upload: { status: "uploading", attemptId: "upload-attempt-1" },
+    upload: { status: "uploading" },
   });
 }
 
@@ -208,7 +208,6 @@ export function createAutosaveHarness({
           viewerState,
           "doc-1",
           undefined,
-          "upload-attempt-1",
         ),
       );
     },

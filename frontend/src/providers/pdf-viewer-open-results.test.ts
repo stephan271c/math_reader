@@ -7,7 +7,6 @@ import {
   type SetStateAction,
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
-import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import { renderToString } from "react-dom/server";
 import { toast, type ToastT } from "sonner";
 
@@ -17,26 +16,23 @@ import type {
 } from "@/lib/backend-api";
 import {
   applyViewerActiveDocument,
-  createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { ensureBackendDocumentOpen } from "./pdf-viewer/backend-document-open";
 import type {
-  AnnotationAutosaveCapabilities,
   AnnotationCapability,
   DocumentManagerCapability,
-  ExportCapability,
   PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
+import { taskToPromise } from "./pdf-viewer/embedpdf-capabilities";
 import type { BackendDocumentOpenResult } from "./pdf-viewer/backend-document-open";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
 import { useBackendDocumentOpen } from "./pdf-viewer/use-backend-document-open";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
 import { useLocalUploadActions } from "./pdf-viewer/use-local-upload-actions";
 import { useViewerDocumentControls } from "./pdf-viewer/use-viewer-document-controls";
-import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 import {
   createUploadTestQueryClient,
   renderWithQueryClient,
@@ -104,9 +100,7 @@ type OpenActionsControls = ReturnType<typeof useBackendDocumentOpen> &
 
 function createOpenActionsHarness(options: {
   bufferCacheRef?: RefObject<Map<string, ArrayBuffer>>;
-  clearAnnotationAutosaveState?: (documentId: string) => void;
-  clearDocumentHighlights?: (target: ClearDocumentHighlightsTarget) => void;
-  clearDocumentPageRestoreRuntime?: (documentId: string) => void;
+  closeViewerDocument?: (documentId: string) => Promise<boolean>;
   docManager: DocumentManagerCapability;
   initialViewerState?: ViewerState;
   isProjectCurrent?: () => boolean;
@@ -139,9 +133,6 @@ function createOpenActionsHarness(options: {
   };
   const bufferCacheRef =
     options.bufferCacheRef ?? createRef(new Map<string, ArrayBuffer>());
-  const closedViewerDocumentCleanupVersionsRef = createRef(
-    new Map<string, number>(),
-  );
   const openingPromisesRef =
     options.openingPromisesRef ??
     createRef(new Map<string, Promise<BackendDocumentOpenResult>>());
@@ -192,17 +183,18 @@ function createOpenActionsHarness(options: {
     });
     const documentControls = useViewerDocumentControls({
       bufferCacheRef,
-      clearAnnotationAutosaveState:
-        options.clearAnnotationAutosaveState ?? (() => {}),
-      clearDocumentHighlights: options.clearDocumentHighlights ?? (() => {}),
-      clearDocumentPageRestoreRuntime:
-        options.clearDocumentPageRestoreRuntime ?? (() => {}),
-      closedViewerDocumentCleanupVersionsRef,
+      closeViewerDocument:
+        options.closeViewerDocument ??
+        (async (documentId) => {
+          if (!options.docManager.isDocumentOpen(documentId)) {
+            return false;
+          }
+          await taskToPromise(options.docManager.closeDocument(documentId));
+          return true;
+        }),
       docManagerRef,
-      projectId: "project-1",
       syncFromManager,
       syncViewerStoreRefs,
-      viewerDocumentsRef,
       viewerStateRef,
     });
     controls = { ...backendControls, ...localControls, ...documentControls };
@@ -695,371 +687,6 @@ test("openLocalDocument marks viewer document errored when local viewer open fai
   const toastEntry = lastToast();
   assert.equal(toastEntry.title, "Failed to open PDF");
   assert.equal(toastEntry.description, "Viewer rejected local PDF");
-});
-
-test("closeDocument remains UI-safe when sync throws after manager close", async (t) => {
-  const consoleError = t.mock.method(console, "error", () => {});
-  const bufferCacheRef = createRef(
-    new Map<string, ArrayBuffer>([["backend-doc", new ArrayBuffer(3)]]),
-  );
-  let closeCalls = 0;
-  const { controls } = createOpenActionsHarness({
-    bufferCacheRef,
-    docManager: createDocumentManager({
-      closeDocument: (documentId) => ({
-        toPromise: async () => {
-          closeCalls += 1;
-          assert.equal(documentId, "backend-doc");
-        },
-      }),
-      isDocumentOpen: (documentId) => documentId === "backend-doc",
-    }),
-    initialViewerState: {
-      activeDocumentId: "backend-doc",
-      openDocumentIds: ["backend-doc"],
-      documents: {
-        "backend-doc": createProjectViewerDocumentSnapshot({
-          id: "backend-doc",
-          name: "backend-doc.pdf",
-          status: "loaded",
-          error: null,
-        }),
-      },
-    },
-    syncFromManager: () => {
-      throw new Error("Manager sync failed");
-    },
-  });
-
-  await assert.doesNotReject(() => controls.closeDocument("backend-doc"));
-
-  assert.equal(closeCalls, 1);
-  assert.equal(bufferCacheRef.current.has("backend-doc"), false);
-  assert.equal(consoleError.mock.callCount(), 1);
-});
-
-test("closeDocument skips fallback cleanup when manager close emits adapter close event", async () => {
-  const documentId = "backend-doc";
-  const bufferCacheRef = createRef(
-    new Map<string, ArrayBuffer>([[documentId, new ArrayBuffer(3)]]),
-  );
-  const closedViewerDocumentCleanupVersionsRef = createRef(
-    new Map<string, number>(),
-  );
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
-  let open = true;
-  let closeCalls = 0;
-  let manualFallbackSyncCalls = 0;
-  let syncViewerStoreRefCalls = 0;
-  let closedListener: ((closedDocumentId: string) => void) | null = null;
-  const initialViewerState: ViewerState = {
-    activeDocumentId: documentId,
-    openDocumentIds: [documentId],
-    documents: {
-      [documentId]: createProjectViewerDocumentSnapshot({
-        id: documentId,
-        name: "backend-doc.pdf",
-        status: "loaded",
-        error: null,
-      }),
-    },
-  };
-  const viewerStateRef = createRef(initialViewerState);
-  const viewerDocumentsRef = createRef(initialViewerState.documents);
-  const syncViewerStoreRefs = () => {
-    syncViewerStoreRefCalls += 1;
-    const viewerState = useWorkspaceStateStore.getState().viewerState;
-    viewerStateRef.current = viewerState;
-    viewerDocumentsRef.current = viewerState.documents;
-  };
-  const docManager = createDocumentManager({
-    closeDocument: (closedDocumentId) => ({
-      toPromise: async () => {
-        closeCalls += 1;
-        assert.equal(closedDocumentId, documentId);
-        open = false;
-        const notifyClosed = closedListener;
-        assert.ok(notifyClosed);
-        notifyClosed(closedDocumentId);
-      },
-    }),
-    getActiveDocumentId: () => (open ? documentId : null),
-    getDocumentOrder: () => (open ? [documentId] : []),
-    getOpenDocuments: () =>
-      open
-        ? [
-            {
-              id: documentId,
-              name: "backend-doc.pdf",
-              status: "loaded",
-              error: null,
-            },
-          ]
-        : [],
-    isDocumentOpen: (candidateId) => open && candidateId === documentId,
-    onDocumentClosed: (listener) => {
-      closedListener = listener;
-      return () => {};
-    },
-  });
-  const registry = createRegistry({
-    "document-manager": plugin(docManager),
-  });
-  let registryControls!: ReturnType<typeof useViewerRegistry>;
-  let documentControls!: ReturnType<typeof useViewerDocumentControls>;
-  useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [documentId]: 7 },
-    projects: {
-      "project-1": {
-        openDocumentIds: [documentId],
-        activeDocumentId: documentId,
-        pageByDocumentId: { [documentId]: 7 },
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    },
-  });
-
-  function Harness() {
-    const docManagerRef = createRef<DocumentManagerCapability | null>(null);
-    registryControls = useViewerRegistry({
-      annotationAutosaveRef: createRef<AnnotationAutosaveCapabilities | null>(
-        null,
-      ),
-      annotationRef: createRef<AnnotationCapability | null>(null),
-      clearAnnotationAutosaveState: (closedDocumentId) => {
-        clearedAutosave.push(closedDocumentId);
-      },
-      clearDocumentPageRestoreRuntime: (closedDocumentId) => {
-        clearedPageRuntime.push(closedDocumentId);
-      },
-      clearDocumentHighlights: (target) => {
-        clearedHighlights.push(target);
-      },
-      closedViewerDocumentCleanupVersionsRef,
-      docManagerRef,
-      exportRef: createRef<ExportCapability | null>(null),
-      handleDocumentPageChange: () => {},
-      hydratedProjectRef: createRef<string | null>(null),
-      projectId: "project-1",
-      restorePendingDocumentPage: () => false,
-      scheduleAnnotationAutosave: () => {},
-      scrollRef: createRef<ScrollCapability | null>(null),
-      seedDocumentCurrentPage: () => {},
-      selectedDocumentIdsLengthRef: createRef(0),
-      setIsReady: () => {},
-      setSelectedDocumentIds: () => {},
-      syncPendingSelection: async () => {},
-      syncViewerStoreRefs,
-      viewerDocumentsRef,
-      viewportRef: createRef<ViewportCapability | null>(null),
-    });
-    documentControls = useViewerDocumentControls({
-      bufferCacheRef,
-      clearAnnotationAutosaveState: (closedDocumentId) => {
-        clearedAutosave.push(closedDocumentId);
-      },
-      clearDocumentHighlights: (target) => {
-        clearedHighlights.push(target);
-      },
-      clearDocumentPageRestoreRuntime: (closedDocumentId) => {
-        clearedPageRuntime.push(closedDocumentId);
-      },
-      closedViewerDocumentCleanupVersionsRef,
-      docManagerRef,
-      projectId: "project-1",
-      syncFromManager: () => {
-        manualFallbackSyncCalls += 1;
-        registryControls.syncFromManager();
-      },
-      syncViewerStoreRefs,
-      viewerDocumentsRef,
-      viewerStateRef,
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-  registryControls.onViewerReady(registry);
-  syncViewerStoreRefCalls = 0;
-
-  await documentControls.closeDocument(documentId);
-
-  const state = useWorkspaceStateStore.getState();
-  assert.equal(closeCalls, 1);
-  assert.equal(manualFallbackSyncCalls, 0);
-  assert.equal(syncViewerStoreRefCalls, 2);
-  assert.equal(bufferCacheRef.current.has(documentId), false);
-  assert.deepEqual(clearedHighlights, [
-    { type: "viewer", viewerDocumentId: documentId },
-  ]);
-  assert.deepEqual(clearedAutosave, [documentId]);
-  assert.deepEqual(clearedPageRuntime, [documentId]);
-  assert.deepEqual(state.viewerState.openDocumentIds, []);
-  assert.equal(state.viewerState.documents[documentId], undefined);
-  assert.equal(state.currentPageByDocument[documentId], undefined);
-  assert.equal(state.projects["project-1"], undefined);
-});
-
-test("closeDocument fallback performs full cleanup when adapter close event is missing", async () => {
-  const bufferCacheRef = createRef(
-    new Map<string, ArrayBuffer>([["backend-doc", new ArrayBuffer(3)]]),
-  );
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
-  let closeCalls = 0;
-  let syncCalls = 0;
-  const initialViewerState: ViewerState = {
-    activeDocumentId: "backend-doc",
-    openDocumentIds: ["backend-doc"],
-    documents: {
-      "backend-doc": createProjectViewerDocumentSnapshot({
-        id: "backend-doc",
-        name: "backend-doc.pdf",
-        status: "loaded",
-        error: null,
-      }),
-    },
-  };
-  const { controls } = createOpenActionsHarness({
-    bufferCacheRef,
-    clearAnnotationAutosaveState: (documentId) => {
-      clearedAutosave.push(documentId);
-    },
-    clearDocumentHighlights: (target) => {
-      clearedHighlights.push(target);
-    },
-    clearDocumentPageRestoreRuntime: (documentId) => {
-      clearedPageRuntime.push(documentId);
-    },
-    docManager: createDocumentManager({
-      closeDocument: (documentId) => ({
-        toPromise: async () => {
-          closeCalls += 1;
-          assert.equal(documentId, "backend-doc");
-        },
-      }),
-      isDocumentOpen: (documentId) => documentId === "backend-doc",
-    }),
-    initialViewerState,
-    syncFromManager: () => {
-      syncCalls += 1;
-    },
-  });
-  useWorkspaceStateStore.setState({
-    currentPageByDocument: { "backend-doc": 5 },
-    projects: {
-      "project-1": {
-        openDocumentIds: ["backend-doc"],
-        activeDocumentId: "backend-doc",
-        pageByDocumentId: { "backend-doc": 5 },
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    },
-  });
-
-  await controls.closeDocument("backend-doc");
-
-  const state = useWorkspaceStateStore.getState();
-  assert.equal(closeCalls, 1);
-  assert.equal(syncCalls, 1);
-  assert.equal(bufferCacheRef.current.has("backend-doc"), false);
-  assert.deepEqual(clearedHighlights, [
-    { type: "viewer", viewerDocumentId: "backend-doc" },
-  ]);
-  assert.deepEqual(clearedAutosave, ["backend-doc"]);
-  assert.deepEqual(clearedPageRuntime, ["backend-doc"]);
-  assert.deepEqual(state.viewerState.openDocumentIds, []);
-  assert.equal(state.viewerState.documents["backend-doc"], undefined);
-  assert.equal(state.currentPageByDocument["backend-doc"], undefined);
-  assert.equal(state.projects["project-1"], undefined);
-});
-
-test("closeDocument fallback uses pre-close identity when close sync removes viewer snapshot", async () => {
-  const viewerDocumentId = "local-viewer-doc";
-  const backendDocumentId = "backend-doc";
-  const bufferCacheRef = createRef(
-    new Map<string, ArrayBuffer>([[viewerDocumentId, new ArrayBuffer(3)]]),
-  );
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
-  let closeCalls = 0;
-  let syncViewerStoreRefsAfterAdapterSync: () => void = () => {
-    throw new Error("Harness refs are not ready.");
-  };
-  const initialViewerState: ViewerState = {
-    activeDocumentId: viewerDocumentId,
-    openDocumentIds: [viewerDocumentId],
-    documents: {
-      [viewerDocumentId]: createLocalUploadViewerDocumentSnapshot({
-        viewerId: viewerDocumentId,
-        name: "local.pdf",
-        status: "loaded",
-        error: null,
-        upload: {
-          status: "synced",
-          backendDocumentId,
-        },
-      }),
-    },
-  };
-  const harness = createOpenActionsHarness({
-    bufferCacheRef,
-    clearAnnotationAutosaveState: (documentId) => {
-      clearedAutosave.push(documentId);
-    },
-    clearDocumentHighlights: (target) => {
-      clearedHighlights.push(target);
-    },
-    clearDocumentPageRestoreRuntime: (documentId) => {
-      clearedPageRuntime.push(documentId);
-    },
-    docManager: createDocumentManager({
-      closeDocument: (documentId) => ({
-        toPromise: async () => {
-          closeCalls += 1;
-          assert.equal(documentId, viewerDocumentId);
-          useWorkspaceStateStore.getState().replaceViewerSnapshotFromAdapter({
-            activeDocumentId: null,
-            openDocumentIds: [],
-            documents: {},
-          });
-          syncViewerStoreRefsAfterAdapterSync();
-        },
-      }),
-      isDocumentOpen: (documentId) => documentId === viewerDocumentId,
-    }),
-    initialViewerState,
-  });
-  syncViewerStoreRefsAfterAdapterSync = harness.syncViewerStoreRefs;
-  useWorkspaceStateStore.setState({
-    currentPageByDocument: { [viewerDocumentId]: 8 },
-    projects: {
-      "project-1": {
-        openDocumentIds: [backendDocumentId],
-        activeDocumentId: backendDocumentId,
-        pageByDocumentId: { [backendDocumentId]: 8 },
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    },
-  });
-
-  await harness.controls.closeDocument(viewerDocumentId);
-
-  const state = useWorkspaceStateStore.getState();
-  assert.equal(closeCalls, 1);
-  assert.equal(bufferCacheRef.current.has(viewerDocumentId), false);
-  assert.deepEqual(clearedHighlights, [{ type: "viewer", viewerDocumentId }]);
-  assert.deepEqual(clearedAutosave, [viewerDocumentId]);
-  assert.deepEqual(clearedPageRuntime, [viewerDocumentId]);
-  assert.deepEqual(state.viewerState.openDocumentIds, []);
-  assert.deepEqual(state.viewerState.documents, {});
-  assert.equal(state.currentPageByDocument[viewerDocumentId], undefined);
-  assert.equal(state.projects["project-1"], undefined);
 });
 
 test("stale project completion avoids post-stale open side effects", async (t) => {

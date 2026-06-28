@@ -103,14 +103,3 @@ export function isPdfFile(file: File): boolean {
     file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")
   );
 }
-
-export function isCurrentUploadAttempt(
-  document: ViewerState["documents"][string],
-  attemptId: string,
-): boolean {
-  return (
-    document?.source === "local-upload" &&
-    document.upload.status === "uploading" &&
-    document.upload.attemptId === attemptId
-  );
-}

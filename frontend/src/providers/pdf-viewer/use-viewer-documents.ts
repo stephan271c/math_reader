@@ -9,12 +9,13 @@ import {
 import {
   clearPageOneGuardIfCurrent,
   createPageRestoreState,
-  pageRestoreSeed,
+  pageRestoreStateAfterReportedPage,
   pendingPageRestoreTarget,
-  recordReportedPage,
-  recordSuccessfulPageRestore,
-  requestPageRestore,
-  shouldRetryPendingPageRestore,
+  rememberPageRestoreTarget,
+  rememberSuccessfulPageRestore,
+  restoredPageGuardTarget,
+  shouldRetryPageRestoreAfterReport,
+  shouldStoreReportedPage,
   type PageRestoreState,
 } from "./page-restore-state";
 
@@ -166,7 +167,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
         const runtime = getPageRestoreRuntime(documentId);
         setPageRestoreState(
           documentId,
-          recordSuccessfulPageRestore(runtime.state, pageNumber, {
+          rememberSuccessfulPageRestore(runtime.state, pageNumber, {
             nowMs: Date.now(),
             armPageOneGuard: canArmPageOneGuard(),
           }),
@@ -209,7 +210,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       }
       setPageRestoreState(
         documentId,
-        requestPageRestore(pageNumber, {
+        rememberPageRestoreTarget(pageNumber, {
           nowMs: Date.now(),
           armPageOneGuard: canArmPageOneGuard(),
         }),
@@ -231,22 +232,32 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const handleDocumentPageChange = useCallback(
     (documentId: string, pageNumber: number) => {
       const runtime = getPageRestoreRuntime(documentId);
-      if (shouldRetryPendingPageRestore(runtime.state, pageNumber)) {
+      if (shouldRetryPageRestoreAfterReport(runtime.state, pageNumber)) {
         restorePendingDocumentPage(documentId);
         return;
       }
 
-      const update = recordReportedPage(runtime.state, pageNumber, {
-        nowMs: Date.now(),
-        armPageOneGuard: canArmPageOneGuard(),
-      });
-      setPageRestoreState(documentId, update.state);
+      const nowMs = Date.now();
+      const shouldStorePage = shouldStoreReportedPage(
+        runtime.state,
+        pageNumber,
+        nowMs,
+      );
+      const nextState = pageRestoreStateAfterReportedPage(
+        runtime.state,
+        pageNumber,
+        {
+          nowMs,
+          armPageOneGuard: canArmPageOneGuard(),
+        },
+      );
+      setPageRestoreState(documentId, nextState);
 
-      if (update.acceptedPageNumber === null) {
+      if (!shouldStorePage) {
         return;
       }
 
-      setDocumentCurrentPage(documentId, update.acceptedPageNumber);
+      setDocumentCurrentPage(documentId, pageNumber);
     },
     [
       getPageRestoreRuntime,
@@ -263,13 +274,20 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       }
       const runtime = pageRestoreByDocumentRef.current[documentId];
       if (runtime) {
-        const seed = pageRestoreSeed(runtime.state, Date.now());
-        setPageRestoreState(documentId, seed.state);
-        if (seed.pageNumber !== null) {
-          if (seed.shouldAttemptPendingRestore) {
-            restorePendingDocumentPage(documentId);
-          }
-          setDocumentCurrentPage(documentId, seed.pageNumber);
+        const pendingTarget = pendingPageRestoreTarget(runtime.state);
+        if (pendingTarget !== null) {
+          restorePendingDocumentPage(documentId);
+          setDocumentCurrentPage(documentId, pendingTarget);
+          return;
+        }
+
+        const guardedRestore = restoredPageGuardTarget(
+          runtime.state,
+          Date.now(),
+        );
+        setPageRestoreState(documentId, guardedRestore.state);
+        if (guardedRestore.pageNumber !== null) {
+          setDocumentCurrentPage(documentId, guardedRestore.pageNumber);
           return;
         }
       }
