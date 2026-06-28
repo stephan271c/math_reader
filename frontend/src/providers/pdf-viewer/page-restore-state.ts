@@ -15,24 +15,14 @@ export type PageRestoreTimingOptions = {
   armPageOneGuard: boolean;
 };
 
-export type ReportedPageResolution =
-  | {
-      type: "accept";
-      state: PageRestoreState;
-    }
-  | {
-      type: "ignore";
-      state: PageRestoreState;
-    }
-  | {
-      type: "retry-pending";
-      pendingPageNumber: number;
-      state: PageRestoreState;
-    };
+export type ReportedPageUpdate = {
+  acceptedPageNumber: number | null;
+  state: PageRestoreState;
+};
 
-export type PageRestoreSeedResolution = {
+export type PageRestoreSeed = {
   pageNumber: number | null;
-  source: "pending" | "guard" | null;
+  shouldAttemptPendingRestore: boolean;
   state: PageRestoreState;
 };
 
@@ -117,16 +107,30 @@ export function clearPageOneGuardIfCurrent(
   };
 }
 
-export function resolveReportedPage(
+export function pendingPageRestoreTarget(
+  state: PageRestoreState,
+): number | null {
+  return state.pendingPageNumber;
+}
+
+export function shouldRetryPendingPageRestore(
+  state: PageRestoreState,
+  pageNumber: number,
+): boolean {
+  const pendingPageNumber = state.pendingPageNumber;
+  return pendingPageNumber !== null && pageNumber !== pendingPageNumber;
+}
+
+export function recordReportedPage(
   state: PageRestoreState,
   pageNumber: number,
   options: PageRestoreTimingOptions,
-): ReportedPageResolution {
+): ReportedPageUpdate {
   const pendingPageNumber = state.pendingPageNumber;
   if (pendingPageNumber !== null) {
     if (pageNumber === pendingPageNumber) {
       return {
-        type: "accept",
+        acceptedPageNumber: pageNumber,
         state: {
           pendingPageNumber: null,
           pageOneGuard: pageOneGuardForRestoredPage(pageNumber, options),
@@ -134,8 +138,7 @@ export function resolveReportedPage(
       };
     }
     return {
-      type: "retry-pending",
-      pendingPageNumber,
+      acceptedPageNumber: null,
       state,
     };
   }
@@ -144,7 +147,7 @@ export function resolveReportedPage(
   const guard = stateWithFreshGuard.pageOneGuard;
   if (!guard) {
     return {
-      type: "accept",
+      acceptedPageNumber: pageNumber,
       state: stateWithFreshGuard,
     };
   }
@@ -155,25 +158,25 @@ export function resolveReportedPage(
   };
   if (pageNumber === 1 && guard.restoredPageNumber > 1) {
     return {
-      type: "ignore",
+      acceptedPageNumber: null,
       state: nextState,
     };
   }
 
   return {
-    type: "accept",
+    acceptedPageNumber: pageNumber,
     state: nextState,
   };
 }
 
-export function resolvePageRestoreSeed(
+export function pageRestoreSeed(
   state: PageRestoreState,
   nowMs: number,
-): PageRestoreSeedResolution {
+): PageRestoreSeed {
   if (state.pendingPageNumber !== null) {
     return {
       pageNumber: state.pendingPageNumber,
-      source: "pending",
+      shouldAttemptPendingRestore: true,
       state,
     };
   }
@@ -183,14 +186,14 @@ export function resolvePageRestoreSeed(
   if (guard) {
     return {
       pageNumber: guard.restoredPageNumber,
-      source: "guard",
+      shouldAttemptPendingRestore: false,
       state: stateWithFreshGuard,
     };
   }
 
   return {
     pageNumber: null,
-    source: null,
+    shouldAttemptPendingRestore: false,
     state: stateWithFreshGuard,
   };
 }

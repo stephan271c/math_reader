@@ -28,13 +28,22 @@ import { useProject } from "@/providers/Project";
 
 type SidebarMode = "threads" | "projects";
 
+type PendingThreadDelete = {
+  scope: {
+    apiUrl: string;
+    projectId: string;
+    threadId: string;
+  };
+  thread: ThreadListItem;
+};
+
 export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<SidebarMode>("threads");
   const [threadId, setThreadId] = useQueryState("threadId");
   const latestThreadIdRef = useRef<string | null>(threadId);
   const [threadPendingDelete, setThreadPendingDelete] =
-    useState<ThreadListItem | null>(null);
+    useState<PendingThreadDelete | null>(null);
   const [deletingThreadId, setDeletingThreadId] = useState<string | null>(null);
   latestThreadIdRef.current = threadId;
 
@@ -50,6 +59,8 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     loading,
     refreshProjectDocuments,
   } = useProject();
+  const latestRouteScopeRef = useRef({ apiUrl, projectId, threadId });
+  latestRouteScopeRef.current = { apiUrl, projectId, threadId };
   const threadsQuery = useProjectThreads(apiUrl, projectId);
   const threads = threadsQuery.data ?? [];
   const threadsLoading = threadsQuery.isLoading;
@@ -72,7 +83,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
 
   useEffect(() => {
     setThreadPendingDelete(null);
-  }, [projectId]);
+  }, [apiUrl, projectId]);
 
   const threadItems = useMemo(
     () =>
@@ -90,16 +101,28 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const handleDeleteThread = async () => {
     if (!threadPendingDelete || deletingThreadId) return;
     const target = threadPendingDelete;
-    const request = {
-      apiUrl,
-      projectId,
-      threadId: target.id,
-    };
+    const request = target.scope;
+    const latestRouteScope = latestRouteScopeRef.current;
+    if (
+      latestRouteScope.apiUrl !== request.apiUrl ||
+      latestRouteScope.projectId !== request.projectId
+    ) {
+      setThreadPendingDelete(null);
+      return;
+    }
 
-    setDeletingThreadId(target.id);
+    setDeletingThreadId(request.threadId);
     try {
       await deleteThreadWithCache({
         clearThreadId: async () => {
+          const latestRouteScope = latestRouteScopeRef.current;
+          if (
+            latestRouteScope.apiUrl !== request.apiUrl ||
+            latestRouteScope.projectId !== request.projectId ||
+            latestRouteScope.threadId !== request.threadId
+          ) {
+            return;
+          }
           await setThreadId(null);
         },
         getCurrentThreadId: () => latestThreadIdRef.current,
@@ -137,7 +160,16 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               deletingThreadId={deletingThreadId}
               loading={threadsLoading}
               threads={threadItems}
-              onDeleteThread={setThreadPendingDelete}
+              onDeleteThread={(thread) =>
+                setThreadPendingDelete({
+                  scope: {
+                    apiUrl,
+                    projectId,
+                    threadId: thread.id,
+                  },
+                  thread,
+                })
+              }
               onSelectThread={(nextThreadId) => {
                 setThreadId(nextThreadId);
                 props.onNavigate?.();
@@ -151,6 +183,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
 
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
             <ProjectSwitcher
+              key={apiUrl}
               activeProject={activeProject}
               createProject={createProject}
               deleteProject={deleteProject}
@@ -188,7 +221,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       )}
       <ThreadDeleteDialog
         deletingThreadId={deletingThreadId}
-        thread={threadPendingDelete}
+        thread={threadPendingDelete?.thread ?? null}
         onConfirmDelete={handleDeleteThread}
         onOpenChange={(open) => {
           if (!open && !deletingThreadId) {

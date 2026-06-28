@@ -278,6 +278,7 @@ export async function saveAnnotatedDocumentPdf(
   apiUrl: string,
   documentId: string,
   file: File,
+  requestOptions: ApiRequestOptions = {},
 ): Promise<DocumentAnnotationMetadata> {
   return withRequestError("Annotated PDF save failed", () =>
     saveAnnotatedDocumentPdfRequest({
@@ -285,6 +286,7 @@ export async function saveAnnotatedDocumentPdf(
       body: { file },
       path: { document_id: documentId },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
 }

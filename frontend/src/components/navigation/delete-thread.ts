@@ -28,9 +28,25 @@ export async function deleteThreadWithCache({
   request,
 }: DeleteThreadOptions): Promise<void> {
   const scope = { apiUrl: request.apiUrl, projectId: request.projectId };
+  if (!scope.apiUrl || !scope.projectId) {
+    throw new Error("No active project is selected.");
+  }
+  if (!request.threadId) {
+    throw new Error("No thread is selected.");
+  }
 
   try {
     await deleteThread(request.apiUrl, request.projectId, request.threadId);
+  } catch (error) {
+    try {
+      await invalidateProjectThreads(queryClient, scope);
+    } catch {
+      // Backend delete failed; invalidation is best-effort and must not mask it.
+    }
+    throw error;
+  }
+
+  try {
     removeProjectThread(queryClient, scope, request.threadId);
     removeChatAnchorsForThreadFromCachedDocuments(
       queryClient,
@@ -40,8 +56,11 @@ export async function deleteThreadWithCache({
     if (getCurrentThreadId() === request.threadId) {
       await clearThreadId();
     }
-  } catch (error) {
-    await invalidateProjectThreads(queryClient, scope);
-    throw error;
+  } catch {
+    try {
+      await invalidateProjectThreads(queryClient, scope);
+    } catch {
+      // Backend delete succeeded; cleanup invalidation is best-effort.
+    }
   }
 }

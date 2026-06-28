@@ -55,7 +55,6 @@ export function ScrollToBottom(props: { className?: string }) {
 }
 
 interface MessageListProps {
-  assistantTextReceived: boolean;
   chatStarted: boolean;
   footer: ReactNode;
   hideToolCalls: boolean;
@@ -64,8 +63,8 @@ interface MessageListProps {
   latestHumanMessageId?: string;
   messages: Message[];
   projectDocuments: DocumentRead[];
+  showLoadingAssistantMessage: boolean;
   showReasoning: boolean;
-  showStalledStreamIndicator: boolean;
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   onRegenerate: () => void;
@@ -194,11 +193,7 @@ export function MessageList(props: MessageListProps) {
               }
             })}
             {hasNoAIOrToolMessages && null}
-            {props.isLoading &&
-              (!props.assistantTextReceived ||
-                props.showStalledStreamIndicator) && (
-                <AssistantMessageLoading />
-              )}
+            {props.showLoadingAssistantMessage && <AssistantMessageLoading />}
           </>
         }
         footer={props.footer}

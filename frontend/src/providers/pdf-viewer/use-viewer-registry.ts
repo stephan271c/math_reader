@@ -11,7 +11,6 @@ import { toast } from "sonner";
 
 import {
   applyViewerActiveDocument,
-  applyViewerClosedDocument,
   applyViewerDocumentOrder,
   createViewerDocumentFromLoadSnapshot,
   createViewerState,
@@ -20,6 +19,7 @@ import {
   type ViewerDocumentLoadSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
   readViewerCapabilities,
   type AnnotationAutosaveCapabilities,
@@ -32,20 +32,24 @@ import {
   type PluginRegistry,
 } from "./embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./types";
+import {
+  cleanupClosedViewerDocument,
+  recordClosedViewerDocumentCleanup,
+  type ClosedViewerDocumentCleanupVersions,
+} from "./viewer-close-cleanup";
 
 interface UseViewerRegistryOptions {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   annotationRef: RefObject<AnnotationCapability | null>;
   clearAnnotationAutosaveState: (documentId: string) => void;
-  clearDocumentCurrentPage: (documentId: string) => void;
+  clearDocumentPageRestoreRuntime: (documentId: string) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  clearPendingSelectionForDocument: (documentId: string) => void;
+  closedViewerDocumentCleanupVersionsRef: RefObject<ClosedViewerDocumentCleanupVersions>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
   hydratedProjectRef: RefObject<string | null>;
   projectId: string;
-  removeLocalUpload: (tempId: string) => void;
   restorePendingDocumentPage: (documentId: string) => boolean;
   scheduleAnnotationAutosave: (documentId: string) => void;
   scrollRef: RefObject<ScrollCapability | null>;
@@ -53,12 +57,12 @@ interface UseViewerRegistryOptions {
   selectedDocumentIdsLengthRef: RefObject<number>;
   setIsReady: Dispatch<SetStateAction<boolean>>;
   setSelectedDocumentIds: (documentIds: string[]) => void;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
   syncPendingSelection: (
     capability: EmbedPdfSelectionCapability,
     documentId: string,
     hasSelection: boolean,
   ) => Promise<void>;
+  syncViewerStoreRefs: () => void;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
   viewportRef: RefObject<ViewportCapability | null>;
 }
@@ -105,15 +109,14 @@ export function useViewerRegistry({
   annotationAutosaveRef,
   annotationRef,
   clearAnnotationAutosaveState,
-  clearDocumentCurrentPage,
+  clearDocumentPageRestoreRuntime,
   clearDocumentHighlights,
-  clearPendingSelectionForDocument,
+  closedViewerDocumentCleanupVersionsRef,
   docManagerRef,
   exportRef,
   handleDocumentPageChange,
   hydratedProjectRef,
   projectId,
-  removeLocalUpload,
   restorePendingDocumentPage,
   scheduleAnnotationAutosave,
   scrollRef,
@@ -121,8 +124,8 @@ export function useViewerRegistry({
   selectedDocumentIdsLengthRef,
   setIsReady,
   setSelectedDocumentIds,
-  setViewerState,
   syncPendingSelection,
+  syncViewerStoreRefs,
   viewerDocumentsRef,
   viewportRef,
 }: UseViewerRegistryOptions) {
@@ -144,14 +147,20 @@ export function useViewerRegistry({
       documentOrder: docManager.getDocumentOrder(),
       openDocuments,
     });
-    setViewerState(nextState);
+    useWorkspaceStateStore
+      .getState()
+      .replaceViewerSnapshotFromAdapter(nextState);
+    syncViewerStoreRefs();
     if (
       nextState.openDocumentIds.length > 0 ||
       hydratedProjectRef.current === projectId ||
       selectedDocumentIdsLengthRef.current === 0
     ) {
       const resolvedIds = nextState.openDocumentIds.map((id) =>
-        projectSelectionBackendOrLocalViewerDocumentIdForViewerId(nextState, id),
+        projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
+          nextState,
+          id,
+        ),
       );
       setSelectedDocumentIds(resolvedIds);
     }
@@ -161,47 +170,24 @@ export function useViewerRegistry({
     projectId,
     selectedDocumentIdsLengthRef,
     setSelectedDocumentIds,
-    setViewerState,
+    syncViewerStoreRefs,
     viewerDocumentsRef,
   ]);
 
-  const syncResolvedDocumentSelection = useCallback(() => {
-    const docManager = docManagerRef.current;
-    if (!docManager) return;
-
-    setSelectedDocumentIds(
-      docManager
-        .getDocumentOrder()
-        .map((id) =>
-          projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-            { documents: viewerDocumentsRef.current },
-            id,
-          ),
-        ),
-    );
-  }, [docManagerRef, setSelectedDocumentIds, viewerDocumentsRef]);
-
   const registerDocumentError = useCallback(
     (event: EmbedPdfDocumentErrorEvent) => {
-      setViewerState((current) =>
-        upsertViewerDocument(
-          current,
-          createViewerDocumentFromLoadSnapshot(
-            {
-              id: event.documentId,
-              name: current.documents[event.documentId]?.name,
-              status: "error",
-              error: event.message,
-            },
-            current.documents[event.documentId],
-          ),
-        ),
-      );
+      useWorkspaceStateStore.getState().upsertViewerDocumentLoadSnapshot({
+        id: event.documentId,
+        name: viewerDocumentsRef.current[event.documentId]?.name,
+        status: "error",
+        error: event.message,
+      });
+      syncViewerStoreRefs();
       toast.error("Failed to load PDF", {
         description: event.message,
       });
     },
-    [setViewerState],
+    [syncViewerStoreRefs, viewerDocumentsRef],
   );
 
   const onViewerReady = useCallback(
@@ -260,16 +246,18 @@ export function useViewerRegistry({
           }
         }),
         docManager.onDocumentClosed((documentId) => {
-          clearPendingSelectionForDocument(documentId);
-          clearDocumentHighlights({
-            type: "viewer",
+          cleanupClosedViewerDocument({
+            clearAnnotationAutosaveState,
+            clearDocumentHighlights,
+            clearDocumentPageRestoreRuntime,
+            projectId,
             viewerDocumentId: documentId,
+            viewerDocuments: viewerDocumentsRef.current,
+            syncViewerStoreRefs,
           });
-          clearAnnotationAutosaveState(documentId);
-          clearDocumentCurrentPage(documentId);
-          removeLocalUpload(documentId);
-          setViewerState((current) =>
-            applyViewerClosedDocument(current, documentId),
+          recordClosedViewerDocumentCleanup(
+            closedViewerDocumentCleanupVersionsRef.current,
+            documentId,
           );
           syncFromManager();
         }),
@@ -305,23 +293,23 @@ export function useViewerRegistry({
       annotationAutosaveRef,
       annotationRef,
       clearAnnotationAutosaveState,
-      clearDocumentCurrentPage,
+      clearDocumentPageRestoreRuntime,
       clearDocumentHighlights,
-      clearPendingSelectionForDocument,
+      closedViewerDocumentCleanupVersionsRef,
       clearSubscriptions,
       docManagerRef,
       exportRef,
       handleDocumentPageChange,
+      projectId,
       registerDocumentError,
-      removeLocalUpload,
       restorePendingDocumentPage,
       scheduleAnnotationAutosave,
       scrollRef,
       seedDocumentCurrentPage,
       setIsReady,
-      setViewerState,
       syncFromManager,
       syncPendingSelection,
+      syncViewerStoreRefs,
       viewportRef,
     ],
   );
@@ -330,6 +318,5 @@ export function useViewerRegistry({
     clearSubscriptions,
     onViewerReady,
     syncFromManager,
-    syncResolvedDocumentSelection,
   };
 }

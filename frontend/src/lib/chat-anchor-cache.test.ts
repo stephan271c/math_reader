@@ -4,7 +4,6 @@ import { QueryClient } from "@tanstack/react-query";
 
 import type { DocumentChatAnchorRead } from "./backend-api";
 import {
-  isDocumentChatAnchorsQueryKey,
   removeChatAnchorsForThreadFromCachedDocuments,
   removeChatAnchorsForThreadFromDocument,
 } from "./chat-anchor-cache";
@@ -43,30 +42,6 @@ test("removeChatAnchorsForThreadFromDocument preserves cache identity when uncha
   assert.equal(
     removeChatAnchorsForThreadFromDocument(anchors, "thread-delete"),
     anchors,
-  );
-});
-
-test("isDocumentChatAnchorsQueryKey only matches chat-anchor document queries for the api url", () => {
-  assert.equal(
-    isDocumentChatAnchorsQueryKey(
-      queryKeys.documentChatAnchors("http://api.test", "doc-1"),
-      "http://api.test",
-    ),
-    true,
-  );
-  assert.equal(
-    isDocumentChatAnchorsQueryKey(
-      queryKeys.documentStatementCatalog("http://api.test", "doc-1"),
-      "http://api.test",
-    ),
-    false,
-  );
-  assert.equal(
-    isDocumentChatAnchorsQueryKey(
-      queryKeys.documentChatAnchors("http://other-api.test", "doc-1"),
-      "http://api.test",
-    ),
-    false,
   );
 });
 

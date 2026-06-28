@@ -77,7 +77,14 @@ export function seedInitialWorkspaceQueryData(
   }
 }
 
-function initialWorkspaceSeedKey(
+function seedItemIds(items: Array<{ id: string }> | undefined): string {
+  if (!items) {
+    return "none";
+  }
+  return items.map((item) => item.id).join(",");
+}
+
+export function initialWorkspaceSeedKey(
   initialData: InitialWorkspaceData | null | undefined,
 ): string | null {
   if (!initialData) {
@@ -87,9 +94,9 @@ function initialWorkspaceSeedKey(
   return [
     initialData.apiUrl,
     initialData.activeProjectId,
-    initialData.projects.length,
-    initialData.projectDocuments?.length ?? "no-documents",
-    initialData.threads?.length ?? "no-threads",
+    seedItemIds(initialData.projects),
+    seedItemIds(initialData.projectDocuments),
+    seedItemIds(initialData.threads),
   ].join(":");
 }
 

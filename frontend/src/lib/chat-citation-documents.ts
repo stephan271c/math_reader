@@ -31,15 +31,3 @@ export function citationDocumentIdsKey(documentIds: string[]): string {
 export function citationDocumentIdsFromKey(key: string): string[] {
   return key ? key.split(CITATION_DOCUMENT_ID_SEPARATOR) : [];
 }
-
-export function nextCitationDocumentIdsToLoad(
-  documentIds: string[],
-  loadedDocumentIds: ReadonlySet<string>,
-  inFlightDocumentIds: ReadonlySet<string>,
-): string[] {
-  return documentIds.filter(
-    (documentId) =>
-      !loadedDocumentIds.has(documentId) &&
-      !inFlightDocumentIds.has(documentId),
-  );
-}

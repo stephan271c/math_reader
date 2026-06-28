@@ -110,6 +110,29 @@ test("deleteThreadWithCache invalidates only captured key on error", async (t) =
   ]);
 });
 
+test("deleteThreadWithCache rethrows backend delete error when error invalidation fails", async (t) => {
+  const queryClient = new QueryClient();
+  const deleteError = new Error("delete failed");
+  const invalidationError = new Error("invalidation failed");
+  t.mock.method(queryClient, "invalidateQueries", () =>
+    Promise.reject(invalidationError),
+  );
+
+  await assert.rejects(
+    () =>
+      deleteThreadWithCache({
+        clearThreadId: () => undefined,
+        deleteThread: async () => {
+          throw deleteError;
+        },
+        getCurrentThreadId: () => request.threadId,
+        queryClient,
+        request,
+      }),
+    (error) => error === deleteError,
+  );
+});
+
 test("deleteThreadWithCache does not clear a newer selected thread", async () => {
   const queryClient = new QueryClient();
   let currentThreadId = request.threadId;
@@ -133,4 +156,90 @@ test("deleteThreadWithCache does not clear a newer selected thread", async () =>
   await deletePromise;
 
   assert.equal(clearedThreadId, false);
+});
+
+test("deleteThreadWithCache rejects missing project scope before backend call", async () => {
+  const queryClient = new QueryClient();
+  const deleteCalls: Array<[string, string, string]> = [];
+
+  await assert.rejects(
+    () =>
+      deleteThreadWithCache({
+        clearThreadId: () => undefined,
+        deleteThread: async (apiUrl, projectId, threadId) => {
+          deleteCalls.push([apiUrl, projectId, threadId]);
+        },
+        getCurrentThreadId: () => request.threadId,
+        queryClient,
+        request: { ...request, projectId: "" },
+      }),
+    /No active project is selected/,
+  );
+
+  assert.deepEqual(deleteCalls, []);
+});
+
+test("deleteThreadWithCache keeps successful backend delete distinct from cleanup failure", async () => {
+  const queryClient = new QueryClient();
+  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  queryClient.setQueryData(key, [threadFixture("thread-1")]);
+
+  await deleteThreadWithCache({
+    clearThreadId: () => {
+      throw new Error("route cleanup failed");
+    },
+    deleteThread: async () => undefined,
+    getCurrentThreadId: () => request.threadId,
+    queryClient,
+    request,
+  });
+
+  assert.deepEqual(queryClient.getQueryData(key), []);
+});
+
+test("deleteThreadWithCache patches captured cache without clearing route after scope changes", async () => {
+  const queryClient = new QueryClient();
+  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  queryClient.setQueryData(key, [
+    threadFixture("thread-1"),
+    threadFixture("thread-2"),
+  ]);
+  let latestRouteScope = {
+    apiUrl: request.apiUrl,
+    projectId: request.projectId,
+    threadId: request.threadId,
+  };
+  let resolveDelete: () => void = () => undefined;
+  let clearedVisibleRoute = false;
+
+  const deletePromise = deleteThreadWithCache({
+    clearThreadId: () => {
+      if (
+        latestRouteScope.apiUrl !== request.apiUrl ||
+        latestRouteScope.projectId !== request.projectId ||
+        latestRouteScope.threadId !== request.threadId
+      ) {
+        return;
+      }
+      clearedVisibleRoute = true;
+    },
+    deleteThread: () =>
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      }),
+    getCurrentThreadId: () => latestRouteScope.threadId,
+    queryClient,
+    request,
+  });
+
+  latestRouteScope = {
+    apiUrl: "http://api-b.test",
+    projectId: "project-b",
+    threadId: request.threadId,
+  };
+  resolveDelete();
+  await deletePromise;
+
+  assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
+  assert.equal(clearedVisibleRoute, false);
 });

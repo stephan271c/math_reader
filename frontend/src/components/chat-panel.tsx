@@ -14,13 +14,14 @@ import { toast } from "sonner";
 import { ChatComposer } from "@/components/chat/chat-composer";
 import { ChatHeader } from "@/components/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/components/chat/chat-panel-error-toast";
-import { submitChatPanelDraft } from "@/components/chat/chat-panel-submit";
 import { MessageList, ScrollToBottom } from "@/components/chat/message-list";
 import { PendingSelectionCard } from "@/components/chat/pending-selection-card";
 import { latestRenderableMessageId } from "@/components/chat/renderable-message-id";
 import { useChatRunContext } from "@/components/chat/use-chat-run-context";
 import { useStatementCitationTargets } from "@/components/chat/use-statement-citation-targets";
 import {
+  backendSelectionForChat,
+  buildHumanMessage,
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
@@ -31,6 +32,7 @@ import { useSelection } from "@/providers/selection";
 import { useStreamContext } from "@/providers/Stream";
 
 const STREAM_STALL_MS = 500;
+const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 export function ChatPanel() {
   const [threadId, setThreadId] = useQueryState("threadId");
@@ -43,7 +45,6 @@ export function ChatPanel() {
     parseAsBoolean.withDefault(false),
   );
   const [input, setInput] = useState("");
-  const [assistantTextReceived, setAssistantTextReceived] = useState(false);
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
 
@@ -54,7 +55,6 @@ export function ChatPanel() {
   const messages = stream.messages;
   const isLoading = stream.isLoading;
   const lastError = useRef<string | undefined>(undefined);
-  const activeRunHumanMessageId = useRef<string | null>(null);
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
     useChatRunContext({ projectId });
@@ -83,56 +83,52 @@ export function ChatPanel() {
     return () => window.clearTimeout(timeout);
   }, [isLoading, messages]);
 
-  useEffect(() => {
-    if (!isLoading || !activeRunHumanMessageId.current) {
-      return;
-    }
-
-    const humanIndex = messages.findIndex(
-      (message) => message.id === activeRunHumanMessageId.current,
-    );
-    if (humanIndex < 0) return;
-
-    if (hasAssistantTextOutput(messages.slice(humanIndex + 1))) {
-      setAssistantTextReceived(true);
-    }
-  }, [isLoading, messages]);
-
-  useEffect(() => {
-    if (!isLoading) {
-      activeRunHumanMessageId.current = null;
-    }
-  }, [isLoading]);
-
   const chatStarted = !!threadId || !!messages.length;
   const latestAssistantMessageId = latestRenderableMessageId(
     messages,
     "assistant",
   );
   const latestHumanMessageId = latestRenderableMessageId(messages, "user");
-
-  const setActiveRunHumanMessageId = useCallback((messageId: string | null) => {
-    activeRunHumanMessageId.current = messageId;
-  }, []);
+  const latestHumanIndex = latestHumanMessageId
+    ? messages.findIndex((message) => message.id === latestHumanMessageId)
+    : -1;
+  const assistantTextAfterLatestHuman =
+    latestHumanIndex >= 0
+      ? hasAssistantTextOutput(messages.slice(latestHumanIndex + 1))
+      : false;
+  const showLoadingAssistantMessage =
+    isLoading &&
+    (!assistantTextAfterLatestHuman || showStalledStreamIndicator);
 
   const handleSubmit = useCallback((event: FormEvent) => {
     event.preventDefault();
 
-    submitChatPanelDraft({
-      buildRunContextForSelection,
-      clearDocumentHighlights,
-      createMessageId: uuidv4,
+    if (!input.trim() || isLoading) {
+      return;
+    }
+
+    if (!projectId) {
+      toast.error(MISSING_PROJECT_MESSAGE);
+      return;
+    }
+
+    const humanMessageId = uuidv4();
+    const newHumanMessage = buildHumanMessage(
+      humanMessageId,
       input,
-      isLoading,
-      pendingSelection,
-      projectId,
-      setActiveRunHumanMessageId,
-      setAssistantTextReceived,
-      setInput,
-      setPendingSelection,
-      showMissingProjectToast: toast.error,
-      submit: stream.submit,
-    });
+      backendSelectionForChat(pendingSelection),
+    );
+    const context = buildRunContextForSelection(pendingSelection);
+
+    stream.submit({ messages: [newHumanMessage] }, { context });
+
+    setInput("");
+    if (pendingSelection) {
+      clearDocumentHighlights(
+        highlightTargetForPendingSelection(pendingSelection),
+      );
+    }
+    setPendingSelection(null);
   }, [
     buildRunContextForSelection,
     clearDocumentHighlights,
@@ -140,14 +136,12 @@ export function ChatPanel() {
     isLoading,
     pendingSelection,
     projectId,
-    setActiveRunHumanMessageId,
     setPendingSelection,
     stream.submit,
   ]);
 
   const handleRegenerate = useCallback(() => {
     if (!latestAssistantMessageId || isLoading) return;
-    setAssistantTextReceived(false);
     stream.rerun(latestAssistantMessageId, buildCurrentRunContext());
   }, [
     buildCurrentRunContext,
@@ -158,8 +152,6 @@ export function ChatPanel() {
 
   const handleSubmitEdit = useCallback((messageId: string, content: string) => {
     if (isLoading) return;
-    activeRunHumanMessageId.current = messageId;
-    setAssistantTextReceived(false);
     stream.edit(messageId, content, buildCurrentRunContext());
   }, [buildCurrentRunContext, isLoading, stream.edit]);
 
@@ -184,7 +176,6 @@ export function ChatPanel() {
       <ChatHeader onNewThread={() => setThreadId(null)} />
 
       <MessageList
-        assistantTextReceived={assistantTextReceived}
         chatStarted={chatStarted}
         footer={
           <div className="sticky bottom-0 flex w-full min-w-0 flex-col items-center gap-4 bg-white/96 pb-4 pt-3 backdrop-blur">
@@ -230,8 +221,8 @@ export function ChatPanel() {
         latestHumanMessageId={latestHumanMessageId}
         messages={messages}
         projectDocuments={projectDocuments}
+        showLoadingAssistantMessage={showLoadingAssistantMessage}
         showReasoning={showReasoning ?? false}
-        showStalledStreamIndicator={showStalledStreamIndicator}
         statementCitationTargetsByDocument={statementCitationTargetsByDocument}
         onRegenerate={handleRegenerate}
         onSubmitEdit={handleSubmitEdit}

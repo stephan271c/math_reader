@@ -5,7 +5,6 @@ import {
   viewerDocumentIdsForBackendId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { AnnotationCapability } from "./embedpdf-capabilities";
 import {
   buildRestoredTransientHighlight,
@@ -26,12 +25,6 @@ export function useTransientHighlights({
   annotationRef,
   viewerDocumentsRef,
 }: UseTransientHighlightsOptions) {
-  const setTransientHighlights = useWorkspaceStateStore(
-    (state) => state.setTransientHighlights,
-  );
-  const clearTransientHighlights = useWorkspaceStateStore(
-    (state) => state.clearTransientHighlights,
-  );
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
     {},
   );
@@ -39,9 +32,8 @@ export function useTransientHighlights({
   const setDocumentHighlightRefs = useCallback(
     (documentId: string, refs: ViewerHighlightAnnotationRef[]) => {
       highlightRefs.current[documentId] = refs;
-      setTransientHighlights(documentId, refs);
     },
-    [setTransientHighlights],
+    [],
   );
 
   const clearDocumentHighlights = useCallback(
@@ -59,7 +51,6 @@ export function useTransientHighlights({
       if (!annotation) {
         documentIds.forEach((id) => {
           delete highlightRefs.current[id];
-          clearTransientHighlights(id);
         });
         return;
       }
@@ -68,7 +59,6 @@ export function useTransientHighlights({
         const refs = highlightRefs.current[id] ?? [];
         if (!refs.length) {
           delete highlightRefs.current[id];
-          clearTransientHighlights(id);
           return;
         }
 
@@ -81,10 +71,9 @@ export function useTransientHighlights({
           }
         });
         delete highlightRefs.current[id];
-        clearTransientHighlights(id);
       });
     },
-    [annotationRef, clearTransientHighlights, viewerDocumentsRef],
+    [annotationRef, viewerDocumentsRef],
   );
 
   const restoreDocumentHighlights = useCallback(
@@ -101,9 +90,8 @@ export function useTransientHighlights({
       });
 
       highlightRefs.current[documentId] = restored;
-      setTransientHighlights(documentId, restored);
     },
-    [annotationRef, setTransientHighlights],
+    [annotationRef],
   );
 
   const highlightOpenDocumentRegions = useCallback(
@@ -139,8 +127,7 @@ export function useTransientHighlights({
 
   const clearHighlightState = useCallback(() => {
     highlightRefs.current = {};
-    clearTransientHighlights();
-  }, [clearTransientHighlights]);
+  }, []);
 
   return {
     clearDocumentHighlights,

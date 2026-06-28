@@ -38,7 +38,7 @@ export function useWorkspaceRouteState() {
   const [routeState, setRouteState] = useQueryStates(workspaceRouteParsers);
   const searchParams = useSearchParams();
 
-  const setProjectId = useCallback(
+  const setProjectIdParam = useCallback(
     (nextProjectId: string, options?: QueryStateOptions) =>
       setRouteState({ projectId: nextProjectId }, options),
     [setRouteState],
@@ -78,7 +78,7 @@ export function useWorkspaceRouteState() {
       hasProjectIdQuery: searchParams.has("projectId"),
       hasDocumentIdsQuery: searchParams.has("documentIds"),
       hasThreadIdQuery: searchParams.has("threadId"),
-      setProjectId,
+      setProjectIdParam,
       setThreadId,
       setDocumentIds,
       clearProjectScopedRouteState,
@@ -93,7 +93,7 @@ export function useWorkspaceRouteState() {
       routeState.threadId,
       searchParams,
       setDocumentIds,
-      setProjectId,
+      setProjectIdParam,
       setProjectScopedRouteState,
       setThreadId,
     ],

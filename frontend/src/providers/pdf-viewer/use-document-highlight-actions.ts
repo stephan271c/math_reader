@@ -1,8 +1,6 @@
 import {
   useCallback,
-  type Dispatch,
   type RefObject,
-  type SetStateAction,
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast } from "sonner";
@@ -12,10 +10,7 @@ import {
   highlightScrollTargetFromRegions,
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
-import {
-  applyViewerActiveDocument,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import {
   ensureBackendDocumentOpen,
   type BackendDocumentOpenOperation,
@@ -42,11 +37,11 @@ interface UseDocumentHighlightActionsOptions {
   openBackendDocument: BackendDocumentOpenOperation;
   projectDocumentsRef: RefObject<DocumentRead[]>;
   scrollRef: RefObject<ScrollCapability | null>;
+  setActiveViewerDocument: (documentId: string | null) => void;
   setDocumentHighlightRefs: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
@@ -57,8 +52,8 @@ export function useDocumentHighlightActions({
   openBackendDocument,
   projectDocumentsRef,
   scrollRef,
+  setActiveViewerDocument,
   setDocumentHighlightRefs,
-  setViewerState,
   viewerDocumentsRef,
 }: UseDocumentHighlightActionsOptions) {
   const toastBackendOpenFailure = useCallback(
@@ -165,9 +160,7 @@ export function useDocumentHighlightActions({
         type: "viewer",
         viewerDocumentId,
       });
-      setViewerState((current) =>
-        applyViewerActiveDocument(current, viewerDocumentId),
-      );
+      setActiveViewerDocument(viewerDocumentId);
 
       const highlights = buildTransientHighlightsFromRegions(regions, {
         contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
@@ -236,8 +229,8 @@ export function useDocumentHighlightActions({
       openBackendDocument,
       projectDocumentsRef,
       scrollDocumentToPage,
+      setActiveViewerDocument,
       setDocumentHighlightRefs,
-      setViewerState,
       toastBackendOpenFailure,
       viewerDocumentsRef,
     ],

@@ -1,16 +1,15 @@
 "use client";
 
 import {
-  type Dispatch,
   type FormEvent,
   type KeyboardEvent,
   type RefObject,
-  useCallback,
   useEffect,
-  useReducer,
   useRef,
+  useState,
 } from "react";
 import { Check, ChevronDown, Loader2, Plus, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -23,21 +22,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  useProjectSwitcherCreateMutation,
-  useProjectSwitcherDeleteMutation,
-  useProjectSwitcherRenameMutation,
-} from "@/components/navigation/project-switcher-mutations";
-import { useProjectSwitcherRenameFlow } from "@/components/navigation/project-switcher-rename-flow";
-import {
-  initialProjectSwitcherStateForRequirement,
-  normalizeProjectNameDraft,
-  projectSwitcherReducer,
-  type ProjectSwitcherAction,
-  type ProjectSwitcherProject,
-} from "@/components/navigation/project-switcher-state";
-import { useProjectSwitcherWorkspaceRequirement } from "@/components/navigation/project-switcher-workspace-requirement";
 import type { ProjectRead } from "@/lib/backend-api";
+import { logApiError } from "@/lib/frontend-logger";
 import { cn } from "@/lib/utils";
 
 interface ProjectSwitcherProps {
@@ -51,135 +37,247 @@ interface ProjectSwitcherProps {
   setProjectId: (projectId: string) => void;
 }
 
+type ProjectSwitcherProject = {
+  id: string;
+  name: string;
+};
+
+type PendingOperation = "create" | "rename" | "delete" | null;
+
 function projectIdentity(project: ProjectRead): ProjectSwitcherProject {
   return { id: project.id, name: project.name };
 }
 
-function useProjectSwitcherRenameProjectSync({
-  activeProjectId,
-  activeProjectName,
-  dispatch,
-  renameProjectId,
-}: {
-  activeProjectId: string | undefined;
-  activeProjectName: string | undefined;
-  dispatch: Dispatch<ProjectSwitcherAction>;
-  renameProjectId: string | undefined;
-}) {
-  useEffect(() => {
-    if (!renameProjectId) return;
-    dispatch({
-      project:
-        activeProjectId && activeProjectName !== undefined
-          ? { id: activeProjectId, name: activeProjectName }
-          : null,
-      type: "syncRenameProject",
-    });
-  }, [activeProjectId, activeProjectName, dispatch, renameProjectId]);
+function normalizeProjectNameDraft(value: string): string | null {
+  const name = value.trim();
+  return name || null;
 }
 
-type CreateProjectSource = "manual" | "required";
-
 export function ProjectSwitcher(props: ProjectSwitcherProps) {
-  const workspaceRequiresInitialProject =
-    !props.loading && props.projects.length === 0;
-  const [state, dispatch] = useReducer(
-    projectSwitcherReducer,
-    workspaceRequiresInitialProject,
-    initialProjectSwitcherStateForRequirement,
-  );
+  const mountedRef = useRef(true);
   const createInputRef = useRef<HTMLInputElement>(null);
-  const acceptExternalProjectArrival = useCallback(() => {
-    dispatch({ type: "acceptExternalProjectArrival" });
-  }, [dispatch]);
-  const enterRequiredCreateFromLoadedEmptyWorkspace = useCallback(() => {
-    dispatch({ type: "enterRequiredCreateFromLoadedEmptyWorkspace" });
-  }, [dispatch]);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const ignoreProjectRenameBlurRef = useRef(false);
+  const [createDraftOpen, setCreateDraftOpen] = useState(false);
+  const [createName, setCreateName] = useState("");
+  const [renamingProject, setRenamingProject] =
+    useState<ProjectSwitcherProject | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [pendingDeleteProject, setPendingDeleteProject] =
+    useState<ProjectSwitcherProject | null>(null);
+  const [pendingOperation, setPendingOperation] =
+    useState<PendingOperation>(null);
 
   const activeProject = props.activeProject
     ? projectIdentity(props.activeProject)
     : null;
-  const createState = state.type === "create" ? state : null;
-  const isCreateMode = !!createState;
-  const renameState = state.type === "rename" ? state : null;
-  const deleteState = state.type === "delete" ? state : null;
-  const deletePending = deleteState?.pending ?? false;
+  const activeProjectId = activeProject?.id;
+  const activeProjectName = activeProject?.name;
+  const requiresProject = !props.loading && props.projects.length === 0;
+  const showingCreate = requiresProject || createDraftOpen;
+  const createPending = pendingOperation === "create";
+  const renamePending = pendingOperation === "rename";
+  const deletePending = pendingOperation === "delete";
   const projectControlId =
-    createState || renameState
-      ? "projectName"
-      : "projectTitle";
-
-  useProjectSwitcherWorkspaceRequirement({
-    acceptExternalProjectArrival,
-    enterRequiredCreateFromLoadedEmptyWorkspace,
-    loading: props.loading,
-    projectCount: props.projects.length,
-  });
-
-  const submitCreateMutation = useProjectSwitcherCreateMutation({
-    createProject: props.createProject,
-    dispatch,
-  });
-  const submitRenameMutation = useProjectSwitcherRenameMutation({
-    dispatch,
-    renameProject: props.renameProject,
-  });
-  const confirmDeleteMutation = useProjectSwitcherDeleteMutation({
-    deleteProject: props.deleteProject,
-    dispatch,
-    projects: props.projects,
-  });
+    showingCreate || renamingProject ? "projectName" : "projectTitle";
 
   useEffect(() => {
-    if (!isCreateMode) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showingCreate) return;
     createInputRef.current?.focus();
-  }, [isCreateMode]);
+  }, [showingCreate]);
 
-  useProjectSwitcherRenameProjectSync({
-    activeProjectId: activeProject?.id,
-    activeProjectName: activeProject?.name,
-    dispatch,
-    renameProjectId: renameState?.project.id,
-  });
-  const renameFlow = useProjectSwitcherRenameFlow({
-    activeProject,
-    deletePending,
-    dispatch,
-    loading: props.loading,
-    renameState,
-    submitRenameMutation,
-  });
+  useEffect(() => {
+    if (!renamingProject) return;
+    const animationFrame = window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(animationFrame);
+  }, [renamingProject?.id]);
 
-  const submitCreate = (event: FormEvent<HTMLFormElement>) => {
+  useEffect(() => {
+    if (!renamingProject) return;
+    if (
+      !activeProjectId ||
+      activeProjectName === undefined ||
+      activeProjectId !== renamingProject.id
+    ) {
+      ignoreProjectRenameBlurRef.current = true;
+      setRenamingProject(null);
+      setRenameName("");
+      return;
+    }
+    if (activeProjectName !== renamingProject.name) {
+      setRenamingProject({ id: activeProjectId, name: activeProjectName });
+      setRenameName(activeProjectName);
+    }
+  }, [
+    activeProjectId,
+    activeProjectName,
+    renamingProject?.id,
+    renamingProject?.name,
+  ]);
+
+  useEffect(() => {
+    if (requiresProject || createDraftOpen) return;
+    setCreateName("");
+  }, [createDraftOpen, requiresProject]);
+
+  const closeCreateDraft = () => {
+    setCreateDraftOpen(false);
+    setCreateName("");
+  };
+
+  const runIfMounted = (sideEffect: () => void) => {
+    if (!mountedRef.current) return;
+    sideEffect();
+  };
+
+  const cancelRenameDraft = () => {
+    ignoreProjectRenameBlurRef.current = true;
+    setRenamingProject(null);
+    setRenameName("");
+  };
+
+  const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!createState) return;
-    void submitCreateMutation(createState);
+    const name = normalizeProjectNameDraft(createName);
+    if (!name || createPending) return;
+
+    setPendingOperation("create");
+    try {
+      await props.createProject(name);
+      if (!mountedRef.current) return;
+      closeCreateDraft();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      logApiError("Failed to create project", error);
+      const message =
+        error instanceof Error ? error.message : "Project creation failed.";
+      toast.error("Could not create project", {
+        description: message,
+      });
+    } finally {
+      runIfMounted(() => {
+        setPendingOperation((current) =>
+          current === "create" ? null : current,
+        );
+      });
+    }
   };
 
   const handleCreateKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Escape" || createState?.source !== "manual") {
+    if (event.key !== "Escape" || requiresProject) {
       return;
     }
     event.preventDefault();
-    dispatch({ type: "cancelEditableMode" });
+    closeCreateDraft();
+  };
+
+  const startRename = () => {
+    if (!activeProject || props.loading || deletePending) return;
+    ignoreProjectRenameBlurRef.current = false;
+    setRenamingProject(activeProject);
+    setRenameName(activeProject.name);
+  };
+
+  const submitRenameDraft = async () => {
+    if (!renamingProject || renamePending) {
+      ignoreProjectRenameBlurRef.current = false;
+      return;
+    }
+
+    const name = normalizeProjectNameDraft(renameName);
+    if (!name || name === normalizeProjectNameDraft(renamingProject.name)) {
+      cancelRenameDraft();
+      return;
+    }
+
+    setPendingOperation("rename");
+    try {
+      await props.renameProject(renamingProject.id, name);
+      if (!mountedRef.current) return;
+      cancelRenameDraft();
+    } catch (error) {
+      if (!mountedRef.current) return;
+      logApiError("Failed to rename project", error);
+      const message =
+        error instanceof Error ? error.message : "Project rename failed.";
+      toast.error("Could not rename project", {
+        description: message,
+      });
+      ignoreProjectRenameBlurRef.current = false;
+    } finally {
+      runIfMounted(() => {
+        setPendingOperation((current) =>
+          current === "rename" ? null : current,
+        );
+      });
+    }
+  };
+
+  const handleRenameSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submitRenameDraft();
+  };
+
+  const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    cancelRenameDraft();
+  };
+
+  const handleRenameBlur = () => {
+    if (ignoreProjectRenameBlurRef.current) {
+      ignoreProjectRenameBlurRef.current = false;
+      return;
+    }
+    void submitRenameDraft();
   };
 
   const startDelete = () => {
     if (!activeProject) return;
-    dispatch({
-      project: activeProject,
-      type: "showDelete",
-    });
+    setPendingDeleteProject(activeProject);
   };
 
-  const confirmDelete = () => {
-    if (!deleteState) return;
-    void confirmDeleteMutation(deleteState);
+  const confirmDelete = async () => {
+    if (!pendingDeleteProject || deletePending) return;
+    const targetProject = pendingDeleteProject;
+    setPendingOperation("delete");
+    try {
+      await props.deleteProject(targetProject.id);
+      if (!mountedRef.current) return;
+      setPendingDeleteProject(null);
+      toast.success("Project deleted", {
+        description: "The project and its project threads were removed.",
+      });
+    } catch (error) {
+      if (!mountedRef.current) return;
+      logApiError("Failed to delete project", error);
+      const message =
+        error instanceof Error ? error.message : "Project deletion failed.";
+      toast.error("Could not delete project", {
+        description: message,
+      });
+    } finally {
+      runIfMounted(() => {
+        setPendingOperation((current) =>
+          current === "delete" ? null : current,
+        );
+      });
+    }
   };
 
   const handleDeleteOpenChange = (open: boolean) => {
-    if (!open && deleteState && !deleteState.pending) {
-      dispatch({ type: "cancelEditableMode" });
+    if (!open && pendingDeleteProject && !deletePending) {
+      setPendingDeleteProject(null);
     }
   };
 
@@ -192,28 +290,28 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
         >
           Current Project
         </label>
-        {createState ? (
+        {showingCreate ? (
           <CreateProjectForm
-            disabled={createState.pending}
+            disabled={createPending}
             inputRef={createInputRef}
-            name={createState.name}
-            saving={createState.pending}
-            source={createState.source}
-            onCancel={() => dispatch({ type: "cancelEditableMode" })}
+            name={createName}
+            saving={createPending}
+            required={requiresProject}
+            onCancel={closeCreateDraft}
             onKeyDown={handleCreateKeyDown}
-            onNameChange={(name) => dispatch({ name, type: "setCreateName" })}
+            onNameChange={setCreateName}
             onSubmit={submitCreate}
           />
-        ) : renameState ? (
+        ) : renamingProject ? (
           <RenameProjectForm
-            disabled={renameState.pending}
-            inputRef={renameFlow.inputRef}
-            name={renameState.name}
-            saving={renameState.pending}
-            onBlur={renameFlow.handleRenameBlur}
-            onKeyDown={renameFlow.handleRenameKeyDown}
-            onNameChange={renameFlow.onNameChange}
-            onSubmit={renameFlow.handleRenameSubmit}
+            disabled={renamePending}
+            inputRef={renameInputRef}
+            name={renameName}
+            saving={renamePending}
+            onBlur={handleRenameBlur}
+            onKeyDown={handleRenameKeyDown}
+            onNameChange={setRenameName}
+            onSubmit={handleRenameSubmit}
           />
         ) : (
           <ProjectSelectView
@@ -222,17 +320,17 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
             loading={props.loading}
             projectId={props.projectId}
             projects={props.projects}
-            onCreateProject={() => dispatch({ type: "enterManualCreate" })}
+            onCreateProject={() => setCreateDraftOpen(true)}
             onDeleteProject={startDelete}
-            onRenameProject={renameFlow.startRename}
+            onRenameProject={startRename}
             onSelectProject={props.setProjectId}
           />
         )}
       </div>
       <ProjectDeleteDialog
         deleting={deletePending}
-        project={deleteState?.project ?? null}
-        onConfirm={confirmDelete}
+        project={pendingDeleteProject}
+        onConfirm={() => void confirmDelete()}
         onOpenChange={handleDeleteOpenChange}
       />
     </>
@@ -243,8 +341,8 @@ function CreateProjectForm({
   disabled,
   inputRef,
   name,
+  required,
   saving,
-  source,
   onCancel,
   onKeyDown,
   onNameChange,
@@ -253,8 +351,8 @@ function CreateProjectForm({
   disabled: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   name: string;
+  required: boolean;
   saving: boolean;
-  source: CreateProjectSource;
   onCancel: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   onNameChange: (name: string) => void;
@@ -282,7 +380,7 @@ function CreateProjectForm({
           <Check className="size-4" />
         )}
       </Button>
-      {source === "manual" && (
+      {!required && (
         <Button
           type="button"
           variant="ghost"

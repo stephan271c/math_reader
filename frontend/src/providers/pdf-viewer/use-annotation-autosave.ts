@@ -33,15 +33,42 @@ interface UseAnnotationAutosaveOptions {
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
+type AutosaveAttempt = {
+  apiUrl: string;
+  backendDocumentId: string;
+  controller: AbortController;
+  revision: number;
+};
+
+type FailedAutosaveRevision = {
+  backendDocumentId: string;
+  revision: number;
+};
+
 type AutosaveEntry = {
   debounceTimer: number | null;
-  dirty: boolean;
-  lastError: string | null;
-  saving: boolean;
+  dirtyRevision: number;
+  failedRevision: FailedAutosaveRevision | null;
+  saving: AutosaveAttempt | null;
 };
+
+class StaleAutosaveError extends Error {
+  constructor() {
+    super("Annotation autosave became stale.");
+    this.name = "StaleAutosaveError";
+  }
+}
 
 function saveFailureMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Annotation save failed.";
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function isStaleAutosaveError(error: unknown): boolean {
+  return error instanceof StaleAutosaveError;
 }
 
 function isSameBackendDocument(
@@ -60,27 +87,40 @@ async function saveAnnotatedPdfForViewerDocument({
   apiUrl,
   backendDocumentId,
   exportApi,
+  isCurrent,
+  signal,
   viewerDocumentId,
 }: {
   annotation: AnnotationCapability;
   apiUrl: string;
   backendDocumentId: string;
   exportApi: ExportCapability;
+  isCurrent: () => boolean;
+  signal: AbortSignal;
   viewerDocumentId: string;
 }): Promise<void> {
+  const throwIfStale = () => {
+    if (!isCurrent()) {
+      throw new StaleAutosaveError();
+    }
+  };
+
   const annotationScope = annotation.forDocument(viewerDocumentId);
   if (annotationScope.commit) {
+    throwIfStale();
     await taskToPromise(annotationScope.commit());
   }
 
   const exportScope = exportApi.forDocument?.(viewerDocumentId) ?? exportApi;
+  throwIfStale();
   const arrayBuffer = await taskToPromise(exportScope.saveAsCopy());
+  throwIfStale();
   const file = new File(
     [new Blob([arrayBuffer], { type: "application/pdf" })],
     `${backendDocumentId}-annotated.pdf`,
     { type: "application/pdf" },
   );
-  await saveAnnotatedDocumentPdf(apiUrl, backendDocumentId, file);
+  await saveAnnotatedDocumentPdf(apiUrl, backendDocumentId, file, { signal });
 }
 
 export function useAnnotationAutosave({
@@ -93,9 +133,11 @@ export function useAnnotationAutosave({
   viewerDocumentsRef,
 }: UseAnnotationAutosaveOptions) {
   const autosaveEntriesRef = useRef<Map<string, AutosaveEntry>>(new Map());
+  const apiUrlRef = useRef(apiUrl);
   const runAutosaveRef = useRef<
     (viewerDocumentId: string, entry: AutosaveEntry) => void
   >(() => undefined);
+  apiUrlRef.current = apiUrl;
 
   const clearEntryTimer = useCallback((entry: AutosaveEntry) => {
     if (entry.debounceTimer !== null) {
@@ -104,24 +146,50 @@ export function useAnnotationAutosave({
     }
   }, []);
 
+  const abortEntrySave = useCallback((entry: AutosaveEntry) => {
+    entry.saving?.controller.abort();
+  }, []);
+
   const getOrCreateEntry = useCallback((viewerDocumentId: string) => {
     let entry = autosaveEntriesRef.current.get(viewerDocumentId);
     if (!entry) {
       entry = {
         debounceTimer: null,
-        dirty: false,
-        lastError: null,
-        saving: false,
+        dirtyRevision: 0,
+        failedRevision: null,
+        saving: null,
       };
       autosaveEntriesRef.current.set(viewerDocumentId, entry);
     }
     return entry;
   }, []);
 
+  const isBlockedForCurrentBackend = useCallback(
+    (entry: AutosaveEntry, viewerDocumentId: string) => {
+      if (!entry.failedRevision) {
+        return false;
+      }
+      const currentBackendDocumentId = backendDocumentIdForViewerDocument(
+        viewerDocumentsRef.current[viewerDocumentId],
+      );
+      return (
+        currentBackendDocumentId === entry.failedRevision.backendDocumentId &&
+        entry.dirtyRevision === entry.failedRevision.revision
+      );
+    },
+    [viewerDocumentsRef],
+  );
+
   const scheduleAutosave = useCallback(
     (viewerDocumentId: string) => {
       const entry = autosaveEntriesRef.current.get(viewerDocumentId);
-      if (!entry || entry.saving || entry.debounceTimer !== null) {
+      if (
+        !entry ||
+        entry.dirtyRevision === 0 ||
+        entry.saving ||
+        isBlockedForCurrentBackend(entry, viewerDocumentId) ||
+        entry.debounceTimer !== null
+      ) {
         return;
       }
 
@@ -130,12 +198,16 @@ export function useAnnotationAutosave({
         runAutosaveRef.current(viewerDocumentId, entry);
       }, ANNOTATION_AUTOSAVE_DELAY_MS);
     },
-    [],
+    [isBlockedForCurrentBackend],
   );
 
   const runAutosave = useCallback(
     async (viewerDocumentId: string, entry: AutosaveEntry) => {
-      if (entry.saving) {
+      if (
+        entry.saving ||
+        entry.dirtyRevision === 0 ||
+        isBlockedForCurrentBackend(entry, viewerDocumentId)
+      ) {
         return;
       }
       const capabilities = annotationAutosaveRef.current;
@@ -147,103 +219,117 @@ export function useAnnotationAutosave({
         viewerDocumentsRef.current[viewerDocumentId],
       );
       if (!backendDocumentId) {
-        entry.dirty = true;
         return;
       }
 
+      const attempt: AutosaveAttempt = {
+        apiUrl: apiUrlRef.current,
+        backendDocumentId,
+        controller: new AbortController(),
+        revision: entry.dirtyRevision,
+      };
+      const isCurrent = () =>
+        autosaveEntriesRef.current.get(viewerDocumentId) === entry &&
+        apiUrlRef.current === attempt.apiUrl &&
+        isSameBackendDocument(
+          viewerDocumentsRef.current,
+          viewerDocumentId,
+          attempt.backendDocumentId,
+        );
+
       clearEntryTimer(entry);
-      entry.saving = true;
-      entry.dirty = false;
+      abortEntrySave(entry);
+      entry.saving = attempt;
+      entry.failedRevision = null;
 
       const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
       const clearedTransientHighlights = transientRefs.length > 0;
-      if (clearedTransientHighlights) {
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId,
-        });
-      }
+      let savedCurrentAttempt = false;
 
       try {
+        if (clearedTransientHighlights) {
+          if (!isCurrent()) {
+            throw new StaleAutosaveError();
+          }
+          clearDocumentHighlights({
+            type: "viewer",
+            viewerDocumentId,
+          });
+        }
+
         await saveAnnotatedPdfForViewerDocument({
           annotation: capabilities.annotation,
-          apiUrl,
-          backendDocumentId,
+          apiUrl: attempt.apiUrl,
+          backendDocumentId: attempt.backendDocumentId,
           exportApi: capabilities.exportApi,
+          isCurrent,
+          signal: attempt.controller.signal,
           viewerDocumentId,
         });
 
-        if (
-          autosaveEntriesRef.current.get(viewerDocumentId) !== entry ||
-          !isSameBackendDocument(
-            viewerDocumentsRef.current,
-            viewerDocumentId,
-            backendDocumentId,
-          )
-        ) {
+        if (!isCurrent()) {
           return;
         }
 
-        entry.lastError = null;
+        savedCurrentAttempt = true;
       } catch (error) {
         if (
-          autosaveEntriesRef.current.get(viewerDocumentId) !== entry ||
-          !isSameBackendDocument(
-            viewerDocumentsRef.current,
-            viewerDocumentId,
-            backendDocumentId,
-          )
+          isStaleAutosaveError(error) ||
+          isAbortError(error) ||
+          attempt.controller.signal.aborted ||
+          !isCurrent()
         ) {
           return;
         }
 
         const message = saveFailureMessage(error);
-        entry.dirty = true;
-        entry.lastError = message;
+        if (entry.dirtyRevision === attempt.revision) {
+          entry.failedRevision = {
+            backendDocumentId: attempt.backendDocumentId,
+            revision: attempt.revision,
+          };
+        }
         logApiError("Failed to save document annotations", error);
         toast.error("Annotation save failed", { description: message });
       } finally {
         const sameEntry =
           autosaveEntriesRef.current.get(viewerDocumentId) === entry;
-        const stillCurrent =
-          sameEntry &&
-          isSameBackendDocument(
-            viewerDocumentsRef.current,
-            viewerDocumentId,
-            backendDocumentId,
-          );
+        const stillCurrent = isCurrent();
         if (clearedTransientHighlights && stillCurrent) {
           restoreDocumentHighlights(viewerDocumentId, transientRefs);
         }
-        if (sameEntry && !stillCurrent) {
-          entry.saving = false;
-          entry.dirty = true;
-          if (
-            backendDocumentIdForViewerDocument(
-              viewerDocumentsRef.current[viewerDocumentId],
-            )
-          ) {
-            scheduleAutosave(viewerDocumentId);
-          }
-          return;
-        }
-        if (!stillCurrent) {
+        if (!sameEntry) {
           return;
         }
 
-        entry.saving = false;
-        if (entry.dirty) {
+        if (entry.saving === attempt) {
+          entry.saving = null;
+        }
+
+        if (savedCurrentAttempt && entry.dirtyRevision === attempt.revision) {
+          entry.dirtyRevision = 0;
+          entry.failedRevision = null;
+        }
+
+        const hasCurrentBackendDocumentId = Boolean(
+          backendDocumentIdForViewerDocument(
+            viewerDocumentsRef.current[viewerDocumentId],
+          ),
+        );
+        if (entry.dirtyRevision > 0 && hasCurrentBackendDocumentId) {
           scheduleAutosave(viewerDocumentId);
         }
       }
     },
     [
+      abortEntrySave,
       annotationAutosaveRef,
-      apiUrl,
       clearDocumentHighlights,
       clearEntryTimer,
       highlightRefs,
+      isBlockedForCurrentBackend,
       restoreDocumentHighlights,
+      scheduleAutosave,
       viewerDocumentsRef,
     ],
   );
@@ -254,10 +340,11 @@ export function useAnnotationAutosave({
 
   const clearAutosaveTimers = useCallback(() => {
     for (const entry of autosaveEntriesRef.current.values()) {
+      abortEntrySave(entry);
       clearEntryTimer(entry);
     }
     autosaveEntriesRef.current.clear();
-  }, [clearEntryTimer]);
+  }, [abortEntrySave, clearEntryTimer]);
 
   const clearAnnotationAutosaveState = useCallback(
     (documentId: string) => {
@@ -265,22 +352,24 @@ export function useAnnotationAutosave({
       if (!entry) {
         return;
       }
+      abortEntrySave(entry);
       clearEntryTimer(entry);
       autosaveEntriesRef.current.delete(documentId);
     },
-    [clearEntryTimer],
+    [abortEntrySave, clearEntryTimer],
   );
 
   const hasPendingAnnotationSave = useCallback((documentId: string): boolean => {
     const entry = autosaveEntriesRef.current.get(documentId);
-    return entry ? entry.dirty || entry.saving : false;
+    return entry ? entry.dirtyRevision > 0 || entry.saving !== null : false;
   }, []);
 
   const markDocumentAnnotationsDirty = useCallback(
     (viewerDocumentId: string) => {
       if (!annotationAutosaveRef.current) return;
       const entry = getOrCreateEntry(viewerDocumentId);
-      entry.dirty = true;
+      entry.dirtyRevision += 1;
+      entry.failedRevision = null;
       clearEntryTimer(entry);
       if (entry.saving) {
         return;
@@ -296,20 +385,48 @@ export function useAnnotationAutosave({
   );
 
   useEffect(() => {
-    for (const viewerDocumentId of Object.keys(viewerState.documents)) {
-      const entry = autosaveEntriesRef.current.get(viewerDocumentId);
-      if (!entry?.dirty || entry.saving || entry.debounceTimer !== null) {
+    for (const [viewerDocumentId, entry] of autosaveEntriesRef.current) {
+      const currentBackendDocumentId = backendDocumentIdForViewerDocument(
+        viewerDocumentsRef.current[viewerDocumentId],
+      );
+      if (
+        entry.saving &&
+        (entry.saving.apiUrl !== apiUrlRef.current ||
+          entry.saving.backendDocumentId !== currentBackendDocumentId)
+      ) {
+        abortEntrySave(entry);
+      }
+
+      if (
+        entry.dirtyRevision === 0 ||
+        entry.saving ||
+        entry.debounceTimer !== null
+      ) {
         continue;
       }
-      if (
-        backendDocumentIdForViewerDocument(
-          viewerDocumentsRef.current[viewerDocumentId],
-        )
-      ) {
+
+      if (entry.failedRevision) {
+        if (
+          !currentBackendDocumentId ||
+          (entry.failedRevision.backendDocumentId === currentBackendDocumentId &&
+            entry.failedRevision.revision === entry.dirtyRevision)
+        ) {
+          continue;
+        }
+        entry.failedRevision = null;
+      }
+
+      if (currentBackendDocumentId) {
         scheduleAutosave(viewerDocumentId);
       }
     }
-  }, [scheduleAutosave, viewerDocumentsRef, viewerState.documents]);
+  }, [
+    abortEntrySave,
+    apiUrl,
+    scheduleAutosave,
+    viewerDocumentsRef,
+    viewerState.documents,
+  ]);
 
   return {
     clearAnnotationAutosaveState,

@@ -81,12 +81,9 @@ interface StreamContextType {
   setBranch: () => void;
 }
 
-type ChatRuntimeStatus = "idle" | "creatingThread" | "streaming" | "error";
-
 type ChatRuntimeState = {
-  activeRunId: string | null;
   error: Error | null;
-  status: ChatRuntimeStatus;
+  isLoading: boolean;
 };
 
 type ActiveRunRef = {
@@ -94,7 +91,6 @@ type ActiveRunRef = {
   controller: AbortController;
   projectId: string;
   runId: string;
-  threadId: string | null;
 };
 
 type PendingMessagesState = {
@@ -112,9 +108,8 @@ const StreamContext = createContext<StreamContextType | undefined>(undefined);
 
 const EMPTY_MESSAGES: Message[] = [];
 const initialRuntimeState: ChatRuntimeState = {
-  activeRunId: null,
   error: null,
-  status: "idle",
+  isLoading: false,
 };
 const getMessagesMetadata = () => undefined;
 const setBranch = () => undefined;
@@ -194,8 +189,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
 
   const error =
     runtime.error ?? (threadId ? (messagesQuery.error ?? null) : null);
-  const isLoading =
-    runtime.status === "creatingThread" || runtime.status === "streaming";
+  const isLoading = runtime.isLoading;
 
   const createChatRunId = useCallback(() => {
     nextChatRunSequence.current += 1;
@@ -216,10 +210,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
   }, []);
 
   const startRun = useCallback(
-    (
-      targetThreadId: string | null,
-      status: Exclude<ChatRuntimeStatus, "idle" | "error">,
-    ) => {
+    () => {
       const currentRun = activeRunRef.current;
       if (currentRun) {
         currentRun.controller.abort();
@@ -232,9 +223,8 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         controller,
         projectId,
         runId,
-        threadId: targetThreadId,
       };
-      setRuntime({ activeRunId: runId, error: null, status });
+      setRuntime({ error: null, isLoading: true });
       return { runId };
     },
     [apiUrl, createChatRunId, projectId],
@@ -257,10 +247,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         return;
       }
       activeRunRef.current = null;
-      setRuntime({ activeRunId: null, error, status: "error" });
-      toast.error("Chat request failed", {
-        description: error.message,
-      });
+      setRuntime({ error, isLoading: false });
     },
     [isRunCurrent],
   );
@@ -484,7 +471,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       );
 
       if (threadId) {
-        const { runId } = startRun(threadId, "streaming");
+        const { runId } = startRun();
         patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
           appendOrReplaceHumanMessage(currentMessages, humanMessage),
         );
@@ -509,7 +496,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
       }
 
       const pending = [humanMessage];
-      const { runId } = startRun(null, "creatingThread");
+      const { runId } = startRun();
       setPendingMessages({ apiUrl, messages: pending, projectId });
 
       void (async () => {
@@ -533,9 +520,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
           }
           upsertProjectThread(queryClient, { apiUrl, projectId }, thread);
           setThreadMessages(queryClient, apiUrl, thread.id, pending);
-          activeRun.threadId = thread.id;
           setPendingMessages(null);
-          setRuntime({ activeRunId: runId, error: null, status: "streaming" });
           void setThreadId(thread.id);
           await runStream({
             context: options.context,
@@ -595,7 +580,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         previousMessages,
         assistantMessageId,
       );
-      const { runId } = startRun(threadId, "streaming");
+      const { runId } = startRun();
       setThreadMessages(queryClient, apiUrl, threadId, nextMessages);
       void runStream({
         context,
@@ -638,7 +623,7 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
         humanMessageId,
         trimmedMessage,
       );
-      const { runId } = startRun(threadId, "streaming");
+      const { runId } = startRun();
       setThreadMessages(queryClient, apiUrl, threadId, nextMessages);
       void runStream({
         context,

@@ -3,29 +3,69 @@ import { persist } from "zustand/middleware";
 import type { SetStateAction } from "react";
 
 import type { PendingSelection } from "@/lib/chat-scope";
-import { createViewerState, type ViewerState } from "@/lib/pdf-viewer-state";
-import type { ViewerHighlightAnnotationRef } from "@/providers/pdf-viewer/types";
+import {
+  applyLocalUploadFailed,
+  applyLocalUploadOpenFailed,
+  applyLocalUploadSynced,
+  applyViewerActiveDocument,
+  applyViewerClosedDocument,
+  applyViewerDocumentOrder,
+  createLocalUploadViewerDocumentSnapshot,
+  createViewerDocumentFromLoadSnapshot,
+  createViewerState,
+  upsertViewerDocument,
+  type ViewerDocumentLoadSnapshot,
+  type ViewerDocumentSession,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import {
   EMPTY_PROJECT_WORKSPACE,
   clearLocalUploadsForDocument,
-  clearTransientHighlightsForDocument,
   hasText,
   initialPersistedState,
   initialTransientState,
+  isEmptyProjectWorkspace,
   isValidWorkspacePageNumber,
   migrateWorkspaceState,
   partializeWorkspaceState,
   pendingSelectionMatchesDocument,
-  projectWorkspaceWithTimestamp,
   pruneWorkspaceProjectsState,
   requireDocumentWorkspaceId,
   requireLocalUploadTempId,
   requireProjectWorkspaceId,
-  resolveActiveDocumentId,
   uniqueTextValues,
   withoutDocumentPage,
   workspaceWithContentUpdate,
 } from "./workspace-state-transitions";
+import type {
+  ClearPendingSelectionDocumentIdentity,
+  ClosedViewerDocumentIdentity,
+  CompleteLocalUploadAttemptInput,
+  FailLocalUploadAttemptInput,
+  FailLocalUploadOpenAttemptInput,
+  LocalUploadAttemptResult,
+  LocalUploadDraft,
+  OpenLocalUploadDocumentInput,
+  PersistedProjectWorkspaceState,
+  PersistedWorkspaceState,
+  StartLocalUploadRetryInput,
+  WorkspaceTransientState,
+} from "./workspace-state-types";
+
+export type {
+  ClearPendingSelectionDocumentIdentity,
+  ClosedViewerDocumentIdentity,
+  CompleteLocalUploadAttemptInput,
+  FailLocalUploadAttemptInput,
+  FailLocalUploadOpenAttemptInput,
+  LocalUploadAttemptResult,
+  LocalUploadDraft,
+  OpenLocalUploadDocumentInput,
+  PersistedProjectWorkspaceState,
+  PersistedWorkspaceState,
+  StartLocalUploadRetryInput,
+  WorkspaceTransientState,
+} from "./workspace-state-types";
 
 export {
   filterProjectWorkspaceDocuments,
@@ -39,42 +79,6 @@ export {
   pruneWorkspaceProjectsState,
 } from "./workspace-state-transitions";
 
-export interface PersistedProjectWorkspaceState {
-  openDocumentIds: string[];
-  activeDocumentId: string | null;
-  pageByDocumentId: Record<string, number>;
-  updatedAt: string;
-}
-
-export interface PersistedWorkspaceState {
-  activeProjectId: string | null;
-  projects: Record<string, PersistedProjectWorkspaceState>;
-}
-
-export interface LocalUploadDraft {
-  tempId: string;
-  projectId?: string;
-  attemptId: string;
-  fileName: string;
-  file: File;
-  status: "uploading" | "synced" | "error";
-  backendDocumentId?: string;
-  error?: string;
-}
-
-export interface WorkspaceTransientState {
-  viewerState: ViewerState;
-  currentPageByDocument: Record<string, number>;
-  pendingSelection: PendingSelection | null;
-  localUploadsById: Record<string, LocalUploadDraft>;
-  transientHighlightsByDocument: Record<string, ViewerHighlightAnnotationRef[]>;
-}
-
-export interface ClearPendingSelectionDocumentIdentity {
-  backendDocumentId?: string | null;
-  viewerDocumentId?: string | null;
-}
-
 export interface WorkspaceActions {
   setActiveProjectId: (projectId: string | null) => void;
   setProjectWorkspace: (
@@ -87,51 +91,44 @@ export interface WorkspaceActions {
   ) => void;
   removeProjectWorkspace: (projectId: string) => void;
   pruneProjects: (validProjectIds: string[]) => void;
-  openDocument: (projectId: string, documentId: string) => void;
-  closeDocument: (projectId: string, documentId: string) => void;
-  setActiveDocument: (
-    projectId: string,
-    documentId: string | null,
-  ) => void;
-  setOpenDocuments: (
-    projectId: string,
-    documentIds: string[],
-    activeDocumentId?: string | null,
-  ) => void;
-  setPage: (
-    projectId: string,
-    documentId: string,
-    pageNumber: number,
-  ) => void;
   clearProjectWorkspace: (projectId: string) => void;
-  setPendingSelection: (
-    next: SetStateAction<PendingSelection | null>,
-  ) => void;
+  setPendingSelection: (next: SetStateAction<PendingSelection | null>) => void;
   clearPendingSelection: () => void;
   clearPendingSelectionForDocument: (
     identity: ClearPendingSelectionDocumentIdentity,
   ) => void;
-  setViewerState: (next: SetStateAction<ViewerState>) => void;
+  replaceViewerSnapshotFromAdapter: (next: ViewerState) => void;
+  setViewerDocumentOrder: (documentIds: string[]) => void;
+  setActiveViewerDocument: (documentId: string | null) => void;
+  openViewerDocumentSnapshot: (
+    document: ViewerDocumentSession,
+    openDocumentIds: string[],
+  ) => void;
+  upsertViewerDocumentSnapshot: (document: ViewerDocumentSession) => void;
+  upsertViewerDocumentLoadSnapshot: (
+    document: ViewerDocumentLoadSnapshot,
+  ) => void;
+  cleanupClosedViewerDocument: (identity: ClosedViewerDocumentIdentity) => void;
   setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
   clearDocumentCurrentPage: (documentId: string) => void;
   clearCurrentPages: () => void;
-  upsertLocalUpload: (draft: LocalUploadDraft) => void;
-  setLocalUploadStatus: (
-    tempId: string,
-    patch: Partial<Omit<LocalUploadDraft, "tempId">>,
-  ) => void;
-  setLocalUploadStatusForAttempt: (
-    tempId: string,
-    attemptId: string,
-    patch: Partial<Omit<LocalUploadDraft, "tempId" | "attemptId" | "file">>,
+  openLocalUploadDocument: (input: OpenLocalUploadDocumentInput) => void;
+  startLocalUploadRetry: (input: StartLocalUploadRetryInput) => void;
+  completeLocalUploadAttempt: (
+    input: CompleteLocalUploadAttemptInput,
+  ) => LocalUploadAttemptResult;
+  failLocalUploadAttempt: (
+    input: FailLocalUploadAttemptInput,
+  ) => LocalUploadAttemptResult;
+  failLocalUploadOpenAttempt: (
+    input: FailLocalUploadOpenAttemptInput,
+  ) => LocalUploadAttemptResult;
+  markLocalUploadRetryUnavailable: (
+    viewerDocumentId: string,
+    message: string,
   ) => boolean;
-  removeLocalUpload: (tempId: string) => void;
-  clearLocalUploads: (projectId?: string) => void;
-  setTransientHighlights: (
-    documentId: string,
-    refs: ViewerHighlightAnnotationRef[],
-  ) => void;
-  clearTransientHighlights: (documentId?: string) => void;
+  clearAllLocalUploads: () => void;
+  clearLocalUploadsForProject: (projectId: string) => void;
   resetTransientWorkspaceState: () => void;
 }
 
@@ -148,6 +145,40 @@ function freshTransientState(): WorkspaceTransientState {
   };
 }
 
+function withoutProject(
+  projects: PersistedWorkspaceState["projects"],
+  projectId: string,
+): PersistedWorkspaceState["projects"] {
+  if (!(projectId in projects)) {
+    return projects;
+  }
+  const next = { ...projects };
+  delete next[projectId];
+  return next;
+}
+
+function updateLocalUploadDraftMetadata(
+  localUploadsById: WorkspaceTransientState["localUploadsById"],
+  viewerDocumentId: string,
+  projectId: string,
+  fileName: string,
+): Partial<Pick<WorkspaceTransientState, "localUploadsById">> {
+  const draft = localUploadsById[viewerDocumentId];
+  if (!draft) {
+    return {};
+  }
+  return {
+    localUploadsById: {
+      ...localUploadsById,
+      [viewerDocumentId]: {
+        ...draft,
+        fileName,
+        projectId,
+      },
+    },
+  };
+}
+
 export const useWorkspaceStateStore = create<WorkspaceState>()(
   persist<WorkspaceState, [], [], PersistedWorkspaceState>(
     (set) => ({
@@ -155,9 +186,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
       ...freshTransientState(),
       setActiveProjectId: (projectId) =>
         set((state) => {
-          const activeProjectId = hasText(projectId)
-            ? projectId.trim()
-            : null;
+          const activeProjectId = hasText(projectId) ? projectId.trim() : null;
           if (state.activeProjectId === activeProjectId) {
             return state;
           }
@@ -169,11 +198,14 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
       setProjectWorkspace: (projectId, workspace) => {
         const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
-          const nextWorkspace = workspaceWithContentUpdate(
-            state.projects[trimmedProjectId],
-            workspace,
-          );
+          const current = state.projects[trimmedProjectId];
+          const nextWorkspace = workspaceWithContentUpdate(current, workspace);
           if (!nextWorkspace) {
+            if (current && isEmptyProjectWorkspace(workspace)) {
+              return {
+                projects: withoutProject(state.projects, trimmedProjectId),
+              };
+            }
             return state;
           }
           return {
@@ -189,11 +221,22 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         set((state) => {
           const current =
             state.projects[trimmedProjectId] ?? EMPTY_PROJECT_WORKSPACE;
-          const nextWorkspace = workspaceWithContentUpdate(current, {
+          const candidate = {
             ...current,
             ...patch,
+          };
+          const nextWorkspace = workspaceWithContentUpdate(current, {
+            ...candidate,
           });
           if (!nextWorkspace) {
+            if (
+              state.projects[trimmedProjectId] &&
+              isEmptyProjectWorkspace(candidate)
+            ) {
+              return {
+                projects: withoutProject(state.projects, trimmedProjectId),
+              };
+            }
             return state;
           }
           return {
@@ -235,200 +278,6 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
               : {}),
           };
         }),
-      openDocument: (projectId, documentId) => {
-        const trimmedProjectId = requireProjectWorkspaceId(projectId);
-        const trimmedDocumentId = requireDocumentWorkspaceId(documentId);
-        set((state) => {
-          const current =
-            state.projects[trimmedProjectId] ?? EMPTY_PROJECT_WORKSPACE;
-          const openDocumentIds = current.openDocumentIds.includes(
-            trimmedDocumentId,
-          )
-            ? current.openDocumentIds
-            : [...current.openDocumentIds, trimmedDocumentId];
-          const nextWorkspace = workspaceWithContentUpdate(
-            current,
-            {
-              ...current,
-              openDocumentIds,
-              activeDocumentId: trimmedDocumentId,
-            },
-            { touchUpdatedAt: true },
-          );
-          if (!nextWorkspace) {
-            return state;
-          }
-          return {
-            projects: {
-              ...state.projects,
-              [trimmedProjectId]: nextWorkspace,
-            },
-          };
-        });
-      },
-      closeDocument: (projectId, documentId) => {
-        const trimmedProjectId = requireProjectWorkspaceId(projectId);
-        const trimmedDocumentId = requireDocumentWorkspaceId(documentId);
-        set((state) => {
-          const current = state.projects[trimmedProjectId];
-          const openDocumentIds =
-            current?.openDocumentIds.filter(
-              (openDocumentId) => openDocumentId !== trimmedDocumentId,
-            ) ?? [];
-          const nextWorkspace = current
-            ? workspaceWithContentUpdate(
-                current,
-                {
-                  ...current,
-                  openDocumentIds,
-                  activeDocumentId:
-                    current.activeDocumentId === trimmedDocumentId
-                      ? (openDocumentIds[0] ?? null)
-                      : current.activeDocumentId,
-                  pageByDocumentId: withoutDocumentPage(
-                    current.pageByDocumentId,
-                    trimmedDocumentId,
-                  ),
-                },
-                { touchUpdatedAt: true },
-              )
-            : null;
-          return {
-            projects: nextWorkspace
-              ? {
-                  ...state.projects,
-                  [trimmedProjectId]: nextWorkspace,
-                }
-              : state.projects,
-            pendingSelection: pendingSelectionMatchesDocument(
-              state.pendingSelection,
-              {
-                backendDocumentId: trimmedDocumentId,
-                viewerDocumentId: trimmedDocumentId,
-              },
-            )
-              ? null
-              : state.pendingSelection,
-            localUploadsById: clearLocalUploadsForDocument(
-              state.localUploadsById,
-              {
-                backendDocumentId: trimmedDocumentId,
-                viewerDocumentId: trimmedDocumentId,
-              },
-            ),
-            transientHighlightsByDocument: clearTransientHighlightsForDocument(
-              state.transientHighlightsByDocument,
-              trimmedDocumentId,
-            ),
-          };
-        });
-      },
-      setActiveDocument: (projectId, documentId) => {
-        const trimmedProjectId = requireProjectWorkspaceId(projectId);
-        const activeDocumentId = hasText(documentId)
-          ? documentId.trim()
-          : null;
-        set((state) => {
-          const current = state.projects[trimmedProjectId];
-          if (!current) {
-            return state;
-          }
-          const nextActiveDocumentId = resolveActiveDocumentId(
-            current.openDocumentIds,
-            activeDocumentId,
-          );
-          const nextWorkspace = workspaceWithContentUpdate(
-            current,
-            {
-              ...current,
-              activeDocumentId: nextActiveDocumentId,
-            },
-            { touchUpdatedAt: true },
-          );
-          if (!nextWorkspace) {
-            return state;
-          }
-          return {
-            projects: {
-              ...state.projects,
-              [trimmedProjectId]: nextWorkspace,
-            },
-          };
-        });
-      },
-      setOpenDocuments: (projectId, documentIds, activeDocumentId) => {
-        const trimmedProjectId = requireProjectWorkspaceId(projectId);
-        set((state) => {
-          const current =
-            state.projects[trimmedProjectId] ?? EMPTY_PROJECT_WORKSPACE;
-          const openDocumentIds = uniqueTextValues(documentIds);
-          const nextActiveDocumentId = resolveActiveDocumentId(
-            openDocumentIds,
-            activeDocumentId === undefined
-              ? current.activeDocumentId
-              : activeDocumentId,
-          );
-          const openDocumentIdSet = new Set(openDocumentIds);
-          const pageByDocumentId: Record<string, number> = {};
-          for (const [openDocumentId, pageNumber] of Object.entries(
-            current.pageByDocumentId,
-          )) {
-            if (
-              openDocumentIdSet.has(openDocumentId) &&
-              isValidWorkspacePageNumber(pageNumber)
-            ) {
-              pageByDocumentId[openDocumentId] = pageNumber;
-            }
-          }
-          const nextWorkspace = workspaceWithContentUpdate(
-            current,
-            {
-              ...current,
-              openDocumentIds,
-              activeDocumentId: nextActiveDocumentId,
-              pageByDocumentId,
-            },
-            { touchUpdatedAt: true },
-          );
-          if (!nextWorkspace) {
-            return state;
-          }
-          return {
-            projects: {
-              ...state.projects,
-              [trimmedProjectId]: nextWorkspace,
-            },
-          };
-        });
-      },
-      setPage: (projectId, documentId, pageNumber) => {
-        const trimmedProjectId = requireProjectWorkspaceId(projectId);
-        const trimmedDocumentId = requireDocumentWorkspaceId(documentId);
-        if (!isValidWorkspacePageNumber(pageNumber)) {
-          return;
-        }
-        set((state) => {
-          const current = state.projects[trimmedProjectId];
-          if (!current || !current.openDocumentIds.includes(trimmedDocumentId)) {
-            return state;
-          }
-          if (current.pageByDocumentId[trimmedDocumentId] === pageNumber) {
-            return state;
-          }
-          return {
-            projects: {
-              ...state.projects,
-              [trimmedProjectId]: projectWorkspaceWithTimestamp({
-                ...current,
-                pageByDocumentId: {
-                  ...current.pageByDocumentId,
-                  [trimmedDocumentId]: pageNumber,
-                },
-              }),
-            },
-          };
-        });
-      },
       clearProjectWorkspace: (projectId) => {
         const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
@@ -442,7 +291,6 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
                 ([, draft]) => draft.projectId !== trimmedProjectId,
               ),
             ),
-            transientHighlightsByDocument: {},
           };
         });
       },
@@ -457,16 +305,133 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         })),
       clearPendingSelectionForDocument: (identity) =>
         set((state) => {
-          if (!pendingSelectionMatchesDocument(state.pendingSelection, identity)) {
+          if (
+            !pendingSelectionMatchesDocument(state.pendingSelection, identity)
+          ) {
             return state;
           }
           return { pendingSelection: null };
         }),
-      setViewerState: (next) =>
-        set((state) => ({
-          viewerState:
-            typeof next === "function" ? next(state.viewerState) : next,
+      replaceViewerSnapshotFromAdapter: (next) =>
+        set(() => ({
+          viewerState: next,
         })),
+      setViewerDocumentOrder: (documentIds) =>
+        set((state) => ({
+          viewerState: applyViewerDocumentOrder(
+            state.viewerState,
+            uniqueTextValues(documentIds),
+          ),
+        })),
+      setActiveViewerDocument: (documentId) => {
+        const activeDocumentId = hasText(documentId) ? documentId.trim() : null;
+        set((state) => ({
+          viewerState: applyViewerActiveDocument(
+            state.viewerState,
+            activeDocumentId,
+          ),
+        }));
+      },
+      openViewerDocumentSnapshot: (document, documentIds) => {
+        const viewerDocumentId = requireDocumentWorkspaceId(document.id);
+        const viewerDocument =
+          document.id === viewerDocumentId
+            ? document
+            : { ...document, id: viewerDocumentId };
+        set((state) => {
+          const openDocumentIds = uniqueTextValues(documentIds);
+          if (!openDocumentIds.includes(viewerDocumentId)) {
+            openDocumentIds.push(viewerDocumentId);
+          }
+          return {
+            viewerState: applyViewerDocumentOrder(
+              upsertViewerDocument(state.viewerState, viewerDocument),
+              openDocumentIds,
+            ),
+          };
+        });
+      },
+      upsertViewerDocumentSnapshot: (document) =>
+        set((state) => ({
+          viewerState: upsertViewerDocument(state.viewerState, document),
+        })),
+      upsertViewerDocumentLoadSnapshot: (document) =>
+        set((state) => ({
+          viewerState: upsertViewerDocument(
+            state.viewerState,
+            createViewerDocumentFromLoadSnapshot(
+              document,
+              state.viewerState.documents[document.id],
+            ),
+          ),
+        })),
+      cleanupClosedViewerDocument: (identity) => {
+        const trimmedProjectId = requireProjectWorkspaceId(identity.projectId);
+        const viewerDocumentId = requireDocumentWorkspaceId(
+          identity.viewerDocumentId,
+        );
+        const backendDocumentId = hasText(identity.backendDocumentId)
+          ? identity.backendDocumentId.trim()
+          : null;
+        set((state) => {
+          const current = state.projects[trimmedProjectId];
+          let projects = state.projects;
+          if (current && backendDocumentId) {
+            const openDocumentIds = current.openDocumentIds.filter(
+              (openDocumentId) => openDocumentId !== backendDocumentId,
+            );
+            const candidate = {
+              ...current,
+              openDocumentIds,
+              activeDocumentId:
+                current.activeDocumentId === backendDocumentId
+                  ? (openDocumentIds[0] ?? null)
+                  : current.activeDocumentId,
+              pageByDocumentId: withoutDocumentPage(
+                current.pageByDocumentId,
+                backendDocumentId,
+              ),
+            };
+            const nextWorkspace = workspaceWithContentUpdate(
+              current,
+              candidate,
+              { touchUpdatedAt: true },
+            );
+            if (nextWorkspace) {
+              projects = {
+                ...state.projects,
+                [trimmedProjectId]: nextWorkspace,
+              };
+            } else if (isEmptyProjectWorkspace(candidate)) {
+              projects = withoutProject(state.projects, trimmedProjectId);
+            }
+          }
+
+          const currentPageByDocument = {
+            ...state.currentPageByDocument,
+          };
+          delete currentPageByDocument[viewerDocumentId];
+
+          return {
+            projects,
+            viewerState: applyViewerClosedDocument(
+              state.viewerState,
+              viewerDocumentId,
+            ),
+            currentPageByDocument,
+            pendingSelection: pendingSelectionMatchesDocument(
+              state.pendingSelection,
+              { backendDocumentId, viewerDocumentId },
+            )
+              ? null
+              : state.pendingSelection,
+            localUploadsById: clearLocalUploadsForDocument(
+              state.localUploadsById,
+              { backendDocumentId, viewerDocumentId },
+            ),
+          };
+        });
+      },
       setDocumentCurrentPage: (documentId, pageNumber) => {
         const trimmedDocumentId = requireDocumentWorkspaceId(documentId);
         if (!isValidWorkspacePageNumber(pageNumber)) {
@@ -499,87 +464,211 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         set(() => ({
           currentPageByDocument: {},
         })),
-      upsertLocalUpload: (draft) => {
-        const tempId = requireLocalUploadTempId(draft.tempId);
+      openLocalUploadDocument: (input) => {
+        const viewerDocumentId = requireLocalUploadTempId(
+          input.viewerDocumentId,
+        );
+        const projectId = requireProjectWorkspaceId(input.projectId);
+        const openDocumentIds = uniqueTextValues(input.openDocumentIds);
+        if (!openDocumentIds.includes(viewerDocumentId)) {
+          openDocumentIds.push(viewerDocumentId);
+        }
+        const document = createLocalUploadViewerDocumentSnapshot({
+          viewerId: viewerDocumentId,
+          name: input.fileName,
+          status: "loading",
+          error: null,
+          upload: { status: "uploading", attemptId: input.attemptId },
+        });
         set((state) => ({
+          viewerState: applyViewerActiveDocument(
+            applyViewerDocumentOrder(
+              upsertViewerDocument(state.viewerState, document),
+              openDocumentIds,
+            ),
+            viewerDocumentId,
+          ),
           localUploadsById: {
             ...state.localUploadsById,
-            [tempId]: {
-              ...draft,
-              tempId,
-              projectId: hasText(draft.projectId)
-                ? draft.projectId.trim()
-                : undefined,
+            [viewerDocumentId]: {
+              tempId: viewerDocumentId,
+              projectId,
+              fileName: input.fileName,
+              file: input.file,
             },
           },
         }));
       },
-      setLocalUploadStatus: (tempId, patch) => {
-        const trimmedTempId = requireLocalUploadTempId(tempId);
+      startLocalUploadRetry: (input) => {
+        const viewerDocumentId = requireLocalUploadTempId(
+          input.viewerDocumentId,
+        );
+        const projectId = requireProjectWorkspaceId(input.projectId);
         set((state) => {
-          const current = state.localUploadsById[trimmedTempId];
-          if (!current) {
+          const document = state.viewerState.documents[viewerDocumentId];
+          if (
+            document?.source !== "local-upload" ||
+            document.upload.status !== "error"
+          ) {
             return state;
           }
           return {
+            viewerState: upsertViewerDocument(
+              state.viewerState,
+              createLocalUploadViewerDocumentSnapshot({
+                viewerId: viewerDocumentId,
+                name: document.name ?? input.fileName,
+                status: document.status,
+                error: document.error,
+                upload: { status: "uploading", attemptId: input.attemptId },
+              }),
+            ),
             localUploadsById: {
               ...state.localUploadsById,
-              [trimmedTempId]: {
-                ...current,
-                ...patch,
-                projectId: hasText(patch.projectId)
-                  ? patch.projectId.trim()
-                  : patch.projectId === undefined
-                    ? current.projectId
-                    : undefined,
+              [viewerDocumentId]: {
+                tempId: viewerDocumentId,
+                projectId,
+                fileName: input.fileName,
+                file: input.file,
               },
             },
           };
         });
       },
-      setLocalUploadStatusForAttempt: (tempId, attemptId, patch) => {
-        const trimmedTempId = requireLocalUploadTempId(tempId);
+      completeLocalUploadAttempt: (input) => {
+        const viewerDocumentId = requireLocalUploadTempId(
+          input.viewerDocumentId,
+        );
+        const projectId = requireProjectWorkspaceId(input.projectId);
+        const backendDocumentId = requireDocumentWorkspaceId(
+          input.backendDocumentId,
+        );
+        let result: LocalUploadAttemptResult = { applied: false };
+        set((state) => {
+          const document = state.viewerState.documents[viewerDocumentId];
+          if (
+            !document ||
+            document.source !== "local-upload" ||
+            document.upload.status !== "uploading" ||
+            document.upload.attemptId !== input.attemptId
+          ) {
+            return state;
+          }
+          result = { applied: true, backendDocumentId };
+          return {
+            viewerState: applyLocalUploadSynced(
+              state.viewerState,
+              viewerDocumentId,
+              backendDocumentId,
+              input.fileName,
+            ),
+            ...updateLocalUploadDraftMetadata(
+              state.localUploadsById,
+              viewerDocumentId,
+              projectId,
+              input.fileName,
+            ),
+          };
+        });
+        return result;
+      },
+      failLocalUploadAttempt: (input) => {
+        const viewerDocumentId = requireLocalUploadTempId(
+          input.viewerDocumentId,
+        );
+        const projectId = requireProjectWorkspaceId(input.projectId);
+        let result: LocalUploadAttemptResult = { applied: false };
+        set((state) => {
+          const document = state.viewerState.documents[viewerDocumentId];
+          if (
+            !document ||
+            document.source !== "local-upload" ||
+            document.upload.status !== "uploading" ||
+            document.upload.attemptId !== input.attemptId
+          ) {
+            return state;
+          }
+          result = { applied: true };
+          return {
+            viewerState: applyLocalUploadFailed(
+              state.viewerState,
+              viewerDocumentId,
+              input.message,
+              input.fileName,
+            ),
+            ...updateLocalUploadDraftMetadata(
+              state.localUploadsById,
+              viewerDocumentId,
+              projectId,
+              input.fileName,
+            ),
+          };
+        });
+        return result;
+      },
+      failLocalUploadOpenAttempt: (input) => {
+        const viewerDocumentId = requireLocalUploadTempId(
+          input.viewerDocumentId,
+        );
+        const projectId = requireProjectWorkspaceId(input.projectId);
+        let result: LocalUploadAttemptResult = { applied: false };
+        set((state) => {
+          const document = state.viewerState.documents[viewerDocumentId];
+          if (
+            !document ||
+            document.source !== "local-upload" ||
+            document.upload.status !== "uploading" ||
+            document.upload.attemptId !== input.attemptId
+          ) {
+            return state;
+          }
+          result = { applied: true };
+          return {
+            viewerState: applyLocalUploadOpenFailed(
+              state.viewerState,
+              viewerDocumentId,
+              input.message,
+              input.fileName,
+            ),
+            ...updateLocalUploadDraftMetadata(
+              state.localUploadsById,
+              viewerDocumentId,
+              projectId,
+              input.fileName,
+            ),
+          };
+        });
+        return result;
+      },
+      markLocalUploadRetryUnavailable: (viewerDocumentId, message) => {
+        const trimmedViewerDocumentId =
+          requireLocalUploadTempId(viewerDocumentId);
         let applied = false;
         set((state) => {
-          const current = state.localUploadsById[trimmedTempId];
-          if (!current || current.attemptId !== attemptId) {
+          const draft = state.localUploadsById[trimmedViewerDocumentId];
+          const document = state.viewerState.documents[trimmedViewerDocumentId];
+          if (!draft || document?.source !== "local-upload") {
             return state;
           }
           applied = true;
           return {
-            localUploadsById: {
-              ...state.localUploadsById,
-              [trimmedTempId]: {
-                ...current,
-                ...patch,
-                projectId: hasText(patch.projectId)
-                  ? patch.projectId.trim()
-                  : patch.projectId === undefined
-                    ? current.projectId
-                    : undefined,
-              },
-            },
+            viewerState: applyLocalUploadFailed(
+              state.viewerState,
+              trimmedViewerDocumentId,
+              message,
+              draft.fileName,
+            ),
           };
         });
         return applied;
       },
-      removeLocalUpload: (tempId) => {
-        const trimmedTempId = requireLocalUploadTempId(tempId);
+      clearAllLocalUploads: () =>
+        set(() => ({
+          localUploadsById: {},
+        })),
+      clearLocalUploadsForProject: (projectId) => {
+        const trimmedProjectId = requireProjectWorkspaceId(projectId);
         set((state) => {
-          if (!(trimmedTempId in state.localUploadsById)) {
-            return state;
-          }
-          const localUploadsById = { ...state.localUploadsById };
-          delete localUploadsById[trimmedTempId];
-          return { localUploadsById };
-        });
-      },
-      clearLocalUploads: (projectId) =>
-        set((state) => {
-          if (!hasText(projectId)) {
-            return { localUploadsById: {} };
-          }
-          const trimmedProjectId = projectId.trim();
           return {
             localUploadsById: Object.fromEntries(
               Object.entries(state.localUploadsById).filter(
@@ -587,28 +676,8 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
               ),
             ),
           };
-        }),
-      setTransientHighlights: (documentId, refs) => {
-        const trimmedDocumentId = requireDocumentWorkspaceId(documentId);
-        set((state) => ({
-          transientHighlightsByDocument: {
-            ...state.transientHighlightsByDocument,
-            [trimmedDocumentId]: refs,
-          },
-        }));
+        });
       },
-      clearTransientHighlights: (documentId) =>
-        set((state) => {
-          if (!hasText(documentId)) {
-            return { transientHighlightsByDocument: {} };
-          }
-          return {
-            transientHighlightsByDocument: clearTransientHighlightsForDocument(
-              state.transientHighlightsByDocument,
-              documentId.trim(),
-            ),
-          };
-        }),
       resetTransientWorkspaceState: () =>
         set(() => ({
           ...freshTransientState(),

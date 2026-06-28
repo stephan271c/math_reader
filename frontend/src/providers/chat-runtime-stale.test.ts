@@ -26,6 +26,136 @@ import {
   type RuntimeSnapshot,
 } from "./chat-runtime-test-utils";
 
+test("api url switch aborts active stream and aborted work does not patch visible state", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), [
+    humanMessage("human-old", "old prompt"),
+  ]);
+  const consoleErrors: unknown[][] = [];
+  const snapshots: RuntimeSnapshot[] = [];
+  const toastCount = toast.getToasts().length;
+  const urlUpdates: string[] = [];
+  const nextApiUrl = "http://api.changed.test";
+  let routeControls: RouteControls | null = null;
+  let runtimeControls: RuntimeControls | null = null;
+  let streamSignal: AbortSignal | null = null;
+  const originalConsoleError = console.error;
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.origin === apiUrl &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      streamSignal = request.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    }
+    if (
+      request.method === "GET" &&
+      url.origin === nextApiUrl &&
+      url.pathname === "/api/v1/chat/threads/thread-1/messages"
+    ) {
+      return new Promise<Response>(() => {});
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRouteControls: (controls) => {
+      routeControls = controls;
+    },
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      snapshots.push(snapshot);
+    },
+    onUrlUpdate: (event) => {
+      urlUpdates.push(event.searchParams.toString());
+    },
+    queryClient,
+  });
+
+  await waitFor(() => {
+    assert.ok(routeControls);
+    assert.ok(runtimeControls);
+  });
+
+  await act(async () => {
+    runtimeControls?.submit(
+      { messages: [humanMessage("human-new", "new prompt")] },
+      {
+        context: runContext("project-1"),
+      },
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(streamSignal?.aborted, false);
+    assert.equal(snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    routeControls?.setApiUrl(nextApiUrl);
+  });
+
+  await waitFor(() => {
+    assert.equal(streamSignal?.aborted, true);
+    assert.equal(
+      urlUpdates.some(
+        (searchParams) =>
+          new URLSearchParams(searchParams).get("apiUrl") === nextApiUrl,
+      ),
+      true,
+    );
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+  });
+
+  assert.deepEqual(
+    queryClient
+      .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-1"))
+      ?.map((message) => message.id),
+    ["human-old", "human-new"],
+  );
+  assert.equal(
+    queryClient.getQueryData(
+      queryKeys.threadMessages(nextApiUrl, "thread-1"),
+    ),
+    undefined,
+  );
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(
+    consoleErrors.some((args) => args[0] === "Chat request failed"),
+    false,
+  );
+});
+
 test("stale run failure does not rollback cache after a newer run starts", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),

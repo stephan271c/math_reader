@@ -7,8 +7,6 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 
-export const LOCAL_UPLOAD_RETRY_MISSING_FILE_MESSAGE =
-  "The original file is no longer available. Re-upload the PDF.";
 export const LOCAL_UPLOAD_RETRY_MISSING_PROJECT_MESSAGE =
   "No active project is available. Select a project, then retry upload.";
 

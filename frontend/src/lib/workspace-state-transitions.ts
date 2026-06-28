@@ -3,9 +3,8 @@ import type {
   LocalUploadDraft,
   PersistedProjectWorkspaceState,
   PersistedWorkspaceState,
-  WorkspaceState,
   WorkspaceTransientState,
-} from "./workspace-state-store";
+} from "./workspace-state-types";
 
 export const EMPTY_PROJECT_WORKSPACE: PersistedProjectWorkspaceState = {
   openDocumentIds: [],
@@ -28,7 +27,6 @@ export const initialTransientState: WorkspaceTransientState = {
   currentPageByDocument: {},
   pendingSelection: null,
   localUploadsById: {},
-  transientHighlightsByDocument: {},
 };
 
 export function hasText(value: unknown): value is string {
@@ -183,8 +181,10 @@ export function normalizeWorkspaceState(value: unknown): PersistedWorkspaceState
       workspace.projects,
     )) {
       if (hasText(projectId)) {
-        projects[projectId.trim()] =
-          normalizeProjectWorkspaceState(projectWorkspace);
+        const normalized = normalizeProjectWorkspaceState(projectWorkspace);
+        if (!isEmptyProjectWorkspace(normalized)) {
+          projects[projectId.trim()] = normalized;
+        }
       }
     }
   }
@@ -244,6 +244,17 @@ export function projectWorkspaceContentEquals(
   );
 }
 
+export function isEmptyProjectWorkspace(
+  workspace: PersistedProjectWorkspaceState,
+): boolean {
+  const normalized = normalizeProjectWorkspaceState(workspace);
+  return (
+    normalized.openDocumentIds.length === 0 &&
+    normalized.activeDocumentId === null &&
+    Object.keys(normalized.pageByDocumentId).length === 0
+  );
+}
+
 function nowIsoString(): string {
   return new Date().toISOString();
 }
@@ -266,6 +277,9 @@ export function workspaceWithContentUpdate(
     ? normalizeProjectWorkspaceState(current)
     : undefined;
   const normalizedNext = normalizeProjectWorkspaceState(next);
+  if (isEmptyProjectWorkspace(normalizedNext)) {
+    return null;
+  }
   if (
     normalizedCurrent &&
     projectWorkspaceContentEquals(normalizedCurrent, normalizedNext)
@@ -335,17 +349,10 @@ export function clearLocalUploadsForDocument(
   const viewerDocumentId = hasText(identity.viewerDocumentId)
     ? identity.viewerDocumentId.trim()
     : null;
-  const backendDocumentId = hasText(identity.backendDocumentId)
-    ? identity.backendDocumentId.trim()
-    : null;
   const next = { ...localUploadsById };
   let changed = false;
   for (const [tempId, draft] of Object.entries(localUploadsById)) {
-    if (
-      tempId === viewerDocumentId ||
-      draft.tempId === viewerDocumentId ||
-      (backendDocumentId && draft.backendDocumentId === backendDocumentId)
-    ) {
+    if (tempId === viewerDocumentId || draft.tempId === viewerDocumentId) {
       delete next[tempId];
       changed = true;
     }
@@ -353,20 +360,8 @@ export function clearLocalUploadsForDocument(
   return changed ? next : localUploadsById;
 }
 
-export function clearTransientHighlightsForDocument(
-  transientHighlightsByDocument: WorkspaceTransientState["transientHighlightsByDocument"],
-  documentId: string,
-): WorkspaceTransientState["transientHighlightsByDocument"] {
-  if (!(documentId in transientHighlightsByDocument)) {
-    return transientHighlightsByDocument;
-  }
-  const next = { ...transientHighlightsByDocument };
-  delete next[documentId];
-  return next;
-}
-
 export function partializeWorkspaceState(
-  state: WorkspaceState,
+  state: PersistedWorkspaceState,
 ): PersistedWorkspaceState {
   return {
     activeProjectId: state.activeProjectId,

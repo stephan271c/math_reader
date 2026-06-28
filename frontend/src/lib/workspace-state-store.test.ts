@@ -2,7 +2,6 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  type LocalUploadDraft,
   filterProjectWorkspaceDocuments,
   migrateWorkspaceState,
   normalizeWorkspaceState,
@@ -13,6 +12,10 @@ import {
   useWorkspaceStateStore,
 } from "./workspace-state-store";
 import { createPendingSelection, type PendingSelection } from "./chat-scope";
+import {
+  createLocalUploadViewerDocumentSnapshot,
+  createProjectViewerDocumentSnapshot,
+} from "./pdf-viewer-state";
 
 const PROJECT_WORKSPACE = {
   openDocumentIds: ["doc-1"],
@@ -28,7 +31,6 @@ beforeEach(() => {
     localUploadsById: {},
     pendingSelection: null,
     projects: {},
-    transientHighlightsByDocument: {},
     viewerState: {
       openDocumentIds: [],
       activeDocumentId: null,
@@ -136,13 +138,11 @@ test("scoped workspace mutators reject blank project IDs", () => {
       /Project workspace ID is required/,
     );
     assert.throws(
-      () =>
-        useWorkspaceStateStore.getState().removeProjectWorkspace(projectId),
+      () => useWorkspaceStateStore.getState().removeProjectWorkspace(projectId),
       /Project workspace ID is required/,
     );
     assert.throws(
-      () =>
-        useWorkspaceStateStore.getState().clearProjectWorkspace(projectId),
+      () => useWorkspaceStateStore.getState().clearProjectWorkspace(projectId),
       /Project workspace ID is required/,
     );
   }
@@ -270,26 +270,14 @@ test("persist partialize allowlists only persisted workspace fields", () => {
   state.setActiveProjectId("project-1");
   state.setProjectWorkspace("project-1", PROJECT_WORKSPACE);
   state.setPendingSelection(pendingSelectionFixture());
-  state.upsertLocalUpload({
-    tempId: "temp-1",
+  state.openLocalUploadDocument({
+    viewerDocumentId: "temp-1",
     attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
-    status: "uploading",
+    openDocumentIds: ["temp-1"],
   });
-  state.setTransientHighlights("doc-1", [
-    {
-      contents: "selection",
-      id: "highlight-1",
-      pageIndex: 0,
-      rect: {
-        origin: { x: 0, y: 0 },
-        size: { height: 1, width: 1 },
-      },
-      segmentRects: [],
-    },
-  ]);
 
   assert.deepEqual(
     Object.keys(partializeWorkspaceState(useWorkspaceStateStore.getState())),
@@ -298,24 +286,22 @@ test("persist partialize allowlists only persisted workspace fields", () => {
 });
 
 test("persist migration normalizes version 1 workspace payloads", () => {
-  const migrated = migrateWorkspaceState(
-    {
-      activeProjectId: " project-1 ",
-      projects: {
-        " project-1 ": {
-          openDocumentIds: [" doc-1 ", "doc-1", "", "doc-2"],
-          activeDocumentId: " doc-stale ",
-          pageByDocumentId: {
-            " doc-1 ": 3,
-            "doc-2": 0,
-            "doc-stale": 7,
-          },
-          updatedAt: "2026-01-01T00:00:00.000Z",
+  const migrated = migrateWorkspaceState({
+    activeProjectId: " project-1 ",
+    projects: {
+      " project-1 ": {
+        openDocumentIds: [" doc-1 ", "doc-1", "", "doc-2"],
+        activeDocumentId: " doc-stale ",
+        pageByDocumentId: {
+          " doc-1 ": 3,
+          "doc-2": 0,
+          "doc-stale": 7,
         },
-        " ": PROJECT_WORKSPACE,
+        updatedAt: "2026-01-01T00:00:00.000Z",
       },
+      " ": PROJECT_WORKSPACE,
     },
-  );
+  });
 
   assert.deepEqual(migrated, {
     activeProjectId: "project-1",
@@ -330,39 +316,7 @@ test("persist migration normalizes version 1 workspace payloads", () => {
   });
 });
 
-test("direct document actions preserve workspace invariants", () => {
-  const store = useWorkspaceStateStore.getState();
-
-  store.openDocument(" project-1 ", " doc-1 ");
-  store.openDocument("project-1", "doc-1");
-  store.openDocument("project-1", "doc-2");
-  store.setPage("project-1", "doc-1", 4);
-  store.setPage("project-1", "doc-2", 0);
-
-  assert.deepEqual(useWorkspaceStateStore.getState().projects["project-1"], {
-    openDocumentIds: ["doc-1", "doc-2"],
-    activeDocumentId: "doc-2",
-    pageByDocumentId: { "doc-1": 4 },
-    updatedAt: useWorkspaceStateStore.getState().projects["project-1"]
-      ?.updatedAt,
-  });
-
-  store.setOpenDocuments("project-1", [" doc-2 ", "doc-2", "doc-3"], "doc-9");
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().projects["project-1"]?.openDocumentIds,
-    ["doc-2", "doc-3"],
-  );
-  assert.equal(
-    useWorkspaceStateStore.getState().projects["project-1"]?.activeDocumentId,
-    "doc-2",
-  );
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().projects["project-1"]?.pageByDocumentId,
-    {},
-  );
-});
-
-test("close document clears dependent transient state atomically", () => {
+test("close document clears dependent transient state by viewer and backend identity", () => {
   const store = useWorkspaceStateStore.getState();
   store.setProjectWorkspace("project-1", {
     openDocumentIds: ["doc-1", "doc-2"],
@@ -371,29 +325,29 @@ test("close document clears dependent transient state atomically", () => {
     updatedAt: "2026-01-01T00:00:00.000Z",
   });
   store.setPendingSelection(pendingSelectionFixture());
-  store.upsertLocalUpload({
-    tempId: "viewer-1",
+  store.setViewerDocumentOrder(["viewer-1", "doc-2"]);
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-1",
     attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
-    status: "synced",
+    openDocumentIds: ["viewer-1", "doc-2"],
+  });
+  store.completeLocalUploadAttempt({
+    viewerDocumentId: "viewer-1",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
     backendDocumentId: "doc-1",
   });
-  store.setTransientHighlights("doc-1", [
-    {
-      contents: "selection",
-      id: "highlight-1",
-      pageIndex: 0,
-      rect: {
-        origin: { x: 0, y: 0 },
-        size: { height: 1, width: 1 },
-      },
-      segmentRects: [],
-    },
-  ]);
+  store.setDocumentCurrentPage("viewer-1", 4);
 
-  store.closeDocument("project-1", "doc-1");
+  store.cleanupClosedViewerDocument({
+    projectId: "project-1",
+    viewerDocumentId: "viewer-1",
+    backendDocumentId: "doc-1",
+  });
   const state = useWorkspaceStateStore.getState();
 
   assert.deepEqual(state.projects["project-1"]?.openDocumentIds, ["doc-2"]);
@@ -403,7 +357,55 @@ test("close document clears dependent transient state atomically", () => {
   });
   assert.equal(state.pendingSelection, null);
   assert.deepEqual(state.localUploadsById, {});
-  assert.deepEqual(state.transientHighlightsByDocument, {});
+  assert.deepEqual(state.currentPageByDocument, {});
+  assert.equal(state.viewerState.documents["viewer-1"], undefined);
+});
+
+test("opening viewer document snapshot does not publish open ids without snapshots", () => {
+  const store = useWorkspaceStateStore.getState();
+  const observedOpenIds: string[][] = [];
+  const unsubscribe = useWorkspaceStateStore.subscribe((state) => {
+    observedOpenIds.push(state.viewerState.openDocumentIds);
+    for (const documentId of state.viewerState.openDocumentIds) {
+      assert.ok(
+        state.viewerState.documents[documentId],
+        `Expected open viewer document "${documentId}" to have a snapshot`,
+      );
+    }
+  });
+
+  try {
+    store.openViewerDocumentSnapshot(
+      createProjectViewerDocumentSnapshot({
+        id: "backend-doc",
+        name: "Backend.pdf",
+        status: "loading",
+        error: null,
+      }),
+      ["backend-doc"],
+    );
+    store.openViewerDocumentSnapshot(
+      createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loading",
+        error: null,
+        upload: { status: "uploading", attemptId: "attempt-1" },
+      }),
+      ["backend-doc", "viewer-temp"],
+    );
+  } finally {
+    unsubscribe();
+  }
+
+  const state = useWorkspaceStateStore.getState().viewerState;
+  assert.deepEqual(observedOpenIds, [
+    ["backend-doc"],
+    ["backend-doc", "viewer-temp"],
+  ]);
+  assert.deepEqual(state.openDocumentIds, ["backend-doc", "viewer-temp"]);
+  assert.equal(state.documents["backend-doc"]?.source, "project");
+  assert.equal(state.documents["viewer-temp"]?.source, "local-upload");
 });
 
 test("pending selection action supports functional updates and identity clearing", () => {
@@ -420,69 +422,384 @@ test("pending selection action supports functional updates and identity clearing
       ? secondSelection
       : current,
   );
-  assert.equal(useWorkspaceStateStore.getState().pendingSelection, secondSelection);
+  assert.equal(
+    useWorkspaceStateStore.getState().pendingSelection,
+    secondSelection,
+  );
 
   store.clearPendingSelectionForDocument({ viewerDocumentId: "other" });
-  assert.equal(useWorkspaceStateStore.getState().pendingSelection, secondSelection);
+  assert.equal(
+    useWorkspaceStateStore.getState().pendingSelection,
+    secondSelection,
+  );
 
   store.clearPendingSelectionForDocument({ backendDocumentId: "doc-1" });
   assert.equal(useWorkspaceStateStore.getState().pendingSelection, null);
 });
 
-test("local upload metadata actions retain transient retry file objects", () => {
+test("guarded local upload actions retain retry file objects", () => {
   const file = localFile();
-  const draft: LocalUploadDraft = {
-    tempId: " temp-1 ",
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: " temp-1 ",
     projectId: " project-1 ",
     attemptId: "attempt-1",
     fileName: "Local.pdf",
     file,
-    status: "uploading",
-  };
-  const store = useWorkspaceStateStore.getState();
-
-  store.upsertLocalUpload(draft);
-  store.setLocalUploadStatus("temp-1", {
+    openDocumentIds: [" temp-1 "],
+  });
+  const result = store.completeLocalUploadAttempt({
+    viewerDocumentId: "temp-1",
+    attemptId: "attempt-1",
+    projectId: " project-1 ",
+    fileName: "Local.pdf",
     backendDocumentId: "doc-1",
-    status: "synced",
   });
 
+  assert.deepEqual(result, { applied: true, backendDocumentId: "doc-1" });
   assert.deepEqual(useWorkspaceStateStore.getState().localUploadsById, {
     "temp-1": {
-      ...draft,
       tempId: "temp-1",
       projectId: "project-1",
-      attemptId: "attempt-1",
-      backendDocumentId: "doc-1",
+      fileName: "Local.pdf",
       file,
-      status: "synced",
     },
   });
 
-  store.clearLocalUploads(" project-1 ");
+  assert.throws(
+    () => store.clearLocalUploadsForProject(" "),
+    /Project workspace ID is required/,
+  );
+
+  store.clearLocalUploadsForProject(" project-1 ");
   assert.deepEqual(useWorkspaceStateStore.getState().localUploadsById, {});
+});
+
+test("local upload open failure marks current viewer document load as errored", () => {
+  const file = localFile();
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+    openDocumentIds: ["viewer-temp"],
+  });
+
+  const result = store.failLocalUploadOpenAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    message: "Viewer rejected local PDF",
+  });
+
+  const state = useWorkspaceStateStore.getState();
+  const document = state.viewerState.documents["viewer-temp"];
+  assert.deepEqual(result, { applied: true });
+  assert.ok(document);
+  assert.equal(document.source, "local-upload");
+  assert.equal(document.status, "error");
+  assert.equal(document.error, "Viewer rejected local PDF");
+  if (
+    document.source !== "local-upload" ||
+    document.upload.status !== "error"
+  ) {
+    throw new Error("Expected local upload error");
+  }
+  assert.equal(document.upload.message, "Viewer rejected local PDF");
+  assert.deepEqual(state.localUploadsById["viewer-temp"], {
+    tempId: "viewer-temp",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+  });
+});
+
+test("local upload open failure does not recreate missing viewer snapshots", () => {
+  const file = localFile();
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+    openDocumentIds: ["viewer-temp"],
+  });
+  store.replaceViewerSnapshotFromAdapter({
+    openDocumentIds: [],
+    activeDocumentId: null,
+    documents: {},
+  });
+
+  const result = store.failLocalUploadOpenAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    message: "Viewer rejected local PDF",
+  });
+
+  const state = useWorkspaceStateStore.getState();
+  assert.deepEqual(result, { applied: false });
+  assert.equal(state.viewerState.documents["viewer-temp"], undefined);
+  assert.deepEqual(state.localUploadsById["viewer-temp"], {
+    tempId: "viewer-temp",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+  });
+});
+
+test("local upload completion applies from viewer attempt without a draft", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file: localFile(),
+    openDocumentIds: ["viewer-temp"],
+  });
+  store.clearAllLocalUploads();
+
+  const result = store.completeLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    backendDocumentId: "backend-doc",
+  });
+
+  const state = useWorkspaceStateStore.getState();
+  const document = state.viewerState.documents["viewer-temp"];
+  assert.deepEqual(result, {
+    applied: true,
+    backendDocumentId: "backend-doc",
+  });
+  assert.deepEqual(state.localUploadsById, {});
+  assert.equal(document?.source, "local-upload");
+  assert.equal(document?.upload.status, "synced");
+  assert.equal(
+    document?.source === "local-upload" && document.upload.status === "synced"
+      ? document.upload.backendDocumentId
+      : null,
+    "backend-doc",
+  );
+});
+
+test("local upload failure applies from viewer attempt without a draft", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file: localFile(),
+    openDocumentIds: ["viewer-temp"],
+  });
+  store.clearAllLocalUploads();
+
+  const result = store.failLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    message: "Upload failed.",
+  });
+
+  const state = useWorkspaceStateStore.getState();
+  const document = state.viewerState.documents["viewer-temp"];
+  assert.deepEqual(result, { applied: true });
+  assert.deepEqual(state.localUploadsById, {});
+  assert.equal(document?.source, "local-upload");
+  assert.equal(document?.upload.status, "error");
+  assert.equal(
+    document?.source === "local-upload" && document.upload.status === "error"
+      ? document.upload.message
+      : null,
+    "Upload failed.",
+  );
+});
+
+test("guarded local upload completion refuses stale viewer attempts", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-current",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file: localFile(),
+    openDocumentIds: ["viewer-temp"],
+  });
+
+  const result = store.completeLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-stale",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    backendDocumentId: "backend-doc",
+  });
+
+  assert.deepEqual(result, { applied: false });
+  assert.equal(
+    useWorkspaceStateStore.getState().viewerState.documents["viewer-temp"]
+      ?.upload.status,
+    "uploading",
+  );
+});
+
+test("guarded local upload failure refuses stale viewer attempts", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-current",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file: localFile(),
+    openDocumentIds: ["viewer-temp"],
+  });
+
+  const result = store.failLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-stale",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    message: "Upload failed.",
+  });
+
+  assert.deepEqual(result, { applied: false });
+  assert.equal(
+    useWorkspaceStateStore.getState().viewerState.documents["viewer-temp"]
+      ?.upload.status,
+    "uploading",
+  );
+});
+
+test("guarded local upload completion refuses stale terminal viewer state", () => {
+  const store = useWorkspaceStateStore.getState();
+  const file = localFile();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+    openDocumentIds: ["viewer-temp"],
+  });
+  store.failLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    message: "Upload failed.",
+  });
+
+  const result = store.completeLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    backendDocumentId: "backend-doc",
+  });
+
+  assert.deepEqual(result, { applied: false });
+  assert.equal(
+    useWorkspaceStateStore.getState().viewerState.documents["viewer-temp"]
+      ?.upload.status,
+    "error",
+  );
+});
+
+test("guarded local upload completion refuses missing viewer snapshots", () => {
+  const store = useWorkspaceStateStore.getState();
+  const file = localFile();
+
+  store.openLocalUploadDocument({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+    openDocumentIds: ["viewer-temp"],
+  });
+  store.replaceViewerSnapshotFromAdapter({
+    activeDocumentId: null,
+    documents: {},
+    openDocumentIds: [],
+  });
+
+  const result = store.completeLocalUploadAttempt({
+    viewerDocumentId: "viewer-temp",
+    attemptId: "attempt-1",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    backendDocumentId: "backend-doc",
+  });
+
+  const state = useWorkspaceStateStore.getState();
+  assert.deepEqual(result, { applied: false });
+  assert.equal(state.viewerState.documents["viewer-temp"], undefined);
+  assert.deepEqual(state.localUploadsById["viewer-temp"], {
+    tempId: "viewer-temp",
+    projectId: "project-1",
+    fileName: "Local.pdf",
+    file,
+  });
+});
+
+test("empty workspace updates do not create persisted project entries", () => {
+  const store = useWorkspaceStateStore.getState();
+
+  store.setProjectWorkspace("project-empty", {
+    openDocumentIds: [],
+    activeDocumentId: null,
+    pageByDocumentId: {},
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
+
+  store.setProjectWorkspace("project-1", PROJECT_WORKSPACE);
+  store.clearProjectWorkspace("project-1");
+
+  assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
 });
 
 test("active project changes reset transient workspace state", () => {
   const store = useWorkspaceStateStore.getState();
   store.setActiveProjectId("project-1");
   store.setPendingSelection(pendingSelectionFixture());
-  store.upsertLocalUpload({
-    tempId: "temp-1",
+  store.openLocalUploadDocument({
+    viewerDocumentId: "temp-1",
     attemptId: "attempt-1",
     projectId: "project-1",
     fileName: "Local.pdf",
     file: localFile(),
-    status: "uploading",
+    openDocumentIds: ["temp-1"],
   });
-  store.setTransientHighlights("doc-1", []);
+  store.upsertViewerDocumentSnapshot(
+    createProjectViewerDocumentSnapshot({
+      id: "doc-1",
+      name: "Backend.pdf",
+      status: "loaded",
+      error: null,
+    }),
+  );
 
   store.setActiveProjectId("project-2");
 
   assert.equal(useWorkspaceStateStore.getState().pendingSelection, null);
   assert.deepEqual(useWorkspaceStateStore.getState().localUploadsById, {});
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().transientHighlightsByDocument,
-    {},
-  );
+  assert.deepEqual(useWorkspaceStateStore.getState().viewerState.documents, {});
 });

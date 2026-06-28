@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -57,7 +57,6 @@ interface ProjectWorkspaceState {
   projectsQuery: ReturnType<typeof useProjects>;
   requestedProjectId: string;
   setDocumentIds: ReturnType<typeof useWorkspaceRouteState>["setDocumentIds"];
-  setProjectId: ReturnType<typeof useWorkspaceRouteState>["setProjectId"];
   setProjectScopedRouteState: ReturnType<
     typeof useWorkspaceRouteState
   >["setProjectScopedRouteState"];
@@ -89,7 +88,6 @@ function useProjectWorkspaceState(): ProjectWorkspaceState {
     documentIds,
     hasProjectIdQuery,
     setDocumentIds,
-    setProjectId,
     setProjectScopedRouteState,
   } = useWorkspaceRouteState();
   const persistedProjectId = useWorkspaceStateStore(
@@ -118,7 +116,6 @@ function useProjectWorkspaceState(): ProjectWorkspaceState {
     projectsQuery,
     requestedProjectId,
     setDocumentIds,
-    setProjectId,
     setProjectScopedRouteState,
   };
 }
@@ -129,7 +126,7 @@ export function useProjectWorkspaceSync() {
     projects,
     projectsQuery,
     requestedProjectId,
-    setProjectId,
+    setProjectScopedRouteState,
   } = useProjectWorkspaceState();
   const pruneWorkspaceProjects = useWorkspaceStateStore(
     (state) => state.pruneProjects,
@@ -160,12 +157,16 @@ export function useProjectWorkspaceSync() {
     ) {
       return;
     }
-    void setProjectId(activeProjectId);
+    void setProjectScopedRouteState({
+      documentIds: null,
+      projectId: activeProjectId || null,
+      threadId: null,
+    });
   }, [
     activeProjectId,
     projectsQuery.data,
     requestedProjectId,
-    setProjectId,
+    setProjectScopedRouteState,
   ]);
 }
 
@@ -178,9 +179,18 @@ export function useProject(): ProjectWorkspace {
     projects,
     projectsQuery,
     setDocumentIds,
-    setProjectId: setRouteProjectId,
     setProjectScopedRouteState,
   } = useProjectWorkspaceState();
+  const latestApiUrlRef = useRef(apiUrl);
+  latestApiUrlRef.current = apiUrl;
+  const latestVisibleProjectScopeRef = useRef({
+    apiUrl,
+    projectId: activeProjectId,
+  });
+  latestVisibleProjectScopeRef.current = {
+    apiUrl,
+    projectId: activeProjectId,
+  };
   const queryClient = useQueryClient();
   const setWorkspaceActiveProjectId = useWorkspaceStateStore(
     (state) => state.setActiveProjectId,
@@ -196,56 +206,51 @@ export function useProject(): ProjectWorkspace {
     projectDocumentsQuery.isSuccess ||
     projectDocumentsQuery.isError;
 
-  const writeProjectRoute = useCallback(
-    (nextProjectId: string, clearProjectScopedRouteState: boolean) => {
-      if (clearProjectScopedRouteState) {
-        void setProjectScopedRouteState({
-          documentIds: null,
-          projectId: nextProjectId || null,
-          threadId: null,
-        });
-        return;
-      }
-      void setRouteProjectId(nextProjectId);
-    },
-    [setProjectScopedRouteState, setRouteProjectId],
-  );
-
   const selectProject = useCallback(
-    (
-      nextProjectId: string,
-      options: { clearProjectScopedRouteState: boolean },
-    ) => {
-      writeProjectRoute(
-        nextProjectId,
-        options.clearProjectScopedRouteState,
-      );
+    (nextProjectId: string) => {
+      void setProjectScopedRouteState({
+        documentIds: null,
+        projectId: nextProjectId || null,
+        threadId: null,
+      });
       setWorkspaceActiveProjectId(nextProjectId || null);
     },
-    [setWorkspaceActiveProjectId, writeProjectRoute],
+    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
   );
 
   const createProjectMutation = useMutation({
-    mutationFn: (name: string) => createProjectRequest(apiUrl, name),
+    mutationFn: ({
+      apiUrl,
+      name,
+    }: {
+      apiUrl: string;
+      name: string;
+    }) => createProjectRequest(apiUrl, name),
   });
   const renameProjectMutation = useMutation({
     mutationFn: ({
+      apiUrl,
       name,
       projectId,
     }: {
+      apiUrl: string;
       name: string;
       projectId: string;
     }) => updateProjectName(apiUrl, projectId, name),
   });
   const deleteProjectMutation = useMutation({
-    mutationFn: (projectId: string) => deleteProjectRequest(apiUrl, projectId),
+    mutationFn: ({
+      apiUrl,
+      projectId,
+    }: {
+      apiUrl: string;
+      projectId: string;
+    }) => deleteProjectRequest(apiUrl, projectId),
   });
 
   const setProjectId = useCallback(
     (nextProjectId: string) => {
-      selectProject(nextProjectId, {
-        clearProjectScopedRouteState: true,
-      });
+      selectProject(nextProjectId);
     },
     [selectProject],
   );
@@ -263,9 +268,7 @@ export function useProject(): ProjectWorkspace {
         queryKeys.projects(apiUrl),
         (currentProjects) => upsertProjectAtTop(currentProjects, project),
       );
-      selectProject(project.id, {
-        clearProjectScopedRouteState: true,
-      });
+      selectProject(project.id);
     },
     [apiUrl, queryClient, selectProject],
   );
@@ -276,14 +279,18 @@ export function useProject(): ProjectWorkspace {
       if (!trimmedName) {
         throw new Error("Project name is required.");
       }
-      const project = await createProjectMutation.mutateAsync(trimmedName);
+      const requestApiUrl = apiUrl;
+      const project = await createProjectMutation.mutateAsync({
+        apiUrl: requestApiUrl,
+        name: trimmedName,
+      });
       queryClient.setQueryData<ProjectRead[]>(
-        queryKeys.projects(apiUrl),
+        queryKeys.projects(requestApiUrl),
         (currentProjects) => upsertProjectAtTop(currentProjects, project),
       );
-      selectProject(project.id, {
-        clearProjectScopedRouteState: true,
-      });
+      if (latestApiUrlRef.current === requestApiUrl) {
+        selectProject(project.id);
+      }
       return project;
     },
     [apiUrl, createProjectMutation, queryClient, selectProject],
@@ -295,11 +302,13 @@ export function useProject(): ProjectWorkspace {
       if (!trimmedName) {
         throw new Error("Project name is required.");
       }
+      const requestApiUrl = apiUrl;
       const project = await renameProjectMutation.mutateAsync({
+        apiUrl: requestApiUrl,
         name: trimmedName,
         projectId: targetProjectId,
       });
-      const projectsKey = queryKeys.projects(apiUrl);
+      const projectsKey = queryKeys.projects(requestApiUrl);
       queryClient.setQueryData<ProjectRead[]>(projectsKey, (currentProjects) =>
         replaceProjectInList(currentProjects, project),
       );
@@ -316,10 +325,15 @@ export function useProject(): ProjectWorkspace {
 
   const deleteProject = useCallback(
     async (targetProjectId: string): Promise<void> => {
-      const projectsKey = queryKeys.projects(apiUrl);
+      const requestApiUrl = apiUrl;
+      const requestActiveProjectId = activeProjectId;
+      const projectsKey = queryKeys.projects(requestApiUrl);
       const previousProjects =
         queryClient.getQueryData<ProjectRead[]>(projectsKey) ?? projects;
-      await deleteProjectMutation.mutateAsync(targetProjectId);
+      await deleteProjectMutation.mutateAsync({
+        apiUrl: requestApiUrl,
+        projectId: targetProjectId,
+      });
 
       const remainingProjects = removeProjectFromList(
         previousProjects,
@@ -334,19 +348,26 @@ export function useProject(): ProjectWorkspace {
       });
       queryClient.removeQueries({
         exact: true,
-        queryKey: queryKeys.projectDocuments(apiUrl, targetProjectId),
+        queryKey: queryKeys.projectDocuments(requestApiUrl, targetProjectId),
       });
       queryClient.removeQueries({
         exact: true,
-        queryKey: queryKeys.projectThreads(apiUrl, targetProjectId),
+        queryKey: queryKeys.projectThreads(requestApiUrl, targetProjectId),
       });
+
+      const latestVisibleProjectScope = latestVisibleProjectScopeRef.current;
+      if (latestVisibleProjectScope.apiUrl !== requestApiUrl) {
+        return;
+      }
+
       removeProjectWorkspace(targetProjectId);
 
-      if (targetProjectId === activeProjectId) {
+      if (
+        targetProjectId === requestActiveProjectId &&
+        latestVisibleProjectScope.projectId === targetProjectId
+      ) {
         const fallbackProjectId = remainingProjects?.[0]?.id ?? "";
-        selectProject(fallbackProjectId, {
-          clearProjectScopedRouteState: true,
-        });
+        selectProject(fallbackProjectId);
       }
     },
     [

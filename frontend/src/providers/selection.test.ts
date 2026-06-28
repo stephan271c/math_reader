@@ -36,7 +36,6 @@ beforeEach(() => {
     localUploadsById: {},
     pendingSelection: null,
     projects: {},
-    transientHighlightsByDocument: {},
   });
 });
 

@@ -109,7 +109,6 @@ test("message list keeps unchanged row props stable during streaming updates", a
     parts: [],
   };
   const baseProps = {
-    assistantTextReceived: true,
     chatStarted: true,
     footer,
     hideToolCalls: false,
@@ -121,8 +120,8 @@ test("message list keeps unchanged row props stable during streaming updates", a
     onRegenerate,
     onSubmitEdit,
     projectDocuments,
+    showLoadingAssistantMessage: false,
     showReasoning: false,
-    showStalledStreamIndicator: false,
     statementCitationTargetsByDocument,
   } satisfies MessageListProps;
 

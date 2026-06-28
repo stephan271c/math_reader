@@ -102,6 +102,7 @@ test("annotation autosave ordinary export failures keep dirty state visible for 
   });
   assert.equal(lastToast()?.title, "Annotation save failed");
   assert.equal(lastToast()?.description, "Export failed");
+  assert.equal(timers.pendingTimerCount(), 0);
 });
 
 test("annotation autosave scheduler ignores upload states when autosave is unavailable", (t) => {

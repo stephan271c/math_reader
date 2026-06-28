@@ -397,6 +397,32 @@ export function applyLocalUploadFailed(
   );
 }
 
+export function applyLocalUploadOpenFailed(
+  state: ViewerState,
+  viewerDocumentId: string,
+  message: string,
+  fallbackName?: string,
+): ViewerState {
+  const current = state.documents[viewerDocumentId]
+    ? requireLocalUploadDocument(
+        state,
+        viewerDocumentId,
+        "local upload open failure",
+      )
+    : null;
+  const upload = { status: "error" as const, message };
+  return upsertViewerDocument(
+    state,
+    createLocalUploadViewerDocumentSnapshot({
+      viewerId: viewerDocumentId,
+      name: current?.name ?? fallbackName,
+      status: "error",
+      error: message,
+      upload,
+    }),
+  );
+}
+
 export function applyViewerDocumentOrder(
   state: ViewerState,
   openDocumentIds: string[],

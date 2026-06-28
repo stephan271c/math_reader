@@ -3,16 +3,11 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement, Fragment, useEffect, useRef, useState } from "react";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 
 import { ProjectSwitcher } from "./project-switcher";
-import {
-  initialProjectSwitcherState,
-  initialProjectSwitcherStateForRequirement,
-  projectDeletionLeavesWorkspaceEmpty,
-  projectSwitcherReducer,
-} from "./project-switcher-state";
 import type { ProjectRead } from "@/lib/backend-api";
 
 const alpha = projectFixture("project-alpha", "Alpha");
@@ -32,6 +27,16 @@ function projectFixture(id: string, name: string): ProjectRead {
 function projectNameInput(element: HTMLElement): HTMLInputElement {
   assert.ok(element instanceof HTMLInputElement);
   return element;
+}
+
+function createDeferred<T>() {
+  let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
+  let reject: (reason?: unknown) => void = () => undefined;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
 }
 
 function renderProjectSwitcherHarness({
@@ -120,204 +125,6 @@ function renderProjectSwitcherHarness({
     ...render(createElement(Harness)),
   };
 }
-
-test("create failure only clears pending and preserves the draft source", () => {
-  const createState = projectSwitcherReducer(initialProjectSwitcherState, {
-    type: "enterManualCreate",
-  });
-  const manualDraftState = projectSwitcherReducer(createState, {
-    name: "First Project",
-    type: "setCreateName",
-  });
-  const pendingManualState = projectSwitcherReducer(manualDraftState, {
-    type: "beginCreatePending",
-  });
-
-  assert.deepEqual(
-    projectSwitcherReducer(pendingManualState, {
-      type: "finishCreatePending",
-    }),
-    {
-      name: "First Project",
-      pending: false,
-      source: "manual",
-      type: "create",
-    },
-  );
-
-  const requiredState = projectSwitcherReducer(
-    initialProjectSwitcherStateForRequirement(true),
-    {
-      name: "First Project",
-      type: "setCreateName",
-    },
-  );
-  const pendingRequiredState = projectSwitcherReducer(requiredState, {
-    type: "beginCreatePending",
-  });
-
-  assert.deepEqual(pendingRequiredState, {
-    name: "First Project",
-    pending: true,
-    source: "required",
-    type: "create",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(pendingRequiredState, {
-      type: "finishCreatePending",
-    }),
-    {
-      name: "First Project",
-      pending: false,
-      source: "required",
-      type: "create",
-    },
-  );
-});
-
-test("create completion exits create mode without required-create reconciliation", () => {
-  const requiredState = initialProjectSwitcherStateForRequirement(true);
-  const pendingRequiredState = projectSwitcherReducer(requiredState, {
-    type: "beginCreatePending",
-  });
-
-  assert.deepEqual(
-    projectSwitcherReducer(pendingRequiredState, {
-      type: "completeCreate",
-    }),
-    initialProjectSwitcherState,
-  );
-});
-
-test("manual and required create modes have explicit cancel behavior", () => {
-  const createState = projectSwitcherReducer(initialProjectSwitcherState, {
-    type: "enterManualCreate",
-  });
-  const draftState = projectSwitcherReducer(createState, {
-    name: "Temporary Project",
-    type: "setCreateName",
-  });
-
-  assert.deepEqual(draftState, {
-    name: "Temporary Project",
-    pending: false,
-    source: "manual",
-    type: "create",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(draftState, { type: "cancelEditableMode" }),
-    initialProjectSwitcherState,
-  );
-
-  const requiredState = projectSwitcherReducer(
-    initialProjectSwitcherStateForRequirement(true),
-    {
-      name: "Temporary Project",
-      type: "setCreateName",
-    },
-  );
-
-  assert.deepEqual(requiredState, {
-    name: "Temporary Project",
-    pending: false,
-    source: "required",
-    type: "create",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(requiredState, { type: "cancelEditableMode" }),
-    requiredState,
-  );
-});
-
-test("explicit workspace boundaries own required-create entry and release", () => {
-  const manualCreateState = projectSwitcherReducer(initialProjectSwitcherState, {
-    type: "enterManualCreate",
-  });
-  const manualDraftState = projectSwitcherReducer(manualCreateState, {
-    name: "Draft Project",
-    type: "setCreateName",
-  });
-  const pendingManualDraftState = projectSwitcherReducer(manualDraftState, {
-    type: "beginCreatePending",
-  });
-
-  assert.deepEqual(
-    projectSwitcherReducer(pendingManualDraftState, {
-      type: "enterRequiredCreateFromLoadedEmptyWorkspace",
-    }),
-    pendingManualDraftState,
-  );
-
-  const requiredCreateState = projectSwitcherReducer(
-    initialProjectSwitcherState,
-    {
-      type: "enterRequiredCreateFromLoadedEmptyWorkspace",
-    },
-  );
-  assert.deepEqual(requiredCreateState, {
-    name: "",
-    pending: false,
-    source: "required",
-    type: "create",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(requiredCreateState, {
-      type: "acceptExternalProjectArrival",
-    }),
-    initialProjectSwitcherState,
-  );
-
-  const deleteState = projectSwitcherReducer(initialProjectSwitcherState, {
-    project: { id: alpha.id, name: alpha.name },
-    type: "showDelete",
-  });
-  const pendingDeleteState = projectSwitcherReducer(deleteState, {
-    type: "beginDeletePending",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(pendingDeleteState, {
-      type: "enterRequiredCreateFromLoadedEmptyWorkspace",
-    }),
-    pendingDeleteState,
-  );
-});
-
-test("terminal mutation transitions own required-create entry", () => {
-  const requiredCreateState = {
-    name: "",
-    pending: false,
-    source: "required",
-    type: "create",
-  } as const;
-
-  const renameState = projectSwitcherReducer(initialProjectSwitcherState, {
-    project: { id: alpha.id, name: alpha.name },
-    type: "showRename",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(renameState, { type: "completeRename" }),
-    initialProjectSwitcherState,
-  );
-
-  const deleteState = projectSwitcherReducer(initialProjectSwitcherState, {
-    project: { id: alpha.id, name: alpha.name },
-    type: "showDelete",
-  });
-  assert.deepEqual(
-    projectSwitcherReducer(deleteState, {
-      type: "completeDelete",
-      workspaceRequiresProject: false,
-    }),
-    initialProjectSwitcherState,
-  );
-  assert.deepEqual(
-    projectSwitcherReducer(deleteState, {
-      type: "completeDelete",
-      workspaceRequiresProject: true,
-    }),
-    requiredCreateState,
-  );
-});
 
 test("workspace snapshot enters required create when loading resolves empty", async () => {
   const props = {
@@ -811,48 +618,164 @@ test("deleting the only project enforces required create after delete exits", as
   assert.equal(view.queryByRole("button", { name: "Cancel" }), null);
 });
 
-test("delete completion requirement uses the latest workspace snapshot", () => {
-  assert.equal(projectDeletionLeavesWorkspaceEmpty([alpha], alpha.id), true);
-  assert.equal(projectDeletionLeavesWorkspaceEmpty([], alpha.id), true);
-  assert.equal(
-    projectDeletionLeavesWorkspaceEmpty([alpha, beta], alpha.id),
-    false,
+test("backend scope remount suppresses stale create failure UI", async () => {
+  const createDeferredProject = createDeferred<ProjectRead>();
+  const createdNames: string[] = [];
+  const props = {
+    activeProject: alpha,
+    createProject: async (name: string) => {
+      createdNames.push(name);
+      return createDeferredProject.promise;
+    },
+    deleteProject: async () => {},
+    loading: false,
+    projectId: alpha.id,
+    projects: [alpha],
+    renameProject: async (projectId: string, name: string) =>
+      projectFixture(projectId, name),
+    setProjectId: () => {},
+  };
+  const toastCount = toast.getToasts().length;
+  const view = render(
+    createElement(ProjectSwitcher, { ...props, key: "api-a" }),
   );
-  assert.equal(projectDeletionLeavesWorkspaceEmpty([beta], alpha.id), false);
+  const user = userEvent.setup();
+
+  await user.click(view.getByRole("button", { name: "New project" }));
+  await user.type(
+    projectNameInput(view.getByLabelText("Current Project")),
+    "Stale Create",
+  );
+  await user.click(view.getByRole("button", { name: "Create project" }));
+  assert.deepEqual(createdNames, ["Stale Create"]);
+
+  view.rerender(
+    createElement(ProjectSwitcher, {
+      ...props,
+      key: "api-b",
+    }),
+  );
+
+  await waitFor(() => {
+    assert.equal(view.queryByPlaceholderText("Project name"), null);
+  });
+
+  await act(async () => {
+    createDeferredProject.reject(new Error("Create failed"));
+    await createDeferredProject.promise.catch(() => {});
+  });
+
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
 });
 
-test("pending delete enters required create only from delete completion", () => {
-  const deleteState = projectSwitcherReducer(initialProjectSwitcherState, {
-    project: { id: alpha.id, name: alpha.name },
-    type: "showDelete",
-  });
-  const pendingDeleteState = projectSwitcherReducer(deleteState, {
-    type: "beginDeletePending",
-  });
-  const requiredCreateState = {
-    name: "",
-    pending: false,
-    source: "required",
-    type: "create",
-  } as const;
+test("backend scope remount suppresses stale rename failure UI", async () => {
+  const renameDeferredProject = createDeferred<ProjectRead>();
+  const renameCalls: Array<{ id: string; name: string }> = [];
+  const props = {
+    activeProject: alpha,
+    createProject: async (name: string) => projectFixture("created", name),
+    deleteProject: async () => {},
+    loading: false,
+    projectId: alpha.id,
+    projects: [alpha],
+    renameProject: async (projectId: string, name: string) => {
+      renameCalls.push({ id: projectId, name });
+      return renameDeferredProject.promise;
+    },
+    setProjectId: () => {},
+  };
+  const toastCount = toast.getToasts().length;
+  const view = render(
+    createElement(ProjectSwitcher, { ...props, key: "api-a" }),
+  );
+  const user = userEvent.setup();
 
-  assert.deepEqual(
-    projectSwitcherReducer(pendingDeleteState, {
-      type: "finishMutationPending",
+  await user.click(view.getByRole("button", { name: "Rename project Alpha" }));
+  const input = projectNameInput(view.getByLabelText("Current Project"));
+  await user.clear(input);
+  await user.type(input, "Stale Rename");
+  await user.keyboard("[Enter]");
+  assert.deepEqual(renameCalls, [{ id: alpha.id, name: "Stale Rename" }]);
+
+  view.rerender(
+    createElement(ProjectSwitcher, {
+      ...props,
+      key: "api-b",
     }),
-    deleteState,
   );
-  assert.deepEqual(
-    projectSwitcherReducer(pendingDeleteState, {
-      type: "completeDelete",
-      workspaceRequiresProject: true,
-    }),
-    requiredCreateState,
-  );
-  assert.deepEqual(
-    projectSwitcherReducer(requiredCreateState, {
-      type: "finishMutationPending",
-    }),
-    requiredCreateState,
-  );
+
+  await waitFor(() => {
+    assert.equal(view.queryByPlaceholderText("Project name"), null);
+  });
+
+  await act(async () => {
+    renameDeferredProject.reject(new Error("Rename failed"));
+    await renameDeferredProject.promise.catch(() => {});
+  });
+
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
+});
+
+test("backend scope remount suppresses stale pending delete UI", async () => {
+  for (const outcome of ["resolve", "reject"] as const) {
+    let settleDelete: () => void = () => undefined;
+    const deletePromise = new Promise<void>((resolve, reject) => {
+      settleDelete = () => {
+        if (outcome === "resolve") {
+          resolve();
+          return;
+        }
+        reject(new Error("Delete failed"));
+      };
+    });
+    const deleteCalls: string[] = [];
+    const props = {
+      activeProject: alpha,
+      createProject: async (name: string) => projectFixture("created", name),
+      deleteProject: async (projectId: string) => {
+        deleteCalls.push(projectId);
+        await deletePromise;
+      },
+      loading: false,
+      projectId: alpha.id,
+      projects: [alpha],
+      renameProject: async (projectId: string, name: string) =>
+        projectFixture(projectId, name),
+      setProjectId: () => {},
+    };
+    const toastCount = toast.getToasts().length;
+    const view = render(
+      createElement(ProjectSwitcher, { ...props, key: "api-a" }),
+    );
+    const user = userEvent.setup();
+
+    await user.click(view.getByRole("button", { name: "Delete project" }));
+    await user.click(view.getByRole("button", { name: "Delete" }));
+    assert.deepEqual(deleteCalls, [alpha.id]);
+
+    view.rerender(
+      createElement(ProjectSwitcher, {
+        ...props,
+        key: "api-b",
+      }),
+    );
+
+    await waitFor(() => {
+      assert.equal(view.queryByRole("dialog"), null);
+    });
+
+    await act(async () => {
+      settleDelete();
+      await deletePromise.catch(() => {});
+    });
+
+    assert.equal(toast.getToasts().length, toastCount);
+    await waitFor(() => {
+      assert.equal(view.queryByPlaceholderText("Project name"), null);
+    });
+    assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
+    view.unmount();
+  }
 });

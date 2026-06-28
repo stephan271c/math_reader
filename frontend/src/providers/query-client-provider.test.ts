@@ -7,7 +7,10 @@ import { DEFAULT_API_URL } from "@/lib/chat-config";
 import type { ChatThread } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { queryKeys } from "@/lib/query-keys";
-import { seedInitialWorkspaceQueryData } from "./query-client-provider";
+import {
+  initialWorkspaceSeedKey,
+  seedInitialWorkspaceQueryData,
+} from "./query-client-provider";
 
 const now = "2026-06-22T12:00:00.000Z";
 
@@ -159,5 +162,19 @@ test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () 
       queryKeys.projectThreads(DEFAULT_API_URL, "project-1"),
     ),
     existingThreads,
+  );
+});
+
+test("initialWorkspaceSeedKey distinguishes same-count payloads with different ids", () => {
+  const first = initialWorkspaceData();
+  const second = initialWorkspaceData({
+    projectDocuments: [documentFixture("document-2")],
+    projects: [projectFixture("project-2")],
+    threads: [threadFixture("thread-2", "project-2")],
+  });
+
+  assert.notEqual(
+    initialWorkspaceSeedKey(first),
+    initialWorkspaceSeedKey(second),
   );
 });

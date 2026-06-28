@@ -6,10 +6,14 @@ export const queryKeys = {
     ["backend", apiUrl, "projects", projectId, "threads"] as const,
   threadMessages: (apiUrl: string, threadId: string) =>
     ["backend", apiUrl, "threads", threadId, "messages"] as const,
+  documentChatAnchorsRoot: (apiUrl: string) =>
+    ["backend", apiUrl, "document-chat-anchors"] as const,
   documentChatAnchors: (apiUrl: string, documentId: string) =>
-    ["backend", apiUrl, "documents", documentId, "chat-anchors"] as const,
+    [...queryKeys.documentChatAnchorsRoot(apiUrl), documentId] as const,
+  documentStatementCatalogRoot: (apiUrl: string) =>
+    ["backend", apiUrl, "document-statement-catalog"] as const,
   documentStatementCatalog: (apiUrl: string, documentId: string) =>
-    ["backend", apiUrl, "documents", documentId, "statements"] as const,
+    [...queryKeys.documentStatementCatalogRoot(apiUrl), documentId] as const,
   documentStatementDetail: (
     apiUrl: string,
     documentId: string,

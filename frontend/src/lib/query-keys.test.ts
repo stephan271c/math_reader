@@ -28,23 +28,29 @@ test("query keys include backend api url and scoped ids", () => {
     "messages",
   ]);
   assert.deepEqual(
+    queryKeys.documentChatAnchorsRoot("http://api-a.test"),
+    ["backend", "http://api-a.test", "document-chat-anchors"],
+  );
+  assert.deepEqual(
     queryKeys.documentChatAnchors("http://api-a.test", "document-1"),
     [
       "backend",
       "http://api-a.test",
-      "documents",
+      "document-chat-anchors",
       "document-1",
-      "chat-anchors",
     ],
+  );
+  assert.deepEqual(
+    queryKeys.documentStatementCatalogRoot("http://api-a.test"),
+    ["backend", "http://api-a.test", "document-statement-catalog"],
   );
   assert.deepEqual(
     queryKeys.documentStatementCatalog("http://api-a.test", "document-1"),
     [
       "backend",
       "http://api-a.test",
-      "documents",
+      "document-statement-catalog",
       "document-1",
-      "statements",
     ],
   );
   assert.deepEqual(

@@ -494,9 +494,13 @@ test("resolveDocumentSelection posts selection geometry to resolve endpoint", as
 
 test("saveAnnotatedDocumentPdf uploads a PDF multipart payload", async () => {
   const calls: RecordedFetchRequest[] = [];
+  const requestSignals: AbortSignal[] = [];
+  const controller = new AbortController();
   await withMockFetch(
-    async (input) => {
-      calls.push(await captureFetchRequest(input));
+    async (input, init) => {
+      const request = await requestFromInput(input, init);
+      requestSignals.push(request.signal);
+      calls.push(await captureFetchRequest(request));
       return jsonResponse({
         document_id: "doc-1",
         annotation_revision: 1,
@@ -512,9 +516,14 @@ test("saveAnnotatedDocumentPdf uploads a PDF multipart payload", async () => {
         "http://api.test",
         "doc-1",
         file,
+        { signal: controller.signal },
       );
 
       assert.equal(calls.length, 1);
+      assert.equal(requestSignals.length, 1);
+      assert.equal(requestSignals[0].aborted, false);
+      controller.abort();
+      assert.equal(requestSignals[0].aborted, true);
       assert.equal(
         calls[0].url,
         `http://api.test${buildApiPath(apiRoutes.saveAnnotatedDocumentPdf, {

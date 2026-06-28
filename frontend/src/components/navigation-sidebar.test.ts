@@ -1,0 +1,260 @@
+import "@/test/dom-test-setup";
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  type ReactNode,
+  createElement,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import { render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+
+import { NavigationSidebar } from "@/components/navigation-sidebar";
+import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { PdfViewerProvider } from "@/providers/PdfViewer";
+import { useProjectWorkspaceSync } from "@/providers/Project";
+import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+
+const now = "2026-06-22T12:00:00.000Z";
+
+function initialData(): InitialWorkspaceData {
+  return {
+    activeProjectId: "project-1",
+    apiUrl: "http://api-a.test",
+    assistantId: "assistant",
+    hasProjectIdQuery: true,
+    projectDocuments: [],
+    projects: [{ id: "project-1", name: "Project 1" }],
+    requestedProjectId: "project-1",
+    threads: [
+      {
+        created_at: now,
+        id: "thread-1",
+        preview: "Thread 1",
+        project_id: "project-1",
+        title: "Thread 1",
+        updated_at: now,
+      },
+    ],
+  };
+}
+
+function WorkspaceSyncProbe() {
+  useProjectWorkspaceSync();
+  return null;
+}
+
+function SidebarHarness({
+  initialData,
+  initialSearchParams,
+  onUrlUpdate,
+}: {
+  initialData: InitialWorkspaceData;
+  initialSearchParams: string;
+  onUrlUpdate: (event: UrlUpdateEvent) => void;
+}) {
+  const [queryClient] = useState(() => {
+    const client = new QueryClient({
+      defaultOptions: {
+        mutations: { gcTime: Infinity, retry: false },
+        queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+      },
+    });
+    seedInitialWorkspaceQueryData(client, initialData);
+    return client;
+  });
+  const [searchParams, setSearchParams] = useState(
+    () => new URLSearchParams(initialSearchParams),
+  );
+
+  useEffect(() => {
+    setSearchParams(new URLSearchParams(initialSearchParams));
+  }, [initialSearchParams]);
+  useEffect(
+    () => () => {
+      queryClient.clear();
+    },
+    [queryClient],
+  );
+
+  const handleUrlUpdate = useCallback(
+    (event: UrlUpdateEvent) => {
+      setSearchParams(new URLSearchParams(event.searchParams));
+      onUrlUpdate(event);
+    },
+    [onUrlUpdate],
+  );
+
+  return createElement(NuqsTestingAdapter, {
+    children: createElement(QueryClientProvider, {
+      children: createElement(SearchParamsContext.Provider, {
+        children: createElement(
+          TestFragment,
+          null,
+          createElement(WorkspaceSyncProbe),
+          createElement(PdfViewerProvider, {
+            children: createElement(NavigationSidebar),
+          }),
+        ),
+        value: searchParams,
+      }),
+      client: queryClient,
+    }),
+    hasMemory: true,
+    onUrlUpdate: handleUrlUpdate,
+    searchParams,
+  });
+}
+
+test("pending thread delete dialog closes after api url changes before confirm", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const data = initialData();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json(
+        url.origin === "http://api-b.test"
+          ? [{ id: "project-b", name: "Project B" }]
+          : data.projects,
+      );
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/documents$/)
+    ) {
+      return Response.json([]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/chat\/threads$/)
+    ) {
+      return Response.json([]);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    const makeSearchParams = (apiUrl: string, projectId: string) =>
+      new URLSearchParams({
+        apiUrl,
+        assistantId: data.assistantId,
+        projectId,
+        threadId: "thread-1",
+      }).toString();
+    const user = userEvent.setup();
+    const view = render(
+      createElement(SidebarHarness, {
+        initialData: data,
+        initialSearchParams: makeSearchParams(data.apiUrl, "project-1"),
+        onUrlUpdate: () => undefined,
+      }),
+    );
+
+    await user.click(await view.findByLabelText("Delete thread Thread 1"));
+    assert.ok(view.getByRole("dialog", { name: "Delete thread?" }));
+
+    view.rerender(
+      createElement(SidebarHarness, {
+        initialData: data,
+        initialSearchParams: makeSearchParams("http://api-b.test", "project-b"),
+        onUrlUpdate: () => undefined,
+      }),
+    );
+
+    await waitFor(() => {
+      assert.equal(
+        view.queryByRole("dialog", { name: "Delete thread?" }),
+        null,
+      );
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("pending thread delete dialog closes after project changes before confirm", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const data = initialData();
+  data.projects = [
+    ...data.projects,
+    { id: "project-2", name: "Project 2" },
+  ];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json(data.projects);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/documents$/)
+    ) {
+      return Response.json([]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/chat\/threads$/)
+    ) {
+      return Response.json([]);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    const makeSearchParams = (projectId: string) =>
+      new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId,
+        threadId: "thread-1",
+      }).toString();
+    const user = userEvent.setup();
+    const view = render(
+      createElement(SidebarHarness, {
+        initialData: data,
+        initialSearchParams: makeSearchParams("project-1"),
+        onUrlUpdate: () => undefined,
+      }),
+    );
+
+    await user.click(await view.findByLabelText("Delete thread Thread 1"));
+    assert.ok(view.getByRole("dialog", { name: "Delete thread?" }));
+
+    view.rerender(
+      createElement(SidebarHarness, {
+        initialData: data,
+        initialSearchParams: makeSearchParams("project-2"),
+        onUrlUpdate: () => undefined,
+      }),
+    );
+
+    await waitFor(() => {
+      assert.equal(
+        view.queryByRole("dialog", { name: "Delete thread?" }),
+        null,
+      );
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+function TestFragment({ children }: { children: ReactNode }) {
+  return createElement("div", null, children);
+}

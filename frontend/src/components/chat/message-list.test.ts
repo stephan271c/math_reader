@@ -45,7 +45,6 @@ const userMessage: Message = {
 
 function propsFixture(events: string[] = []) {
   return {
-    assistantTextReceived: true,
     chatStarted: true,
     footer: createElement("div"),
     hideToolCalls: false,
@@ -61,8 +60,8 @@ function propsFixture(events: string[] = []) {
       events.push(`edit:${messageId}:${content}`);
     },
     projectDocuments: [],
+    showLoadingAssistantMessage: false,
     showReasoning: false,
-    showStalledStreamIndicator: false,
     statementCitationTargetsByDocument: {},
   } satisfies MessageListProps;
 }

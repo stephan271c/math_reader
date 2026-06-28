@@ -87,6 +87,7 @@ function createRef<T>(current: T): RefObject<T> {
 
 export function createAutosaveHarness({
   annotation = annotationCapability,
+  apiUrl = "http://api.test",
   clearDocumentHighlights = () => {},
   exportApi = exportCapability,
   highlightRefs = {},
@@ -94,6 +95,7 @@ export function createAutosaveHarness({
   uploadState = "synced",
 }: {
   annotation?: AnnotationCapability | null;
+  apiUrl?: string;
   clearDocumentHighlights?: (target: ClearDocumentHighlightsTarget) => void;
   exportApi?: ExportCapability | null;
   highlightRefs?: Record<string, ViewerHighlightAnnotationRef[]>;
@@ -109,8 +111,11 @@ export function createAutosaveHarness({
   replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
     backendDocumentId: string,
   ) => void;
+  replaceCurrentDocument: (backendDocumentId: string) => void;
+  setApiUrl: (apiUrl: string) => void;
   setUploadStatus: (status: AutosaveUploadStatus) => void;
 } {
+  let currentApiUrl = apiUrl;
   let viewerState: ViewerState = {
     activeDocumentId: "doc-1",
     openDocumentIds: ["doc-1"],
@@ -136,7 +141,7 @@ export function createAutosaveHarness({
   function Harness() {
     controls = useAnnotationAutosave({
       annotationAutosaveRef,
-      apiUrl: "http://api.test",
+      apiUrl: currentApiUrl,
       clearDocumentHighlights,
       highlightRefs: highlightRefsRef,
       restoreDocumentHighlights,
@@ -169,6 +174,25 @@ export function createAutosaveHarness({
           }),
         },
       };
+    },
+    replaceCurrentDocument: (backendDocumentId) => {
+      rerender({
+        ...viewerState,
+        documents: {
+          ...viewerState.documents,
+          "doc-1": createLocalUploadViewerDocumentSnapshot({
+            viewerId: "doc-1",
+            name: "Replacement.pdf",
+            status: "loaded",
+            error: null,
+            upload: { status: "synced", backendDocumentId },
+          }),
+        },
+      });
+    },
+    setApiUrl: (nextApiUrl) => {
+      currentApiUrl = nextApiUrl;
+      renderedHarness?.rerender(createElement(Harness));
     },
     setUploadStatus: (status) => {
       if (status === "synced") {

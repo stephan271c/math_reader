@@ -1,19 +1,13 @@
-import {
-  useCallback,
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-} from "react";
+import { useCallback, type RefObject } from "react";
 import { toast } from "sonner";
 
 import { getDocumentPdfBuffer, type DocumentRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 import {
-  applyViewerDocumentOrder,
   createProjectViewerDocumentSnapshot,
-  upsertViewerDocument,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { BackendDocumentOpenResult } from "./backend-document-open";
 import {
   pdfOpenErrorMessage,
@@ -35,8 +29,8 @@ interface UseBackendDocumentOpenOptions {
     Map<string, Promise<BackendDocumentOpenResult>>
   >;
   setSelectedDocumentIds: (documentIds: string[]) => void;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
   syncFromManager: () => void;
+  syncViewerStoreRefs: () => void;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
@@ -55,8 +49,8 @@ export function useBackendDocumentOpen({
   isAdapterGenerationCurrent,
   openingPromisesRef,
   setSelectedDocumentIds,
-  setViewerState,
   syncFromManager,
+  syncViewerStoreRefs,
   viewerDocumentsRef,
 }: UseBackendDocumentOpenOptions) {
   const openBackendDocumentShared = useCallback(
@@ -91,17 +85,16 @@ export function useBackendDocumentOpen({
         }
 
         const nextOrder = [...docManager.getDocumentOrder(), document.id];
-        setViewerState((current) =>
-          upsertViewerDocument(
-            applyViewerDocumentOrder(current, nextOrder),
-            createProjectViewerDocumentSnapshot({
-              id: document.id,
-              name: document.title,
-              status: "loading",
-              error: null,
-            }),
-          ),
+        useWorkspaceStateStore.getState().openViewerDocumentSnapshot(
+          createProjectViewerDocumentSnapshot({
+            id: document.id,
+            name: document.title,
+            status: "loading",
+            error: null,
+          }),
+          nextOrder,
         );
+        syncViewerStoreRefs();
         setSelectedDocumentIds(
           resolvedDocumentOrder(nextOrder, viewerDocumentsRef.current),
         );
@@ -118,17 +111,15 @@ export function useBackendDocumentOpen({
           }
           logApiError("Failed to fetch PDF", error);
           const message = pdfOpenErrorMessage(error);
-          setViewerState((current) =>
-            upsertViewerDocument(
-              current,
-              createProjectViewerDocumentSnapshot({
-                id: document.id,
-                name: document.title,
-                status: "error",
-                error: message,
-              }),
-            ),
+          useWorkspaceStateStore.getState().upsertViewerDocumentSnapshot(
+            createProjectViewerDocumentSnapshot({
+              id: document.id,
+              name: document.title,
+              status: "error",
+              error: message,
+            }),
           );
+          syncViewerStoreRefs();
           syncFromManagerSafely(syncFromManager);
           return { ok: false, reason: "pdf-fetch-failed", message };
         }
@@ -148,17 +139,15 @@ export function useBackendDocumentOpen({
           }
           logApiError("Failed to open PDF", error);
           const message = pdfOpenErrorMessage(error);
-          setViewerState((current) =>
-            upsertViewerDocument(
-              current,
-              createProjectViewerDocumentSnapshot({
-                id: document.id,
-                name: document.title,
-                status: "error",
-                error: message,
-              }),
-            ),
+          useWorkspaceStateStore.getState().upsertViewerDocumentSnapshot(
+            createProjectViewerDocumentSnapshot({
+              id: document.id,
+              name: document.title,
+              status: "error",
+              error: message,
+            }),
           );
+          syncViewerStoreRefs();
           syncFromManagerSafely(syncFromManager);
           return { ok: false, reason: "viewer-open-failed", message };
         }
@@ -188,8 +177,8 @@ export function useBackendDocumentOpen({
       isAdapterGenerationCurrent,
       openingPromisesRef,
       setSelectedDocumentIds,
-      setViewerState,
       syncFromManager,
+      syncViewerStoreRefs,
       viewerDocumentsRef,
     ],
   );
