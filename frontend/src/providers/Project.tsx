@@ -66,6 +66,8 @@ export interface ProjectWorkspace {
   apiUrl: string;
   assistantId: string;
   projectId: string;
+  projectScope: ProjectScopeSnapshot;
+  getCurrentProjectScope: () => ProjectScopeSnapshot;
   setProjectId: (projectId: string) => void;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
@@ -75,12 +77,19 @@ export interface ProjectWorkspace {
   loading: boolean;
   activateProject: (project: ProjectRead) => void;
   createProject: (name: string) => Promise<ProjectRead>;
+  createProjectWithoutActivation: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
   isCreatingProject: boolean;
   isDeletingProject: boolean;
   isRenamingProject: boolean;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
+}
+
+export interface ProjectScopeSnapshot {
+  apiUrl: string;
+  projectId: string;
+  selectionVersion: number;
 }
 
 function useProjectWorkspaceState(): ProjectWorkspaceState {
@@ -186,6 +195,21 @@ export function useProject(): ProjectWorkspace {
   } = useProjectWorkspaceState();
   const latestApiUrlRef = useRef(apiUrl);
   latestApiUrlRef.current = apiUrl;
+  const projectScopeRef = useRef<ProjectScopeSnapshot>({
+    apiUrl,
+    projectId: activeProjectId,
+    selectionVersion: 0,
+  });
+  if (
+    projectScopeRef.current.apiUrl !== apiUrl ||
+    projectScopeRef.current.projectId !== activeProjectId
+  ) {
+    projectScopeRef.current = {
+      apiUrl,
+      projectId: activeProjectId,
+      selectionVersion: projectScopeRef.current.selectionVersion + 1,
+    };
+  }
   const latestVisibleProjectScopeRef = useRef({
     apiUrl,
     projectId: activeProjectId,
@@ -209,8 +233,18 @@ export function useProject(): ProjectWorkspace {
     projectDocumentsQuery.isSuccess ||
     projectDocumentsQuery.isError;
 
+  const getCurrentProjectScope = useCallback(
+    () => projectScopeRef.current,
+    [],
+  );
+
   const selectProject = useCallback(
     (nextProjectId: string) => {
+      projectScopeRef.current = {
+        apiUrl: latestApiUrlRef.current,
+        projectId: nextProjectId || "",
+        selectionVersion: projectScopeRef.current.selectionVersion + 1,
+      };
       void setProjectScopedRouteState({
         documentIds: null,
         projectId: nextProjectId || null,
@@ -222,13 +256,8 @@ export function useProject(): ProjectWorkspace {
   );
 
   const createProjectMutation = useMutation({
-    mutationFn: ({
-      apiUrl,
-      name,
-    }: {
-      apiUrl: string;
-      name: string;
-    }) => createProjectRequest(apiUrl, name),
+    mutationFn: ({ apiUrl, name }: { apiUrl: string; name: string }) =>
+      createProjectRequest(apiUrl, name),
   });
   const renameProjectMutation = useMutation({
     mutationFn: ({
@@ -276,7 +305,7 @@ export function useProject(): ProjectWorkspace {
     [apiUrl, queryClient, selectProject],
   );
 
-  const createProject = useCallback(
+  const createProjectWithoutActivation = useCallback(
     async (name: string): Promise<ProjectRead> => {
       const trimmedName = name.trim();
       if (!trimmedName) {
@@ -291,12 +320,21 @@ export function useProject(): ProjectWorkspace {
         queryKeys.projects(requestApiUrl),
         (currentProjects) => upsertProjectAtTop(currentProjects, project),
       );
+      return project;
+    },
+    [apiUrl, createProjectMutation, queryClient],
+  );
+
+  const createProject = useCallback(
+    async (name: string): Promise<ProjectRead> => {
+      const requestApiUrl = apiUrl;
+      const project = await createProjectWithoutActivation(name);
       if (latestApiUrlRef.current === requestApiUrl) {
         selectProject(project.id);
       }
       return project;
     },
-    [apiUrl, createProjectMutation, queryClient, selectProject],
+    [apiUrl, createProjectWithoutActivation, selectProject],
   );
 
   const renameProject = useCallback(
@@ -411,6 +449,8 @@ export function useProject(): ProjectWorkspace {
       apiUrl,
       assistantId,
       projectId: activeProjectId,
+      projectScope: projectScopeRef.current,
+      getCurrentProjectScope,
       setProjectId,
       selectedDocumentIds: documentIds,
       setSelectedDocumentIds,
@@ -422,6 +462,7 @@ export function useProject(): ProjectWorkspace {
         (projectsQuery.isFetching && projects.length === 0),
       activateProject,
       createProject,
+      createProjectWithoutActivation,
       deleteProject,
       isCreatingProject,
       isDeletingProject,
@@ -435,8 +476,10 @@ export function useProject(): ProjectWorkspace {
       apiUrl,
       assistantId,
       createProject,
+      createProjectWithoutActivation,
       deleteProject,
       documentIds,
+      getCurrentProjectScope,
       isCreatingProject,
       isDeletingProject,
       isRenamingProject,

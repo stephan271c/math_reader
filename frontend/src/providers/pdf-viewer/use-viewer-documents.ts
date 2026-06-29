@@ -1,36 +1,47 @@
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 
-import { createViewerState, type ViewerState } from "@/lib/pdf-viewer-state";
 import {
-  isValidWorkspacePageNumber,
-  useWorkspaceStateStore,
-} from "@/lib/workspace-state-store";
+  createLocalUploadViewerDocumentSnapshot,
+  createViewerDocumentFromLoadSnapshot,
+  createViewerState,
+  upsertViewerDocument,
+  type ViewerDocumentLoadSnapshot,
+  type ViewerDocumentSession,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
+import { isValidWorkspacePageNumber } from "@/lib/workspace-state-store";
 import {
-  clearPageOneGuardIfCurrent,
-  createPageRestoreState,
-  pageRestoreStateAfterReportedPage,
-  pendingPageRestoreTarget,
-  rememberPageRestoreTarget,
-  rememberSuccessfulPageRestore,
-  restoredPageGuardTarget,
-  shouldRetryPageRestoreAfterReport,
-  shouldStoreReportedPage,
-  type PageRestoreState,
+  applyViewerActiveDocument,
+  applyViewerClosedDocument,
+  applyViewerDocumentOrder,
+} from "./viewer-runtime-state";
+import {
+  isStalePageOneReport,
+  stalePageOneReportGuardForRestoredPage,
+  type StalePageOneReportGuard,
 } from "./page-restore-state";
 
 interface UseViewerDocumentsOptions {
   scrollRef: RefObject<ScrollCapability | null>;
 }
 
+export interface OpenLocalPreviewDocumentInput {
+  viewerDocumentId: string;
+  fileName: string;
+  openDocumentIds: string[];
+}
+
 type PageRestoreRuntime = {
-  state: PageRestoreState;
+  pendingPageNumber: number | null;
+  stalePageOneGuard: StalePageOneReportGuard | null;
   clearGuardTimeoutId: number | null;
 };
 
 function createPageRestoreRuntime(): PageRestoreRuntime {
   return {
-    state: createPageRestoreState(),
+    pendingPageNumber: null,
+    stalePageOneGuard: null,
     clearGuardTimeoutId: null,
   };
 }
@@ -39,11 +50,40 @@ function canArmPageOneGuard(): boolean {
   return typeof window !== "undefined";
 }
 
+function hasText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function requireViewerDocumentId(documentId: string): string {
+  if (!hasText(documentId)) {
+    throw new Error("Viewer document ID is required.");
+  }
+  return documentId.trim();
+}
+
+function uniqueTextValues(values: unknown): string[] {
+  if (!Array.isArray(values)) {
+    return [];
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (!hasText(value)) continue;
+    const trimmed = value.trim();
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
 export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
-  const viewerState = useWorkspaceStateStore((state) => state.viewerState);
-  const currentPageByDocument = useWorkspaceStateStore(
-    (state) => state.currentPageByDocument,
+  const [viewerState, setViewerState] = useState<ViewerState>(() =>
+    createViewerState(),
   );
+  const [currentPageByDocument, setCurrentPageByDocument] = useState<
+    Record<string, number>
+  >({});
   const viewerStateRef = useRef<ViewerState>(viewerState);
   const viewerDocumentsRef = useRef<ViewerState["documents"]>(
     viewerState.documents,
@@ -54,29 +94,96 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const currentPageByDocumentRef = useRef<Record<string, number>>(
     currentPageByDocument,
   );
-  viewerStateRef.current = viewerState;
-  viewerDocumentsRef.current = viewerState.documents;
-  currentPageByDocumentRef.current = currentPageByDocument;
 
-  const syncViewerStoreRefs = useCallback(() => {
-    const next = useWorkspaceStateStore.getState().viewerState;
+  const commitViewerState = useCallback((next: ViewerState) => {
     viewerStateRef.current = next;
     viewerDocumentsRef.current = next.documents;
-    currentPageByDocumentRef.current =
-      useWorkspaceStateStore.getState().currentPageByDocument;
+    setViewerState(next);
   }, []);
+
+  const commitCurrentPageByDocument = useCallback(
+    (next: Record<string, number>) => {
+      currentPageByDocumentRef.current = next;
+      setCurrentPageByDocument(next);
+    },
+    [],
+  );
+
+  const commitAdapterViewerState = useCallback(
+    (next: ViewerState) => {
+      commitViewerState(next);
+    },
+    [commitViewerState],
+  );
+
+  const setAdapterActiveDocument = useCallback(
+    (documentId: string | null) => {
+      const activeDocumentId = hasText(documentId) ? documentId.trim() : null;
+      commitViewerState(
+        applyViewerActiveDocument(viewerStateRef.current, activeDocumentId),
+      );
+    },
+    [commitViewerState],
+  );
+
+  const openAdapterDocumentSnapshot = useCallback(
+    (document: ViewerDocumentSession, documentIds: string[]) => {
+      const viewerDocumentId = requireViewerDocumentId(document.id);
+      const viewerDocument =
+        document.id === viewerDocumentId
+          ? document
+          : { ...document, id: viewerDocumentId };
+      const openDocumentIds = uniqueTextValues(documentIds);
+      if (!openDocumentIds.includes(viewerDocumentId)) {
+        openDocumentIds.push(viewerDocumentId);
+      }
+      commitViewerState(
+        applyViewerDocumentOrder(
+          upsertViewerDocument(viewerStateRef.current, viewerDocument),
+          openDocumentIds,
+        ),
+      );
+    },
+    [commitViewerState],
+  );
+
+  const upsertAdapterDocumentSnapshot = useCallback(
+    (document: ViewerDocumentSession) => {
+      commitViewerState(upsertViewerDocument(viewerStateRef.current, document));
+    },
+    [commitViewerState],
+  );
+
+  const upsertAdapterLoadSnapshot = useCallback(
+    (document: ViewerDocumentLoadSnapshot) => {
+      commitViewerState(
+        upsertViewerDocument(
+          viewerStateRef.current,
+          createViewerDocumentFromLoadSnapshot(
+            document,
+            viewerDocumentsRef.current[document.id],
+          ),
+        ),
+      );
+    },
+    [commitViewerState],
+  );
 
   const setDocumentCurrentPage = useCallback(
     (documentId: string, pageNumber: number) => {
-      if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+      const trimmedDocumentId = requireViewerDocumentId(documentId);
+      if (!isValidWorkspacePageNumber(pageNumber)) {
         return;
       }
-      useWorkspaceStateStore
-        .getState()
-        .setDocumentCurrentPage(documentId, pageNumber);
-      syncViewerStoreRefs();
+      if (currentPageByDocumentRef.current[trimmedDocumentId] === pageNumber) {
+        return;
+      }
+      commitCurrentPageByDocument({
+        ...currentPageByDocumentRef.current,
+        [trimmedDocumentId]: pageNumber,
+      });
     },
-    [syncViewerStoreRefs],
+    [commitCurrentPageByDocument],
   );
 
   const getPageRestoreRuntime = useCallback((documentId: string) => {
@@ -101,12 +208,14 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
     [],
   );
 
-  const setPageRestoreState = useCallback(
-    (documentId: string, nextState: PageRestoreState) => {
-      const runtime = getPageRestoreRuntime(documentId);
-      const previousGuard = runtime.state.pageOneGuard;
-      runtime.state = nextState;
-      const nextGuard = nextState.pageOneGuard;
+  const setStalePageOneGuard = useCallback(
+    (
+      documentId: string,
+      runtime: PageRestoreRuntime,
+      nextGuard: StalePageOneReportGuard | null,
+    ) => {
+      const previousGuard = runtime.stalePageOneGuard;
+      runtime.stalePageOneGuard = nextGuard;
       if (!nextGuard || typeof window === "undefined") {
         clearPageOneGuardTimeout(runtime);
         return;
@@ -131,21 +240,37 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
           ) {
             return;
           }
-          const clearedState = clearPageOneGuardIfCurrent(
-            currentRuntime.state,
-            nextGuard,
-          );
-          if (clearedState === currentRuntime.state) {
+          const currentGuard = currentRuntime.stalePageOneGuard;
+          if (
+            !currentGuard ||
+            currentGuard.restoredPageNumber !== nextGuard.restoredPageNumber ||
+            currentGuard.expiresAtMs !== nextGuard.expiresAtMs
+          ) {
             return;
           }
-          currentRuntime.state = clearedState;
+          currentRuntime.stalePageOneGuard = null;
           currentRuntime.clearGuardTimeoutId = null;
         },
         Math.max(0, nextGuard.expiresAtMs - Date.now()),
       );
       runtime.clearGuardTimeoutId = timeoutId;
     },
-    [clearPageOneGuardTimeout, getPageRestoreRuntime],
+    [clearPageOneGuardTimeout],
+  );
+
+  const rememberRestoredPageGuard = useCallback(
+    (documentId: string, runtime: PageRestoreRuntime, pageNumber: number) => {
+      setStalePageOneGuard(
+        documentId,
+        runtime,
+        stalePageOneReportGuardForRestoredPage({
+          armGuard: canArmPageOneGuard(),
+          nowMs: Date.now(),
+          pageNumber,
+        }),
+      );
+    },
+    [setStalePageOneGuard],
   );
 
   const scrollDocumentToPage = useCallback(
@@ -165,13 +290,8 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
           alignY: 0,
         });
         const runtime = getPageRestoreRuntime(documentId);
-        setPageRestoreState(
-          documentId,
-          rememberSuccessfulPageRestore(runtime.state, pageNumber, {
-            nowMs: Date.now(),
-            armPageOneGuard: canArmPageOneGuard(),
-          }),
-        );
+        runtime.pendingPageNumber = null;
+        rememberRestoredPageGuard(documentId, runtime, pageNumber);
         setDocumentCurrentPage(documentId, pageNumber);
         return true;
       } catch {
@@ -180,18 +300,16 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
     },
     [
       getPageRestoreRuntime,
+      rememberRestoredPageGuard,
       scrollRef,
       setDocumentCurrentPage,
-      setPageRestoreState,
     ],
   );
 
   const restorePendingDocumentPage = useCallback(
     (documentId: string): boolean => {
       const runtime = pageRestoreByDocumentRef.current[documentId];
-      const pageNumber = runtime
-        ? pendingPageRestoreTarget(runtime.state)
-        : null;
+      const pageNumber = runtime ? runtime.pendingPageNumber : null;
       if (!isValidWorkspacePageNumber(pageNumber)) {
         return false;
       }
@@ -208,13 +326,9 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       if (!isValidWorkspacePageNumber(pageNumber)) {
         return;
       }
-      setPageRestoreState(
-        documentId,
-        rememberPageRestoreTarget(pageNumber, {
-          nowMs: Date.now(),
-          armPageOneGuard: canArmPageOneGuard(),
-        }),
-      );
+      const runtime = getPageRestoreRuntime(documentId);
+      runtime.pendingPageNumber = pageNumber;
+      setStalePageOneGuard(documentId, runtime, null);
       setDocumentCurrentPage(documentId, pageNumber);
 
       const attemptRestore = () => {
@@ -226,44 +340,59 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       }
       window.requestAnimationFrame(attemptRestore);
     },
-    [restorePendingDocumentPage, setDocumentCurrentPage, setPageRestoreState],
-  );
-
-  const handleDocumentPageChange = useCallback(
-    (documentId: string, pageNumber: number) => {
-      const runtime = getPageRestoreRuntime(documentId);
-      if (shouldRetryPageRestoreAfterReport(runtime.state, pageNumber)) {
-        restorePendingDocumentPage(documentId);
-        return;
-      }
-
-      const nowMs = Date.now();
-      const shouldStorePage = shouldStoreReportedPage(
-        runtime.state,
-        pageNumber,
-        nowMs,
-      );
-      const nextState = pageRestoreStateAfterReportedPage(
-        runtime.state,
-        pageNumber,
-        {
-          nowMs,
-          armPageOneGuard: canArmPageOneGuard(),
-        },
-      );
-      setPageRestoreState(documentId, nextState);
-
-      if (!shouldStorePage) {
-        return;
-      }
-
-      setDocumentCurrentPage(documentId, pageNumber);
-    },
     [
       getPageRestoreRuntime,
       restorePendingDocumentPage,
       setDocumentCurrentPage,
-      setPageRestoreState,
+      setStalePageOneGuard,
+    ],
+  );
+
+  const handleDocumentPageChange = useCallback(
+    (documentId: string, pageNumber: number) => {
+      const existingRuntime = pageRestoreByDocumentRef.current[documentId];
+      if (
+        !existingRuntime &&
+        !viewerStateRef.current.openDocumentIds.includes(documentId)
+      ) {
+        return;
+      }
+      const runtime = existingRuntime ?? getPageRestoreRuntime(documentId);
+      const nowMs = Date.now();
+      const pendingPageNumber = runtime.pendingPageNumber;
+      if (pendingPageNumber !== null) {
+        if (pendingPageNumber > 1 && pageNumber === 1) {
+          restorePendingDocumentPage(documentId);
+          return;
+        }
+        if (pendingPageNumber !== pageNumber) {
+          return;
+        }
+        runtime.pendingPageNumber = null;
+        rememberRestoredPageGuard(documentId, runtime, pageNumber);
+        setDocumentCurrentPage(documentId, pageNumber);
+        return;
+      }
+
+      if (
+        isStalePageOneReport({
+          guard: runtime.stalePageOneGuard,
+          nowMs,
+          pageNumber,
+        })
+      ) {
+        return;
+      }
+
+      setStalePageOneGuard(documentId, runtime, null);
+      setDocumentCurrentPage(documentId, pageNumber);
+    },
+    [
+      getPageRestoreRuntime,
+      rememberRestoredPageGuard,
+      restorePendingDocumentPage,
+      setDocumentCurrentPage,
+      setStalePageOneGuard,
     ],
   );
 
@@ -274,21 +403,20 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       }
       const runtime = pageRestoreByDocumentRef.current[documentId];
       if (runtime) {
-        const pendingTarget = pendingPageRestoreTarget(runtime.state);
+        const pendingTarget = runtime.pendingPageNumber;
         if (pendingTarget !== null) {
           restorePendingDocumentPage(documentId);
           setDocumentCurrentPage(documentId, pendingTarget);
           return;
         }
 
-        const guardedRestore = restoredPageGuardTarget(
-          runtime.state,
-          Date.now(),
-        );
-        setPageRestoreState(documentId, guardedRestore.state);
-        if (guardedRestore.pageNumber !== null) {
-          setDocumentCurrentPage(documentId, guardedRestore.pageNumber);
-          return;
+        const guard = runtime.stalePageOneGuard;
+        if (guard) {
+          if (Date.now() < guard.expiresAtMs) {
+            setDocumentCurrentPage(documentId, guard.restoredPageNumber);
+            return;
+          }
+          setStalePageOneGuard(documentId, runtime, null);
         }
       }
       const scroll = scrollRef.current;
@@ -306,7 +434,7 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
       restorePendingDocumentPage,
       scrollRef,
       setDocumentCurrentPage,
-      setPageRestoreState,
+      setStalePageOneGuard,
     ],
   );
 
@@ -323,38 +451,138 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
 
   const clearDocumentCurrentPage = useCallback(
     (documentId: string) => {
-      clearDocumentPageRestoreRuntime(documentId);
-      useWorkspaceStateStore.getState().clearDocumentCurrentPage(documentId);
-      syncViewerStoreRefs();
+      const trimmedDocumentId = requireViewerDocumentId(documentId);
+      clearDocumentPageRestoreRuntime(trimmedDocumentId);
+      if (!(trimmedDocumentId in currentPageByDocumentRef.current)) {
+        return;
+      }
+      const next = { ...currentPageByDocumentRef.current };
+      delete next[trimmedDocumentId];
+      commitCurrentPageByDocument(next);
     },
-    [clearDocumentPageRestoreRuntime, syncViewerStoreRefs],
+    [clearDocumentPageRestoreRuntime, commitCurrentPageByDocument],
   );
 
-  const resetViewerDocuments = useCallback(() => {
+  const clearCurrentPages = useCallback(() => {
+    commitCurrentPageByDocument({});
+  }, [commitCurrentPageByDocument]);
+
+  const removeClosedViewerDocument = useCallback(
+    (viewerDocumentId: string) => {
+      const trimmedViewerDocumentId = requireViewerDocumentId(viewerDocumentId);
+      clearDocumentCurrentPage(trimmedViewerDocumentId);
+      commitViewerState(
+        applyViewerClosedDocument(
+          viewerStateRef.current,
+          trimmedViewerDocumentId,
+        ),
+      );
+    },
+    [clearDocumentCurrentPage, commitViewerState],
+  );
+
+  const openLocalPreviewDocument = useCallback(
+    ({
+      fileName,
+      openDocumentIds,
+      viewerDocumentId,
+    }: OpenLocalPreviewDocumentInput) => {
+      const trimmedViewerDocumentId = requireViewerDocumentId(viewerDocumentId);
+      const documentIds = uniqueTextValues(openDocumentIds);
+      if (!documentIds.includes(trimmedViewerDocumentId)) {
+        documentIds.push(trimmedViewerDocumentId);
+      }
+      commitViewerState(
+        applyViewerActiveDocument(
+          applyViewerDocumentOrder(
+            upsertViewerDocument(
+              viewerStateRef.current,
+              createLocalUploadViewerDocumentSnapshot({
+                viewerId: trimmedViewerDocumentId,
+                name: fileName,
+                status: "loading",
+                error: null,
+              }),
+            ),
+            documentIds,
+          ),
+          trimmedViewerDocumentId,
+        ),
+      );
+    },
+    [commitViewerState],
+  );
+
+  const markLocalPreviewOpenFailed = useCallback(
+    (
+      viewerDocumentId: string,
+      message: string,
+      fallbackName: string | undefined,
+    ) => {
+      const trimmedViewerDocumentId = requireViewerDocumentId(viewerDocumentId);
+      if (!viewerDocumentsRef.current[trimmedViewerDocumentId]) {
+        return false;
+      }
+      commitViewerState(
+        upsertViewerDocument(
+          viewerStateRef.current,
+          createLocalUploadViewerDocumentSnapshot({
+            viewerId: trimmedViewerDocumentId,
+            name:
+              viewerDocumentsRef.current[trimmedViewerDocumentId]?.name ??
+              fallbackName,
+            status: "error",
+            error: message,
+          }),
+        ),
+      );
+      return true;
+    },
+    [commitViewerState],
+  );
+
+  const adapterHasDocument = useCallback(
+    (viewerDocumentId: string) =>
+      hasText(viewerDocumentId) &&
+      Boolean(viewerDocumentsRef.current[viewerDocumentId.trim()]),
+    [],
+  );
+
+  const resetViewerRuntimeState = useCallback(() => {
     const emptyViewerState = createViewerState();
-    viewerStateRef.current = emptyViewerState;
-    viewerDocumentsRef.current = emptyViewerState.documents;
     for (const runtime of Object.values(pageRestoreByDocumentRef.current)) {
       clearPageOneGuardTimeout(runtime);
     }
     pageRestoreByDocumentRef.current = {};
-    const store = useWorkspaceStateStore.getState();
-    store.clearCurrentPages();
-    store.replaceViewerSnapshotFromAdapter(emptyViewerState);
-    syncViewerStoreRefs();
-  }, [clearPageOneGuardTimeout, syncViewerStoreRefs]);
+    commitCurrentPageByDocument({});
+    commitViewerState(emptyViewerState);
+  }, [
+    clearPageOneGuardTimeout,
+    commitCurrentPageByDocument,
+    commitViewerState,
+  ]);
 
   return {
+    adapterHasDocument,
     clearDocumentCurrentPage,
     clearDocumentPageRestoreRuntime,
+    clearCurrentPages,
     currentPageByDocument,
     handleDocumentPageChange,
-    resetViewerDocuments,
+    markLocalPreviewOpenFailed,
+    openLocalPreviewDocument,
+    openAdapterDocumentSnapshot,
+    removeClosedViewerDocument,
+    commitAdapterViewerState,
+    resetViewerDocuments: resetViewerRuntimeState,
+    resetViewerRuntimeState,
     restoreDocumentPage,
     restorePendingDocumentPage,
     seedDocumentCurrentPage,
+    setAdapterActiveDocument,
     setDocumentCurrentPage,
-    syncViewerStoreRefs,
+    upsertAdapterLoadSnapshot,
+    upsertAdapterDocumentSnapshot,
     currentPageByDocumentRef,
     viewerDocumentsRef,
     viewerStateRef,

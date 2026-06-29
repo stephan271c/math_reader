@@ -19,12 +19,15 @@ import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import {
   activeViewerDocumentSnapshot,
   backendDocumentIdForViewerId as selectBackendDocumentIdForViewerId,
-  isPersistableViewerDocument,
   openViewerDocumentIdForBackendId,
 } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProject } from "@/providers/Project";
 import { useSelection } from "@/providers/selection";
+import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
+import { useLocalUploadAdapter } from "@/sections/pdf-viewer/upload/use-local-upload-adapter";
+import { useLocalUploadDrafts } from "@/sections/pdf-viewer/upload/use-local-upload-drafts";
+import { useLocalUploadListState } from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
 import type {
   AnnotationAutosaveCapabilities,
   AnnotationCapability,
@@ -32,11 +35,10 @@ import type {
   ExportCapability,
   PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
-import type { BackendDocumentOpenResult } from "./pdf-viewer/backend-document-open";
 import { useAnnotationAutosave } from "./pdf-viewer/use-annotation-autosave";
 import { useBackendDocumentOpen } from "./pdf-viewer/use-backend-document-open";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
-import { useLocalUploadActions } from "./pdf-viewer/use-local-upload-actions";
+import { useEnsureUploadProject } from "./pdf-viewer/use-ensure-upload-project";
 import { useProjectDocumentHydration } from "./pdf-viewer/use-project-document-hydration";
 import { useSelectionResolution } from "./pdf-viewer/use-selection-resolution";
 import { useTransientHighlights } from "./pdf-viewer/use-transient-highlights";
@@ -75,9 +77,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const exportRef = useRef<ExportCapability | null>(null);
   const hydratedProjectRef = useRef<string | null>(null);
   const adapterGenerationRef = useRef(0);
-  const openingPromisesRef = useRef<
-    Map<string, Promise<BackendDocumentOpenResult>>
-  >(new Map());
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const documentManagerWaitersRef = useRef<
     Set<(docManager: DocumentManagerCapability | null) => void>
@@ -88,39 +87,66 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectId,
     projectDocuments,
     projectDocumentsLoaded,
+    projectScope,
     selectedDocumentIds,
     setSelectedDocumentIds,
     activateProject,
-    createProject,
+    createProjectWithoutActivation,
+    getCurrentProjectScope,
   } = useProject();
-  const projectIdRef = useRef(projectId);
-  projectIdRef.current = projectId;
   const searchParams = useSearchParams();
   const hasDocumentIdsQuery = searchParams.has("documentIds");
   const persistedWorkspace = useWorkspaceStateStore((state) =>
     projectId ? state.projects[projectId] : undefined,
   );
-  const resetTransientWorkspaceState = useWorkspaceStateStore(
-    (state) => state.resetTransientWorkspaceState,
+  const {
+    clearAllLocalUploadDrafts,
+    forgetLocalUploadDraft,
+    localUploadBackendDocumentIds,
+    localUploadDraftsByTempId,
+    localUploadDraftsRef,
+    rememberLocalUploadDraft,
+    updateLocalUploadDraft,
+  } = useLocalUploadDrafts();
+  const localUploadBackendDocumentIdsRef = useRef(
+    localUploadBackendDocumentIds,
   );
+  localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
   const extractionSettings = useExtractionSettings();
-  const { pendingSelection, setPendingSelection } = useSelection();
+  const {
+    clearPendingSelection,
+    clearPendingSelectionForDocument,
+    pendingSelection,
+    setPendingSelection,
+  } = useSelection();
 
   const {
+    adapterHasDocument,
     clearDocumentPageRestoreRuntime,
     currentPageByDocument,
     handleDocumentPageChange,
+    openLocalPreviewDocument,
+    openAdapterDocumentSnapshot,
+    removeClosedViewerDocument,
+    commitAdapterViewerState,
     resetViewerDocuments,
     restoreDocumentPage,
     restorePendingDocumentPage,
     seedDocumentCurrentPage,
+    setAdapterActiveDocument,
     setDocumentCurrentPage,
-    syncViewerStoreRefs,
+    upsertAdapterLoadSnapshot,
+    upsertAdapterDocumentSnapshot,
     currentPageByDocumentRef,
     viewerDocumentsRef,
     viewerStateRef,
     viewerState,
   } = useViewerDocuments({ scrollRef });
+  const localUploadListStateByTempId = useLocalUploadListState({
+    apiUrl,
+    localUploadDraftsByTempId,
+    viewerState,
+  });
   const [isReady, setIsReady] = useState(false);
   const selectedDocumentIdsLengthRef = useRef(selectedDocumentIds.length);
   selectedDocumentIdsLengthRef.current = selectedDocumentIds.length;
@@ -136,7 +162,11 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     highlightRefs,
     restoreDocumentHighlights,
     setDocumentHighlightRefs,
-  } = useTransientHighlights({ annotationRef, viewerDocumentsRef });
+  } = useTransientHighlights({
+    annotationRef,
+    localUploadBackendDocumentIdsRef,
+    viewerDocumentsRef,
+  });
 
   const {
     clearAnnotationAutosaveState,
@@ -147,19 +177,33 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     apiUrl,
     clearDocumentHighlights,
     highlightRefs,
+    localUploadBackendDocumentIdsRef,
     restoreDocumentHighlights,
     viewerState,
     viewerDocumentsRef,
   });
 
-  const { cancelPendingSelectionRequests, syncPendingSelection } =
-    useSelectionResolution({
-      apiUrl,
-      clearDocumentHighlights,
-      highlightOpenDocumentRegions,
-      setPendingSelection,
-      viewerDocumentsRef,
-    });
+  const {
+    cancelPendingSelectionRequestForDocument,
+    cancelPendingSelectionRequests,
+    syncPendingSelection,
+  } = useSelectionResolution({
+    apiUrl,
+    clearPendingSelectionForDocument,
+    clearDocumentHighlights,
+    highlightOpenDocumentRegions,
+    localUploadBackendDocumentIdsRef,
+    setPendingSelection,
+    viewerDocumentsRef,
+  });
+
+  const clearLocalUploadForDocument = useCallback(
+    (identity: { viewerDocumentId: string }) => {
+      forgetLocalUploadDraft(identity.viewerDocumentId);
+      bufferCacheRef.current.delete(identity.viewerDocumentId);
+    },
+    [forgetLocalUploadDraft],
+  );
 
   const {
     clearSubscriptions,
@@ -172,6 +216,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     clearAnnotationAutosaveState,
     clearDocumentPageRestoreRuntime,
     clearDocumentHighlights,
+    clearLocalUploadForDocument,
+    clearPendingSelectionForDocument,
+    cancelPendingSelectionRequestForDocument,
     docManagerRef,
     exportRef,
     hydratedProjectRef,
@@ -181,11 +228,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     scrollRef,
     seedDocumentCurrentPage,
     selectedDocumentIdsLengthRef,
+    localUploadBackendDocumentIdsRef,
     handleDocumentPageChange,
     setIsReady,
     setSelectedDocumentIds,
     syncPendingSelection,
-    syncViewerStoreRefs,
+    removeClosedViewerDocument,
+    commitAdapterViewerState,
+    upsertAdapterLoadSnapshot,
     viewerDocumentsRef,
     viewportRef,
   });
@@ -228,36 +278,45 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     (generation: number) => adapterGenerationRef.current === generation,
     [],
   );
-  const getCurrentProjectId = useCallback(() => projectIdRef.current, []);
-
   const { openBackendDocument, openDocument } = useBackendDocumentOpen({
     apiUrl,
     docManagerRef,
     getAdapterGeneration,
     isAdapterGenerationCurrent,
-    openingPromisesRef,
-    setSelectedDocumentIds,
     syncFromManager,
-    syncViewerStoreRefs,
+  });
+
+  const ensureUploadProject = useEnsureUploadProject({
+    activateProject,
+    createProjectWithoutActivation,
+    docManagerRef,
+    getCurrentProjectScope,
+    projectScope,
+    waitForDocumentManager,
+  });
+
+  const localUploadAdapter = useLocalUploadAdapter({
+    bufferCacheRef,
+    docManagerRef,
+    getAdapterGeneration,
+    hasPreview: adapterHasDocument,
+    isAdapterGenerationCurrent,
+    openLocalPreviewDocument,
+    removeClosedViewerDocument,
+    syncFromManager,
     viewerDocumentsRef,
   });
 
   const { openLocalDocument, retryUpload } = useLocalUploadActions({
+    adapter: localUploadAdapter,
     apiUrl,
-    activateProject,
-    bufferCacheRef,
-    createProject,
-    docManagerRef,
+    ensureUploadProject,
     extractionSettings,
-    getAdapterGeneration,
-    getCurrentProjectId,
-    isAdapterGenerationCurrent,
-    projectId,
+    forgetLocalUploadDraft,
+    localUploadDraftsRef,
+    rememberLocalUploadDraft,
     setSelectedDocumentIds,
-    syncFromManager,
-    syncViewerStoreRefs,
-    viewerDocumentsRef,
-    waitForDocumentManager,
+    updateLocalUploadDraft,
   });
 
   const { activateDocument, closeDocument, isDocumentOpen } =
@@ -265,8 +324,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       bufferCacheRef,
       closeViewerDocument,
       docManagerRef,
+      setAdapterActiveDocument,
       syncFromManager,
-      syncViewerStoreRefs,
       viewerStateRef,
     });
 
@@ -292,22 +351,15 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     subscribeToPdfViewportChanges,
   } = useViewerDocumentGeometry({ scrollRef, viewportRef });
 
-  const setActiveViewerDocument = useCallback(
-    (documentId: string | null) => {
-      useWorkspaceStateStore.getState().setActiveViewerDocument(documentId);
-      syncViewerStoreRefs();
-    },
-    [syncViewerStoreRefs],
-  );
-
   const { highlightBackendDocumentRegions } = useDocumentHighlightActions({
     annotationRef,
     clearDocumentHighlights,
     docManagerRef,
+    localUploadBackendDocumentIdsRef,
     openBackendDocument,
     projectDocumentsRef,
     scrollRef,
-    setActiveViewerDocument,
+    setAdapterActiveDocument,
     setDocumentHighlightRefs,
     viewerDocumentsRef,
   });
@@ -320,22 +372,23 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     exportRef.current = null;
     scrollRef.current = null;
     viewportRef.current = null;
-    openingPromisesRef.current.clear();
     hydratedProjectRef.current = null;
     cancelPendingSelectionRequests();
-    resetTransientWorkspaceState();
+    clearPendingSelection();
     setIsReady(false);
     annotationRef.current = null;
     clearHighlightState();
     bufferCacheRef.current.clear();
+    clearAllLocalUploadDrafts();
     resetViewerDocuments();
   }, [
     cancelPendingSelectionRequests,
+    clearAllLocalUploadDrafts,
     clearAutosaveTimers,
     clearHighlightState,
+    clearPendingSelection,
     clearSubscriptions,
     resetViewerDocuments,
-    resetTransientWorkspaceState,
   ]);
 
   useEffect(() => {
@@ -362,6 +415,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   useWorkspacePersistence({
     currentPageByDocument,
     hydratedProjectRef,
+    localUploadBackendDocumentIds,
     projectDocuments,
     projectId,
     viewerState,
@@ -387,20 +441,30 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
         ? !!openViewerDocumentIdForBackendId(
             viewerState,
             identity.backendDocumentId,
+            { localUploadBackendDocumentIds },
           )
         : viewerState.openDocumentIds.includes(identity.viewerDocumentId);
     if (!isSelectionDocumentOpen) {
-      setPendingSelection(null);
+      clearPendingSelection();
     }
-  }, [pendingSelection, setPendingSelection, viewerState]);
+  }, [
+    clearPendingSelection,
+    localUploadBackendDocumentIds,
+    pendingSelection,
+    viewerState,
+  ]);
 
   const backendDocumentIdForViewerId = useCallback(
     (viewerDocumentId: string) =>
       selectBackendDocumentIdForViewerId(
         { documents: viewerDocumentsRef.current },
         viewerDocumentId,
+        {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
       ),
-    [viewerDocumentsRef],
+    [localUploadBackendDocumentIdsRef, viewerDocumentsRef],
   );
 
   const getCurrentPdfContext = useCallback(() => {
@@ -408,10 +472,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     const activeDocument = activeViewerDocumentSnapshot(currentViewerState);
     const activeDocumentId = currentViewerState.activeDocumentId;
     const currentPdfDocumentId =
-      activeDocumentId !== null && isPersistableViewerDocument(activeDocument)
+      activeDocumentId !== null && activeDocument
         ? selectBackendDocumentIdForViewerId(
             { documents: viewerDocumentsRef.current },
             activeDocumentId,
+            {
+              localUploadBackendDocumentIds:
+                localUploadBackendDocumentIdsRef.current,
+            },
           )
         : null;
     const currentPdfPageNumber =
@@ -431,7 +499,12 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
             }
           : null,
     };
-  }, [currentPageByDocumentRef, viewerDocumentsRef, viewerStateRef]);
+  }, [
+    currentPageByDocumentRef,
+    localUploadBackendDocumentIdsRef,
+    viewerDocumentsRef,
+    viewerStateRef,
+  ]);
 
   const stateValue = useMemo<PdfViewerStateContextValue>(
     () => ({
@@ -440,8 +513,15 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       viewerState,
       currentPageByDocument,
       isReady,
+      localUploadListStateByTempId,
     }),
-    [currentPageByDocument, isReady, viewerKey, viewerState],
+    [
+      currentPageByDocument,
+      isReady,
+      localUploadListStateByTempId,
+      viewerKey,
+      viewerState,
+    ],
   );
 
   const actionsValue = useMemo<PdfViewerActionsContextValue>(

@@ -8,11 +8,13 @@ import userEvent from "@testing-library/user-event";
 import { toast, type ToastT } from "sonner";
 
 import type { DocumentChatAnchorCreate } from "@/lib/backend-api";
-import { createPendingSelection, type PendingSelection } from "@/lib/chat-scope";
+import {
+  createPendingSelection,
+  type PendingSelection,
+} from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { queryKeys } from "@/lib/query-keys";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
 import {
   apiUrl,
@@ -210,10 +212,7 @@ test("ChatPanel shows the missing project error without submitting", async (t) =
   });
 
   assert.equal(streamPostCount, 0);
-  assert.equal(
-    lastToast().title,
-    "Select a project before starting a chat.",
-  );
+  assert.equal(lastToast().title, "Select a project before starting a chat.");
 });
 
 test("ChatPanel valid submit posts the draft text and clears the composer", async (t) => {
@@ -333,7 +332,6 @@ test("ChatPanel submits pending selection context and clears local selection sta
   await user.click(view.getByRole("button", { name: "Send" }));
 
   await waitFor(() => {
-    assert.equal(useWorkspaceStateStore.getState().pendingSelection, null);
     assert.equal(view.queryByText("Pending selection"), null);
     assert.equal(anchorBody?.thread_id, "thread-1");
   });

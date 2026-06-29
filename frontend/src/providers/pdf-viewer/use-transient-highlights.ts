@@ -16,13 +16,19 @@ import type {
   ViewerHighlightAnnotationRef,
 } from "./types";
 
+const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
+  current: {},
+} satisfies RefObject<Record<string, string>>;
+
 interface UseTransientHighlightsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
+  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
 export function useTransientHighlights({
   annotationRef,
+  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   viewerDocumentsRef,
 }: UseTransientHighlightsOptions) {
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
@@ -46,6 +52,10 @@ export function useTransientHighlights({
             : viewerDocumentIdsForBackendId(
                 { documents: viewerDocumentsRef.current },
                 target.backendDocumentId,
+                {
+                  localUploadBackendDocumentIds:
+                    localUploadBackendDocumentIdsRef.current,
+                },
               );
       const annotation = annotationRef.current;
       if (!annotation) {
@@ -73,7 +83,7 @@ export function useTransientHighlights({
         delete highlightRefs.current[id];
       });
     },
-    [annotationRef, viewerDocumentsRef],
+    [annotationRef, localUploadBackendDocumentIdsRef, viewerDocumentsRef],
   );
 
   const restoreDocumentHighlights = useCallback(

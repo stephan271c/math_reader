@@ -6,7 +6,7 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
 } from "@/lib/pdf-viewer-state";
-import { createWorkspaceSnapshotFromViewerState } from "@/providers/pdf-viewer/use-workspace-persistence";
+import { createWorkspacePreferencesFromViewerState } from "@/providers/pdf-viewer/use-workspace-persistence";
 
 function documentFixture(id: string, title: string): DocumentRead {
   return {
@@ -22,12 +22,15 @@ function documentFixture(id: string, title: string): DocumentRead {
   };
 }
 
-test("workspace snapshot persists only backend project documents", () => {
-  const snapshot = createWorkspaceSnapshotFromViewerState({
+test("workspace preferences persist only backend project documents", () => {
+  const preferences = createWorkspacePreferencesFromViewerState({
     currentPageByDocument: {
       "temp-1": 6,
       "doc-2": 9,
       "failed-local": 4,
+    },
+    localUploadBackendDocumentIds: {
+      "temp-1": "doc-1",
     },
     projectDocuments: [
       documentFixture("doc-1", "One.pdf"),
@@ -46,28 +49,26 @@ test("workspace snapshot persists only backend project documents", () => {
           viewerId: "failed-local",
           status: "loaded",
           error: null,
-          upload: { status: "error" },
         }),
         "temp-1": createLocalUploadViewerDocumentSnapshot({
           viewerId: "temp-1",
           status: "loaded",
           error: null,
-          upload: { status: "synced", backendDocumentId: "doc-1" },
         }),
       },
     },
   });
 
-  assert.deepEqual(snapshot.openDocumentIds, ["doc-1", "doc-2"]);
-  assert.equal(snapshot.activeDocumentId, "doc-1");
-  assert.deepEqual(snapshot.pageByDocumentId, {
+  assert.deepEqual(preferences.openDocumentIds, ["doc-1", "doc-2"]);
+  assert.equal(preferences.activeDocumentId, "doc-1");
+  assert.deepEqual(preferences.pageByDocumentId, {
     "doc-1": 6,
     "doc-2": 9,
   });
 });
 
-test("workspace snapshot falls back active document when resolved active is invalid", () => {
-  const snapshot = createWorkspaceSnapshotFromViewerState({
+test("workspace preferences fall back active document when resolved active is invalid", () => {
+  const preferences = createWorkspacePreferencesFromViewerState({
     currentPageByDocument: {},
     projectDocuments: [documentFixture("doc-1", "One.pdf")],
     viewerState: {
@@ -83,5 +84,5 @@ test("workspace snapshot falls back active document when resolved active is inva
     },
   });
 
-  assert.equal(snapshot.activeDocumentId, "doc-1");
+  assert.equal(preferences.activeDocumentId, "doc-1");
 });

@@ -1,6 +1,7 @@
 import type { DocumentRead } from "@/lib/backend-api";
 import {
   openViewerDocumentIdForBackendId,
+  type ViewerDocumentBackendLookup,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { DocumentManagerCapability } from "./embedpdf-capabilities";
@@ -10,7 +11,6 @@ export type BackendDocumentOpenResult =
   | { ok: true; status: "already-open"; viewerDocumentId: string }
   | { ok: true; status: "opened"; viewerDocumentId: string }
   | { ok: false; reason: "viewer-unavailable"; message: string }
-  | { ok: false; reason: "open-in-progress"; message: string }
   | { ok: false; reason: "stale-project"; message: string }
   | { ok: false; reason: "pdf-fetch-failed"; message: string }
   | { ok: false; reason: "viewer-open-failed"; message: string };
@@ -44,6 +44,7 @@ export async function ensureBackendDocumentOpen(options: {
   backendDocumentId: string;
   docManager: DocumentManagerCapability | null;
   getViewerDocuments: () => ViewerState["documents"];
+  lookup?: ViewerDocumentBackendLookup;
   openBackendDocument: BackendDocumentOpenOperation;
   projectDocuments: DocumentRead[];
 }): Promise<EnsureBackendDocumentOpenResult> {
@@ -51,6 +52,7 @@ export async function ensureBackendDocumentOpen(options: {
     backendDocumentId,
     docManager,
     getViewerDocuments,
+    lookup = {},
     openBackendDocument,
     projectDocuments,
   } = options;
@@ -68,12 +70,15 @@ export async function ensureBackendDocumentOpen(options: {
       openDocumentIds: docManager.getDocumentOrder(),
     },
     backendDocumentId,
+    lookup,
   );
   if (currentViewerDocumentId) {
     return { ok: true, viewerDocumentId: currentViewerDocumentId };
   }
 
-  const document = projectDocuments.find((item) => item.id === backendDocumentId);
+  const document = projectDocuments.find(
+    (item) => item.id === backendDocumentId,
+  );
   if (!document) {
     return {
       ok: false,
@@ -93,6 +98,7 @@ export async function ensureBackendDocumentOpen(options: {
       openDocumentIds: docManager.getDocumentOrder(),
     },
     backendDocumentId,
+    lookup,
   );
   if (!openedViewerDocumentId) {
     return {

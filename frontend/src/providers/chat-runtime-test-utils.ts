@@ -260,12 +260,10 @@ function RouteProbe({
   return null;
 }
 
-function StreamProbe({
+export function RuntimeControlsProbe({
   onControls,
-  onSnapshot = () => {},
 }: {
   onControls: (controls: RuntimeControls) => void;
-  onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
   const stream = useStreamContext();
 
@@ -278,6 +276,16 @@ function StreamProbe({
     });
   }, [onControls, stream.edit, stream.rerun, stream.stop, stream.submit]);
 
+  return null;
+}
+
+function StreamSnapshotProbe({
+  onSnapshot,
+}: {
+  onSnapshot: (snapshot: RuntimeSnapshot) => void;
+}) {
+  const stream = useStreamContext();
+
   useEffect(() => {
     onSnapshot({
       error: stream.error,
@@ -289,18 +297,31 @@ function StreamProbe({
   return null;
 }
 
-function TestHarness({
+function StreamProbe({
+  onControls,
+  onSnapshot = () => {},
+}: {
+  onControls: (controls: RuntimeControls) => void;
+  onSnapshot?: (snapshot: RuntimeSnapshot) => void;
+}) {
+  return createElement(
+    RuntimeTestFragment,
+    null,
+    createElement(RuntimeControlsProbe, { onControls }),
+    createElement(StreamSnapshotProbe, { onSnapshot }),
+  );
+}
+
+export function ChatRuntimeTestHarness({
   children,
-  initialData,
   initialSearchParams,
-  onUrlUpdate,
+  onUrlUpdate = () => {},
   pdfActions = pdfViewerActions,
   queryClient,
 }: {
   children: ReactNode;
-  initialData: InitialWorkspaceData;
   initialSearchParams: string;
-  onUrlUpdate: (event: UrlUpdateEvent) => void;
+  onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfActions?: PdfViewerActionsContextValue;
   queryClient: QueryClient;
 }) {
@@ -319,7 +340,7 @@ function TestHarness({
     children: createElement(QueryClientProvider, {
       children: createElement(SearchParamsContext.Provider, {
         children: createElement(
-          ReactFragment,
+          VisibleRuntimeFragment,
           null,
           createElement(ProjectWorkspaceSyncProbe),
           createElement(PdfViewerActionsContext.Provider, {
@@ -378,9 +399,9 @@ export function renderRuntime({
   queryClient: QueryClient;
 }) {
   return render(
-    createElement(TestHarness, {
+    createElement(ChatRuntimeTestHarness, {
       children: createElement(
-        ReactFragment,
+        RuntimeTestFragment,
         null,
         createElement(ProjectProbe, { onControls: onProjectControls }),
         createElement(RouteProbe, { onControls: onRouteControls }),
@@ -389,7 +410,6 @@ export function renderRuntime({
           onSnapshot: onRuntimeSnapshot,
         }),
       ),
-      initialData,
       initialSearchParams,
       onUrlUpdate,
       pdfActions,
@@ -398,6 +418,10 @@ export function renderRuntime({
   );
 }
 
-function ReactFragment({ children }: { children: ReactNode }) {
+export function RuntimeTestFragment({ children }: { children: ReactNode }) {
   return createElement("div", { hidden: true }, children);
+}
+
+function VisibleRuntimeFragment({ children }: { children: ReactNode }) {
+  return createElement("div", null, children);
 }

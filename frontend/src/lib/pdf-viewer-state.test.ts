@@ -3,12 +3,6 @@ import assert from "node:assert/strict";
 
 import {
   activeViewerDocumentSnapshot,
-  applyLocalUploadFailed,
-  applyLocalUploadStarted,
-  applyLocalUploadSynced,
-  applyViewerActiveDocument,
-  applyViewerClosedDocument,
-  applyViewerDocumentOrder,
   backendDocumentIdForViewerDocument,
   backendDocumentIdForViewerId,
   createLocalUploadViewerDocumentSnapshot,
@@ -17,44 +11,12 @@ import {
   createViewerState,
   isBackendDocumentOpen,
   isPersistableViewerDocument,
-  localUploadCanRetry,
   openViewerDocumentIdForBackendId,
   openViewerDocumentIdsForBackendId,
   projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
-  upsertViewerDocument,
+  type ViewerState,
   viewerDocumentMatchesBackendDocumentId,
 } from "@/lib/pdf-viewer-state";
-
-test("applyViewerDocumentOrder keeps unique document ids in tab order", () => {
-  const state = applyViewerDocumentOrder(createViewerState(), [
-    "doc-1",
-    "doc-2",
-    "doc-1",
-  ]);
-
-  assert.deepEqual(state.openDocumentIds, ["doc-1", "doc-2"]);
-});
-
-test("applyViewerClosedDocument removes closed documents and clears active document", () => {
-  const initial = applyViewerActiveDocument(
-    upsertViewerDocument(
-      applyViewerDocumentOrder(createViewerState(), ["doc-1", "doc-2"]),
-      createProjectViewerDocumentSnapshot({
-        id: "doc-2",
-        name: "Paper",
-        status: "loaded",
-        error: null,
-      }),
-    ),
-    "doc-2",
-  );
-
-  const next = applyViewerClosedDocument(initial, "doc-2");
-
-  assert.deepEqual(next.openDocumentIds, ["doc-1"]);
-  assert.equal(next.activeDocumentId, null);
-  assert.equal(next.documents["doc-2"], undefined);
-});
 
 test("activeViewerDocumentSnapshot returns null without an active document", () => {
   assert.equal(activeViewerDocumentSnapshot(createViewerState()), null);
@@ -67,10 +29,13 @@ test("activeViewerDocumentSnapshot returns the active document snapshot", () => 
     status: "loaded",
     error: null,
   });
-  const state = applyViewerActiveDocument(
-    upsertViewerDocument(createViewerState(), document),
-    "doc-1",
-  );
+  const state: ViewerState = {
+    activeDocumentId: "doc-1",
+    documents: {
+      "doc-1": document,
+    },
+    openDocumentIds: ["doc-1"],
+  };
 
   assert.equal(activeViewerDocumentSnapshot(state), document);
 });
@@ -89,249 +54,120 @@ test("activeViewerDocumentSnapshot throws when the active snapshot is missing", 
   );
 });
 
-test("canonical constructors create valid project-backed and local sessions", () => {
+test("canonical constructors create project-backed and local viewer sessions", () => {
   const project = createProjectViewerDocumentSnapshot({
     id: "backend-doc",
     name: "Project.pdf",
     status: "loaded",
     error: null,
   });
-  const uploading = createLocalUploadViewerDocumentSnapshot({
+  const local = createLocalUploadViewerDocumentSnapshot({
     viewerId: "viewer-uploading",
     name: "Uploading.pdf",
     status: "loaded",
     error: null,
-    upload: { status: "uploading" },
-  });
-  const failed = createLocalUploadViewerDocumentSnapshot({
-    viewerId: "viewer-failed",
-    name: "Failed.pdf",
-    status: "loaded",
-    error: null,
-    upload: { status: "error", message: "Upload failed." },
-  });
-  const synced = createLocalUploadViewerDocumentSnapshot({
-    viewerId: "viewer-synced",
-    name: "Synced.pdf",
-    status: "loaded",
-    error: null,
-    upload: { status: "synced", backendDocumentId: "backend-synced" },
   });
 
-  assert.deepEqual(project.upload, { status: "idle" });
+  assert.equal(project.source, "project");
   assert.equal(project.backendDocumentId, "backend-doc");
-  assert.equal(uploading.upload.status, "uploading");
-  assert.equal(failed.upload.status, "error");
-  assert.equal(synced.upload.status, "synced");
-  assert.equal(backendDocumentIdForViewerDocument(synced), "backend-synced");
+  assert.equal("upload" in project, false);
+  assert.equal(local.source, "local-upload");
+  assert.equal("upload" in local, false);
 });
 
-test("local-only documents are not persistable", () => {
-  const uploading = createLocalUploadViewerDocumentSnapshot({
-    viewerId: "viewer-uploading",
-    name: "Uploading.pdf",
-    status: "loaded",
-    error: null,
-    upload: { status: "uploading" },
-  });
-  const failed = createLocalUploadViewerDocumentSnapshot({
-    viewerId: "viewer-failed",
-    name: "Failed.pdf",
-    status: "loaded",
-    error: null,
-    upload: { status: "error", message: "Upload failed." },
-  });
-
-  for (const document of [uploading, failed]) {
-    assert.equal(backendDocumentIdForViewerDocument(document), null);
-    assert.equal(isPersistableViewerDocument(document), false);
-  }
-  assert.equal(localUploadCanRetry(uploading), false);
-  assert.equal(localUploadCanRetry(failed), true);
-});
-
-test("local upload start creates the upload session", () => {
-  const started = applyLocalUploadStarted(
-    createViewerState(),
-    "viewer-temp",
-    "Local.pdf",
-  );
-  const document = started.documents["viewer-temp"];
-
-  assert.equal(document.source, "local-upload");
-  assert.equal(document.name, "Local.pdf");
-  assert.equal(document.status, "loaded");
-  assert.equal(document.upload.status, "uploading");
-  assert.deepEqual(document.upload, {
-    status: "uploading",
-  });
-});
-
-test("local upload start records display-only uploading state", () => {
-  const started = applyLocalUploadStarted(
-    createViewerState(),
-    "viewer-temp",
-    "Local.pdf",
-  );
-  const document = started.documents["viewer-temp"];
-
-  assert.equal(document.source, "local-upload");
-  assert.deepEqual(document.upload, {
-    status: "uploading",
-  });
-});
-
-test("synced local uploads resolve through backend selectors", () => {
-  const synced = applyLocalUploadSynced(
-    upsertViewerDocument(
-      applyViewerDocumentOrder(createViewerState(), ["viewer-temp"]),
-      createLocalUploadViewerDocumentSnapshot({
+test("local viewer documents resolve through external backend associations", () => {
+  const state: ViewerState = {
+    activeDocumentId: null,
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
         viewerId: "viewer-temp",
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading" },
       }),
-    ),
-    "viewer-temp",
-    "backend-doc",
-  );
+    },
+    openDocumentIds: ["viewer-temp"],
+  };
+  const lookup = {
+    localUploadBackendDocumentIds: {
+      "viewer-temp": "backend-doc",
+    },
+  };
 
   assert.equal(
-    backendDocumentIdForViewerId(synced, "viewer-temp"),
+    backendDocumentIdForViewerDocument(state.documents["viewer-temp"]),
+    null,
+  );
+  assert.equal(
+    backendDocumentIdForViewerId(state, "viewer-temp", lookup),
     "backend-doc",
   );
-  assert.deepEqual(openViewerDocumentIdsForBackendId(synced, "backend-doc"), [
-    "viewer-temp",
-  ]);
+  assert.deepEqual(
+    openViewerDocumentIdsForBackendId(state, "backend-doc", lookup),
+    ["viewer-temp"],
+  );
   assert.equal(
-    openViewerDocumentIdForBackendId(synced, "backend-doc"),
+    openViewerDocumentIdForBackendId(state, "backend-doc", lookup),
     "viewer-temp",
   );
-  assert.equal(isBackendDocumentOpen(synced, "backend-doc"), true);
+  assert.equal(isBackendDocumentOpen(state, "backend-doc", lookup), true);
   assert.equal(
     viewerDocumentMatchesBackendDocumentId(
-      synced,
+      state,
       "viewer-temp",
       "backend-doc",
+      lookup,
     ),
     true,
   );
   assert.equal(
     projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-      synced,
+      state,
       "viewer-temp",
+      lookup,
     ),
     "backend-doc",
   );
   assert.equal(
+    isPersistableViewerDocument(state.documents["viewer-temp"]),
+    false,
+  );
+  assert.equal(
+    isPersistableViewerDocument(state.documents["viewer-temp"], lookup),
+    true,
+  );
+});
+
+test("local viewer documents fall back to viewer ids without backend associations", () => {
+  const state: ViewerState = {
+    activeDocumentId: null,
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+    openDocumentIds: ["viewer-temp"],
+  };
+
+  assert.equal(
     projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-      synced,
+      state,
       "viewer-temp",
     ),
-    "backend-doc",
-  );
-});
-
-test("retrying a synced local upload clears backend identity", () => {
-  const synced = applyLocalUploadSynced(
-    upsertViewerDocument(
-      createViewerState(),
-      createLocalUploadViewerDocumentSnapshot({
-        viewerId: "viewer-temp",
-        name: "Local.pdf",
-        status: "loaded",
-        error: null,
-        upload: { status: "synced", backendDocumentId: "backend-doc" },
-      }),
-    ),
     "viewer-temp",
-    "backend-doc",
   );
-
-  const retrying = applyLocalUploadStarted(
-    synced,
-    "viewer-temp",
-    undefined,
-  );
-  const document = retrying.documents["viewer-temp"];
-
-  assert.equal(backendDocumentIdForViewerDocument(document), null);
-  assert.equal(isPersistableViewerDocument(document), false);
+  assert.equal(openViewerDocumentIdForBackendId(state, "backend-doc"), null);
 });
 
-test("upload failure remains locally viewable and retryable", () => {
-  const failed = applyLocalUploadFailed(
-    upsertViewerDocument(
-      createViewerState(),
-      createLocalUploadViewerDocumentSnapshot({
-        viewerId: "viewer-temp",
-        name: "Local.pdf",
-        status: "loaded",
-        error: null,
-        upload: { status: "uploading" },
-      }),
-    ),
-    "viewer-temp",
-    "Upload failed.",
-  );
-  const document = failed.documents["viewer-temp"];
-
-  assert.equal(document.status, "loaded");
-  assert.equal(document.upload.status, "error");
-  assert.equal(backendDocumentIdForViewerDocument(document), null);
-  assert.equal(localUploadCanRetry(document), true);
-});
-
-test("local upload sync and failure require an existing local upload session", () => {
-  const empty = createViewerState();
-  const project = upsertViewerDocument(
-    createViewerState(),
-    createProjectViewerDocumentSnapshot({
-      id: "backend-doc",
-      name: "Project.pdf",
-      status: "loaded",
-      error: null,
-    }),
-  );
-
-  assert.throws(
-    () => applyLocalUploadSynced(empty, "viewer-temp", "backend-doc"),
-    {
-      message:
-        'Viewer state invariant violated: local upload sync for document "viewer-temp" requires an existing local upload session.',
-    },
-  );
-  assert.throws(
-    () => applyLocalUploadFailed(empty, "viewer-temp", "Upload failed."),
-    {
-      message:
-        'Viewer state invariant violated: local upload failure for document "viewer-temp" requires an existing local upload session.',
-    },
-  );
-  assert.throws(
-    () => applyLocalUploadSynced(project, "backend-doc", "backend-doc-2"),
-    {
-      message:
-        'Viewer state invariant violated: local upload sync for document "backend-doc" requires a local upload session.',
-    },
-  );
-  assert.throws(
-    () => applyLocalUploadFailed(project, "backend-doc", "Upload failed."),
-    {
-      message:
-        'Viewer state invariant violated: local upload failure for document "backend-doc" requires a local upload session.',
-    },
-  );
-});
-
-test("manager load snapshots preserve canonical session identity", () => {
+test("manager load snapshots preserve viewer session identity", () => {
   const existing = createLocalUploadViewerDocumentSnapshot({
     viewerId: "viewer-temp",
     name: "Local.pdf",
     status: "loaded",
     error: null,
-    upload: { status: "synced", backendDocumentId: "backend-doc" },
   });
 
   const preserved = createViewerDocumentFromLoadSnapshot(
@@ -347,5 +183,11 @@ test("manager load snapshots preserve canonical session identity", () => {
   assert.equal(preserved.id, "viewer-temp");
   assert.equal(preserved.name, "Manager.pdf");
   assert.equal(preserved.status, "error");
-  assert.equal(backendDocumentIdForViewerDocument(preserved), "backend-doc");
+  assert.equal(preserved.source, "local-upload");
+  assert.equal(
+    backendDocumentIdForViewerDocument(preserved, {
+      localUploadBackendDocumentIds: { "viewer-temp": "backend-doc" },
+    }),
+    "backend-doc",
+  );
 });

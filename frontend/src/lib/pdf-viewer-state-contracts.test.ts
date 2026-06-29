@@ -1,7 +1,14 @@
-import type {
-  UploadingLocalViewerDocumentSnapshotOptions,
-  ViewerDocumentSession,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentSession } from "@/lib/pdf-viewer-state";
+
+const uploadLifecycleRejected = {
+  id: "viewer-temp",
+  name: "Local.pdf",
+  status: "loaded",
+  error: null,
+  source: "local-upload",
+  // @ts-expect-error upload lifecycle is owned by local upload state, not viewer sessions.
+  upload: { status: "uploading" },
+} satisfies ViewerDocumentSession;
 
 const legacyUploadStatusRejected = {
   id: "viewer-temp",
@@ -9,8 +16,7 @@ const legacyUploadStatusRejected = {
   status: "loaded",
   error: null,
   source: "local-upload",
-  upload: { status: "uploading" },
-  // @ts-expect-error legacy uploadStatus is not part of the canonical model.
+  // @ts-expect-error legacy uploadStatus is not part of the viewer model.
   uploadStatus: "uploading",
 } satisfies ViewerDocumentSession;
 
@@ -20,34 +26,21 @@ const mixedLocalBackendIdentityRejected = {
   status: "loaded",
   error: null,
   source: "local-upload",
-  // @ts-expect-error local sessions cannot carry top-level backend identity.
+  // @ts-expect-error local viewer sessions cannot carry top-level backend identity.
   backendDocumentId: "backend-doc",
-  upload: { status: "error" },
 } satisfies ViewerDocumentSession;
 
 const annotationSaveStateRejected = {
-  viewerId: "viewer-uploading-saving",
-  name: "Uploading.pdf",
+  id: "viewer-temp",
+  name: "Local.pdf",
   status: "loaded",
   error: null,
-  upload: { status: "uploading" },
-  // @ts-expect-error annotation save state is owned by the autosave runtime, not viewer state.
+  source: "local-upload",
+  // @ts-expect-error annotation save state is owned by autosave runtime.
   annotationSave: { status: "saving", operationId: "save-operation-1" },
-} satisfies UploadingLocalViewerDocumentSnapshotOptions;
+} satisfies ViewerDocumentSession;
 
-const uploadingAttemptIdRejected = {
-  viewerId: "viewer-uploading-attempt",
-  name: "Uploading.pdf",
-  status: "loaded",
-  error: null,
-  upload: {
-    status: "uploading",
-    // @ts-expect-error upload attempts are not part of viewer display state.
-    attemptId: "upload-attempt-1",
-  },
-} satisfies UploadingLocalViewerDocumentSnapshotOptions;
-
+void uploadLifecycleRejected;
 void legacyUploadStatusRejected;
 void mixedLocalBackendIdentityRejected;
 void annotationSaveStateRejected;
-void uploadingAttemptIdRejected;

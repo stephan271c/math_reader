@@ -75,6 +75,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     activateDocument,
     closeDocument,
     isReady,
+    localUploadListStateByTempId,
   } = usePdfViewer();
   const extractionSettings = useExtractionSettings();
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
@@ -214,6 +215,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
               activateDocument={activateDocument}
               closeDocument={closeDocument}
               isReady={isReady}
+              localUploadListStateByTempId={localUploadListStateByTempId}
               openDocument={openDocument}
               projectDocuments={projectDocuments}
               retryingDocumentIds={retryingDocumentIds}

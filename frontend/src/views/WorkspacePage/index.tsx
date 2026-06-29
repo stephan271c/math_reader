@@ -7,7 +7,10 @@ import { useProjectWorkspaceSync } from "@/providers/Project";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";
-import { usePendingSelectionTestHelper } from "@/providers/selection";
+import {
+  SelectionProvider,
+  usePendingSelectionTestHelper,
+} from "@/providers/selection";
 
 export function WorkspacePage({
   initialData,
@@ -22,17 +25,25 @@ export function WorkspacePage({
 }
 
 function WorkspacePageRuntime() {
+  return (
+    <>
+      <Toaster />
+      <SelectionProvider>
+        <WorkspacePageSelectionRuntime />
+      </SelectionProvider>
+    </>
+  );
+}
+
+function WorkspacePageSelectionRuntime() {
   usePendingSelectionTestHelper();
   useProjectWorkspaceSync();
 
   return (
-    <>
-      <Toaster />
-      <PdfViewerProvider>
-        <StreamProvider>
-          <ReaderWorkspace />
-        </StreamProvider>
-      </PdfViewerProvider>
-    </>
+    <PdfViewerProvider>
+      <StreamProvider>
+        <ReaderWorkspace />
+      </StreamProvider>
+    </PdfViewerProvider>
   );
 }

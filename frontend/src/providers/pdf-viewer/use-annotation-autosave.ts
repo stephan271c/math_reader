@@ -19,12 +19,16 @@ import type {
 } from "./types";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
+const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
+  current: {},
+} satisfies RefObject<Record<string, string>>;
 
 interface UseAnnotationAutosaveOptions {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   apiUrl: string;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
+  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   restoreDocumentHighlights: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
@@ -73,12 +77,14 @@ function isStaleAutosaveError(error: unknown): boolean {
 
 function isSameBackendDocument(
   documents: ViewerState["documents"],
+  localUploadBackendDocumentIds: Record<string, string>,
   viewerDocumentId: string,
   expectedBackendDocumentId: string,
 ): boolean {
   return (
-    backendDocumentIdForViewerDocument(documents[viewerDocumentId]) ===
-    expectedBackendDocumentId
+    backendDocumentIdForViewerDocument(documents[viewerDocumentId], {
+      localUploadBackendDocumentIds,
+    }) === expectedBackendDocumentId
   );
 }
 
@@ -128,6 +134,7 @@ export function useAnnotationAutosave({
   apiUrl,
   clearDocumentHighlights,
   highlightRefs,
+  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   restoreDocumentHighlights,
   viewerState,
   viewerDocumentsRef,
@@ -171,13 +178,17 @@ export function useAnnotationAutosave({
       }
       const currentBackendDocumentId = backendDocumentIdForViewerDocument(
         viewerDocumentsRef.current[viewerDocumentId],
+        {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
       );
       return (
         currentBackendDocumentId === entry.failedRevision.backendDocumentId &&
         entry.dirtyRevision === entry.failedRevision.revision
       );
     },
-    [viewerDocumentsRef],
+    [localUploadBackendDocumentIdsRef, viewerDocumentsRef],
   );
 
   const scheduleAutosave = useCallback(
@@ -217,6 +228,10 @@ export function useAnnotationAutosave({
 
       const backendDocumentId = backendDocumentIdForViewerDocument(
         viewerDocumentsRef.current[viewerDocumentId],
+        {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
       );
       if (!backendDocumentId) {
         return;
@@ -233,6 +248,7 @@ export function useAnnotationAutosave({
         apiUrlRef.current === attempt.apiUrl &&
         isSameBackendDocument(
           viewerDocumentsRef.current,
+          localUploadBackendDocumentIdsRef.current,
           viewerDocumentId,
           attempt.backendDocumentId,
         );
@@ -314,6 +330,10 @@ export function useAnnotationAutosave({
         const hasCurrentBackendDocumentId = Boolean(
           backendDocumentIdForViewerDocument(
             viewerDocumentsRef.current[viewerDocumentId],
+            {
+              localUploadBackendDocumentIds:
+                localUploadBackendDocumentIdsRef.current,
+            },
           ),
         );
         if (entry.dirtyRevision > 0 && hasCurrentBackendDocumentId) {
@@ -328,6 +348,7 @@ export function useAnnotationAutosave({
       clearEntryTimer,
       highlightRefs,
       isBlockedForCurrentBackend,
+      localUploadBackendDocumentIdsRef,
       restoreDocumentHighlights,
       scheduleAutosave,
       viewerDocumentsRef,
@@ -359,10 +380,13 @@ export function useAnnotationAutosave({
     [abortEntrySave, clearEntryTimer],
   );
 
-  const hasPendingAnnotationSave = useCallback((documentId: string): boolean => {
-    const entry = autosaveEntriesRef.current.get(documentId);
-    return entry ? entry.dirtyRevision > 0 || entry.saving !== null : false;
-  }, []);
+  const hasPendingAnnotationSave = useCallback(
+    (documentId: string): boolean => {
+      const entry = autosaveEntriesRef.current.get(documentId);
+      return entry ? entry.dirtyRevision > 0 || entry.saving !== null : false;
+    },
+    [],
+  );
 
   const markDocumentAnnotationsDirty = useCallback(
     (viewerDocumentId: string) => {
@@ -388,6 +412,10 @@ export function useAnnotationAutosave({
     for (const [viewerDocumentId, entry] of autosaveEntriesRef.current) {
       const currentBackendDocumentId = backendDocumentIdForViewerDocument(
         viewerDocumentsRef.current[viewerDocumentId],
+        {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
       );
       if (
         entry.saving &&
@@ -408,7 +436,8 @@ export function useAnnotationAutosave({
       if (entry.failedRevision) {
         if (
           !currentBackendDocumentId ||
-          (entry.failedRevision.backendDocumentId === currentBackendDocumentId &&
+          (entry.failedRevision.backendDocumentId ===
+            currentBackendDocumentId &&
             entry.failedRevision.revision === entry.dirtyRevision)
         ) {
           continue;
@@ -423,6 +452,7 @@ export function useAnnotationAutosave({
   }, [
     abortEntrySave,
     apiUrl,
+    localUploadBackendDocumentIdsRef,
     scheduleAutosave,
     viewerDocumentsRef,
     viewerState.documents,

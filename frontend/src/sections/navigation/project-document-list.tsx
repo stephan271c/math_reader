@@ -3,6 +3,7 @@
 import type { DocumentRead } from "@/lib/backend-api";
 import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
 
 import { LocalDocumentCard } from "./local-document-card";
 import {
@@ -13,6 +14,7 @@ import { ProjectDocumentCard } from "./project-document-card";
 
 interface ProjectDocumentListProps {
   isReady: boolean;
+  localUploadListStateByTempId?: LocalUploadListStateByTempId;
   projectDocuments: DocumentRead[];
   retryingDocumentIds: Set<string>;
   viewerState: ViewerState;
@@ -34,6 +36,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
       void props.closeDocument(documentId);
     },
     isReady: props.isReady,
+    localUploadListStateByTempId: props.localUploadListStateByTempId,
     onRetryProcessing: (intent) => {
       void props.onRetryProcessing(intent);
     },
@@ -53,6 +56,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
     closeDocument: (documentId) => {
       void props.closeDocument(documentId);
     },
+    localUploadListStateByTempId: props.localUploadListStateByTempId,
     projectDocuments: props.projectDocuments,
     retryUpload: props.retryUpload,
     viewerState: props.viewerState,

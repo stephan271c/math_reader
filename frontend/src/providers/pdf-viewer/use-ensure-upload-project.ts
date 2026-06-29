@@ -2,82 +2,86 @@ import { useCallback, type RefObject } from "react";
 import { toast } from "sonner";
 
 import { isApiErrorCode } from "@/lib/api-errors";
-import {
-  getProjectByName,
-  type ProjectRead,
-} from "@/lib/backend-api";
+import { getProjectByName, type ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 import { projectNameFromFileName } from "@/lib/projects";
-import { uploadErrorMessage } from "./document-open-action-helpers";
+import type { ProjectScopeSnapshot } from "@/providers/Project";
+import { uploadErrorMessage } from "@/sections/pdf-viewer/upload/upload-document-messages";
 import type { DocumentManagerCapability } from "./embedpdf-capabilities";
 
 interface UseEnsureUploadProjectOptions {
   activateProject: (project: ProjectRead) => void;
-  apiUrl: string;
-  createProject: (name: string) => Promise<ProjectRead>;
+  createProjectWithoutActivation: (name: string) => Promise<ProjectRead>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
-  getAdapterGeneration: () => number;
-  getCurrentProjectId: () => string;
-  isAdapterGenerationCurrent: (generation: number) => boolean;
-  projectId: string;
+  getCurrentProjectScope: () => ProjectScopeSnapshot;
+  projectScope: ProjectScopeSnapshot;
   waitForDocumentManager: () => Promise<DocumentManagerCapability | null>;
 }
 
 export function useEnsureUploadProject({
   activateProject,
-  apiUrl,
-  createProject,
+  createProjectWithoutActivation,
   docManagerRef,
-  getAdapterGeneration,
-  getCurrentProjectId,
-  isAdapterGenerationCurrent,
-  projectId,
+  getCurrentProjectScope,
+  projectScope,
   waitForDocumentManager,
 }: UseEnsureUploadProjectOptions) {
   return useCallback(
-    async (file: File, generation: number): Promise<string | null> => {
-      if (projectId) {
-        return projectId;
+    async (file: File): Promise<string | null> => {
+      if (projectScope.projectId) {
+        return projectScope.projectId;
       }
 
+      const startingScope = projectScope;
+      const scopesMatch = (
+        currentScope: ProjectScopeSnapshot,
+        expectedScope: ProjectScopeSnapshot,
+      ) =>
+        currentScope.apiUrl === expectedScope.apiUrl &&
+        currentScope.projectId === expectedScope.projectId &&
+        currentScope.selectionVersion === expectedScope.selectionVersion;
+      const isUploadSetupCurrent = () => {
+        return scopesMatch(getCurrentProjectScope(), startingScope);
+      };
       let targetProject: ProjectRead;
       try {
         const desiredName = projectNameFromFileName(file.name);
-        const existingProject = await getProjectByName(apiUrl, desiredName);
-        if (!isAdapterGenerationCurrent(generation)) {
+        const existingProject = await getProjectByName(
+          startingScope.apiUrl,
+          desiredName,
+        );
+        if (!isUploadSetupCurrent()) {
           return null;
         }
         if (existingProject) {
           targetProject = existingProject;
-          activateProject(targetProject);
-          docManagerRef.current = null;
         } else {
           try {
-            targetProject = await createProject(desiredName);
-            docManagerRef.current = null;
+            targetProject = await createProjectWithoutActivation(desiredName);
+            if (!isUploadSetupCurrent()) {
+              return null;
+            }
           } catch (error) {
             if (isApiErrorCode(error, "project_name_conflict")) {
-              if (!isAdapterGenerationCurrent(generation)) {
+              if (!isUploadSetupCurrent()) {
                 return null;
               }
               const conflictingProject = await getProjectByName(
-                apiUrl,
+                startingScope.apiUrl,
                 desiredName,
               );
-              if (!isAdapterGenerationCurrent(generation)) {
+              if (!isUploadSetupCurrent()) {
                 return null;
               }
               if (!conflictingProject) throw error;
               targetProject = conflictingProject;
-              activateProject(targetProject);
-              docManagerRef.current = null;
             } else {
               throw error;
             }
           }
         }
       } catch (error) {
-        if (!isAdapterGenerationCurrent(generation)) {
+        if (!isUploadSetupCurrent()) {
           return null;
         }
         logApiError("Failed to upload document", error);
@@ -87,12 +91,18 @@ export function useEnsureUploadProject({
         return null;
       }
 
+      if (!isUploadSetupCurrent()) {
+        return null;
+      }
+      activateProject(targetProject);
+      const postActivationScope = getCurrentProjectScope();
+      docManagerRef.current = null;
+
       const docManager = await waitForDocumentManager();
-      const nextGeneration = getAdapterGeneration();
+      const currentScope = getCurrentProjectScope();
       if (
         !docManager ||
-        !isAdapterGenerationCurrent(nextGeneration) ||
-        getCurrentProjectId() !== targetProject.id
+        !scopesMatch(currentScope, postActivationScope)
       ) {
         if (!docManager) {
           toast.error("PDF viewer is still initializing.");
@@ -103,13 +113,10 @@ export function useEnsureUploadProject({
     },
     [
       activateProject,
-      apiUrl,
-      createProject,
+      createProjectWithoutActivation,
       docManagerRef,
-      getAdapterGeneration,
-      getCurrentProjectId,
-      isAdapterGenerationCurrent,
-      projectId,
+      getCurrentProjectScope,
+      projectScope,
       waitForDocumentManager,
     ],
   );

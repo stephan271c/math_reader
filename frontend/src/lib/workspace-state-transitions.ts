@@ -1,9 +1,7 @@
 import type {
-  ClearPendingSelectionDocumentIdentity,
-  LocalUploadDraft,
   PersistedProjectWorkspaceState,
   PersistedWorkspaceState,
-  WorkspaceTransientState,
+  ProjectWorkspacePreferences,
 } from "./workspace-state-types";
 
 export const EMPTY_PROJECT_WORKSPACE: PersistedProjectWorkspaceState = {
@@ -16,17 +14,6 @@ export const EMPTY_PROJECT_WORKSPACE: PersistedProjectWorkspaceState = {
 export const initialPersistedState: PersistedWorkspaceState = {
   activeProjectId: null,
   projects: {},
-};
-
-export const initialTransientState: WorkspaceTransientState = {
-  viewerState: {
-    openDocumentIds: [],
-    activeDocumentId: null,
-    documents: {},
-  },
-  currentPageByDocument: {},
-  pendingSelection: null,
-  localUploadsById: {},
 };
 
 export function hasText(value: unknown): value is string {
@@ -45,13 +32,6 @@ export function requireDocumentWorkspaceId(documentId: string): string {
     throw new Error("Workspace document ID is required.");
   }
   return documentId.trim();
-}
-
-export function requireLocalUploadTempId(tempId: string): string {
-  if (!hasText(tempId)) {
-    throw new Error("Local upload temp ID is required.");
-  }
-  return tempId.trim();
 }
 
 export function uniqueTextValues(values: unknown): string[] {
@@ -165,7 +145,9 @@ export function filterProjectWorkspaceDocuments(
   };
 }
 
-export function normalizeWorkspaceState(value: unknown): PersistedWorkspaceState {
+export function normalizeWorkspaceState(
+  value: unknown,
+): PersistedWorkspaceState {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { ...initialPersistedState };
   }
@@ -316,48 +298,123 @@ export function withoutDocumentPage(
   return next;
 }
 
-export function pendingSelectionMatchesDocument(
-  pendingSelection: WorkspaceTransientState["pendingSelection"],
-  identity: ClearPendingSelectionDocumentIdentity,
-): boolean {
-  if (!pendingSelection) {
-    return false;
-  }
-  const viewerDocumentId = hasText(identity.viewerDocumentId)
-    ? identity.viewerDocumentId.trim()
-    : null;
-  const backendDocumentId = hasText(identity.backendDocumentId)
-    ? identity.backendDocumentId.trim()
-    : null;
-  if (
-    viewerDocumentId &&
-    pendingSelection.identity.viewerDocumentId === viewerDocumentId
-  ) {
-    return true;
-  }
-  return (
-    Boolean(backendDocumentId) &&
-    pendingSelection.identity.type === "backend" &&
-    pendingSelection.identity.backendDocumentId === backendDocumentId
+export function projectWorkspaceWithOpenDocumentIds(
+  current: PersistedProjectWorkspaceState | undefined,
+  documentIds: readonly unknown[],
+): PersistedProjectWorkspaceState {
+  const normalized = normalizeProjectWorkspaceState(
+    current ?? EMPTY_PROJECT_WORKSPACE,
   );
-}
+  const openDocumentIds = uniqueTextValues(documentIds);
+  const pageByDocumentId: Record<string, number> = {};
 
-export function clearLocalUploadsForDocument(
-  localUploadsById: Record<string, LocalUploadDraft>,
-  identity: ClearPendingSelectionDocumentIdentity,
-): Record<string, LocalUploadDraft> {
-  const viewerDocumentId = hasText(identity.viewerDocumentId)
-    ? identity.viewerDocumentId.trim()
-    : null;
-  const next = { ...localUploadsById };
-  let changed = false;
-  for (const [tempId, draft] of Object.entries(localUploadsById)) {
-    if (tempId === viewerDocumentId || draft.tempId === viewerDocumentId) {
-      delete next[tempId];
-      changed = true;
+  for (const documentId of openDocumentIds) {
+    const pageNumber = normalized.pageByDocumentId[documentId];
+    if (isValidWorkspacePageNumber(pageNumber)) {
+      pageByDocumentId[documentId] = pageNumber;
     }
   }
-  return changed ? next : localUploadsById;
+
+  return {
+    ...normalized,
+    openDocumentIds,
+    activeDocumentId: resolveActiveDocumentId(
+      openDocumentIds,
+      normalized.activeDocumentId,
+    ),
+    pageByDocumentId,
+  };
+}
+
+export function projectWorkspaceFromPreferences(
+  preferences: ProjectWorkspacePreferences,
+): PersistedProjectWorkspaceState {
+  const openDocumentIds = uniqueTextValues(preferences.openDocumentIds);
+  const normalizedPageByDocumentId = normalizePageByDocumentId(
+    preferences.pageByDocumentId,
+  );
+  const pageByDocumentId: Record<string, number> = {};
+
+  for (const documentId of openDocumentIds) {
+    const pageNumber = normalizedPageByDocumentId[documentId];
+    if (isValidWorkspacePageNumber(pageNumber)) {
+      pageByDocumentId[documentId] = pageNumber;
+    }
+  }
+
+  return {
+    openDocumentIds,
+    activeDocumentId: resolveActiveDocumentId(
+      openDocumentIds,
+      preferences.activeDocumentId,
+    ),
+    pageByDocumentId,
+    updatedAt: "",
+  };
+}
+
+export function projectWorkspaceWithActiveDocumentId(
+  current: PersistedProjectWorkspaceState | undefined,
+  documentId: string | null,
+): PersistedProjectWorkspaceState {
+  const normalized = normalizeProjectWorkspaceState(
+    current ?? EMPTY_PROJECT_WORKSPACE,
+  );
+  const trimmedDocumentId = hasText(documentId) ? documentId.trim() : null;
+  return {
+    ...normalized,
+    activeDocumentId:
+      trimmedDocumentId &&
+      normalized.openDocumentIds.includes(trimmedDocumentId)
+        ? trimmedDocumentId
+        : null,
+  };
+}
+
+export function projectWorkspaceWithDocumentPage(
+  current: PersistedProjectWorkspaceState | undefined,
+  documentId: string,
+  pageNumber: number,
+): PersistedProjectWorkspaceState {
+  const normalized = normalizeProjectWorkspaceState(
+    current ?? EMPTY_PROJECT_WORKSPACE,
+  );
+  const trimmedDocumentId = hasText(documentId) ? documentId.trim() : null;
+  if (
+    !trimmedDocumentId ||
+    !normalized.openDocumentIds.includes(trimmedDocumentId) ||
+    !isValidWorkspacePageNumber(pageNumber)
+  ) {
+    return normalized;
+  }
+
+  return {
+    ...normalized,
+    pageByDocumentId: {
+      ...normalized.pageByDocumentId,
+      [trimmedDocumentId]: pageNumber,
+    },
+  };
+}
+
+export function projectWorkspaceWithoutDocumentPage(
+  current: PersistedProjectWorkspaceState | undefined,
+  documentId: string,
+): PersistedProjectWorkspaceState {
+  const normalized = normalizeProjectWorkspaceState(
+    current ?? EMPTY_PROJECT_WORKSPACE,
+  );
+  if (!hasText(documentId)) {
+    return normalized;
+  }
+
+  return {
+    ...normalized,
+    pageByDocumentId: withoutDocumentPage(
+      normalized.pageByDocumentId,
+      documentId.trim(),
+    ),
+  };
 }
 
 export function partializeWorkspaceState(

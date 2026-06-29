@@ -5,9 +5,6 @@ import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import {
-  applyLocalUploadFailed,
-  applyLocalUploadStarted,
-  applyLocalUploadSynced,
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
@@ -57,27 +54,12 @@ type AutosaveControls = ReturnType<typeof useAnnotationAutosave>;
 type AutosaveUploadStatus = "uploading" | "error" | "synced";
 
 function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
-  const options = {
+  void uploadState;
+  return createLocalUploadViewerDocumentSnapshot({
     viewerId: "doc-1",
     name: "Document.pdf",
     status: "loaded" as const,
     error: null,
-  };
-  if (uploadState === "synced") {
-    return createLocalUploadViewerDocumentSnapshot({
-      ...options,
-      upload: { status: "synced", backendDocumentId: "backend-doc-1" },
-    });
-  }
-  if (uploadState === "error") {
-    return createLocalUploadViewerDocumentSnapshot({
-      ...options,
-      upload: { status: "error", message: "Upload failed." },
-    });
-  }
-  return createLocalUploadViewerDocumentSnapshot({
-    ...options,
-    upload: { status: "uploading" },
   });
 }
 
@@ -124,6 +106,11 @@ export function createAutosaveHarness({
     },
   };
   const viewerDocumentsRef = createRef(viewerState.documents);
+  let localUploadBackendDocumentIds: Record<string, string> =
+    uploadState === "synced" ? { "doc-1": "backend-doc-1" } : {};
+  const localUploadBackendDocumentIdsRef = createRef(
+    localUploadBackendDocumentIds,
+  );
   const annotationAutosaveRef =
     createRef<AnnotationAutosaveCapabilities | null>(
       annotation && exportApi ? { annotation, exportApi } : null,
@@ -145,6 +132,7 @@ export function createAutosaveHarness({
       clearDocumentHighlights,
       highlightRefs: highlightRefsRef,
       restoreDocumentHighlights,
+      localUploadBackendDocumentIdsRef,
       viewerState,
       viewerDocumentsRef,
     });
@@ -170,12 +158,15 @@ export function createAutosaveHarness({
             name: "Replacement.pdf",
             status: "loaded",
             error: null,
-            upload: { status: "synced", backendDocumentId },
           }),
         },
       };
+      localUploadBackendDocumentIds = { "doc-1": backendDocumentId };
+      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
     },
     replaceCurrentDocument: (backendDocumentId) => {
+      localUploadBackendDocumentIds = { "doc-1": backendDocumentId };
+      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
       rerender({
         ...viewerState,
         documents: {
@@ -185,7 +176,6 @@ export function createAutosaveHarness({
             name: "Replacement.pdf",
             status: "loaded",
             error: null,
-            upload: { status: "synced", backendDocumentId },
           }),
         },
       });
@@ -196,20 +186,15 @@ export function createAutosaveHarness({
     },
     setUploadStatus: (status) => {
       if (status === "synced") {
-        rerender(applyLocalUploadSynced(viewerState, "doc-1", "backend-doc-1"));
-        return;
+        localUploadBackendDocumentIds = { "doc-1": "backend-doc-1" };
+      } else {
+        localUploadBackendDocumentIds = {};
       }
-      if (status === "error") {
-        rerender(applyLocalUploadFailed(viewerState, "doc-1", "Upload failed."));
-        return;
-      }
-      rerender(
-        applyLocalUploadStarted(
-          viewerState,
-          "doc-1",
-          undefined,
-        ),
-      );
+      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
+      rerender({
+        ...viewerState,
+        documents: { ...viewerState.documents },
+      });
     },
   };
 }

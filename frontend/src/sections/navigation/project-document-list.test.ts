@@ -13,6 +13,10 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import type {
+  LocalUploadListState,
+  LocalUploadListStateByTempId,
+} from "@/sections/pdf-viewer/upload/local-upload-types";
 import { ProjectDocumentList } from "./project-document-list";
 import {
   buildLocalDocumentListItems,
@@ -34,6 +38,13 @@ function documentFixture(id: string): DocumentRead {
     title: `${id}.pdf`,
     updated_at: "2026-01-01T00:00:00.000Z",
   };
+}
+
+function localUploadListState(
+  tempId: string,
+  state: LocalUploadListState,
+): LocalUploadListStateByTempId {
+  return { [tempId]: state };
 }
 
 function projectDocumentListProps(
@@ -67,7 +78,6 @@ test("getLocalViewerDocuments returns open local documents with snapshots", () =
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading" },
       }),
     },
   };
@@ -127,7 +137,6 @@ test("getLocalViewerDocuments excludes project documents from local cards", () =
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "uploading" },
       }),
     },
   };
@@ -151,13 +160,17 @@ test("getLocalViewerDocuments excludes synced local uploads linked to project do
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "synced", backendDocumentId: "doc-1" },
       }),
     },
   };
 
   assert.deepEqual(
     getLocalViewerDocuments({
+      localUploadListStateByTempId: localUploadListState("temp-1", {
+        backendDocumentId: "doc-1",
+        canRetry: false,
+        status: "synced",
+      }),
       projectDocuments: [documentFixture("doc-1")],
       viewerState,
     }),
@@ -189,6 +202,10 @@ test("ProjectDocumentList renders valid local document cards", () => {
     createElement(
       ProjectDocumentList,
       projectDocumentListProps({
+        localUploadListStateByTempId: localUploadListState("temp-1", {
+          canRetry: false,
+          status: "uploading",
+        }),
         viewerState: {
           openDocumentIds: ["temp-1"],
           activeDocumentId: "temp-1",
@@ -198,7 +215,6 @@ test("ProjectDocumentList renders valid local document cards", () => {
               name: "Local.pdf",
               status: "loaded",
               error: null,
-              upload: { status: "uploading" },
             }),
           },
         },
@@ -224,7 +240,6 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
         name: "Project.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "synced", backendDocumentId: "doc-1" },
       }),
     },
   };
@@ -233,6 +248,11 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
     activateDocument: (documentId) => activatedDocumentIds.push(documentId),
     closeDocument: (documentId) => closedDocumentIds.push(documentId),
     isReady: true,
+    localUploadListStateByTempId: localUploadListState("temp-1", {
+      backendDocumentId: "doc-1",
+      canRetry: false,
+      status: "synced",
+    }),
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
@@ -362,9 +382,7 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
 
   item.retryActions[0]?.onClick?.();
 
-  assert.deepEqual(retryRequests, [
-    { type: "retry-ocr", documentId: "doc-1" },
-  ]);
+  assert.deepEqual(retryRequests, [{ type: "retry-ocr", documentId: "doc-1" }]);
 });
 
 test("documentProcessingRetryIntentsForDocument resolves retryable UI statuses explicitly", () => {
@@ -412,7 +430,6 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "error", message: "Upload failed" },
       }),
     },
   };
@@ -420,6 +437,11 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
   const [item] = buildLocalDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
+    localUploadListStateByTempId: localUploadListState("temp-1", {
+      canRetry: true,
+      errorMessage: "Upload failed",
+      status: "error",
+    }),
     projectDocuments: [],
     retryUpload: (documentId) => retriedDocumentIds.push(documentId),
     viewerState,

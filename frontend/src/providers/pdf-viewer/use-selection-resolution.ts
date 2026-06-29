@@ -26,83 +26,169 @@ import {
   backendDocumentIdForViewerId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
 import type {
   EmbedPdfFormattedSelection,
   EmbedPdfSelectionCapability,
 } from "./embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./types";
 
+const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
+  current: {},
+} satisfies RefObject<Record<string, string>>;
+
 interface UseSelectionResolutionOptions {
   apiUrl: string;
+  clearPendingSelectionForDocument: (
+    identity: ClearPendingSelectionDocumentIdentity,
+  ) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   highlightOpenDocumentRegions: (
     documentId: string,
     regions: DrawableHighlightRegion[],
   ) => void;
+  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
+interface SelectionRequestIdentity {
+  backendDocumentId: string | null;
+  viewerDocumentId: string;
+}
+
+function normalizedText(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : null;
+}
+
+function selectionRequestMatchesDocument(
+  request: SelectionRequestIdentity,
+  target: SelectionRequestIdentity,
+): boolean {
+  if (
+    target.viewerDocumentId &&
+    request.viewerDocumentId === target.viewerDocumentId
+  ) {
+    return true;
+  }
+
+  return Boolean(
+    target.backendDocumentId &&
+    request.backendDocumentId === target.backendDocumentId,
+  );
+}
+
 export function useSelectionResolution({
   apiUrl,
+  clearPendingSelectionForDocument,
   clearDocumentHighlights,
   highlightOpenDocumentRegions,
+  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   setPendingSelection,
   viewerDocumentsRef,
 }: UseSelectionResolutionOptions) {
   const selectionRequestRef = useRef(0);
+  const activeSelectionRequestRef = useRef<
+    (SelectionRequestIdentity & { requestId: number }) | null
+  >(null);
 
-  const beginSelectionRequest = useCallback(() => {
-    const requestId = selectionRequestRef.current + 1;
-    selectionRequestRef.current = requestId;
-    return requestId;
-  }, []);
+  const documentIdentityForViewerDocumentId = useCallback(
+    (documentId: string): SelectionRequestIdentity => {
+      const viewerDocumentId = normalizedText(documentId);
+
+      return {
+        backendDocumentId: viewerDocumentId
+          ? backendDocumentIdForViewerId(
+              { documents: viewerDocumentsRef.current },
+              viewerDocumentId,
+              {
+                localUploadBackendDocumentIds:
+                  localUploadBackendDocumentIdsRef.current,
+              },
+            )
+          : null,
+        viewerDocumentId: viewerDocumentId ?? documentId,
+      };
+    },
+    [localUploadBackendDocumentIdsRef, viewerDocumentsRef],
+  );
+
+  const beginSelectionRequest = useCallback(
+    (identity: SelectionRequestIdentity) => {
+      const requestId = selectionRequestRef.current + 1;
+      selectionRequestRef.current = requestId;
+      activeSelectionRequestRef.current = { requestId, ...identity };
+      return requestId;
+    },
+    [],
+  );
+
+  const updateActiveSelectionRequestIdentity = useCallback(
+    (requestId: number, identity: SelectionRequestIdentity) => {
+      const activeRequest = activeSelectionRequestRef.current;
+      if (
+        selectionRequestRef.current !== requestId ||
+        !activeRequest ||
+        activeRequest.requestId !== requestId
+      ) {
+        return;
+      }
+
+      activeSelectionRequestRef.current = { requestId, ...identity };
+    },
+    [],
+  );
 
   const cancelPendingSelectionRequests = useCallback(() => {
+    activeSelectionRequestRef.current = null;
     selectionRequestRef.current += 1;
   }, []);
+
+  const cancelPendingSelectionRequestForDocument = useCallback(
+    (identity: SelectionRequestIdentity) => {
+      const activeRequest = activeSelectionRequestRef.current;
+      if (
+        activeRequest &&
+        selectionRequestMatchesDocument(activeRequest, identity)
+      ) {
+        cancelPendingSelectionRequests();
+      }
+    },
+    [cancelPendingSelectionRequests],
+  );
+
+  const identityForActiveSelectionRequest = useCallback(
+    (
+      requestId: number,
+      fallbackViewerDocumentId: string,
+    ): SelectionRequestIdentity => {
+      const activeRequest = activeSelectionRequestRef.current;
+      if (activeRequest?.requestId === requestId) {
+        return {
+          backendDocumentId: activeRequest.backendDocumentId,
+          viewerDocumentId: activeRequest.viewerDocumentId,
+        };
+      }
+
+      return documentIdentityForViewerDocumentId(fallbackViewerDocumentId);
+    },
+    [documentIdentityForViewerDocumentId],
+  );
+
+  const beginActiveSelectionRequest = useCallback(
+    (documentId: string) => {
+      return beginSelectionRequest(
+        documentIdentityForViewerDocumentId(documentId),
+      );
+    },
+    [beginSelectionRequest, documentIdentityForViewerDocumentId],
+  );
 
   const isActiveSelectionRequest = useCallback(
     (requestId: number) => selectionRequestRef.current === requestId,
     [],
-  );
-
-  const clearPendingSelectionForDocument = useCallback(
-    (viewerDocumentId: string) => {
-      cancelPendingSelectionRequests();
-      clearDocumentHighlights({
-        type: "viewer",
-        viewerDocumentId,
-      });
-      const backendDocumentId = backendDocumentIdForViewerId(
-        { documents: viewerDocumentsRef.current },
-        viewerDocumentId,
-      );
-      setPendingSelection((current) => {
-        if (!current) {
-          return current;
-        }
-
-        if (current.identity.viewerDocumentId === viewerDocumentId) {
-          return null;
-        }
-
-        if (
-          current.identity.type === "backend" &&
-          current.identity.backendDocumentId === backendDocumentId
-        ) {
-          return null;
-        }
-
-        return current;
-      });
-    },
-    [
-      cancelPendingSelectionRequests,
-      clearDocumentHighlights,
-      setPendingSelection,
-      viewerDocumentsRef,
-    ],
   );
 
   const syncPendingSelection = useCallback(
@@ -112,11 +198,17 @@ export function useSelectionResolution({
       hasSelection: boolean,
     ) => {
       if (!hasSelection) {
-        clearPendingSelectionForDocument(documentId);
+        const identity = documentIdentityForViewerDocumentId(documentId);
+        cancelPendingSelectionRequestForDocument(identity);
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId: identity.viewerDocumentId,
+        });
+        clearPendingSelectionForDocument(identity);
         return;
       }
 
-      const requestId = beginSelectionRequest();
+      const requestId = beginActiveSelectionRequest(documentId);
 
       let formattedSelections: EmbedPdfFormattedSelection[];
       let textSegments: string[];
@@ -126,7 +218,16 @@ export function useSelectionResolution({
         textSegments = await scope.getSelectedText().toPromise();
       } catch {
         if (isActiveSelectionRequest(requestId)) {
-          clearPendingSelectionForDocument(documentId);
+          const identity = identityForActiveSelectionRequest(
+            requestId,
+            documentId,
+          );
+          cancelPendingSelectionRequests();
+          clearDocumentHighlights({
+            type: "viewer",
+            viewerDocumentId: identity.viewerDocumentId,
+          });
+          clearPendingSelectionForDocument(identity);
         }
         return;
       }
@@ -145,20 +246,46 @@ export function useSelectionResolution({
         );
       } catch {
         if (isActiveSelectionRequest(requestId)) {
-          clearPendingSelectionForDocument(documentId);
+          const identity = identityForActiveSelectionRequest(
+            requestId,
+            documentId,
+          );
+          cancelPendingSelectionRequests();
+          clearDocumentHighlights({
+            type: "viewer",
+            viewerDocumentId: identity.viewerDocumentId,
+          });
+          clearPendingSelectionForDocument(identity);
         }
         return;
       }
 
       if (!rawSelection) {
-        clearPendingSelectionForDocument(documentId);
+        const identity = identityForActiveSelectionRequest(
+          requestId,
+          documentId,
+        );
+        cancelPendingSelectionRequests();
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId: identity.viewerDocumentId,
+        });
+        clearPendingSelectionForDocument(identity);
         return;
       }
 
       const backendDocumentId = backendDocumentIdForViewerId(
         { documents: viewerDocumentsRef.current },
         documentId,
+        {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
       );
+      updateActiveSelectionRequestIdentity(requestId, {
+        backendDocumentId,
+        viewerDocumentId: rawSelection.identity.viewerDocumentId,
+      });
       if (!backendDocumentId) {
         clearDocumentHighlights({
           type: "viewer",
@@ -249,19 +376,25 @@ export function useSelectionResolution({
     },
     [
       apiUrl,
-      beginSelectionRequest,
+      beginActiveSelectionRequest,
+      cancelPendingSelectionRequestForDocument,
+      cancelPendingSelectionRequests,
       clearDocumentHighlights,
       clearPendingSelectionForDocument,
+      documentIdentityForViewerDocumentId,
       highlightOpenDocumentRegions,
+      identityForActiveSelectionRequest,
       isActiveSelectionRequest,
+      localUploadBackendDocumentIdsRef,
       setPendingSelection,
+      updateActiveSelectionRequestIdentity,
       viewerDocumentsRef,
     ],
   );
 
   return {
+    cancelPendingSelectionRequestForDocument,
     cancelPendingSelectionRequests,
-    clearPendingSelectionForDocument,
     syncPendingSelection,
   };
 }

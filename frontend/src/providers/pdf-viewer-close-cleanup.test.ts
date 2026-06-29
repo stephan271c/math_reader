@@ -1,13 +1,21 @@
+import "@/test/dom-test-setup";
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, type RefObject } from "react";
+import { createElement, useEffect, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
-import { renderToString } from "react-dom/server";
+import { act, render, waitFor } from "@testing-library/react";
 
 import {
+  createPendingSelection,
+  type PendingSelection,
+} from "@/lib/chat-scope";
+import {
+  createViewerDocumentFromLoadSnapshot,
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
+  upsertViewerDocument,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
@@ -20,15 +28,19 @@ import type {
   PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
+import { createViewerCloseEventGate } from "./pdf-viewer/viewer-close-event-gate";
 import { useViewerDocumentControls } from "./pdf-viewer/use-viewer-document-controls";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
-import { createRef } from "./pdf-viewer-test-utils";
+import {
+  applyViewerActiveDocument,
+  applyViewerClosedDocument,
+} from "./pdf-viewer/viewer-runtime-state";
+import { useWorkspacePersistence } from "./pdf-viewer/use-workspace-persistence";
+import { createRef, documentFixture } from "./pdf-viewer-test-utils";
+import { SelectionProvider, useSelection } from "./selection";
 
 type ClosedDocumentListener = Parameters<
   DocumentManagerCapability["onDocumentClosed"]
->[0];
-type OpenedDocumentListener = Parameters<
-  DocumentManagerCapability["onDocumentOpened"]
 >[0];
 
 function createDocumentManager(
@@ -77,23 +89,45 @@ function openDocumentState(document: EmbedPdfDocumentState): ViewerState {
 
 function renderCloseHarness({
   bufferCacheRef,
+  cancelPendingSelectionRequestForDocument = () => {},
   clearAnnotationAutosaveState,
   clearDocumentHighlights,
   clearDocumentPageRestoreRuntime,
+  clearPendingSelectionForDocument,
   docManager,
+  initialCurrentPageByDocument = {},
+  initialPendingSelection,
   initialViewerState,
+  localUploadBackendDocumentIds = {},
   syncFromManagerOverride,
+  useProviderPendingSelection = false,
 }: {
   bufferCacheRef: RefObject<Map<string, ArrayBuffer>>;
+  cancelPendingSelectionRequestForDocument?: (identity: {
+    backendDocumentId: string | null;
+    viewerDocumentId: string;
+  }) => void;
   clearAnnotationAutosaveState: (documentId: string) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   clearDocumentPageRestoreRuntime: (documentId: string) => void;
+  clearPendingSelectionForDocument?: (identity: {
+    backendDocumentId: string | null;
+    viewerDocumentId: string;
+  }) => void;
   docManager: DocumentManagerCapability;
+  initialCurrentPageByDocument?: Record<string, number>;
+  initialPendingSelection?: PendingSelection | null;
   initialViewerState: ViewerState;
+  localUploadBackendDocumentIds?: Record<string, string>;
   syncFromManagerOverride?: () => void;
+  useProviderPendingSelection?: boolean;
 }) {
-  const viewerStateRef = createRef(initialViewerState);
-  const viewerDocumentsRef = createRef(initialViewerState.documents);
+  let viewerState = initialViewerState;
+  let currentPageByDocument = initialCurrentPageByDocument;
+  let pendingSelection: PendingSelection | null = null;
+  let seededPendingSelection = false;
+  const viewerStateRef = createRef(viewerState);
+  const viewerDocumentsRef = createRef(viewerState.documents);
   const docManagerRef = createRef<DocumentManagerCapability | null>(null);
   const registry = createRegistry({
     "document-manager": plugin(docManager),
@@ -101,25 +135,60 @@ function renderCloseHarness({
   let registryControls!: ReturnType<typeof useViewerRegistry>;
   let documentControls!: ReturnType<typeof useViewerDocumentControls>;
 
-  const syncViewerStoreRefs = () => {
-    const viewerState = useWorkspaceStateStore.getState().viewerState;
+  const syncViewerRefs = () => {
     viewerStateRef.current = viewerState;
     viewerDocumentsRef.current = viewerState.documents;
   };
+  const commitViewerState = (next: ViewerState) => {
+    viewerState = next;
+    syncViewerRefs();
+  };
+  const commitCurrentPageByDocument = (next: Record<string, number>) => {
+    currentPageByDocument = next;
+  };
 
   function Harness() {
+    const {
+      clearPendingSelectionForDocument:
+        clearProviderPendingSelectionForDocument,
+      pendingSelection: providerPendingSelection,
+      setPendingSelection,
+    } = useSelection();
+
+    useEffect(() => {
+      if (initialPendingSelection === undefined || seededPendingSelection) {
+        return;
+      }
+      seededPendingSelection = true;
+      setPendingSelection(initialPendingSelection);
+    }, [setPendingSelection]);
+
+    useEffect(() => {
+      pendingSelection = providerPendingSelection;
+    }, [providerPendingSelection]);
+
     registryControls = useViewerRegistry({
       annotationAutosaveRef: createRef<AnnotationAutosaveCapabilities | null>(
         null,
       ),
       annotationRef: createRef<AnnotationCapability | null>(null),
+      cancelPendingSelectionRequestForDocument,
       clearAnnotationAutosaveState,
       clearDocumentPageRestoreRuntime,
       clearDocumentHighlights,
+      clearLocalUploadForDocument: () => {},
+      clearPendingSelectionForDocument:
+        clearPendingSelectionForDocument ??
+        (useProviderPendingSelection
+          ? clearProviderPendingSelectionForDocument
+          : () => {}),
       docManagerRef,
       exportRef: createRef<ExportCapability | null>(null),
       handleDocumentPageChange: () => {},
       hydratedProjectRef: createRef<string | null>(null),
+      localUploadBackendDocumentIdsRef: createRef(
+        localUploadBackendDocumentIds,
+      ),
       projectId: "project-1",
       restorePendingDocumentPage: () => false,
       scheduleAnnotationAutosave: () => {},
@@ -129,7 +198,26 @@ function renderCloseHarness({
       setIsReady: () => {},
       setSelectedDocumentIds: () => {},
       syncPendingSelection: async () => {},
-      syncViewerStoreRefs,
+      removeClosedViewerDocument: (documentId) => {
+        if (documentId in currentPageByDocument) {
+          const nextPageByDocument = { ...currentPageByDocument };
+          delete nextPageByDocument[documentId];
+          commitCurrentPageByDocument(nextPageByDocument);
+        }
+        commitViewerState(applyViewerClosedDocument(viewerState, documentId));
+      },
+      commitAdapterViewerState: commitViewerState,
+      upsertAdapterLoadSnapshot: (document) => {
+        commitViewerState(
+          upsertViewerDocument(
+            viewerState,
+            createViewerDocumentFromLoadSnapshot(
+              document,
+              viewerState.documents[document.id],
+            ),
+          ),
+        );
+      },
       viewerDocumentsRef,
       viewportRef: createRef<ViewportCapability | null>(null),
     });
@@ -137,22 +225,180 @@ function renderCloseHarness({
       bufferCacheRef,
       closeViewerDocument: registryControls.closeViewerDocument,
       docManagerRef,
+      setAdapterActiveDocument: (documentId) => {
+        commitViewerState(applyViewerActiveDocument(viewerState, documentId));
+      },
       syncFromManager:
         syncFromManagerOverride ?? registryControls.syncFromManager,
-      syncViewerStoreRefs,
       viewerStateRef,
     });
     return null;
   }
 
-  renderToString(createElement(Harness));
+  render(createElement(SelectionProvider, null, createElement(Harness)));
   registryControls.onViewerReady(registry);
 
   return {
     documentControls,
-    syncViewerStoreRefs,
+    getCurrentPageByDocument: () => currentPageByDocument,
+    getPendingSelection: () => pendingSelection,
+    getViewerState: () => viewerState,
+    syncViewerRefs,
   };
 }
+
+function renderWorkspacePersistenceHarness({
+  currentPageByDocument,
+  localUploadBackendDocumentIds = {},
+  projectDocuments,
+  projectId,
+  viewerState,
+}: {
+  currentPageByDocument: Record<string, number>;
+  localUploadBackendDocumentIds?: Record<string, string>;
+  projectDocuments: ReturnType<typeof documentFixture>[];
+  projectId: string;
+  viewerState: ViewerState;
+}) {
+  const hydratedProjectRef = createRef<string | null>(projectId);
+
+  function Harness({
+    nextCurrentPageByDocument,
+    nextViewerState,
+  }: {
+    nextCurrentPageByDocument: Record<string, number>;
+    nextViewerState: ViewerState;
+  }) {
+    useWorkspacePersistence({
+      currentPageByDocument: nextCurrentPageByDocument,
+      hydratedProjectRef,
+      localUploadBackendDocumentIds,
+      projectDocuments,
+      projectId,
+      viewerState: nextViewerState,
+    });
+    return null;
+  }
+
+  const view = render(
+    createElement(Harness, {
+      nextCurrentPageByDocument: currentPageByDocument,
+      nextViewerState: viewerState,
+    }),
+  );
+
+  return {
+    rerender: (next: {
+      currentPageByDocument: Record<string, number>;
+      viewerState: ViewerState;
+    }) => {
+      view.rerender(
+        createElement(Harness, {
+          nextCurrentPageByDocument: next.currentPageByDocument,
+          nextViewerState: next.viewerState,
+        }),
+      );
+    },
+  };
+}
+
+function assertProjectWorkspace(
+  projectId: string,
+  expected: {
+    activeDocumentId: string | null;
+    openDocumentIds: string[];
+    pageByDocumentId: Record<string, number>;
+  },
+) {
+  const workspace = useWorkspaceStateStore.getState().projects[projectId];
+  assert.ok(workspace);
+  assert.deepEqual(workspace.openDocumentIds, expected.openDocumentIds);
+  assert.equal(workspace.activeDocumentId, expected.activeDocumentId);
+  assert.deepEqual(workspace.pageByDocumentId, expected.pageByDocumentId);
+}
+
+test("viewer close event gate ignores repeated adapter close after fallback cleanup", () => {
+  const gate = createViewerCloseEventGate();
+  const identity = {
+    backendDocumentId: "backend-doc",
+    viewerDocumentId: "viewer-doc",
+  };
+
+  gate.beginManualClose(identity);
+  assert.equal(gate.completeManualCloseFallback(identity), identity);
+  assert.equal(
+    gate.consumeAdapterClose({
+      documentId: "viewer-doc",
+      hasViewerDocument: false,
+      isDocumentOpen: false,
+      normalizeClose: () => {
+        throw new Error("close should already be complete");
+      },
+    }),
+    null,
+  );
+});
+
+test("viewer close event gate preserves pre-close identity for manual close events", () => {
+  const gate = createViewerCloseEventGate();
+  const identity = {
+    backendDocumentId: "backend-doc",
+    viewerDocumentId: "viewer-doc",
+  };
+
+  gate.beginManualClose(identity);
+
+  assert.equal(
+    gate.consumeAdapterClose({
+      documentId: "viewer-doc",
+      hasViewerDocument: true,
+      isDocumentOpen: false,
+      normalizeClose: () => ({
+        backendDocumentId: null,
+        viewerDocumentId: "viewer-doc",
+      }),
+    }),
+    identity,
+  );
+});
+
+test("viewer close event gate allows adapter-owned closes for visible closed documents", () => {
+  const gate = createViewerCloseEventGate();
+  const identity = {
+    backendDocumentId: "backend-doc",
+    viewerDocumentId: "viewer-doc",
+  };
+
+  assert.equal(
+    gate.consumeAdapterClose({
+      documentId: "viewer-doc",
+      hasViewerDocument: true,
+      isDocumentOpen: false,
+      normalizeClose: () => identity,
+    }),
+    identity,
+  );
+  assert.equal(
+    gate.consumeAdapterClose({
+      documentId: "viewer-doc",
+      hasViewerDocument: true,
+      isDocumentOpen: false,
+      normalizeClose: () => identity,
+    }),
+    null,
+  );
+
+  gate.documentOpened("viewer-doc");
+  assert.equal(
+    gate.consumeAdapterClose({
+      documentId: "viewer-doc",
+      hasViewerDocument: true,
+      isDocumentOpen: true,
+      normalizeClose: () => identity,
+    }),
+    null,
+  );
+});
 
 test("manual close removes viewer state and clears transient document state", async () => {
   const documentId = "backend-doc";
@@ -199,8 +445,6 @@ test("manual close removes viewer state and clears transient document state", as
     },
   });
   useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [documentId]: 7 },
     projects: {
       "project-1": {
         openDocumentIds: [documentId],
@@ -210,7 +454,7 @@ test("manual close removes viewer state and clears transient document state", as
       },
     },
   });
-  const { documentControls } = renderCloseHarness({
+  const { documentControls, getViewerState } = renderCloseHarness({
     bufferCacheRef,
     clearAnnotationAutosaveState: (closedDocumentId) => {
       clearedAutosave.push(closedDocumentId);
@@ -227,17 +471,86 @@ test("manual close removes viewer state and clears transient document state", as
 
   await documentControls.closeDocument(documentId);
 
-  const state = useWorkspaceStateStore.getState();
   assert.equal(bufferCacheRef.current.has(documentId), false);
   assert.deepEqual(clearedHighlights, [
     { type: "viewer", viewerDocumentId: documentId },
   ]);
   assert.deepEqual(clearedAutosave, [documentId]);
   assert.deepEqual(clearedPageRuntime, [documentId]);
-  assert.deepEqual(state.viewerState.openDocumentIds, []);
-  assert.equal(state.viewerState.documents[documentId], undefined);
-  assert.equal(state.currentPageByDocument[documentId], undefined);
-  assert.equal(state.projects["project-1"], undefined);
+  assert.deepEqual(getViewerState().openDocumentIds, []);
+  assert.equal(getViewerState().documents[documentId], undefined);
+});
+
+test("manual close clears provider pending selection for the closed document", async () => {
+  const documentId = "backend-doc";
+  const pendingSelection = createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId: documentId,
+      viewerDocumentId: documentId,
+    },
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 0, x1: 1, y0: 0, y1: 1 }],
+      },
+    ],
+    text: "Selected text",
+  });
+  const bufferCacheRef = createRef(
+    new Map<string, ArrayBuffer>([[documentId, new ArrayBuffer(3)]]),
+  );
+  let open = true;
+  const initialViewerState = openDocumentState({
+    id: documentId,
+    name: "Backend.pdf",
+    status: "loaded",
+    error: null,
+  });
+  const docManager = createDocumentManager({
+    closeDocument: (closedDocumentId) => ({
+      toPromise: async () => {
+        assert.equal(closedDocumentId, documentId);
+        open = false;
+      },
+    }),
+    getActiveDocumentId: () => (open ? documentId : null),
+    getDocumentOrder: () => (open ? [documentId] : []),
+    getOpenDocuments: () =>
+      open
+        ? [
+            {
+              id: documentId,
+              name: "Backend.pdf",
+              status: "loaded",
+              error: null,
+            },
+          ]
+        : [],
+    isDocumentOpen: (candidateId) => open && candidateId === documentId,
+  });
+  const { documentControls, getPendingSelection } = renderCloseHarness({
+    bufferCacheRef,
+    clearAnnotationAutosaveState: () => {},
+    clearDocumentHighlights: () => {},
+    clearDocumentPageRestoreRuntime: () => {},
+    docManager,
+    initialPendingSelection: pendingSelection,
+    initialViewerState,
+    useProviderPendingSelection: true,
+  });
+
+  await waitFor(() => {
+    assert.equal(getPendingSelection(), pendingSelection);
+  });
+
+  await act(async () => {
+    await documentControls.closeDocument(documentId);
+  });
+
+  await waitFor(() => {
+    assert.equal(getPendingSelection(), null);
+  });
 });
 
 test("manual close performs the same observable cleanup when the adapter omits a close event", async () => {
@@ -278,8 +591,6 @@ test("manual close performs the same observable cleanup when the adapter omits a
     isDocumentOpen: (candidateId) => open && candidateId === documentId,
   });
   useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [documentId]: 5 },
     projects: {
       "project-1": {
         openDocumentIds: [documentId],
@@ -289,7 +600,7 @@ test("manual close performs the same observable cleanup when the adapter omits a
       },
     },
   });
-  const { documentControls } = renderCloseHarness({
+  const { documentControls, getViewerState } = renderCloseHarness({
     bufferCacheRef,
     clearAnnotationAutosaveState: (closedDocumentId) => {
       clearedAutosave.push(closedDocumentId);
@@ -306,201 +617,14 @@ test("manual close performs the same observable cleanup when the adapter omits a
 
   await documentControls.closeDocument(documentId);
 
-  const state = useWorkspaceStateStore.getState();
   assert.equal(bufferCacheRef.current.has(documentId), false);
   assert.deepEqual(clearedHighlights, [
     { type: "viewer", viewerDocumentId: documentId },
   ]);
   assert.deepEqual(clearedAutosave, [documentId]);
   assert.deepEqual(clearedPageRuntime, [documentId]);
-  assert.deepEqual(state.viewerState.openDocumentIds, []);
-  assert.equal(state.viewerState.documents[documentId], undefined);
-  assert.equal(state.currentPageByDocument[documentId], undefined);
-  assert.equal(state.projects["project-1"], undefined);
-});
-
-test("manual close cleanup remains idempotent when the adapter emits a delayed close event", async () => {
-  const documentId = "backend-doc";
-  const bufferCacheRef = createRef(
-    new Map<string, ArrayBuffer>([[documentId, new ArrayBuffer(3)]]),
-  );
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
-  let open = true;
-  const listeners: { closed?: ClosedDocumentListener } = {};
-  const initialViewerState = openDocumentState({
-    id: documentId,
-    name: "Backend.pdf",
-    status: "loaded",
-    error: null,
-  });
-  const docManager = createDocumentManager({
-    closeDocument: (closedDocumentId) => ({
-      toPromise: async () => {
-        assert.equal(closedDocumentId, documentId);
-        open = false;
-      },
-    }),
-    getActiveDocumentId: () => (open ? documentId : null),
-    getDocumentOrder: () => (open ? [documentId] : []),
-    getOpenDocuments: () =>
-      open
-        ? [
-            {
-              id: documentId,
-              name: "Backend.pdf",
-              status: "loaded",
-              error: null,
-            },
-          ]
-        : [],
-    isDocumentOpen: (candidateId) => open && candidateId === documentId,
-    onDocumentClosed: (listener) => {
-      listeners.closed = listener;
-      return () => {};
-    },
-  });
-  useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [documentId]: 5 },
-    projects: {
-      "project-1": {
-        openDocumentIds: [documentId],
-        activeDocumentId: documentId,
-        pageByDocumentId: { [documentId]: 5 },
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    },
-  });
-  const { documentControls } = renderCloseHarness({
-    bufferCacheRef,
-    clearAnnotationAutosaveState: (closedDocumentId) => {
-      clearedAutosave.push(closedDocumentId);
-    },
-    clearDocumentHighlights: (target) => {
-      clearedHighlights.push(target);
-    },
-    clearDocumentPageRestoreRuntime: (closedDocumentId) => {
-      clearedPageRuntime.push(closedDocumentId);
-    },
-    docManager,
-    initialViewerState,
-  });
-
-  await documentControls.closeDocument(documentId);
-  assert.ok(listeners.closed);
-  listeners.closed(documentId);
-
-  assert.deepEqual(clearedHighlights, [
-    { type: "viewer", viewerDocumentId: documentId },
-  ]);
-  assert.deepEqual(clearedAutosave, [documentId]);
-  assert.deepEqual(clearedPageRuntime, [documentId]);
-  assert.equal(bufferCacheRef.current.has(documentId), false);
-});
-
-test("delayed close events do not clean up a same-id document reopened after fallback cleanup", async () => {
-  const documentId = "backend-doc";
-  const bufferCacheRef = createRef(
-    new Map<string, ArrayBuffer>([[documentId, new ArrayBuffer(3)]]),
-  );
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
-  let open = true;
-  const listeners: {
-    closed?: ClosedDocumentListener;
-    opened?: OpenedDocumentListener;
-  } = {};
-  const initialViewerState = openDocumentState({
-    id: documentId,
-    name: "Backend.pdf",
-    status: "loaded",
-    error: null,
-  });
-  const docManager = createDocumentManager({
-    closeDocument: (closedDocumentId) => ({
-      toPromise: async () => {
-        assert.equal(closedDocumentId, documentId);
-        open = false;
-      },
-    }),
-    getActiveDocumentId: () => (open ? documentId : null),
-    getDocumentOrder: () => (open ? [documentId] : []),
-    getOpenDocuments: () =>
-      open
-        ? [
-            {
-              id: documentId,
-              name: "Reopened.pdf",
-              status: "loaded",
-              error: null,
-            },
-          ]
-        : [],
-    isDocumentOpen: (candidateId) => open && candidateId === documentId,
-    onDocumentClosed: (listener) => {
-      listeners.closed = listener;
-      return () => {};
-    },
-    onDocumentOpened: (listener) => {
-      listeners.opened = listener;
-      return () => {};
-    },
-  });
-  useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [documentId]: 5 },
-    projects: {
-      "project-1": {
-        openDocumentIds: [documentId],
-        activeDocumentId: documentId,
-        pageByDocumentId: { [documentId]: 5 },
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    },
-  });
-  const { documentControls } = renderCloseHarness({
-    bufferCacheRef,
-    clearAnnotationAutosaveState: (closedDocumentId) => {
-      clearedAutosave.push(closedDocumentId);
-    },
-    clearDocumentHighlights: (target) => {
-      clearedHighlights.push(target);
-    },
-    clearDocumentPageRestoreRuntime: (closedDocumentId) => {
-      clearedPageRuntime.push(closedDocumentId);
-    },
-    docManager,
-    initialViewerState,
-  });
-
-  await documentControls.closeDocument(documentId);
-  open = true;
-  assert.ok(listeners.opened);
-  listeners.opened({
-    id: documentId,
-    name: "Reopened.pdf",
-    status: "loaded",
-    error: null,
-  });
-  assert.ok(listeners.closed);
-  listeners.closed(documentId);
-
-  assert.deepEqual(clearedHighlights, [
-    { type: "viewer", viewerDocumentId: documentId },
-  ]);
-  assert.deepEqual(clearedAutosave, [documentId]);
-  assert.deepEqual(clearedPageRuntime, [documentId]);
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().viewerState.openDocumentIds,
-    [documentId],
-  );
-  assert.equal(
-    useWorkspaceStateStore.getState().viewerState.documents[documentId]?.name,
-    "Reopened.pdf",
-  );
+  assert.deepEqual(getViewerState().openDocumentIds, []);
+  assert.equal(getViewerState().documents[documentId], undefined);
 });
 
 test("close cleanup uses the pre-close backend identity for synced local uploads", async () => {
@@ -509,6 +633,14 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
   const bufferCacheRef = createRef(
     new Map<string, ArrayBuffer>([[viewerDocumentId, new ArrayBuffer(3)]]),
   );
+  const clearedPendingSelectionIdentities: Array<{
+    backendDocumentId: string | null;
+    viewerDocumentId: string;
+  }> = [];
+  const canceledPendingSelectionIdentities: Array<{
+    backendDocumentId: string | null;
+    viewerDocumentId: string;
+  }> = [];
   const initialViewerState: ViewerState = {
     activeDocumentId: viewerDocumentId,
     openDocumentIds: [viewerDocumentId],
@@ -518,10 +650,6 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: {
-          status: "synced",
-          backendDocumentId,
-        },
       }),
     },
   };
@@ -531,11 +659,6 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
       toPromise: async () => {
         assert.equal(documentId, viewerDocumentId);
         open = false;
-        useWorkspaceStateStore.getState().replaceViewerSnapshotFromAdapter({
-          activeDocumentId: null,
-          openDocumentIds: [],
-          documents: {},
-        });
       },
     }),
     getActiveDocumentId: () => (open ? viewerDocumentId : null),
@@ -554,8 +677,6 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
     isDocumentOpen: (documentId) => open && documentId === viewerDocumentId,
   });
   useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [viewerDocumentId]: 8 },
     projects: {
       "project-1": {
         openDocumentIds: [backendDocumentId],
@@ -565,24 +686,185 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
       },
     },
   });
-  const { documentControls, syncViewerStoreRefs } = renderCloseHarness({
+  const { documentControls, getViewerState } = renderCloseHarness({
     bufferCacheRef,
+    cancelPendingSelectionRequestForDocument: (identity) => {
+      canceledPendingSelectionIdentities.push(identity);
+    },
     clearAnnotationAutosaveState: () => {},
     clearDocumentHighlights: () => {},
     clearDocumentPageRestoreRuntime: () => {},
+    clearPendingSelectionForDocument: (identity) => {
+      clearedPendingSelectionIdentities.push(identity);
+    },
     docManager,
     initialViewerState,
+    localUploadBackendDocumentIds: {
+      [viewerDocumentId]: backendDocumentId,
+    },
   });
-  syncViewerStoreRefs();
 
   await documentControls.closeDocument(viewerDocumentId);
 
-  const state = useWorkspaceStateStore.getState();
   assert.equal(bufferCacheRef.current.has(viewerDocumentId), false);
-  assert.deepEqual(state.viewerState.openDocumentIds, []);
-  assert.deepEqual(state.viewerState.documents, {});
-  assert.equal(state.currentPageByDocument[viewerDocumentId], undefined);
-  assert.equal(state.projects["project-1"], undefined);
+  assert.deepEqual(clearedPendingSelectionIdentities, [
+    { backendDocumentId, viewerDocumentId },
+  ]);
+  assert.deepEqual(canceledPendingSelectionIdentities, [
+    { backendDocumentId, viewerDocumentId },
+  ]);
+  assert.deepEqual(getViewerState().openDocumentIds, []);
+  assert.deepEqual(getViewerState().documents, {});
+});
+
+test("manual close persists synced local preview backend preferences through the workspace bridge", async () => {
+  const projectId = "project-1";
+  const viewerDocumentId = "local-viewer-doc";
+  const backendDocumentId = "backend-doc";
+  const remainingDocumentId = "remaining-doc";
+  const bufferCacheRef = createRef(
+    new Map<string, ArrayBuffer>([[viewerDocumentId, new ArrayBuffer(3)]]),
+  );
+  const projectDocuments = [
+    documentFixture(backendDocumentId),
+    documentFixture(remainingDocumentId),
+  ];
+  const initialCurrentPageByDocument = {
+    [viewerDocumentId]: 8,
+    [remainingDocumentId]: 3,
+  };
+  const initialViewerState: ViewerState = {
+    activeDocumentId: viewerDocumentId,
+    openDocumentIds: [viewerDocumentId, remainingDocumentId],
+    documents: {
+      [viewerDocumentId]: createLocalUploadViewerDocumentSnapshot({
+        viewerId: viewerDocumentId,
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      [remainingDocumentId]: createProjectViewerDocumentSnapshot({
+        id: remainingDocumentId,
+        name: "Remaining.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  let closed = false;
+  const docManager = createDocumentManager({
+    closeDocument: (documentId) => ({
+      toPromise: async () => {
+        assert.equal(documentId, viewerDocumentId);
+        closed = true;
+      },
+    }),
+    getActiveDocumentId: () =>
+      closed ? remainingDocumentId : viewerDocumentId,
+    getDocumentOrder: () =>
+      closed ? [remainingDocumentId] : [viewerDocumentId, remainingDocumentId],
+    getOpenDocuments: () =>
+      closed
+        ? [
+            {
+              id: remainingDocumentId,
+              name: "Remaining.pdf",
+              status: "loaded",
+              error: null,
+            },
+          ]
+        : [
+            {
+              id: viewerDocumentId,
+              name: "Local.pdf",
+              status: "loaded",
+              error: null,
+            },
+            {
+              id: remainingDocumentId,
+              name: "Remaining.pdf",
+              status: "loaded",
+              error: null,
+            },
+          ],
+    isDocumentOpen: (documentId) =>
+      closed
+        ? documentId === remainingDocumentId
+        : documentId === viewerDocumentId || documentId === remainingDocumentId,
+  });
+  useWorkspaceStateStore.setState({
+    activeProjectId: projectId,
+    projects: {
+      [projectId]: {
+        openDocumentIds: [backendDocumentId, remainingDocumentId],
+        activeDocumentId: backendDocumentId,
+        pageByDocumentId: {
+          [backendDocumentId]: 1,
+          [remainingDocumentId]: 3,
+        },
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    },
+  });
+  const persistence = renderWorkspacePersistenceHarness({
+    currentPageByDocument: initialCurrentPageByDocument,
+    localUploadBackendDocumentIds: {
+      [viewerDocumentId]: backendDocumentId,
+    },
+    projectDocuments,
+    projectId,
+    viewerState: initialViewerState,
+  });
+  await waitFor(() => {
+    assertProjectWorkspace(projectId, {
+      openDocumentIds: [backendDocumentId, remainingDocumentId],
+      activeDocumentId: backendDocumentId,
+      pageByDocumentId: {
+        [backendDocumentId]: 8,
+        [remainingDocumentId]: 3,
+      },
+    });
+  });
+  const { documentControls, getCurrentPageByDocument, getViewerState } =
+    renderCloseHarness({
+      bufferCacheRef,
+      clearAnnotationAutosaveState: () => {},
+      clearDocumentHighlights: () => {},
+      clearDocumentPageRestoreRuntime: () => {},
+      docManager,
+      initialCurrentPageByDocument,
+      initialViewerState,
+      localUploadBackendDocumentIds: {
+        [viewerDocumentId]: backendDocumentId,
+      },
+    });
+
+  await documentControls.closeDocument(viewerDocumentId);
+
+  const nextViewerState = getViewerState();
+  const nextCurrentPageByDocument = getCurrentPageByDocument();
+  assert.equal(bufferCacheRef.current.has(viewerDocumentId), false);
+  assert.deepEqual(nextViewerState.openDocumentIds, [remainingDocumentId]);
+  assert.equal(nextViewerState.activeDocumentId, remainingDocumentId);
+  assert.equal(nextViewerState.documents[viewerDocumentId], undefined);
+  assert.deepEqual(nextCurrentPageByDocument, {
+    [remainingDocumentId]: 3,
+  });
+
+  persistence.rerender({
+    currentPageByDocument: nextCurrentPageByDocument,
+    viewerState: nextViewerState,
+  });
+
+  await waitFor(() => {
+    assertProjectWorkspace(projectId, {
+      openDocumentIds: [remainingDocumentId],
+      activeDocumentId: remainingDocumentId,
+      pageByDocumentId: {
+        [remainingDocumentId]: 3,
+      },
+    });
+  });
 });
 
 test("missing close-event cleanup stays UI-safe when manager sync throws", async (t) => {
@@ -619,10 +901,7 @@ test("missing close-event cleanup stays UI-safe when manager sync throws", async
     },
     isDocumentOpen: (candidateId) => open && candidateId === documentId,
   });
-  useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { [documentId]: 3 },
-  });
+  useWorkspaceStateStore.setState({});
   const { documentControls } = renderCloseHarness({
     bufferCacheRef,
     clearAnnotationAutosaveState: () => {},

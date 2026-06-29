@@ -1,7 +1,4 @@
-import {
-  useCallback,
-  type RefObject,
-} from "react";
+import { useCallback, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast } from "sonner";
 
@@ -30,14 +27,19 @@ import type {
   ViewerHighlightAnnotationRef,
 } from "./types";
 
+const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
+  current: {},
+} satisfies RefObject<Record<string, string>>;
+
 interface UseDocumentHighlightActionsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
+  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   openBackendDocument: BackendDocumentOpenOperation;
   projectDocumentsRef: RefObject<DocumentRead[]>;
   scrollRef: RefObject<ScrollCapability | null>;
-  setActiveViewerDocument: (documentId: string | null) => void;
+  setAdapterActiveDocument: (documentId: string | null) => void;
   setDocumentHighlightRefs: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
@@ -49,10 +51,11 @@ export function useDocumentHighlightActions({
   annotationRef,
   clearDocumentHighlights,
   docManagerRef,
+  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   openBackendDocument,
   projectDocumentsRef,
   scrollRef,
-  setActiveViewerDocument,
+  setAdapterActiveDocument,
   setDocumentHighlightRefs,
   viewerDocumentsRef,
 }: UseDocumentHighlightActionsOptions) {
@@ -61,9 +64,6 @@ export function useDocumentHighlightActions({
       switch (failure.reason) {
         case "viewer-unavailable":
           toast.error("PDF viewer is still initializing.");
-          return;
-        case "open-in-progress":
-          toast.warning(failure.message);
           return;
         case "stale-project":
           return;
@@ -134,6 +134,10 @@ export function useDocumentHighlightActions({
         backendDocumentId,
         docManager,
         getViewerDocuments: () => viewerDocumentsRef.current,
+        lookup: {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
         openBackendDocument,
         projectDocuments: projectDocumentsRef.current,
       });
@@ -160,7 +164,7 @@ export function useDocumentHighlightActions({
         type: "viewer",
         viewerDocumentId,
       });
-      setActiveViewerDocument(viewerDocumentId);
+      setAdapterActiveDocument(viewerDocumentId);
 
       const highlights = buildTransientHighlightsFromRegions(regions, {
         contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
@@ -226,10 +230,11 @@ export function useDocumentHighlightActions({
       annotationRef,
       clearDocumentHighlights,
       docManagerRef,
+      localUploadBackendDocumentIdsRef,
       openBackendDocument,
       projectDocumentsRef,
       scrollDocumentToPage,
-      setActiveViewerDocument,
+      setAdapterActiveDocument,
       setDocumentHighlightRefs,
       toastBackendOpenFailure,
       viewerDocumentsRef,

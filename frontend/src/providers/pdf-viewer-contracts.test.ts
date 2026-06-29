@@ -16,18 +16,22 @@ import { render } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 
 import {
-  applyViewerActiveDocument,
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
+  createViewerDocumentFromLoadSnapshot,
   createViewerState,
+  upsertViewerDocument,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
   PdfViewerActionsContext,
   PdfViewerStateContext,
   usePdfViewerActions,
 } from "./PdfViewer";
+import {
+  applyViewerActiveDocument,
+  applyViewerClosedDocument,
+} from "./pdf-viewer/viewer-runtime-state";
 import {
   type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
@@ -86,6 +90,7 @@ function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
     currentPageByDocument:
       stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
     isReady: stateVersion > 0,
+    localUploadListStateByTempId: {},
     viewerKey: "project-1",
     viewerRef: createReactRef<PDFViewerRef | null>(),
     viewerState:
@@ -161,9 +166,12 @@ test("viewer registry does not register annotation autosave without export capab
     controls = useViewerRegistry({
       annotationAutosaveRef,
       annotationRef,
+      cancelPendingSelectionRequestForDocument: () => {},
       clearAnnotationAutosaveState: () => {},
       clearDocumentPageRestoreRuntime: () => {},
       clearDocumentHighlights: () => {},
+      clearLocalUploadForDocument: () => {},
+      clearPendingSelectionForDocument: () => {},
       docManagerRef: createRef<DocumentManagerCapability | null>(null),
       exportRef,
       handleDocumentPageChange: () => {},
@@ -181,7 +189,9 @@ test("viewer registry does not register annotation autosave without export capab
       },
       setSelectedDocumentIds: () => {},
       syncPendingSelection: async () => {},
-      syncViewerStoreRefs: () => {},
+      removeClosedViewerDocument: () => {},
+      commitAdapterViewerState: () => {},
+      upsertAdapterLoadSnapshot: () => {},
       viewerDocumentsRef,
       viewportRef: createRef<ViewportCapability | null>(null),
     });
@@ -236,26 +246,23 @@ test("viewer registry adapter close event owns observable cleanup", () => {
       }),
     },
   };
-  const viewerDocumentsRef = createRef(initialViewerState.documents);
-  const syncViewerStoreRefs = () => {
-    viewerDocumentsRef.current =
-      useWorkspaceStateStore.getState().viewerState.documents;
+  let viewerState = initialViewerState;
+  const viewerDocumentsRef = createRef(viewerState.documents);
+  const commitViewerState = (next: ViewerState) => {
+    viewerState = next;
+    viewerDocumentsRef.current = next.documents;
   };
   const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
   const clearedAutosave: string[] = [];
   const clearedPageRuntime: string[] = [];
   let controls!: ReturnType<typeof useViewerRegistry>;
-  useWorkspaceStateStore.setState({
-    viewerState: initialViewerState,
-    currentPageByDocument: { "backend-doc": 3 },
-  });
-
   function Harness() {
     controls = useViewerRegistry({
       annotationAutosaveRef: createRef<AnnotationAutosaveCapabilities | null>(
         null,
       ),
       annotationRef: createRef<AnnotationCapability | null>(null),
+      cancelPendingSelectionRequestForDocument: () => {},
       clearAnnotationAutosaveState: (documentId) => {
         clearedAutosave.push(documentId);
       },
@@ -265,6 +272,8 @@ test("viewer registry adapter close event owns observable cleanup", () => {
       clearDocumentHighlights: (target) => {
         clearedHighlights.push(target);
       },
+      clearLocalUploadForDocument: () => {},
+      clearPendingSelectionForDocument: () => {},
       docManagerRef: createRef<DocumentManagerCapability | null>(null),
       exportRef: createRef<ExportCapability | null>(null),
       handleDocumentPageChange: () => {},
@@ -278,7 +287,21 @@ test("viewer registry adapter close event owns observable cleanup", () => {
       setIsReady: () => {},
       setSelectedDocumentIds: () => {},
       syncPendingSelection: async () => {},
-      syncViewerStoreRefs,
+      removeClosedViewerDocument: (documentId) => {
+        commitViewerState(applyViewerClosedDocument(viewerState, documentId));
+      },
+      commitAdapterViewerState: commitViewerState,
+      upsertAdapterLoadSnapshot: (document) => {
+        commitViewerState(
+          upsertViewerDocument(
+            viewerState,
+            createViewerDocumentFromLoadSnapshot(
+              document,
+              viewerState.documents[document.id],
+            ),
+          ),
+        );
+      },
       viewerDocumentsRef,
       viewportRef: createRef<ViewportCapability | null>(null),
     });
@@ -300,14 +323,8 @@ test("viewer registry adapter close event owns observable cleanup", () => {
   ]);
   assert.deepEqual(clearedAutosave, ["backend-doc"]);
   assert.deepEqual(clearedPageRuntime, ["backend-doc"]);
-  assert.deepEqual(
-    useWorkspaceStateStore.getState().viewerState.openDocumentIds,
-    [],
-  );
-  assert.equal(
-    useWorkspaceStateStore.getState().currentPageByDocument["backend-doc"],
-    undefined,
-  );
+  assert.deepEqual(viewerState.openDocumentIds, []);
+  assert.equal(viewerState.documents["backend-doc"], undefined);
 });
 
 test("citation highlights map backend ids to open synced local viewer ids", async () => {
@@ -324,7 +341,6 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
         name: "Local.pdf",
         status: "loaded",
         error: null,
-        upload: { status: "synced", backendDocumentId: "backend-doc" },
       }),
     },
   };
@@ -372,6 +388,9 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
         clearedTargets.push(target);
       },
       docManagerRef: createRef(docManager),
+      localUploadBackendDocumentIdsRef: createRef({
+        "viewer-temp": "backend-doc",
+      }),
       openBackendDocument: async (document) => {
         openedDocumentIds.push(document.id);
         return {
@@ -382,7 +401,7 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
       },
       projectDocumentsRef: createRef([documentFixture("backend-doc")]),
       scrollRef: createRef(scroll),
-      setActiveViewerDocument: (documentId) => {
+      setAdapterActiveDocument: (documentId) => {
         setViewerState((current) =>
           applyViewerActiveDocument(current, documentId),
         );
@@ -481,7 +500,7 @@ test("closed backend document highlights open to a viewer id before highlight be
       },
       projectDocumentsRef: createRef([documentFixture("backend-doc")]),
       scrollRef: createRef(scroll),
-      setActiveViewerDocument: (documentId) => {
+      setAdapterActiveDocument: (documentId) => {
         setViewerState((current) =>
           applyViewerActiveDocument(current, documentId),
         );

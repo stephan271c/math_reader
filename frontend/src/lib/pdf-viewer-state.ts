@@ -1,12 +1,4 @@
-import { requireLocalUploadDocument } from "@/lib/pdf-viewer-state-invariants";
-
 export type ViewerDocumentStatus = "loading" | "loaded" | "error";
-
-export type ViewerDocumentUploadState =
-  | { status: "idle" }
-  | { status: "uploading" }
-  | { status: "synced"; backendDocumentId: string }
-  | { status: "error"; message?: string };
 
 interface ViewerDocumentSessionBase {
   id: string;
@@ -18,38 +10,17 @@ interface ViewerDocumentSessionBase {
 export interface ProjectViewerDocumentSession extends ViewerDocumentSessionBase {
   source: "project";
   backendDocumentId: string;
-  upload: { status: "idle" };
 }
 
-export interface UploadingLocalViewerDocumentSession extends ViewerDocumentSessionBase {
+export interface LocalViewerDocumentSession extends ViewerDocumentSessionBase {
   source: "local-upload";
-  upload: { status: "uploading" };
-}
-
-export interface FailedLocalViewerDocumentSession extends ViewerDocumentSessionBase {
-  source: "local-upload";
-  upload: { status: "error"; message?: string };
-}
-
-export interface SyncedLocalViewerDocumentSession extends ViewerDocumentSessionBase {
-  source: "local-upload";
-  upload: { status: "synced"; backendDocumentId: string };
 }
 
 export type ViewerDocumentSession =
   | ProjectViewerDocumentSession
-  | UploadingLocalViewerDocumentSession
-  | FailedLocalViewerDocumentSession
-  | SyncedLocalViewerDocumentSession;
+  | LocalViewerDocumentSession;
 
-export type LocalViewerDocumentSession =
-  | UploadingLocalViewerDocumentSession
-  | FailedLocalViewerDocumentSession
-  | SyncedLocalViewerDocumentSession;
-
-export type PersistableViewerDocumentSession =
-  | ProjectViewerDocumentSession
-  | SyncedLocalViewerDocumentSession;
+export type PersistableViewerDocumentSession = ProjectViewerDocumentSession;
 
 export type ViewerDocumentSnapshot = ViewerDocumentSession;
 
@@ -112,7 +83,6 @@ export function createProjectViewerDocumentSnapshot(options: {
     error: options.error,
     source: "project",
     backendDocumentId: options.id,
-    upload: { status: "idle" },
   };
 }
 
@@ -123,81 +93,21 @@ interface LocalUploadViewerDocumentSnapshotOptionsBase {
   error: string | null;
 }
 
-export type UploadingLocalViewerDocumentSnapshotOptions =
-  LocalUploadViewerDocumentSnapshotOptionsBase & {
-    upload: UploadingLocalViewerDocumentSession["upload"];
-  };
-
-export type FailedLocalViewerDocumentSnapshotOptions =
-  LocalUploadViewerDocumentSnapshotOptionsBase & {
-    upload: FailedLocalViewerDocumentSession["upload"];
-  };
-
-export type SyncedLocalViewerDocumentSnapshotOptions =
-  LocalUploadViewerDocumentSnapshotOptionsBase & {
-    upload: SyncedLocalViewerDocumentSession["upload"];
-  };
-
 export type LocalUploadViewerDocumentSnapshotOptions =
-  | UploadingLocalViewerDocumentSnapshotOptions
-  | FailedLocalViewerDocumentSnapshotOptions
-  | SyncedLocalViewerDocumentSnapshotOptions;
-
-function isUploadingLocalViewerDocumentSnapshotOptions(
-  options: LocalUploadViewerDocumentSnapshotOptions,
-): options is UploadingLocalViewerDocumentSnapshotOptions {
-  return options.upload.status === "uploading";
-}
-
-function isFailedLocalViewerDocumentSnapshotOptions(
-  options: LocalUploadViewerDocumentSnapshotOptions,
-): options is FailedLocalViewerDocumentSnapshotOptions {
-  return options.upload.status === "error";
-}
+  LocalUploadViewerDocumentSnapshotOptionsBase;
 
 export function createLocalUploadViewerDocumentSnapshot(
-  options: UploadingLocalViewerDocumentSnapshotOptions,
-): UploadingLocalViewerDocumentSession;
-export function createLocalUploadViewerDocumentSnapshot(
-  options: FailedLocalViewerDocumentSnapshotOptions,
-): FailedLocalViewerDocumentSession;
-export function createLocalUploadViewerDocumentSnapshot(
-  options: SyncedLocalViewerDocumentSnapshotOptions,
-): SyncedLocalViewerDocumentSession;
+  options: LocalUploadViewerDocumentSnapshotOptions,
+): LocalViewerDocumentSession;
 export function createLocalUploadViewerDocumentSnapshot(
   options: LocalUploadViewerDocumentSnapshotOptions,
-):
-  | UploadingLocalViewerDocumentSession
-  | FailedLocalViewerDocumentSession
-  | SyncedLocalViewerDocumentSession;
-export function createLocalUploadViewerDocumentSnapshot(
-  options: LocalUploadViewerDocumentSnapshotOptions,
-):
-  | UploadingLocalViewerDocumentSession
-  | FailedLocalViewerDocumentSession
-  | SyncedLocalViewerDocumentSession {
-  const base = {
+): LocalViewerDocumentSession {
+  return {
     id: options.viewerId,
     name: options.name,
     status: options.status,
     error: options.error,
     source: "local-upload" as const,
-  };
-  if (isUploadingLocalViewerDocumentSnapshotOptions(options)) {
-    return {
-      ...base,
-      upload: options.upload,
-    };
-  }
-  if (isFailedLocalViewerDocumentSnapshotOptions(options)) {
-    return {
-      ...base,
-      upload: options.upload,
-    };
-  }
-  return {
-    ...base,
-    upload: options.upload,
   };
 }
 
@@ -227,51 +137,52 @@ export function activeViewerDocumentSnapshot(
   return document;
 }
 
+export interface ViewerDocumentBackendLookup {
+  localUploadBackendDocumentIds?: Record<string, string | undefined>;
+}
+
 export function backendDocumentIdForViewerDocument(
   document: ViewerDocumentSession | null | undefined,
+  lookup: ViewerDocumentBackendLookup = {},
 ): string | null {
   if (!document) return null;
   if (document.source === "project") return document.backendDocumentId;
-  if (document.upload.status === "synced")
-    return document.upload.backendDocumentId;
-  return null;
+  return lookup.localUploadBackendDocumentIds?.[document.id] ?? null;
 }
 
 export function backendDocumentIdForViewerId(
   state: Pick<ViewerState, "documents">,
   viewerId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): string | null {
-  return backendDocumentIdForViewerDocument(state.documents[viewerId]);
+  return backendDocumentIdForViewerDocument(state.documents[viewerId], lookup);
 }
 
 export function projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
   state: Pick<ViewerState, "documents">,
   viewerId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): string {
-  return backendDocumentIdForViewerId(state, viewerId) ?? viewerId;
+  return backendDocumentIdForViewerId(state, viewerId, lookup) ?? viewerId;
 }
 
 export function isPersistableViewerDocument(
   document: ViewerDocumentSession | null | undefined,
-): document is PersistableViewerDocumentSession {
-  return backendDocumentIdForViewerDocument(document) !== null;
-}
-
-export function localUploadCanRetry(
-  document: ViewerDocumentSession | null | undefined,
+  lookup: ViewerDocumentBackendLookup = {},
 ): boolean {
-  return (
-    document?.source === "local-upload" && document.upload.status === "error"
-  );
+  return backendDocumentIdForViewerDocument(document, lookup) !== null;
 }
 
 export function viewerDocumentIdsForBackendId(
   state: Pick<ViewerState, "documents">,
   backendDocumentId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): string[] {
   const matches: string[] = [];
   for (const [viewerId, document] of Object.entries(state.documents)) {
-    if (backendDocumentIdForViewerDocument(document) === backendDocumentId) {
+    if (
+      backendDocumentIdForViewerDocument(document, lookup) === backendDocumentId
+    ) {
       matches.push(viewerId);
     }
   }
@@ -281,176 +192,44 @@ export function viewerDocumentIdsForBackendId(
 export function openViewerDocumentIdsForBackendId(
   state: Pick<ViewerState, "documents" | "openDocumentIds">,
   backendDocumentId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): string[] {
   return state.openDocumentIds.filter(
     (viewerId) =>
-      backendDocumentIdForViewerId(state, viewerId) === backendDocumentId,
+      backendDocumentIdForViewerId(state, viewerId, lookup) ===
+      backendDocumentId,
   );
 }
 
 export function openViewerDocumentIdForBackendId(
   state: Pick<ViewerState, "documents" | "openDocumentIds">,
   backendDocumentId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): string | null {
-  return openViewerDocumentIdsForBackendId(state, backendDocumentId)[0] ?? null;
+  return (
+    openViewerDocumentIdsForBackendId(state, backendDocumentId, lookup)[0] ??
+    null
+  );
 }
 
 export function isBackendDocumentOpen(
   state: Pick<ViewerState, "documents" | "openDocumentIds">,
   backendDocumentId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): boolean {
-  return openViewerDocumentIdForBackendId(state, backendDocumentId) !== null;
+  return (
+    openViewerDocumentIdForBackendId(state, backendDocumentId, lookup) !== null
+  );
 }
 
 export function viewerDocumentMatchesBackendDocumentId(
   state: Pick<ViewerState, "documents">,
   viewerDocumentId: string,
   backendDocumentId: string,
+  lookup: ViewerDocumentBackendLookup = {},
 ): boolean {
   return (
-    backendDocumentIdForViewerId(state, viewerDocumentId) === backendDocumentId
+    backendDocumentIdForViewerId(state, viewerDocumentId, lookup) ===
+    backendDocumentId
   );
-}
-
-function applyLocalUploadStartedTransition(
-  state: ViewerState,
-  viewerDocumentId: string,
-  fallbackName: string | undefined,
-): ViewerState {
-  const current = state.documents[viewerDocumentId];
-  const upload: UploadingLocalViewerDocumentSession["upload"] = {
-    status: "uploading",
-  };
-  return upsertViewerDocument(
-    state,
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: viewerDocumentId,
-      name: current?.name ?? fallbackName,
-      status: current?.status ?? "loaded",
-      error: null,
-      upload,
-    }),
-  );
-}
-
-export function applyLocalUploadStarted(
-  state: ViewerState,
-  viewerDocumentId: string,
-  fallbackName: string | undefined,
-): ViewerState {
-  return applyLocalUploadStartedTransition(
-    state,
-    viewerDocumentId,
-    fallbackName,
-  );
-}
-
-export function applyLocalUploadSynced(
-  state: ViewerState,
-  viewerDocumentId: string,
-  backendDocumentId: string,
-  fallbackName?: string,
-): ViewerState {
-  const current = requireLocalUploadDocument(
-    state,
-    viewerDocumentId,
-    "local upload sync",
-  );
-  const upload = { status: "synced" as const, backendDocumentId };
-  return upsertViewerDocument(
-    state,
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: viewerDocumentId,
-      name: current.name ?? fallbackName,
-      status: current.status,
-      error: null,
-      upload,
-    }),
-  );
-}
-
-export function applyLocalUploadFailed(
-  state: ViewerState,
-  viewerDocumentId: string,
-  message?: string,
-  fallbackName?: string,
-): ViewerState {
-  const current = requireLocalUploadDocument(
-    state,
-    viewerDocumentId,
-    "local upload failure",
-  );
-  const upload = { status: "error" as const, message };
-  return upsertViewerDocument(
-    state,
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: viewerDocumentId,
-      name: current.name ?? fallbackName,
-      status: current.status,
-      error: current.error,
-      upload,
-    }),
-  );
-}
-
-export function applyLocalUploadOpenFailed(
-  state: ViewerState,
-  viewerDocumentId: string,
-  message: string,
-  fallbackName?: string,
-): ViewerState {
-  const current = state.documents[viewerDocumentId]
-    ? requireLocalUploadDocument(
-        state,
-        viewerDocumentId,
-        "local upload open failure",
-      )
-    : null;
-  const upload = { status: "error" as const, message };
-  return upsertViewerDocument(
-    state,
-    createLocalUploadViewerDocumentSnapshot({
-      viewerId: viewerDocumentId,
-      name: current?.name ?? fallbackName,
-      status: "error",
-      error: message,
-      upload,
-    }),
-  );
-}
-
-export function applyViewerDocumentOrder(
-  state: ViewerState,
-  openDocumentIds: string[],
-): ViewerState {
-  return {
-    ...state,
-    openDocumentIds: [...new Set(openDocumentIds)],
-  };
-}
-
-export function applyViewerActiveDocument(
-  state: ViewerState,
-  activeDocumentId: string | null,
-): ViewerState {
-  return {
-    ...state,
-    activeDocumentId,
-  };
-}
-
-export function applyViewerClosedDocument(
-  state: ViewerState,
-  documentId: string,
-): ViewerState {
-  const nextDocuments = { ...state.documents };
-  delete nextDocuments[documentId];
-
-  const nextOpenIds = state.openDocumentIds.filter((id) => id !== documentId);
-  return {
-    openDocumentIds: nextOpenIds,
-    activeDocumentId:
-      state.activeDocumentId === documentId ? null : state.activeDocumentId,
-    documents: nextDocuments,
-  };
 }

@@ -49,7 +49,7 @@ export function ChatPanel() {
     useState(false);
 
   const { apiUrl, projectId, projectDocuments } = useProject();
-  const { pendingSelection, setPendingSelection } = useSelection();
+  const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerActions();
   const stream = useStreamContext();
   const messages = stream.messages;
@@ -128,15 +128,15 @@ export function ChatPanel() {
         highlightTargetForPendingSelection(pendingSelection),
       );
     }
-    setPendingSelection(null);
+    clearPendingSelection();
   }, [
     buildRunContextForSelection,
+    clearPendingSelection,
     clearDocumentHighlights,
     input,
     isLoading,
     pendingSelection,
     projectId,
-    setPendingSelection,
     stream.submit,
   ]);
 
@@ -194,7 +194,7 @@ export function ChatPanel() {
                   clearDocumentHighlights(
                     highlightTargetForPendingSelection(pendingSelection),
                   );
-                  setPendingSelection(null);
+                  clearPendingSelection();
                 }}
               />
             )}

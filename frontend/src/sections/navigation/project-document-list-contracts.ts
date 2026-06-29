@@ -10,9 +10,10 @@ import type {
 } from "@/lib/pdf-viewer-state";
 import {
   backendDocumentIdForViewerDocument,
-  localUploadCanRetry,
   openViewerDocumentIdForBackendId,
 } from "@/lib/pdf-viewer-state";
+import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
+import { localUploadBackendDocumentIdsFromListState } from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
 
 export type DocumentListItemActionIcon = "open" | "refresh";
 
@@ -59,12 +60,17 @@ export interface LocalDocumentListItem {
 }
 
 export function getLocalViewerDocuments(options: {
+  localUploadListStateByTempId?: LocalUploadListStateByTempId;
   projectDocuments: DocumentRead[];
   viewerState: ViewerState;
 }): ViewerDocumentSnapshot[] {
   const projectDocumentIds = new Set(
     options.projectDocuments.map((document) => document.id),
   );
+  const localUploadBackendDocumentIds =
+    localUploadBackendDocumentIdsFromListState(
+      options.localUploadListStateByTempId ?? {},
+    );
 
   return options.viewerState.openDocumentIds
     .map((documentId) => {
@@ -76,7 +82,9 @@ export function getLocalViewerDocuments(options: {
       }
       return {
         document,
-        backendDocumentId: backendDocumentIdForViewerDocument(document),
+        backendDocumentId: backendDocumentIdForViewerDocument(document, {
+          localUploadBackendDocumentIds,
+        }),
       };
     })
     .filter(
@@ -159,19 +167,26 @@ export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
   isReady: boolean;
+  localUploadListStateByTempId?: LocalUploadListStateByTempId;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: DocumentRead) => void;
   projectDocuments: DocumentRead[];
   retryingDocumentIds: Set<string>;
   viewerState: ViewerState;
 }): ProjectDocumentListItem[] {
+  const localUploadBackendDocumentIds =
+    localUploadBackendDocumentIdsFromListState(
+      options.localUploadListStateByTempId ?? {},
+    );
   return options.projectDocuments.map((document) => {
     const openDocumentViewerId = openViewerDocumentIdForBackendId(
       options.viewerState,
       document.id,
+      { localUploadBackendDocumentIds },
     );
     const open = !!openDocumentViewerId;
-    const active = options.viewerState.activeDocumentId === openDocumentViewerId;
+    const active =
+      options.viewerState.activeDocumentId === openDocumentViewerId;
     const viewerDocument = openDocumentViewerId
       ? options.viewerState.documents[openDocumentViewerId]
       : options.viewerState.documents[document.id];
@@ -226,12 +241,13 @@ export function buildProjectDocumentListItems(options: {
 export function buildLocalDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
+  localUploadListStateByTempId?: LocalUploadListStateByTempId;
   projectDocuments: DocumentRead[];
   retryUpload: (viewerDocumentId: string) => void;
   viewerState: ViewerState;
 }): LocalDocumentListItem[] {
   return getLocalViewerDocuments(options).map((document) => {
-    const uploadState = document.upload.status;
+    const uploadState = options.localUploadListStateByTempId?.[document.id];
     const active = options.viewerState.activeDocumentId === document.id;
 
     return {
@@ -254,24 +270,24 @@ export function buildLocalDocumentListItems(options: {
             variant: "outline",
             onClick: () => options.activateDocument(document.id),
           },
-      retryUploadAction: localUploadCanRetry(document)
+      retryUploadAction: uploadState?.canRetry
         ? {
             label: "Retry upload",
             onClick: () => options.retryUpload(document.id),
           }
         : undefined,
       statusIcon:
-        uploadState === "uploading" || uploadState === "synced"
-          ? uploadState
+        uploadState?.status === "uploading" || uploadState?.status === "synced"
+          ? uploadState.status
           : null,
       statusLabel:
-        document.status === "loading"
-          ? "loading"
-          : uploadState === "uploading"
+        uploadState?.status === "opening"
+          ? "opening"
+          : uploadState?.status === "uploading"
             ? "uploading…"
-            : uploadState === "error"
+            : uploadState?.status === "error"
               ? "local only"
-              : uploadState === "synced"
+              : uploadState?.status === "synced"
                 ? "synced"
                 : document.status,
       title: document.name,

@@ -1,127 +1,74 @@
 import { createElement, useEffect, useState, type ReactNode } from "react";
 import { render } from "@testing-library/react";
-import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import type { QueryClient } from "@tanstack/react-query";
 import NextImage from "next/image";
-import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { PendingSelection } from "@/lib/chat-scope";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import { PdfViewerActionsContext } from "@/providers/PdfViewer";
 import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
-import { useProjectWorkspaceSync } from "@/providers/Project";
-import { StreamProvider, useStreamContext } from "@/providers/Stream";
+import { SelectionProvider, useSelection } from "@/providers/selection";
 import {
   apiUrl,
+  ChatRuntimeTestHarness,
   createQueryClient,
   initialWorkspaceData,
   pdfViewerActions,
   threadFixture,
-  type RuntimeControls,
 } from "@/providers/chat-runtime-test-utils";
 
-function WorkspaceSyncProbe() {
-  useProjectWorkspaceSync();
-  return null;
-}
-
-export function RuntimeControlsProbe({
-  onControls,
-}: {
-  onControls: (controls: RuntimeControls) => void;
-}) {
-  const stream = useStreamContext();
-
-  useEffect(() => {
-    onControls({
-      edit: stream.edit,
-      rerun: stream.rerun,
-      stop: stream.stop,
-      submit: stream.submit,
-    });
-  }, [onControls, stream.edit, stream.rerun, stream.stop, stream.submit]);
-
-  return null;
-}
+export {
+  RuntimeControlsProbe,
+  RuntimeTestFragment as TestFragment,
+} from "@/providers/chat-runtime-test-utils";
 
 export function ChatPanelHarness({
   children,
   initialSearchParams,
-  onUrlUpdate = () => {},
   pdfActions = pdfViewerActions,
+  pendingSelection = null,
   queryClient,
 }: {
   children: ReactNode;
   initialSearchParams: string;
-  onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfActions?: PdfViewerActionsContextValue;
+  pendingSelection?: PendingSelection | null;
   queryClient: QueryClient;
 }) {
-  const [searchParams, setSearchParams] = useState(
-    () => new URLSearchParams(initialSearchParams),
-  );
-
-  useEffect(
-    () => () => {
-      queryClient.clear();
-    },
-    [queryClient],
-  );
-
-  return createElement(NuqsTestingAdapter, {
-    children: createElement(QueryClientProvider, {
-      children: createElement(SearchParamsContext.Provider, {
-        children: createElement(
-          TestFragment,
-          null,
-          createElement(WorkspaceSyncProbe),
-          createElement(PdfViewerActionsContext.Provider, {
-            children: createElement(StreamProvider, { children }),
-            value: pdfActions,
-          }),
-        ),
-        value: searchParams,
-      }),
-      client: queryClient,
-    }),
-    hasMemory: true,
-    onUrlUpdate: (event) => {
-      setSearchParams(new URLSearchParams(event.searchParams));
-      onUrlUpdate(event);
-    },
-    searchParams,
+  return createElement(ChatRuntimeTestHarness, {
+    children: createElement(
+      SelectionProvider,
+      null,
+      createElement(PendingSelectionSeed, { pendingSelection }),
+      children,
+    ),
+    initialSearchParams,
+    pdfActions,
+    queryClient,
   });
-}
-
-export function TestFragment({ children }: { children: ReactNode }) {
-  return createElement("div", null, children);
 }
 
 export function installNextImageTestDouble() {
   const imageModule = NextImage as unknown as {
     $$typeof?: symbol;
-    render?: (
-      props: {
-        alt: string;
-        className?: string;
-        height: number;
-        priority?: boolean;
-        src: string;
-        width: number;
-      },
-    ) => ReactNode;
-  };
-  imageModule.$$typeof = Symbol.for("react.forward_ref");
-  imageModule.render = function TestImage(props: {
+    render?: (props: {
       alt: string;
       className?: string;
       height: number;
       priority?: boolean;
       src: string;
       width: number;
-    }) {
+    }) => ReactNode;
+  };
+  imageModule.$$typeof = Symbol.for("react.forward_ref");
+  imageModule.render = function TestImage(props: {
+    alt: string;
+    className?: string;
+    height: number;
+    priority?: boolean;
+    src: string;
+    width: number;
+  }) {
     const { priority: _priority, ...imageProps } = props;
     return createElement("img", imageProps);
   };
@@ -161,8 +108,6 @@ export function renderChatPanel({
   pendingSelection?: PendingSelection | null;
   queryClient?: QueryClient;
 } = {}) {
-  useWorkspaceStateStore.setState({ pendingSelection });
-
   return {
     queryClient,
     view: render(
@@ -170,10 +115,25 @@ export function renderChatPanel({
         children: createElement(LazyChatPanel),
         initialSearchParams,
         pdfActions,
+        pendingSelection,
         queryClient,
       }),
     ),
   };
+}
+
+function PendingSelectionSeed({
+  pendingSelection,
+}: {
+  pendingSelection: PendingSelection | null;
+}) {
+  const { setPendingSelection } = useSelection();
+
+  useEffect(() => {
+    setPendingSelection(pendingSelection);
+  }, [pendingSelection, setPendingSelection]);
+
+  return null;
 }
 
 function LazyChatPanel() {

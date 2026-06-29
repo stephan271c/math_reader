@@ -2,58 +2,64 @@ import {
   backendDocumentIdForViewerId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { ClearDocumentHighlightsTarget } from "./types";
 
-export type ClosedViewerDocumentIdentity = {
+export type NormalizedDocumentClose = {
   viewerDocumentId: string;
   backendDocumentId: string | null;
 };
 
-export function closedViewerDocumentIdentity({
+export function normalizedDocumentClose({
+  localUploadBackendDocumentIds = {},
   viewerDocumentId,
   viewerDocuments,
 }: {
+  localUploadBackendDocumentIds?: Record<string, string>;
   viewerDocumentId: string;
   viewerDocuments: ViewerState["documents"];
-}): ClosedViewerDocumentIdentity {
+}): NormalizedDocumentClose {
   return {
     viewerDocumentId,
     backendDocumentId: backendDocumentIdForViewerId(
       { documents: viewerDocuments },
       viewerDocumentId,
+      { localUploadBackendDocumentIds },
     ),
   };
 }
 
-interface CleanupClosedViewerDocumentOptions {
+interface ViewerCloseCleanupOptions {
+  cancelPendingSelectionRequestForDocument: (
+    identity: NormalizedDocumentClose,
+  ) => void;
   clearAnnotationAutosaveState: (documentId: string) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   clearDocumentPageRestoreRuntime: (documentId: string) => void;
-  identity: ClosedViewerDocumentIdentity;
-  projectId: string;
-  syncViewerStoreRefs: () => void;
+  clearLocalUploadForDocument: (identity: NormalizedDocumentClose) => void;
+  clearPendingSelectionForDocument: (identity: NormalizedDocumentClose) => void;
+  identity: NormalizedDocumentClose;
+  removeClosedViewerDocument: (documentId: string) => void;
 }
 
-export function cleanupClosedViewerDocument({
+export function runViewerCloseCleanup({
+  cancelPendingSelectionRequestForDocument,
   clearAnnotationAutosaveState,
   clearDocumentHighlights,
   clearDocumentPageRestoreRuntime,
+  clearLocalUploadForDocument,
+  clearPendingSelectionForDocument,
   identity,
-  projectId,
-  syncViewerStoreRefs,
-}: CleanupClosedViewerDocumentOptions) {
-  const { backendDocumentId, viewerDocumentId } = identity;
+  removeClosedViewerDocument,
+}: ViewerCloseCleanupOptions) {
+  const { viewerDocumentId } = identity;
   clearDocumentHighlights({
     type: "viewer",
     viewerDocumentId,
   });
   clearAnnotationAutosaveState(viewerDocumentId);
   clearDocumentPageRestoreRuntime(viewerDocumentId);
-  useWorkspaceStateStore.getState().cleanupClosedViewerDocument({
-    projectId,
-    viewerDocumentId,
-    backendDocumentId,
-  });
-  syncViewerStoreRefs();
+  clearPendingSelectionForDocument(identity);
+  cancelPendingSelectionRequestForDocument(identity);
+  clearLocalUploadForDocument(identity);
+  removeClosedViewerDocument(viewerDocumentId);
 }

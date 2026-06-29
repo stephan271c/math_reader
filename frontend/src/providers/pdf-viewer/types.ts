@@ -9,6 +9,7 @@ import type {
   HighlightRect,
 } from "@/lib/pdf-highlights";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
 import type { PluginRegistry } from "./embedpdf-capabilities";
 
 export interface PdfViewportRect {
@@ -39,6 +40,7 @@ export interface PdfViewerStateContextValue {
   viewerState: ViewerState;
   currentPageByDocument: Record<string, number>;
   isReady: boolean;
+  localUploadListStateByTempId: LocalUploadListStateByTempId;
 }
 
 export interface PdfViewerActionsContextValue {

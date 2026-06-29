@@ -21,6 +21,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import { useProjectWorkspaceSync } from "@/providers/Project";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+import { SelectionProvider } from "@/providers/selection";
 
 const now = "2026-06-22T12:00:00.000Z";
 
@@ -99,9 +100,13 @@ function SidebarHarness({
           TestFragment,
           null,
           createElement(WorkspaceSyncProbe),
-          createElement(PdfViewerProvider, {
-            children: createElement(NavigationSidebar),
-          }),
+          createElement(
+            SelectionProvider,
+            null,
+            createElement(PdfViewerProvider, {
+              children: createElement(NavigationSidebar),
+            }),
+          ),
         ),
         value: searchParams,
       }),
@@ -187,10 +192,7 @@ test("pending thread delete dialog closes after api url changes before confirm",
 test("pending thread delete dialog closes after project changes before confirm", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData();
-  data.projects = [
-    ...data.projects,
-    { id: "project-2", name: "Project 2" },
-  ];
+  data.projects = [...data.projects, { id: "project-2", name: "Project 2" }];
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (input, init) => {

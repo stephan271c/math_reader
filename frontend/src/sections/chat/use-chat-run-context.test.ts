@@ -24,6 +24,7 @@ function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
     currentPageByDocument:
       stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
     isReady: true,
+    localUploadListStateByTempId: {},
     viewerKey: "project-1",
     viewerRef: createRef<PDFViewerRef | null>(),
     viewerState:
