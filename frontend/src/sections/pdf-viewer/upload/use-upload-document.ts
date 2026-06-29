@@ -1,9 +1,4 @@
-import { useCallback } from "react";
-import {
-  useMutation,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import {
@@ -17,10 +12,7 @@ import {
   showUploadFinishedToast,
   uploadErrorMessage,
 } from "./upload-document-messages";
-import {
-  isUploadDocumentMutationVariables,
-  type UploadDocumentMutationVariables,
-} from "./local-upload-types";
+import type { UploadDocumentMutationVariables } from "./local-upload-types";
 
 export const LOCAL_UPLOAD_MUTATION_GC_TIME_MS =
   typeof window === "undefined" ? 100 : 10 * 60 * 1000;
@@ -29,23 +21,6 @@ export const uploadDocumentMutationKeys = {
   all: (apiUrl: string) =>
     ["backend", apiUrl, "projects", "documents", "upload"] as const,
 };
-
-export function hasPendingUploadDocumentMutation(
-  queryClient: QueryClient,
-  apiUrl: string,
-  tempId: string,
-): boolean {
-  return queryClient
-    .getMutationCache()
-    .findAll({ mutationKey: uploadDocumentMutationKeys.all(apiUrl) })
-    .some((mutation) => {
-      return (
-        mutation.state.status === "pending" &&
-        isUploadDocumentMutationVariables(mutation.state.variables) &&
-        mutation.state.variables.tempId === tempId
-      );
-    });
-}
 
 export function upsertDocumentInProjectDocuments(
   documents: DocumentRead[] | undefined,
@@ -70,11 +45,7 @@ export function useUploadDocument(options: {
 }) {
   const queryClient = useQueryClient();
 
-  const mutation = useMutation<
-    DocumentRead,
-    Error,
-    UploadDocumentMutationVariables
-  >({
+  return useMutation<DocumentRead, Error, UploadDocumentMutationVariables>({
     gcTime: LOCAL_UPLOAD_MUTATION_GC_TIME_MS,
     mutationKey: uploadDocumentMutationKeys.all(options.apiUrl),
     mutationFn: ({ file, fileName, projectId }) =>
@@ -110,15 +81,4 @@ export function useUploadDocument(options: {
       options.onError?.(error, variables);
     },
   });
-
-  const isPendingForTempId = useCallback(
-    (tempId: string) =>
-      hasPendingUploadDocumentMutation(queryClient, options.apiUrl, tempId),
-    [options.apiUrl, queryClient],
-  );
-
-  return {
-    ...mutation,
-    isPendingForTempId,
-  };
 }

@@ -49,9 +49,15 @@ export function useProjects(
 ) {
   return useQuery<ProjectRead[], Error>({
     ...options,
+    ...projectsQueryOptions(apiUrl),
+    enabled: queryEnabled([apiUrl], options?.enabled),
+  });
+}
+
+export function projectsQueryOptions(apiUrl: string) {
+  return queryOptions<ProjectRead[], Error>({
     queryKey: queryKeys.projects(apiUrl),
     queryFn: ({ signal }) => listProjects(apiUrl, { signal }),
-    enabled: queryEnabled([apiUrl], options?.enabled),
   });
 }
 
@@ -63,7 +69,8 @@ export function useProjectDocuments(
   return useQuery<DocumentRead[], Error>({
     ...options,
     queryKey: queryKeys.projectDocuments(apiUrl, projectId),
-    queryFn: ({ signal }) => listProjectDocuments(apiUrl, projectId, { signal }),
+    queryFn: ({ signal }) =>
+      listProjectDocuments(apiUrl, projectId, { signal }),
     enabled: queryEnabled([apiUrl, projectId], options?.enabled),
     refetchInterval: (query) =>
       query.state.data?.some(isDocumentProcessing)

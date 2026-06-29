@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { act } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
 import { backendDocumentIdForViewerId } from "@/lib/pdf-viewer-state";
@@ -51,7 +52,9 @@ test("retry upload uses the draft project when the active project is unavailable
   });
   harness.seedProjectDocuments("project-draft");
 
-  harness.controls.retryUpload("viewer-temp");
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+  });
   await waitFor(() => assert.equal(uploadPaths.length, 1));
 
   const document = harness.getViewerState().documents["viewer-temp"];
@@ -83,7 +86,9 @@ test("retry upload requires an available draft file", async (t) => {
     initialViewerState,
   });
 
-  harness.controls.retryUpload("viewer-temp");
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+  });
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(fetchCalls, 0);
@@ -111,14 +116,24 @@ test("local upload retry ignores later clicks while an upload is active", async 
     initialViewerState: retryableLocalUploadState(),
   });
 
-  harness.controls.retryUpload("viewer-temp");
+  const renderCountBeforeRetry = harness.getRenderCount();
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+  });
   await waitFor(() => assert.equal(uploadResponses.length, 1));
+  await waitFor(() =>
+    assert.ok(harness.getRenderCount() > renderCountBeforeRetry),
+  );
 
-  harness.controls.retryUpload("viewer-temp");
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+  });
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(uploadResponses.length, 1);
 
-  uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
+  await act(async () => {
+    uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
+  });
   await waitFor(() =>
     assert.equal(
       backendDocumentIdForViewerId(harness.getViewerState(), "viewer-temp", {
@@ -165,7 +180,9 @@ test("local upload retry failure leaves the document retryable", async (t) => {
     initialViewerState: retryableLocalUploadState(),
   });
 
-  harness.controls.retryUpload("viewer-temp");
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+  });
   await waitFor(() => assert.equal(toast.getToasts().length, toastCount + 1));
 
   const draft = harness.getLocalUploadDrafts()["viewer-temp"];

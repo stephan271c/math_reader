@@ -28,17 +28,16 @@ import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-up
 import { useLocalUploadAdapter } from "@/sections/pdf-viewer/upload/use-local-upload-adapter";
 import { useLocalUploadDrafts } from "@/sections/pdf-viewer/upload/use-local-upload-drafts";
 import { useLocalUploadListState } from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
+import { useUploadTargetProject } from "@/sections/pdf-viewer/upload/use-upload-target-project";
 import type {
   AnnotationAutosaveCapabilities,
   AnnotationCapability,
   DocumentManagerCapability,
   ExportCapability,
-  PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import { useAnnotationAutosave } from "./pdf-viewer/use-annotation-autosave";
 import { useBackendDocumentOpen } from "./pdf-viewer/use-backend-document-open";
 import { useDocumentHighlightActions } from "./pdf-viewer/use-document-highlight-actions";
-import { useEnsureUploadProject } from "./pdf-viewer/use-ensure-upload-project";
 import { useProjectDocumentHydration } from "./pdf-viewer/use-project-document-hydration";
 import { useSelectionResolution } from "./pdf-viewer/use-selection-resolution";
 import { useTransientHighlights } from "./pdf-viewer/use-transient-highlights";
@@ -78,21 +77,14 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const hydratedProjectRef = useRef<string | null>(null);
   const adapterGenerationRef = useRef(0);
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const documentManagerWaitersRef = useRef<
-    Set<(docManager: DocumentManagerCapability | null) => void>
-  >(new Set());
-
   const {
     apiUrl,
     projectId,
     projectDocuments,
     projectDocumentsLoaded,
-    projectScope,
     selectedDocumentIds,
     setSelectedDocumentIds,
-    activateProject,
-    createProjectWithoutActivation,
-    getCurrentProjectScope,
+    ensureProjectByName,
   } = useProject();
   const searchParams = useSearchParams();
   const hasDocumentIdsQuery = searchParams.has("documentIds");
@@ -240,36 +232,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     viewportRef,
   });
 
-  const resolveDocumentManagerWaiters = useCallback(
-    (docManager: DocumentManagerCapability | null) => {
-      const waiters = Array.from(documentManagerWaitersRef.current);
-      documentManagerWaitersRef.current.clear();
-      for (const resolve of waiters) {
-        resolve(docManager);
-      }
-    },
-    [],
-  );
-
-  const waitForDocumentManager = useCallback(() => {
-    const docManager = docManagerRef.current;
-    if (docManager) {
-      return Promise.resolve(docManager);
-    }
-
-    return new Promise<DocumentManagerCapability | null>((resolve) => {
-      documentManagerWaitersRef.current.add(resolve);
-    });
-  }, []);
-
-  const handleViewerReady = useCallback(
-    (registry: PluginRegistry) => {
-      onViewerReady(registry);
-      resolveDocumentManagerWaiters(docManagerRef.current);
-    },
-    [onViewerReady, resolveDocumentManagerWaiters],
-  );
-
   const getAdapterGeneration = useCallback(
     () => adapterGenerationRef.current,
     [],
@@ -286,13 +248,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     syncFromManager,
   });
 
-  const ensureUploadProject = useEnsureUploadProject({
-    activateProject,
-    createProjectWithoutActivation,
-    docManagerRef,
-    getCurrentProjectScope,
-    projectScope,
-    waitForDocumentManager,
+  const getUploadProjectId = useUploadTargetProject({
+    apiUrl,
+    ensureProjectByName,
+    projectId,
   });
 
   const localUploadAdapter = useLocalUploadAdapter({
@@ -310,9 +269,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const { openLocalDocument, retryUpload } = useLocalUploadActions({
     adapter: localUploadAdapter,
     apiUrl,
-    ensureUploadProject,
     extractionSettings,
     forgetLocalUploadDraft,
+    getUploadProjectId,
     localUploadDraftsRef,
     rememberLocalUploadDraft,
     setSelectedDocumentIds,
@@ -425,9 +384,8 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     () => () => {
       clearSubscriptions();
       clearAutosaveTimers();
-      resolveDocumentManagerWaiters(null);
     },
-    [clearAutosaveTimers, clearSubscriptions, resolveDocumentManagerWaiters],
+    [clearAutosaveTimers, clearSubscriptions],
   );
 
   useEffect(() => {
@@ -526,7 +484,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
   const actionsValue = useMemo<PdfViewerActionsContextValue>(
     () => ({
-      onViewerReady: handleViewerReady,
+      onViewerReady,
       openDocument,
       openLocalDocument,
       retryUpload,
@@ -552,7 +510,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
       getPageRectContentPosition,
       highlightBackendDocumentRegions,
       isDocumentOpen,
-      handleViewerReady,
+      onViewerReady,
       openDocument,
       openLocalDocument,
       retryUpload,

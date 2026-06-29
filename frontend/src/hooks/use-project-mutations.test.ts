@@ -1,0 +1,492 @@
+import "@/test/dom-test-setup";
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createElement, useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor } from "@testing-library/react";
+
+import type { ProjectRead } from "@/lib/backend-api";
+import { queryKeys } from "@/lib/query-keys";
+import {
+  useProjectMutations,
+  type ProjectMutations,
+} from "./use-project-mutations";
+
+function projectFixture(id: string, name = id): ProjectRead {
+  return { id, name };
+}
+
+function createTestQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+    },
+  });
+}
+
+function ProjectMutationsProbe({
+  activeProjectId,
+  apiUrl,
+  onControls,
+}: {
+  activeProjectId: string;
+  apiUrl: string;
+  onControls: (controls: ProjectMutations) => void;
+}) {
+  const mutations = useProjectMutations({ activeProjectId, apiUrl });
+
+  useEffect(() => {
+    onControls(mutations);
+  }, [mutations, onControls]);
+
+  return null;
+}
+
+function renderProjectMutationsHarness({
+  activeProjectId,
+  apiUrl,
+}: {
+  activeProjectId: string;
+  apiUrl: string;
+}) {
+  const queryClient = createTestQueryClient();
+  let controls: ProjectMutations | null = null;
+  const view = render(
+    createElement(QueryClientProvider, {
+      client: queryClient,
+      children: createElement(ProjectMutationsProbe, {
+        activeProjectId,
+        apiUrl,
+        onControls: (nextControls) => {
+          controls = nextControls;
+        },
+      }),
+    }),
+  );
+
+  return {
+    queryClient,
+    get controls() {
+      assert.ok(controls);
+      return controls;
+    },
+    unmount: view.unmount,
+  };
+}
+
+test("project mutations create trims, validates, and updates the captured projects cache", async () => {
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const createdProject = projectFixture("project-created", "Created Project");
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectOne]);
+  const createNames: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      const body = (await request.json()) as { name: string };
+      createNames.push(body.name);
+      return Response.json(createdProject);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.createProject("  Created Project  ");
+    });
+
+    assert.deepEqual(createNames, ["Created Project"]);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [createdProject, projectOne],
+    );
+    await assert.rejects(
+      () => harness.controls.createProject("   "),
+      /Project name is required/,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("ensureProjectByName selects cached exact project without creating", async () => {
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const existingProject = projectFixture("project-existing", "Existing Upload");
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectOne,
+    existingProject,
+  ]);
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let project: ProjectRead | undefined;
+    await act(async () => {
+      project = await harness.controls.ensureProjectByName(
+        "  Existing Upload  ",
+      );
+    });
+
+    assert.deepEqual(project, existingProject);
+    assert.equal(fetchCalls, 0);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [existingProject, projectOne],
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("ensureProjectByName loads projects before creating a missing project", async () => {
+  const apiUrl = "http://api.test";
+  const createdProject = projectFixture("project-created", "Created Upload");
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "",
+    apiUrl,
+  });
+  const requests: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    requests.push(`${request.method} ${url.pathname}`);
+
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json([]);
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      const body = (await request.json()) as { name: string };
+      assert.equal(body.name, "Created Upload");
+      return Response.json(createdProject);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let project: ProjectRead | undefined;
+    await act(async () => {
+      project = await harness.controls.ensureProjectByName("Created Upload");
+    });
+
+    assert.deepEqual(project, createdProject);
+    assert.deepEqual(requests, [
+      "GET /api/v1/projects",
+      "POST /api/v1/projects",
+    ]);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [createdProject],
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("ensureProjectByName recovers project name conflicts from the projects query", async (t) => {
+  const apiUrl = "http://api.test";
+  const conflictingProject = projectFixture(
+    "project-conflicting",
+    "Conflict Upload",
+  );
+  const projectsKey = queryKeys.projects(apiUrl);
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(projectsKey, []);
+  const invalidations: unknown[] = [];
+  const invalidateQueries: typeof harness.queryClient.invalidateQueries =
+    harness.queryClient.invalidateQueries.bind(harness.queryClient);
+  t.mock.method(
+    harness.queryClient,
+    "invalidateQueries",
+    (filters: Parameters<typeof invalidateQueries>[0]) => {
+      invalidations.push(filters);
+      return invalidateQueries(filters);
+    },
+  );
+  const requests: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    requests.push(`${request.method} ${url.pathname}`);
+
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: "project_name_conflict",
+            message: "A project with this name already exists.",
+            request_id: "req_project_conflict",
+          },
+        }),
+        {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    }
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json([conflictingProject]);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let project: ProjectRead | undefined;
+    await act(async () => {
+      project = await harness.controls.ensureProjectByName("Conflict Upload");
+    });
+
+    assert.deepEqual(project, conflictingProject);
+    assert.deepEqual(requests, [
+      "POST /api/v1/projects",
+      "GET /api/v1/projects",
+    ]);
+    assert.deepEqual(invalidations, [
+      {
+        exact: true,
+        queryKey: projectsKey,
+      },
+    ]);
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
+      conflictingProject,
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("project rename updates cached projects and invalidates the exact projects query when cache is missing", async (t) => {
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+  const renamedOne = projectFixture("project-1", "Renamed One");
+  const renamedTwo = projectFixture("project-2", "Renamed Two");
+  const projectsKey = queryKeys.projects(apiUrl);
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(projectsKey, [projectOne, projectTwo]);
+  const invalidations: unknown[] = [];
+  t.mock.method(
+    harness.queryClient,
+    "invalidateQueries",
+    (filters: unknown) => {
+      invalidations.push(filters);
+      return Promise.resolve();
+    },
+  );
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (
+      request.method === "PATCH" &&
+      url.pathname === "/api/v1/projects/project-1"
+    ) {
+      return Response.json(renamedOne);
+    }
+    if (
+      request.method === "PATCH" &&
+      url.pathname === "/api/v1/projects/project-2"
+    ) {
+      return Response.json(renamedTwo);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.renameProject("project-1", " Renamed One ");
+    });
+
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
+      renamedOne,
+      projectTwo,
+    ]);
+    assert.deepEqual(invalidations, []);
+
+    harness.queryClient.removeQueries({ exact: true, queryKey: projectsKey });
+
+    await act(async () => {
+      await harness.controls.renameProject("project-2", "Renamed Two");
+    });
+
+    assert.equal(harness.queryClient.getQueryData(projectsKey), undefined);
+    assert.deepEqual(invalidations, [
+      {
+        exact: true,
+        queryKey: projectsKey,
+      },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("project delete removes scoped caches without coordinating route fallback", async () => {
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+  const projectsKey = queryKeys.projects(apiUrl);
+  const projectOneDocumentsKey = queryKeys.projectDocuments(
+    apiUrl,
+    "project-1",
+  );
+  const projectOneThreadsKey = queryKeys.projectThreads(apiUrl, "project-1");
+  const projectTwoDocumentsKey = queryKeys.projectDocuments(
+    apiUrl,
+    "project-2",
+  );
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(projectsKey, [projectOne, projectTwo]);
+  harness.queryClient.setQueryData(projectOneDocumentsKey, [
+    { id: "document-1" },
+  ]);
+  harness.queryClient.setQueryData(projectOneThreadsKey, [{ id: "thread-1" }]);
+  harness.queryClient.setQueryData(projectTwoDocumentsKey, [
+    { id: "document-2" },
+  ]);
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (
+      request.method === "DELETE" &&
+      url.pathname === "/api/v1/projects/project-1"
+    ) {
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.deleteProject("project-1");
+    });
+
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
+      projectTwo,
+    ]);
+    assert.equal(
+      harness.queryClient.getQueryData(projectOneDocumentsKey),
+      undefined,
+    );
+    assert.equal(
+      harness.queryClient.getQueryData(projectOneThreadsKey),
+      undefined,
+    );
+    assert.deepEqual(harness.queryClient.getQueryData(projectTwoDocumentsKey), [
+      { id: "document-2" },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("refreshProjectDocuments invalidates exact project document queries", async (t) => {
+  const apiUrl = "http://api.test";
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  const invalidations: unknown[] = [];
+  t.mock.method(
+    harness.queryClient,
+    "invalidateQueries",
+    (filters: unknown) => {
+      invalidations.push(filters);
+      return Promise.resolve();
+    },
+  );
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    harness.controls.refreshProjectDocuments();
+    harness.controls.refreshProjectDocuments("project-override");
+
+    assert.deepEqual(invalidations, [
+      {
+        exact: true,
+        queryKey: queryKeys.projectDocuments(apiUrl, "project-1"),
+      },
+      {
+        exact: true,
+        queryKey: queryKeys.projectDocuments(apiUrl, "project-override"),
+      },
+    ]);
+  } finally {
+    harness.unmount();
+  }
+});

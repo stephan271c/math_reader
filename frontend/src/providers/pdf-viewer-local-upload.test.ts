@@ -1,23 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { QueryClient } from "@tanstack/react-query";
-import { createElement, type Dispatch, type SetStateAction } from "react";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { toast, type ToastT } from "sonner";
 
-import type {
-  ExtractionPipelineSettings,
-  ProjectRead,
-} from "@/lib/backend-api";
+import type { DocumentRead } from "@/lib/backend-api";
 import {
   backendDocumentIdForViewerId,
-  createLocalUploadViewerDocumentSnapshot,
-  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
-  upsertViewerDocument,
-  type ViewerDocumentSession,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { queryKeys } from "@/lib/query-keys";
-import { ApiError } from "@/lib/api-errors";
 import {
   captureFetchRequest,
   jsonResponse,
@@ -25,28 +16,11 @@ import {
   type RecordedFetchRequest,
 } from "@/lib/test-fetch";
 import type { LocalUploadDraft } from "@/sections/pdf-viewer/upload/local-upload-types";
-import type { LocalUploadAdapterPort } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import { localUploadBackendDocumentIdsByTempId } from "@/sections/pdf-viewer/upload/use-local-upload-drafts";
-import { uploadFinishedToastForDocument } from "@/sections/pdf-viewer/upload/upload-document-messages";
-import type { DocumentManagerCapability } from "./pdf-viewer/embedpdf-capabilities";
-import { useEnsureUploadProject } from "./pdf-viewer/use-ensure-upload-project";
-import { useLocalUploadActions } from "./pdf-viewer/use-local-upload-actions";
-import {
-  applyViewerActiveDocument,
-  applyViewerClosedDocument,
-  applyViewerDocumentOrder,
-} from "./pdf-viewer/viewer-runtime-state";
-import {
-  createLocalUploadDraftStore,
-  createUploadTestQueryClient,
-  createDocumentManager,
-  isProjectDocumentsQueryInvalidated,
-  renderWithQueryClient,
-  seedProjectDocumentsQuery,
-} from "./pdf-viewer-local-upload-test-harness";
+import { applyViewerClosedDocument } from "./pdf-viewer/viewer-runtime-state";
+import { renderOpenLocalDocumentHarness } from "./pdf-viewer-local-upload-test-harness";
 import {
   createDeferred,
-  createRef,
   documentFixture,
   waitFor,
 } from "./pdf-viewer-test-utils";
@@ -56,10 +30,6 @@ function lastToast(): ToastT {
   assert.ok(toastEntry);
   assert.equal("dismiss" in toastEntry, false);
   return toastEntry;
-}
-
-function projectFixture(id: string, name = id): ProjectRead {
-  return { id, name };
 }
 
 function backendDocumentIdForHarnessViewer(
@@ -74,429 +44,77 @@ function backendDocumentIdForHarnessViewer(
   });
 }
 
-type LocalOpenBufferCall = {
-  autoActivate?: boolean;
-  documentId: string;
-  manager: "fresh" | "initial";
-  name: string;
-};
+function localUploadViewerDocumentIdByName(
+  viewerState: ViewerState,
+  name: string,
+): string {
+  const documentId = viewerState.openDocumentIds.find((viewerDocumentId) => {
+    const document = viewerState.documents[viewerDocumentId];
+    return document?.source === "local-upload" && document.name === name;
+  });
+  assert.ok(documentId, `Expected local upload preview named "${name}"`);
+  return documentId;
+}
 
-function renderOpenLocalDocumentHarness(options: {
-  createProjectNameConflict?: boolean;
-  createdProjectId?: string;
-  initialApiUrl?: string;
-  initialProjectId: string;
-  initialViewerReady?: boolean;
-  switchApiUrlWhileCreateInFlightTo?: string;
-  switchProjectWhileCreateInFlightTo?: string;
-  switchProjectAwayAndBackBeforeReadyTo?: string;
-  switchProjectBeforeReadyTo?: string;
-}): {
-  activatedProjectIds: string[];
-  controls: ReturnType<typeof useLocalUploadActions>;
-  createdProjectNames: string[];
-  forgetLocalUploadDraft: (tempId: string) => void;
-  getLocalUploadDrafts: () => Record<string, LocalUploadDraft>;
-  getViewerState: () => ViewerState;
-  openBufferCalls: LocalOpenBufferCall[];
-  projectDocumentsInvalidated: (projectId: string) => boolean;
-  queryClient: QueryClient;
-  seedProjectDocuments: (projectId: string) => void;
-  selectedDocumentIds: string[][];
-  getCurrentApiUrl: () => string;
-  getCurrentProjectId: () => string;
-  getCurrentProjectScopeVersion: () => number;
-  setApiUrl: (apiUrl: string) => void;
-  setProjectId: (projectId: string) => void;
-  setViewerState: Dispatch<SetStateAction<ViewerState>>;
-  waitForDocumentManagerCalls: () => number;
-} {
-  let viewerState: ViewerState = {
+function assertNoViewerDocuments(viewerState: ViewerState): void {
+  assert.deepEqual(viewerState, {
     activeDocumentId: null,
     openDocumentIds: [],
     documents: {},
-  };
-  let currentApiUrl = options.initialApiUrl ?? "http://api.test";
-  let currentProjectId = options.initialProjectId;
-  let projectScopeVersion = 0;
-  let documentOrder: string[] = [];
-  let activeDocumentId: string | null = null;
-  let waitCalls = 0;
-  const activatedProjectIds: string[] = [];
-  const createdProjectNames: string[] = [];
-  const openBufferCalls: LocalOpenBufferCall[] = [];
-  const selectedDocumentIds: string[][] = [];
-  const queryClient = createUploadTestQueryClient();
-  const seedProjectDocuments = (projectId: string) => {
-    seedProjectDocumentsQuery(queryClient, currentApiUrl, projectId);
-  };
-  const projectDocumentsInvalidated = (projectId: string) =>
-    isProjectDocumentsQueryInvalidated(
-      queryClient,
-      currentApiUrl,
-      projectId,
-    );
-  const viewerDocumentsRef = createRef(viewerState.documents);
-  const syncViewerRefs = () => {
-    viewerDocumentsRef.current = viewerState.documents;
-  };
-  const commitViewerState = (next: ViewerState) => {
-    viewerState = next;
-    syncViewerRefs();
-  };
-  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
-    commitViewerState(
-      typeof action === "function" ? action(viewerState) : action,
-    );
-  };
-  const openAdapterDocumentSnapshot = (
-    document: ViewerDocumentSession,
-    documentIds: string[],
-  ) => {
-    const openDocumentIds = [...new Set(documentIds)];
-    if (!openDocumentIds.includes(document.id)) {
-      openDocumentIds.push(document.id);
-    }
-    commitViewerState(
-      applyViewerDocumentOrder(
-        upsertViewerDocument(viewerState, document),
-        openDocumentIds,
-      ),
-    );
-  };
-  const openLocalPreviewDocument = ({
-    fileName,
-    openDocumentIds,
-    viewerDocumentId,
-  }: {
-    viewerDocumentId: string;
-    fileName: string;
-    openDocumentIds: string[];
-  }) => {
-    openAdapterDocumentSnapshot(
-      createLocalUploadViewerDocumentSnapshot({
-        viewerId: viewerDocumentId,
-        name: fileName,
-        status: "loading",
-        error: null,
-      }),
-      openDocumentIds,
-    );
-    commitViewerState(applyViewerActiveDocument(viewerState, viewerDocumentId));
-  };
-  const syncFromManager = () => {
-    setViewerState((current) => {
-      const documents = { ...current.documents };
-      for (const viewerDocumentId of documentOrder) {
-        const document = documents[viewerDocumentId];
-        if (!document) continue;
-        documents[viewerDocumentId] = {
-          ...document,
-          status: "loaded",
-          error: null,
-        };
-      }
-      return {
-        ...current,
-        activeDocumentId,
-        openDocumentIds: [...documentOrder],
-        documents,
-      };
-    });
-  };
-  const setProjectId = (projectId: string) => {
-    currentProjectId = projectId;
-    projectScopeVersion += 1;
-  };
-  const setApiUrl = (apiUrl: string) => {
-    if (currentApiUrl === apiUrl) {
-      return;
-    }
-    currentApiUrl = apiUrl;
-    projectScopeVersion += 1;
-  };
-  const getCurrentProjectScope = () => ({
-    apiUrl: currentApiUrl,
-    projectId: currentProjectId,
-    selectionVersion: projectScopeVersion,
   });
-  const createTrackedDocumentManager = (
-    manager: LocalOpenBufferCall["manager"],
-  ): DocumentManagerCapability =>
-    createDocumentManager({
-      getActiveDocumentId: () => activeDocumentId,
-      getDocumentOrder: () => documentOrder,
-      getOpenDocuments: () =>
-        documentOrder.map((documentId) => ({
-          id: documentId,
-          name: viewerState.documents[documentId]?.name,
-          status: "loaded",
-          error: null,
-        })),
-      isDocumentOpen: (documentId) => documentOrder.includes(documentId),
-      openDocumentBuffer: (openOptions) => ({
-        toPromise: async () => {
-          const documentId =
-            openOptions.documentId ?? `viewer-${openBufferCalls.length + 1}`;
-          openBufferCalls.push({
-            autoActivate: openOptions.autoActivate,
-            documentId,
-            manager,
-            name: openOptions.name,
-          });
-          if (!documentOrder.includes(documentId)) {
-            documentOrder = [...documentOrder, documentId];
-          }
-          if (openOptions.autoActivate !== false) {
-            activeDocumentId = documentId;
-          }
-        },
-      }),
-      setActiveDocument: (documentId) => {
-        activeDocumentId = documentId;
-      },
-    });
-  const initialDocManager = createTrackedDocumentManager("initial");
-  const freshDocManager = createTrackedDocumentManager("fresh");
-  const docManagerRef = createRef<DocumentManagerCapability | null>(
-    options.initialViewerReady === false ? null : initialDocManager,
-  );
-  const extractionSettings: ExtractionPipelineSettings = {
-    apiKey: "",
-    baseUrl: "",
-    model: "",
-    provider: "",
-  };
-  let controls!: ReturnType<typeof useLocalUploadActions>;
-  const localUploadDraftStore = createLocalUploadDraftStore();
-  const localUploadAdapter: LocalUploadAdapterPort = {
-    currentDocumentOrder: () =>
-      docManagerRef.current?.getDocumentOrder() ?? null,
-    hasPreview: (documentId) => Boolean(viewerState.documents[documentId]),
-    openPreview: openLocalPreviewDocument,
-    openPreviewBuffer: async ({ fileName, viewerDocumentId }) => {
-      const docManager = docManagerRef.current;
-      if (!docManager) {
-        throw new Error("PDF viewer is still initializing.");
-      }
-      openBufferCalls.push({
-        autoActivate: true,
-        documentId: viewerDocumentId,
-        manager: docManager === freshDocManager ? "fresh" : "initial",
-        name: fileName,
-      });
-      if (!documentOrder.includes(viewerDocumentId)) {
-        documentOrder = [...documentOrder, viewerDocumentId];
-      }
-      activeDocumentId = viewerDocumentId;
-      syncFromManager();
-      return true;
-    },
-    removePreview: (documentId) => {
-      commitViewerState(applyViewerClosedDocument(viewerState, documentId));
-      syncFromManager();
-    },
-    resolveSelection: ({
-      backendDocumentIdOverrides = {},
-      documentOrder: explicitDocumentOrder,
-      localUploadBackendDocumentIds,
-    }) => {
-      const order =
-        explicitDocumentOrder ?? docManagerRef.current?.getDocumentOrder();
-      if (!order) {
-        return null;
-      }
-      return order.map(
-        (viewerDocumentId) =>
-          backendDocumentIdOverrides[viewerDocumentId] ??
-          projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-            { documents: viewerDocumentsRef.current },
-            viewerDocumentId,
-            { localUploadBackendDocumentIds },
-          ),
-      );
-    },
-  };
-  setViewerState(viewerState);
-
-  function Harness() {
-    const ensureUploadProject = useEnsureUploadProject({
-      activateProject: (project) => {
-        activatedProjectIds.push(project.id);
-        setProjectId(project.id);
-        docManagerRef.current = null;
-      },
-      createProjectWithoutActivation: async (name) => {
-        createdProjectNames.push(name);
-        await Promise.resolve();
-        if (options.createProjectNameConflict) {
-          throw new ApiError("Project name already exists.", {
-            code: "project_name_conflict",
-          });
-        }
-        if (options.switchProjectWhileCreateInFlightTo) {
-          setProjectId(options.switchProjectWhileCreateInFlightTo);
-        }
-        if (options.switchApiUrlWhileCreateInFlightTo) {
-          setApiUrl(options.switchApiUrlWhileCreateInFlightTo);
-        }
-        const project = projectFixture(
-          options.createdProjectId ?? "project-created",
-          name,
-        );
-        return project;
-      },
-      docManagerRef,
-      getCurrentProjectScope,
-      projectScope: getCurrentProjectScope(),
-      waitForDocumentManager: async () => {
-        waitCalls += 1;
-        if (options.switchProjectAwayAndBackBeforeReadyTo) {
-          const activatedProjectId = currentProjectId;
-          setProjectId(options.switchProjectAwayAndBackBeforeReadyTo);
-          setProjectId(activatedProjectId);
-        }
-        if (options.switchProjectBeforeReadyTo) {
-          setProjectId(options.switchProjectBeforeReadyTo);
-        }
-        docManagerRef.current = freshDocManager;
-        return freshDocManager;
-      },
-    });
-    controls = useLocalUploadActions({
-      adapter: localUploadAdapter,
-      apiUrl: currentApiUrl,
-      ensureUploadProject,
-      extractionSettings,
-      forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
-      localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
-      rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
-      setSelectedDocumentIds: (documentIds) => {
-        selectedDocumentIds.push(documentIds);
-      },
-      updateLocalUploadDraft: localUploadDraftStore.updateLocalUploadDraft,
-    });
-    return null;
-  }
-
-  renderWithQueryClient(queryClient, createElement(Harness));
-
-  return {
-    activatedProjectIds,
-    controls,
-    createdProjectNames,
-    forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
-    getLocalUploadDrafts: localUploadDraftStore.getLocalUploadDrafts,
-    getViewerState: () => viewerState,
-    openBufferCalls,
-    projectDocumentsInvalidated,
-    queryClient,
-    seedProjectDocuments,
-    selectedDocumentIds,
-    getCurrentApiUrl: () => currentApiUrl,
-    getCurrentProjectId: () => currentProjectId,
-    getCurrentProjectScopeVersion: () => projectScopeVersion,
-    setApiUrl,
-    setProjectId,
-    setViewerState,
-    waitForDocumentManagerCalls: () => waitCalls,
-  };
 }
 
-test("upload finished toast reports explicit status warnings and neutral boundary fallbacks", () => {
-  assert.deepEqual(
-    uploadFinishedToastForDocument("Ocr.pdf", {
-      status: "failed",
-    }),
-    {
-      level: "warning",
-      title: "PDF saved, OCR could not be queued",
-      description:
-        "Ocr.pdf is synced to the project. Retry OCR from the document list.",
-    },
-  );
+function seedExactInvalidationGuardQueries(
+  queryClient: QueryClient,
+  targetProjectId: string,
+): QueryKey[] {
+  const guardKeys = [
+    queryKeys.projectDocuments(
+      "http://api.test",
+      `${targetProjectId}-unrelated`,
+    ),
+    queryKeys.projectDocuments("http://api.unrelated.test", targetProjectId),
+  ];
+  for (const key of guardKeys) {
+    queryClient.setQueryData(key, []);
+  }
+  return guardKeys;
+}
 
-  assert.deepEqual(
-    uploadFinishedToastForDocument("Statements.pdf", {
-      status: "statement_failed",
-    }),
-    {
-      level: "warning",
-      title: "PDF saved, statement extraction failed",
-      description:
-        "Statements.pdf is synced to the project. Resume or restart extraction from the document list.",
-    },
-  );
+function assertQueriesNotInvalidated(
+  queryClient: QueryClient,
+  queryKeysToCheck: QueryKey[],
+): void {
+  for (const key of queryKeysToCheck) {
+    assert.equal(queryClient.getQueryState(key)?.isInvalidated, false);
+  }
+}
 
-  const indexingFailureToast = uploadFinishedToastForDocument("Index.pdf", {
-    status: "indexing_failed",
-  });
-  assert.equal(indexingFailureToast.level, "warning");
-  assert.equal(indexingFailureToast.title, "PDF saved, indexing failed");
-  assert.equal(
-    indexingFailureToast.description,
-    "Index.pdf is synced to the project, but indexing did not finish.",
-  );
-  assert.equal(
-    indexingFailureToast.description.includes("document list"),
-    false,
-  );
-
-  assert.deepEqual(
-    uploadFinishedToastForDocument("Pending.pdf", {
-      status: "ocr_pending",
-    }),
-    {
-      level: "success",
-      title: "Upload complete",
-      description: "Pending.pdf is now synced to the project.",
-    },
-  );
-
-  assert.deepEqual(
-    uploadFinishedToastForDocument("Future.pdf", {
-      status: "future_backend_status",
-    }),
-    {
-      level: "success",
-      title: "Upload complete",
-      description: "Future.pdf is now synced to the project.",
-    },
-  );
-
-  assert.deepEqual(uploadFinishedToastForDocument("Missing.pdf", {}), {
-    level: "success",
-    title: "Upload complete",
-    description: "Missing.pdf is now synced to the project.",
-  });
-});
-
-test("openLocalDocument creates a project then opens a local viewer document before upload", async () => {
-  const requests: RecordedFetchRequest[] = [];
+test("openLocalDocument uses the upload target project for preview and upload state", async () => {
   const uploadRequests: RecordedFetchRequest[] = [];
   const harness = renderOpenLocalDocumentHarness({
-    createdProjectId: "project-created",
+    getUploadProjectId: async () => "project-resolved",
     initialProjectId: "",
   });
-  harness.seedProjectDocuments("project-created");
-  const file = new File(["pdf"], "New Upload.pdf", {
+  harness.seedProjectDocuments("project-resolved");
+  const invalidationGuardKeys = seedExactInvalidationGuardQueries(
+    harness.queryClient,
+    "project-resolved",
+  );
+  const file = new File(["pdf"], "Resolved Upload.pdf", {
     type: "application/pdf",
   });
 
   await withMockFetch(
     async (input, init) => {
       const request = await captureFetchRequest(input, init);
-      requests.push(request);
       const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        return jsonResponse([]);
-      }
       if (
         request.method === "POST" &&
-        path === "/api/v1/projects/project-created/documents/upload"
+        path === "/api/v1/projects/project-resolved/documents/upload"
       ) {
         uploadRequests.push(request);
-        return jsonResponse(documentFixture("backend-created"));
+        return jsonResponse(documentFixture("backend-resolved"));
       }
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     },
@@ -504,316 +122,80 @@ test("openLocalDocument creates a project then opens a local viewer document bef
       const result = await harness.controls.openLocalDocument(file);
       assert.equal(result, undefined);
       await waitFor(() => {
-        const openedDocumentId = harness.openBufferCalls[0]?.documentId;
-        assert.ok(openedDocumentId);
+        const openedDocumentId = localUploadViewerDocumentIdByName(
+          harness.getViewerState(),
+          "Resolved Upload.pdf",
+        );
         assert.equal(
           backendDocumentIdForHarnessViewer(
             harness.getViewerState(),
             openedDocumentId,
             harness.getLocalUploadDrafts(),
           ),
-          "backend-created",
+          "backend-resolved",
         );
       });
     },
   );
 
-  const opened = harness.openBufferCalls[0];
-  assert.equal(opened.manager, "fresh");
-  assert.equal(opened.name, "New Upload.pdf");
-  assert.equal(opened.autoActivate, true);
-  assert.deepEqual(harness.createdProjectNames, ["New Upload"]);
-  assert.deepEqual(harness.activatedProjectIds, ["project-created"]);
-  assert.equal(harness.waitForDocumentManagerCalls(), 1);
-  assert.equal(harness.getLocalUploadDrafts()[opened.documentId]?.file, file);
+  const openedDocumentId = localUploadViewerDocumentIdByName(
+    harness.getViewerState(),
+    "Resolved Upload.pdf",
+  );
+  const openedDocument = harness.getViewerState().documents[openedDocumentId];
+  assert.equal(openedDocument.source, "local-upload");
+  assert.equal(openedDocument.name, "Resolved Upload.pdf");
+  assert.equal(openedDocument.status, "loaded");
+  assert.equal(harness.getViewerState().activeDocumentId, openedDocumentId);
+  const draft = harness.getLocalUploadDrafts()[openedDocumentId];
+  assert.ok(draft);
+  assert.equal(draft.file, file);
+  assert.equal(draft.projectId, "project-resolved");
+  assert.equal(draft.backendDocumentId, "backend-resolved");
   assert.equal(uploadRequests.length, 1);
-  assert.equal(uploadRequests[0].formData?.get("title"), "New Upload.pdf");
-  assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-created"]);
-  assert.equal(harness.projectDocumentsInvalidated("project-created"), true);
   assert.equal(
-    requests.some(
-      (request) =>
-        request.method === "POST" &&
-        new URL(request.url).pathname === "/api/v1/projects",
-    ),
-    false,
+    new URL(uploadRequests[0].url).pathname,
+    "/api/v1/projects/project-resolved/documents/upload",
   );
+  assert.equal(uploadRequests[0].formData?.get("title"), "Resolved Upload.pdf");
+  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+    queryKeys.projectDocuments("http://api.test", "project-resolved"),
+  );
+  assert.deepEqual(
+    cachedDocuments?.map((document) => document.id),
+    ["backend-resolved"],
+  );
+  assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-resolved"]);
+  assert.equal(harness.projectDocumentsInvalidated("project-resolved"), true);
+  assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
 });
 
-test("openLocalDocument ignores project switch during lookup before activation", async () => {
-  const existingProject = projectFixture("project-existing", "Stale Lookup");
+test("openLocalDocument stops before preview when no upload project is available", async () => {
+  let fetchCalls = 0;
+  const toastCount = toast.getToasts().length;
   const harness = renderOpenLocalDocumentHarness({
+    getUploadProjectId: async () => null,
     initialProjectId: "",
   });
-  const file = new File(["pdf"], "Stale Lookup.pdf", {
+  const file = new File(["pdf"], "No Project.pdf", {
     type: "application/pdf",
   });
-  const toastCount = toast.getToasts().length;
 
   await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        harness.setProjectId("project-other");
-        return jsonResponse([existingProject]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    async () => {
+      fetchCalls += 1;
+      throw new Error("fetch should not run");
     },
     async () => {
       await harness.controls.openLocalDocument(file);
     },
   );
 
-  assert.deepEqual(harness.createdProjectNames, []);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.getCurrentProjectId(), "project-other");
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.deepEqual(harness.openBufferCalls, []);
+  assert.equal(fetchCalls, 0);
+  assertNoViewerDocuments(harness.getViewerState());
   assert.deepEqual(harness.getLocalUploadDrafts(), {});
   assert.deepEqual(harness.selectedDocumentIds, []);
   assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("openLocalDocument ignores API URL switch during upload project lookup", async () => {
-  const existingProject = projectFixture("project-existing", "Stale Api");
-  const harness = renderOpenLocalDocumentHarness({
-    initialProjectId: "",
-  });
-  const file = new File(["pdf"], "Stale Api.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        harness.setApiUrl("http://api.other");
-        return jsonResponse([existingProject]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.equal(harness.getCurrentApiUrl(), "http://api.other");
-  assert.equal(harness.getCurrentProjectId(), "");
-  assert.deepEqual(harness.createdProjectNames, []);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("openLocalDocument ignores ABA project selection during upload project lookup", async () => {
-  const existingProject = projectFixture("project-existing", "Stale Aba");
-  const harness = renderOpenLocalDocumentHarness({
-    initialProjectId: "",
-  });
-  const file = new File(["pdf"], "Stale Aba.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        harness.setProjectId("project-other");
-        harness.setProjectId("");
-        return jsonResponse([existingProject]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.equal(harness.getCurrentProjectId(), "");
-  assert.equal(harness.getCurrentProjectScopeVersion(), 2);
-  assert.deepEqual(harness.createdProjectNames, []);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("openLocalDocument ignores project switch while upload project create is in flight", async () => {
-  const harness = renderOpenLocalDocumentHarness({
-    createdProjectId: "project-created",
-    initialProjectId: "",
-    switchProjectWhileCreateInFlightTo: "project-other",
-  });
-  const file = new File(["pdf"], "Stale Create.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        return jsonResponse([]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.deepEqual(harness.createdProjectNames, ["Stale Create"]);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.getCurrentProjectId(), "project-other");
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("openLocalDocument ignores API URL switch while upload project create is in flight", async () => {
-  const harness = renderOpenLocalDocumentHarness({
-    createdProjectId: "project-created",
-    initialProjectId: "",
-    switchApiUrlWhileCreateInFlightTo: "http://api.other",
-  });
-  const file = new File(["pdf"], "Stale Create Api.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        return jsonResponse([]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.deepEqual(harness.createdProjectNames, ["Stale Create Api"]);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.getCurrentApiUrl(), "http://api.other");
-  assert.equal(harness.getCurrentProjectId(), "");
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("openLocalDocument ignores project switch during conflict recovery", async () => {
-  const conflictingProject = projectFixture(
-    "project-conflicting",
-    "Conflict Upload",
-  );
-  const harness = renderOpenLocalDocumentHarness({
-    createProjectNameConflict: true,
-    initialProjectId: "",
-  });
-  const file = new File(["pdf"], "Conflict Upload.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-  let projectLookups = 0;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        projectLookups += 1;
-        if (projectLookups === 1) {
-          return jsonResponse([]);
-        }
-        harness.setProjectId("project-other");
-        return jsonResponse([conflictingProject]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.deepEqual(harness.createdProjectNames, ["Conflict Upload"]);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.getCurrentProjectId(), "project-other");
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("openLocalDocument activates an existing named project before local viewer upload", async () => {
-  const existingProject = projectFixture("project-existing", "Existing Upload");
-  const uploadRequests: RecordedFetchRequest[] = [];
-  const harness = renderOpenLocalDocumentHarness({
-    initialProjectId: "",
-  });
-  harness.seedProjectDocuments("project-existing");
-  const file = new File(["pdf"], "Existing Upload.pdf", {
-    type: "application/pdf",
-  });
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        return jsonResponse([existingProject]);
-      }
-      if (
-        request.method === "POST" &&
-        path === "/api/v1/projects/project-existing/documents/upload"
-      ) {
-        uploadRequests.push(request);
-        return jsonResponse(documentFixture("backend-existing"));
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-      await waitFor(() => {
-        const openedDocumentId = harness.openBufferCalls[0]?.documentId;
-        assert.ok(openedDocumentId);
-        assert.equal(
-          backendDocumentIdForHarnessViewer(
-            harness.getViewerState(),
-            openedDocumentId,
-            harness.getLocalUploadDrafts(),
-          ),
-          "backend-existing",
-        );
-      });
-    },
-  );
-
-  assert.deepEqual(harness.createdProjectNames, []);
-  assert.deepEqual(harness.activatedProjectIds, ["project-existing"]);
-  assert.equal(harness.waitForDocumentManagerCalls(), 1);
-  assert.equal(harness.openBufferCalls[0].manager, "fresh");
-  assert.equal(uploadRequests.length, 1);
-  assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-existing"]);
-  assert.equal(harness.projectDocumentsInvalidated("project-existing"), true);
 });
 
 test("openLocalDocument with an active project opens locally and syncs through local upload", async () => {
@@ -822,6 +204,10 @@ test("openLocalDocument with an active project opens locally and syncs through l
     initialProjectId: "project-active",
   });
   harness.seedProjectDocuments("project-active");
+  const invalidationGuardKeys = seedExactInvalidationGuardQueries(
+    harness.queryClient,
+    "project-active",
+  );
   const file = new File(["pdf"], "Active Upload.pdf", {
     type: "application/pdf",
   });
@@ -842,8 +228,10 @@ test("openLocalDocument with an active project opens locally and syncs through l
     async () => {
       await harness.controls.openLocalDocument(file);
       await waitFor(() => {
-        const openedDocumentId = harness.openBufferCalls[0]?.documentId;
-        assert.ok(openedDocumentId);
+        const openedDocumentId = localUploadViewerDocumentIdByName(
+          harness.getViewerState(),
+          "Active Upload.pdf",
+        );
         assert.equal(
           backendDocumentIdForHarnessViewer(
             harness.getViewerState(),
@@ -856,14 +244,36 @@ test("openLocalDocument with an active project opens locally and syncs through l
     },
   );
 
-  assert.deepEqual(harness.createdProjectNames, []);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.equal(harness.waitForDocumentManagerCalls(), 0);
-  assert.equal(harness.openBufferCalls[0].manager, "initial");
+  const openedDocumentId = localUploadViewerDocumentIdByName(
+    harness.getViewerState(),
+    "Active Upload.pdf",
+  );
+  const openedDocument = harness.getViewerState().documents[openedDocumentId];
+  assert.equal(openedDocument.source, "local-upload");
+  assert.equal(openedDocument.name, "Active Upload.pdf");
+  assert.equal(openedDocument.status, "loaded");
+  assert.equal(harness.getViewerState().activeDocumentId, openedDocumentId);
+  assert.equal(
+    harness.getLocalUploadDrafts()[openedDocumentId]?.projectId,
+    "project-active",
+  );
   assert.deepEqual(
     requests.map((request) => new URL(request.url).pathname),
     ["/api/v1/projects/project-active/documents/upload"],
   );
+  assert.deepEqual(
+    requests.map((request) => request.formData?.get("title")),
+    ["Active Upload.pdf"],
+  );
+  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+    queryKeys.projectDocuments("http://api.test", "project-active"),
+  );
+  assert.deepEqual(
+    cachedDocuments?.map((document) => document.id),
+    ["backend-active"],
+  );
+  assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
+  assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
   assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-active"]);
 });
 
@@ -876,6 +286,10 @@ test("overlapping local uploads from one hook resolve out of order independently
     initialProjectId: "project-active",
   });
   harness.seedProjectDocuments("project-active");
+  const invalidationGuardKeys = seedExactInvalidationGuardQueries(
+    harness.queryClient,
+    "project-active",
+  );
   const firstFile = new File(["first-pdf"], "First Upload.pdf", {
     type: "application/pdf",
   });
@@ -904,14 +318,14 @@ test("overlapping local uploads from one hook resolve out of order independently
       ]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
-      const firstViewerId = harness.openBufferCalls.find(
-        (call) => call.name === "First Upload.pdf",
-      )?.documentId;
-      const secondViewerId = harness.openBufferCalls.find(
-        (call) => call.name === "Second Upload.pdf",
-      )?.documentId;
-      assert.ok(firstViewerId);
-      assert.ok(secondViewerId);
+      const firstViewerId = localUploadViewerDocumentIdByName(
+        harness.getViewerState(),
+        "First Upload.pdf",
+      );
+      const secondViewerId = localUploadViewerDocumentIdByName(
+        harness.getViewerState(),
+        "Second Upload.pdf",
+      );
 
       uploadResponses[1].response.resolve(
         jsonResponse(documentFixture("backend-second")),
@@ -947,7 +361,15 @@ test("overlapping local uploads from one hook resolve out of order independently
     uploadResponses.map((upload) => upload.request.formData?.get("title")),
     ["First Upload.pdf", "Second Upload.pdf"],
   );
+  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+    queryKeys.projectDocuments("http://api.test", "project-active"),
+  );
+  assert.deepEqual(
+    cachedDocuments?.map((document) => document.id),
+    ["backend-first", "backend-second"],
+  );
   assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
+  assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
   assert.deepEqual(harness.selectedDocumentIds.at(-1), [
     "backend-first",
     "backend-second",
@@ -961,6 +383,10 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
     initialProjectId: "project-active",
   });
   harness.seedProjectDocuments("project-active");
+  const invalidationGuardKeys = seedExactInvalidationGuardQueries(
+    harness.queryClient,
+    "project-active",
+  );
   const firstFile = new File(["first-pdf"], "First Upload.pdf", {
     type: "application/pdf",
   });
@@ -989,14 +415,14 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
       ]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
-      const firstViewerId = harness.openBufferCalls.find(
-        (call) => call.name === "First Upload.pdf",
-      )?.documentId;
-      const secondViewerId = harness.openBufferCalls.find(
-        (call) => call.name === "Second Upload.pdf",
-      )?.documentId;
-      assert.ok(firstViewerId);
-      assert.ok(secondViewerId);
+      const firstViewerId = localUploadViewerDocumentIdByName(
+        harness.getViewerState(),
+        "First Upload.pdf",
+      );
+      const secondViewerId = localUploadViewerDocumentIdByName(
+        harness.getViewerState(),
+        "Second Upload.pdf",
+      );
 
       harness.setViewerState((current) =>
         applyViewerClosedDocument(current, firstViewerId),
@@ -1016,6 +442,11 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
           "backend-second",
         ),
       );
+      assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-second"]);
+      assert.equal(
+        harness.selectedDocumentIds.at(-1)?.includes(firstViewerId),
+        false,
+      );
 
       uploadResponses[0].resolve(
         jsonResponse(documentFixture("backend-first")),
@@ -1034,6 +465,14 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
   );
 
   assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
+  assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
+  const cachedDocuments = harness.queryClient.getQueryData<DocumentRead[]>(
+    queryKeys.projectDocuments("http://api.test", "project-active"),
+  );
+  assert.deepEqual(
+    cachedDocuments?.map((document) => document.id),
+    ["backend-first", "backend-second"],
+  );
 });
 
 test("openLocalDocument leaves a retryable local upload error when backend sync fails", async (t) => {
@@ -1075,17 +514,28 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
     async () => {
       await harness.controls.openLocalDocument(file);
       await waitFor(() => {
-        const openedDocumentId = harness.openBufferCalls[0]?.documentId;
-        assert.ok(openedDocumentId);
+        localUploadViewerDocumentIdByName(
+          harness.getViewerState(),
+          "Failed Upload.pdf",
+        );
         assert.equal(toast.getToasts().length, toastCount + 1);
       });
     },
   );
 
-  const openedDocumentId = harness.openBufferCalls[0].documentId;
+  const openedDocumentId = localUploadViewerDocumentIdByName(
+    harness.getViewerState(),
+    "Failed Upload.pdf",
+  );
   const draft = harness.getLocalUploadDrafts()[openedDocumentId];
   assert.ok(draft);
-  assert.equal(harness.getLocalUploadDrafts()[openedDocumentId]?.file, file);
+  assert.equal(draft.file, file);
+  assert.equal(draft.projectId, "project-active");
+  assert.equal(draft.backendDocumentId, undefined);
+  const openedDocument = harness.getViewerState().documents[openedDocumentId];
+  assert.equal(openedDocument.source, "local-upload");
+  assert.equal(openedDocument.name, "Failed Upload.pdf");
+  assert.equal(openedDocument.status, "loaded");
   assert.equal(
     backendDocumentIdForHarnessViewer(
       harness.getViewerState(),
@@ -1096,14 +546,19 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
   );
   assert.equal(harness.projectDocumentsInvalidated("project-active"), false);
   assert.deepEqual(harness.queryClient.getQueryData(projectDocumentsKey), []);
-  assert.equal(lastToast().title, "Upload failed");
+  const uploadToast = lastToast();
+  assert.equal(uploadToast.title, "Upload failed");
+  assert.equal(
+    uploadToast.description,
+    'The PDF is viewable locally, but backend upload failed. Upload failed: {"error":{"message":"Backend upload rejected the PDF."}}',
+  );
 });
 
-test("openLocalDocument stops before project work when the viewer is unavailable", async () => {
+test("openLocalDocument reports viewer readiness at the preview boundary", async () => {
   let fetchCalls = 0;
   const toastCount = toast.getToasts().length;
   const harness = renderOpenLocalDocumentHarness({
-    initialProjectId: "",
+    initialProjectId: "project-active",
     initialViewerReady: false,
   });
   const file = new File(["pdf"], "No Viewer.pdf", {
@@ -1121,98 +576,8 @@ test("openLocalDocument stops before project work when the viewer is unavailable
   );
 
   assert.equal(fetchCalls, 0);
-  assert.deepEqual(harness.createdProjectNames, []);
-  assert.deepEqual(harness.activatedProjectIds, []);
-  assert.deepEqual(harness.openBufferCalls, []);
+  assertNoViewerDocuments(harness.getViewerState());
   assert.deepEqual(harness.getLocalUploadDrafts(), {});
   assert.equal(toast.getToasts().length, toastCount + 1);
   assert.equal(lastToast().title, "PDF viewer is still initializing.");
-});
-
-test("openLocalDocument ignores stale project switch after activation before local side effects", async () => {
-  const requests: RecordedFetchRequest[] = [];
-  const existingProject = projectFixture("project-existing", "Stale Upload");
-  const harness = renderOpenLocalDocumentHarness({
-    initialProjectId: "",
-    switchProjectBeforeReadyTo: "project-other",
-  });
-  harness.seedProjectDocuments("project-existing");
-  const file = new File(["pdf"], "Stale Upload.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      requests.push(request);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        return jsonResponse([existingProject]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.deepEqual(harness.activatedProjectIds, ["project-existing"]);
-  assert.equal(harness.waitForDocumentManagerCalls(), 1);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(harness.projectDocumentsInvalidated("project-existing"), false);
-  assert.equal(toast.getToasts().length, toastCount);
-  assert.deepEqual(
-    requests.map(
-      (request) => `${request.method} ${new URL(request.url).pathname}`,
-    ),
-    ["GET /api/v1/projects"],
-  );
-});
-
-test("openLocalDocument ignores ABA project selection after activation before local side effects", async () => {
-  const requests: RecordedFetchRequest[] = [];
-  const existingProject = projectFixture("project-existing", "Stale Aba Ready");
-  const harness = renderOpenLocalDocumentHarness({
-    initialProjectId: "",
-    switchProjectAwayAndBackBeforeReadyTo: "project-other",
-  });
-  harness.seedProjectDocuments("project-existing");
-  const file = new File(["pdf"], "Stale Aba Ready.pdf", {
-    type: "application/pdf",
-  });
-  const toastCount = toast.getToasts().length;
-
-  await withMockFetch(
-    async (input, init) => {
-      const request = await captureFetchRequest(input, init);
-      requests.push(request);
-      const path = new URL(request.url).pathname;
-      if (request.method === "GET" && path === "/api/v1/projects") {
-        return jsonResponse([existingProject]);
-      }
-      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
-    },
-    async () => {
-      await harness.controls.openLocalDocument(file);
-    },
-  );
-
-  assert.deepEqual(harness.activatedProjectIds, ["project-existing"]);
-  assert.equal(harness.getCurrentProjectId(), "project-existing");
-  assert.equal(harness.getCurrentProjectScopeVersion(), 3);
-  assert.equal(harness.waitForDocumentManagerCalls(), 1);
-  assert.deepEqual(harness.openBufferCalls, []);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
-  assert.equal(harness.projectDocumentsInvalidated("project-existing"), false);
-  assert.equal(toast.getToasts().length, toastCount);
-  assert.deepEqual(
-    requests.map(
-      (request) => `${request.method} ${new URL(request.url).pathname}`,
-    ),
-    ["GET /api/v1/projects"],
-  );
 });

@@ -35,7 +35,7 @@ function createDeferred<T>() {
 }
 
 type ProjectWorkspaceControls = {
-  createProject: (name: string) => Promise<ProjectRead>;
+  createAndSelectProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
 };
@@ -63,13 +63,13 @@ function ProjectWorkspaceMutationProbe({
 
   useEffect(() => {
     onControls?.({
-      createProject: project.createProject,
+      createAndSelectProject: project.createAndSelectProject,
       deleteProject: project.deleteProject,
       renameProject: project.renameProject,
     });
   }, [
     onControls,
-    project.createProject,
+    project.createAndSelectProject,
     project.deleteProject,
     project.renameProject,
   ]);
@@ -241,7 +241,7 @@ test("project workspace exposes query mutation pending state", async () => {
 
     let createRequest: Promise<ProjectRead> | undefined;
     await act(async () => {
-      createRequest = controls!.createProject("Created Project");
+      createRequest = controls!.createAndSelectProject("Created Project");
     });
     await waitFor(() => {
       assert.equal(mutationSnapshots.at(-1)?.isCreatingProject, true);
@@ -300,7 +300,7 @@ const pendingScopeCases = [
     pendingKey: "isCreatingProject",
     resolveWith: projectFixture("project-created"),
     startMutation: (controls: ProjectWorkspaceControls) =>
-      controls.createProject("Created Project"),
+      controls.createAndSelectProject("Created Project"),
   },
   {
     name: "rename",

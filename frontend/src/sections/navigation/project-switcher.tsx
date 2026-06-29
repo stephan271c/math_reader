@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils";
 
 interface ProjectSwitcherProps {
   activeProject: ProjectRead | null;
-  createProject: (name: string) => Promise<ProjectRead>;
+  createAndSelectProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
   isCreatingProject: boolean;
   isDeletingProject: boolean;
@@ -139,7 +139,7 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
     if (!name || createPending) return;
 
     try {
-      await props.createProject(name);
+      await props.createAndSelectProject(name);
       if (!mountedRef.current) return;
       closeCreateDraft();
     } catch (error) {

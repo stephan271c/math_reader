@@ -17,6 +17,7 @@ export interface UploadDocumentMutationVariables {
   projectId: string;
   file: File;
   fileName: string;
+  failureDescriptionPrefix?: string;
 }
 
 export interface UploadDocumentMutationSnapshot {
@@ -55,6 +56,8 @@ export function isUploadDocumentMutationVariables(
     typeof value.tempId === "string" &&
     typeof value.projectId === "string" &&
     typeof value.fileName === "string" &&
+    (value.failureDescriptionPrefix === undefined ||
+      typeof value.failureDescriptionPrefix === "string") &&
     isBrowserFile(value.file)
   );
 }

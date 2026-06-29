@@ -1,3 +1,4 @@
+import { afterEach } from "node:test";
 import {
   createElement,
   type Dispatch,
@@ -5,7 +6,7 @@ import {
   type SetStateAction,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderToString } from "react-dom/server";
+import { render } from "@testing-library/react";
 
 import type {
   DocumentRead,
@@ -13,6 +14,7 @@ import type {
 } from "@/lib/backend-api";
 import {
   createLocalUploadViewerDocumentSnapshot,
+  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
   upsertViewerDocument,
   type ViewerDocumentSession,
   type ViewerState,
@@ -28,6 +30,8 @@ import {
   applyViewerDocumentOrder,
 } from "./pdf-viewer/viewer-runtime-state";
 import { createRef } from "./pdf-viewer-test-utils";
+// Import after upload modules so use-upload-document keeps the short Node gcTime.
+import "@/test/dom-test-setup";
 
 export function createDocumentManager(
   overrides: Partial<DocumentManagerCapability> = {},
@@ -96,13 +100,30 @@ export function isProjectDocumentsQueryInvalidated(
   );
 }
 
+const renderedQueryClients = new Set<QueryClient>();
+const renderedViews = new Set<ReturnType<typeof render>>();
+
+afterEach(() => {
+  for (const view of renderedViews) {
+    view.unmount();
+  }
+  renderedViews.clear();
+  for (const queryClient of renderedQueryClients) {
+    queryClient.clear();
+  }
+  renderedQueryClients.clear();
+});
+
 export function renderWithQueryClient(
   queryClient: QueryClient,
   element: ReactElement,
-): string {
-  return renderToString(
+): ReturnType<typeof render> {
+  renderedQueryClients.add(queryClient);
+  const view = render(
     createElement(QueryClientProvider, { client: queryClient }, element),
   );
+  renderedViews.add(view);
+  return view;
 }
 
 export function createLocalUploadDraftStore(
@@ -139,14 +160,226 @@ export function createLocalUploadDraftStore(
   };
 }
 
+export function renderOpenLocalDocumentHarness(options: {
+  getUploadProjectId?: (file: File) => Promise<string | null>;
+  initialApiUrl?: string;
+  initialProjectId: string;
+  initialViewerReady?: boolean;
+}): {
+  controls: ReturnType<typeof useLocalUploadActions>;
+  forgetLocalUploadDraft: (tempId: string) => void;
+  getLocalUploadDrafts: () => Record<string, LocalUploadDraft>;
+  getRenderCount: () => number;
+  getViewerState: () => ViewerState;
+  projectDocumentsInvalidated: (projectId: string) => boolean;
+  queryClient: QueryClient;
+  seedProjectDocuments: (projectId: string) => void;
+  selectedDocumentIds: string[][];
+  setViewerState: Dispatch<SetStateAction<ViewerState>>;
+} {
+  let viewerState: ViewerState = {
+    activeDocumentId: null,
+    openDocumentIds: [],
+    documents: {},
+  };
+  const currentApiUrl = options.initialApiUrl ?? "http://api.test";
+  const currentProjectId = options.initialProjectId;
+  const selectedDocumentIds: string[][] = [];
+  const queryClient = createUploadTestQueryClient();
+  const seedProjectDocuments = (projectId: string) => {
+    seedProjectDocumentsQuery(queryClient, currentApiUrl, projectId);
+  };
+  const projectDocumentsInvalidated = (projectId: string) =>
+    isProjectDocumentsQueryInvalidated(queryClient, currentApiUrl, projectId);
+  const viewerDocumentsRef = createRef(viewerState.documents);
+  const syncViewerRefs = () => {
+    viewerDocumentsRef.current = viewerState.documents;
+  };
+  const commitViewerState = (next: ViewerState) => {
+    viewerState = next;
+    syncViewerRefs();
+  };
+  const setViewerState: Dispatch<SetStateAction<ViewerState>> = (action) => {
+    commitViewerState(
+      typeof action === "function" ? action(viewerState) : action,
+    );
+  };
+  const openAdapterDocumentSnapshot = (
+    document: ViewerDocumentSession,
+    documentIds: string[],
+  ) => {
+    const openDocumentIds = [...new Set(documentIds)];
+    if (!openDocumentIds.includes(document.id)) {
+      openDocumentIds.push(document.id);
+    }
+    commitViewerState(
+      applyViewerDocumentOrder(
+        upsertViewerDocument(viewerState, document),
+        openDocumentIds,
+      ),
+    );
+  };
+  const openLocalPreviewDocument = ({
+    fileName,
+    openDocumentIds,
+    viewerDocumentId,
+  }: {
+    viewerDocumentId: string;
+    fileName: string;
+    openDocumentIds: string[];
+  }) => {
+    openAdapterDocumentSnapshot(
+      createLocalUploadViewerDocumentSnapshot({
+        viewerId: viewerDocumentId,
+        name: fileName,
+        status: "loading",
+        error: null,
+      }),
+      openDocumentIds,
+    );
+    commitViewerState(applyViewerActiveDocument(viewerState, viewerDocumentId));
+  };
+  const syncFromManager = () => {
+    setViewerState((current) => {
+      const documents = { ...current.documents };
+      for (const viewerDocumentId of current.openDocumentIds) {
+        const document = documents[viewerDocumentId];
+        if (!document) continue;
+        documents[viewerDocumentId] = {
+          ...document,
+          status: "loaded",
+          error: null,
+        };
+      }
+      return {
+        ...current,
+        documents,
+      };
+    });
+  };
+  const createTrackedDocumentManager = (): DocumentManagerCapability =>
+    createDocumentManager({
+      getActiveDocumentId: () => viewerState.activeDocumentId,
+      getDocumentOrder: () => viewerState.openDocumentIds,
+      getOpenDocuments: () =>
+        viewerState.openDocumentIds.map((documentId) => ({
+          id: documentId,
+          name: viewerState.documents[documentId]?.name,
+          status: "loaded",
+          error: null,
+        })),
+      isDocumentOpen: (documentId) =>
+        viewerState.openDocumentIds.includes(documentId),
+      setActiveDocument: (documentId) => {
+        commitViewerState(applyViewerActiveDocument(viewerState, documentId));
+      },
+    });
+  const initialDocManager = createTrackedDocumentManager();
+  const docManagerRef = createRef<DocumentManagerCapability | null>(
+    options.initialViewerReady === false ? null : initialDocManager,
+  );
+  const extractionSettings: ExtractionPipelineSettings = {
+    apiKey: "",
+    baseUrl: "",
+    model: "",
+    provider: "",
+  };
+  let controls!: ReturnType<typeof useLocalUploadActions>;
+  const controlsFacade: ReturnType<typeof useLocalUploadActions> = {
+    openLocalDocument: (file) => controls.openLocalDocument(file),
+    retryUpload: (viewerDocumentId) => controls.retryUpload(viewerDocumentId),
+  };
+  let renderCount = 0;
+  const localUploadDraftStore = createLocalUploadDraftStore();
+  const localUploadAdapter: LocalUploadAdapterPort = {
+    currentDocumentOrder: () =>
+      docManagerRef.current?.getDocumentOrder() ?? null,
+    hasPreview: (documentId) => Boolean(viewerState.documents[documentId]),
+    openPreview: async ({ fileName, openDocumentIds, tempId }) => {
+      const docManager = docManagerRef.current;
+      if (!docManager) {
+        throw new Error("PDF viewer is still initializing.");
+      }
+      openLocalPreviewDocument({
+        fileName,
+        openDocumentIds,
+        viewerDocumentId: tempId,
+      });
+      syncFromManager();
+      return true;
+    },
+    removePreview: (documentId) => {
+      commitViewerState(applyViewerClosedDocument(viewerState, documentId));
+      syncFromManager();
+    },
+    resolveSelectedDocumentIds: ({
+      backendDocumentIdOverrides = {},
+      documentOrder: explicitDocumentOrder,
+      localUploadBackendDocumentIds,
+    }) => {
+      const order =
+        explicitDocumentOrder ?? docManagerRef.current?.getDocumentOrder();
+      if (!order) {
+        return null;
+      }
+      return order.map(
+        (viewerDocumentId) =>
+          backendDocumentIdOverrides[viewerDocumentId] ??
+          projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
+            { documents: viewerDocumentsRef.current },
+            viewerDocumentId,
+            { localUploadBackendDocumentIds },
+          ),
+      );
+    },
+  };
+  setViewerState(viewerState);
+
+  function Harness() {
+    renderCount += 1;
+    controls = useLocalUploadActions({
+      adapter: localUploadAdapter,
+      apiUrl: currentApiUrl,
+      extractionSettings,
+      forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
+      getUploadProjectId:
+        options.getUploadProjectId ??
+        (async () => currentProjectId || "project-1"),
+      localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
+      rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
+      setSelectedDocumentIds: (documentIds) => {
+        selectedDocumentIds.push(documentIds);
+      },
+      updateLocalUploadDraft: localUploadDraftStore.updateLocalUploadDraft,
+    });
+    return null;
+  }
+
+  renderWithQueryClient(queryClient, createElement(Harness));
+
+  return {
+    controls: controlsFacade,
+    forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
+    getLocalUploadDrafts: localUploadDraftStore.getLocalUploadDrafts,
+    getRenderCount: () => renderCount,
+    getViewerState: () => viewerState,
+    projectDocumentsInvalidated,
+    queryClient,
+    seedProjectDocuments,
+    selectedDocumentIds,
+    setViewerState,
+  };
+}
+
 export function renderRetryUploadHarness(options: {
   draftFile?: File | null;
   draftProjectId?: string | null;
   initialViewerState: ViewerState;
 }): {
   controls: ReturnType<typeof useLocalUploadActions>;
-  getViewerState: () => ViewerState;
   getLocalUploadDrafts: () => Record<string, LocalUploadDraft>;
+  getRenderCount: () => number;
+  getViewerState: () => ViewerState;
   projectDocumentsInvalidated: (projectId?: string) => boolean;
   queryClient: QueryClient;
   seedProjectDocuments: (
@@ -209,12 +442,18 @@ export function renderRetryUploadHarness(options: {
   const localUploadAdapter: LocalUploadAdapterPort = {
     currentDocumentOrder: () => viewerState.openDocumentIds,
     hasPreview: (documentId) => Boolean(viewerState.documents[documentId]),
-    openPreview: openLocalPreviewDocument,
-    openPreviewBuffer: async () => true,
+    openPreview: async ({ fileName, openDocumentIds, tempId }) => {
+      openLocalPreviewDocument({
+        fileName,
+        openDocumentIds,
+        viewerDocumentId: tempId,
+      });
+      return true;
+    },
     removePreview: (documentId) => {
       commitViewerState(applyViewerClosedDocument(viewerState, documentId));
     },
-    resolveSelection: ({
+    resolveSelectedDocumentIds: ({
       backendDocumentIdOverrides = {},
       documentOrder,
       localUploadBackendDocumentIds,
@@ -251,6 +490,11 @@ export function renderRetryUploadHarness(options: {
     provider: "",
   };
   let controls!: ReturnType<typeof useLocalUploadActions>;
+  const controlsFacade: ReturnType<typeof useLocalUploadActions> = {
+    openLocalDocument: (file) => controls.openLocalDocument(file),
+    retryUpload: (viewerDocumentId) => controls.retryUpload(viewerDocumentId),
+  };
+  let renderCount = 0;
   setViewerState(viewerState);
   const retryDraftFile =
     options.draftFile === undefined
@@ -272,12 +516,13 @@ export function renderRetryUploadHarness(options: {
   seedProjectDocuments();
 
   function Harness() {
+    renderCount += 1;
     controls = useLocalUploadActions({
       adapter: localUploadAdapter,
       apiUrl: "http://api.test",
-      ensureUploadProject: async () => "project-1",
       extractionSettings,
       forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
+      getUploadProjectId: async () => "project-1",
       localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
       rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
       setSelectedDocumentIds: (documentIds) => {
@@ -290,8 +535,9 @@ export function renderRetryUploadHarness(options: {
 
   renderWithQueryClient(queryClient, createElement(Harness));
   return {
-    controls,
+    controls: controlsFacade,
     getLocalUploadDrafts: localUploadDraftStore.getLocalUploadDrafts,
+    getRenderCount: () => renderCount,
     getViewerState: () => viewerState,
     projectDocumentsInvalidated,
     queryClient,

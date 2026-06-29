@@ -51,7 +51,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
     apiUrl,
     projectId,
     setProjectId,
-    createProject,
+    createAndSelectProject,
     deleteProject,
     renameProject,
     isCreatingProject,
@@ -189,7 +189,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
             <ProjectSwitcher
               key={apiUrl}
               activeProject={activeProject}
-              createProject={createProject}
+              createAndSelectProject={createAndSelectProject}
               deleteProject={deleteProject}
               isCreatingProject={isCreatingProject}
               isDeletingProject={isDeletingProject}

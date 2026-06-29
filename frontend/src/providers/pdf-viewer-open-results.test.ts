@@ -197,11 +197,15 @@ function createOpenActionsHarness(options: {
   const localUploadAdapter: LocalUploadAdapterPort = {
     currentDocumentOrder: () => options.docManager.getDocumentOrder(),
     hasPreview: (documentId) => Boolean(viewerState.documents[documentId]),
-    openPreview: openLocalPreviewDocument,
-    openPreviewBuffer: async () => {
+    openPreview: async ({ fileName, openDocumentIds, tempId }) => {
       if (options.localPreviewOpenError) {
         throw options.localPreviewOpenError;
       }
+      openLocalPreviewDocument({
+        fileName,
+        openDocumentIds,
+        viewerDocumentId: tempId,
+      });
       return options.localPreviewOpenResult ?? true;
     },
     removePreview: (documentId) => {
@@ -209,7 +213,7 @@ function createOpenActionsHarness(options: {
       commitViewerState(applyViewerClosedDocument(viewerState, documentId));
       syncViewerRefs();
     },
-    resolveSelection: ({
+    resolveSelectedDocumentIds: ({
       backendDocumentIdOverrides = {},
       documentOrder,
       localUploadBackendDocumentIds,
@@ -246,9 +250,9 @@ function createOpenActionsHarness(options: {
     const localControls = useLocalUploadActions({
       adapter: localUploadAdapter,
       apiUrl: "http://api.test",
-      ensureUploadProject: async () => "project-1",
       extractionSettings: extractionSettingsFixture(),
       forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
+      getUploadProjectId: async () => "project-1",
       localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
       rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
       setSelectedDocumentIds: (documentIds) => {

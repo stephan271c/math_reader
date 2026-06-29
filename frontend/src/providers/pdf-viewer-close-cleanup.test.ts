@@ -28,7 +28,6 @@ import type {
   PluginRegistry,
 } from "./pdf-viewer/embedpdf-capabilities";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer/types";
-import { createViewerCloseEventGate } from "./pdf-viewer/viewer-close-event-gate";
 import { useViewerDocumentControls } from "./pdf-viewer/use-viewer-document-controls";
 import { useViewerRegistry } from "./pdf-viewer/use-viewer-registry";
 import {
@@ -317,89 +316,6 @@ function assertProjectWorkspace(
   assert.deepEqual(workspace.pageByDocumentId, expected.pageByDocumentId);
 }
 
-test("viewer close event gate ignores repeated adapter close after fallback cleanup", () => {
-  const gate = createViewerCloseEventGate();
-  const identity = {
-    backendDocumentId: "backend-doc",
-    viewerDocumentId: "viewer-doc",
-  };
-
-  gate.beginManualClose(identity);
-  assert.equal(gate.completeManualCloseFallback(identity), identity);
-  assert.equal(
-    gate.consumeAdapterClose({
-      documentId: "viewer-doc",
-      hasViewerDocument: false,
-      isDocumentOpen: false,
-      normalizeClose: () => {
-        throw new Error("close should already be complete");
-      },
-    }),
-    null,
-  );
-});
-
-test("viewer close event gate preserves pre-close identity for manual close events", () => {
-  const gate = createViewerCloseEventGate();
-  const identity = {
-    backendDocumentId: "backend-doc",
-    viewerDocumentId: "viewer-doc",
-  };
-
-  gate.beginManualClose(identity);
-
-  assert.equal(
-    gate.consumeAdapterClose({
-      documentId: "viewer-doc",
-      hasViewerDocument: true,
-      isDocumentOpen: false,
-      normalizeClose: () => ({
-        backendDocumentId: null,
-        viewerDocumentId: "viewer-doc",
-      }),
-    }),
-    identity,
-  );
-});
-
-test("viewer close event gate allows adapter-owned closes for visible closed documents", () => {
-  const gate = createViewerCloseEventGate();
-  const identity = {
-    backendDocumentId: "backend-doc",
-    viewerDocumentId: "viewer-doc",
-  };
-
-  assert.equal(
-    gate.consumeAdapterClose({
-      documentId: "viewer-doc",
-      hasViewerDocument: true,
-      isDocumentOpen: false,
-      normalizeClose: () => identity,
-    }),
-    identity,
-  );
-  assert.equal(
-    gate.consumeAdapterClose({
-      documentId: "viewer-doc",
-      hasViewerDocument: true,
-      isDocumentOpen: false,
-      normalizeClose: () => identity,
-    }),
-    null,
-  );
-
-  gate.documentOpened("viewer-doc");
-  assert.equal(
-    gate.consumeAdapterClose({
-      documentId: "viewer-doc",
-      hasViewerDocument: true,
-      isDocumentOpen: true,
-      normalizeClose: () => identity,
-    }),
-    null,
-  );
-});
-
 test("manual close removes viewer state and clears transient document state", async () => {
   const documentId = "backend-doc";
   const bufferCacheRef = createRef(
@@ -553,14 +469,25 @@ test("manual close clears provider pending selection for the closed document", a
   });
 });
 
-test("manual close performs the same observable cleanup when the adapter omits a close event", async () => {
+test("manual close preserves provider pending selection for another document", async () => {
   const documentId = "backend-doc";
+  const unrelatedPendingSelection = createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId: "other-backend-doc",
+      viewerDocumentId: "other-viewer-doc",
+    },
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 0, x1: 1, y0: 0, y1: 1 }],
+      },
+    ],
+    text: "Other selected text",
+  });
   const bufferCacheRef = createRef(
     new Map<string, ArrayBuffer>([[documentId, new ArrayBuffer(3)]]),
   );
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
   let open = true;
   const initialViewerState = openDocumentState({
     id: documentId,
@@ -589,6 +516,72 @@ test("manual close performs the same observable cleanup when the adapter omits a
           ]
         : [],
     isDocumentOpen: (candidateId) => open && candidateId === documentId,
+  });
+  const { documentControls, getPendingSelection } = renderCloseHarness({
+    bufferCacheRef,
+    clearAnnotationAutosaveState: () => {},
+    clearDocumentHighlights: () => {},
+    clearDocumentPageRestoreRuntime: () => {},
+    docManager,
+    initialPendingSelection: unrelatedPendingSelection,
+    initialViewerState,
+    useProviderPendingSelection: true,
+  });
+
+  await waitFor(() => {
+    assert.equal(getPendingSelection(), unrelatedPendingSelection);
+  });
+
+  await act(async () => {
+    await documentControls.closeDocument(documentId);
+  });
+
+  await waitFor(() => {
+    assert.equal(getPendingSelection(), unrelatedPendingSelection);
+  });
+});
+
+test("manual close performs the same observable cleanup when the adapter omits a close event", async () => {
+  const documentId = "backend-doc";
+  const bufferCacheRef = createRef(
+    new Map<string, ArrayBuffer>([[documentId, new ArrayBuffer(3)]]),
+  );
+  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
+  const clearedAutosave: string[] = [];
+  const clearedPageRuntime: string[] = [];
+  let open = true;
+  const listeners: { closed?: ClosedDocumentListener } = {};
+  const initialViewerState = openDocumentState({
+    id: documentId,
+    name: "Backend.pdf",
+    status: "loaded",
+    error: null,
+  });
+  const docManager = createDocumentManager({
+    closeDocument: (closedDocumentId) => ({
+      toPromise: async () => {
+        assert.equal(closedDocumentId, documentId);
+        open = false;
+      },
+    }),
+    getActiveDocumentId: () => (open ? documentId : null),
+    getDocumentOrder: () => (open ? [documentId] : []),
+    getOpenDocuments: () =>
+      open
+        ? [
+            {
+              id: documentId,
+              name: "Backend.pdf",
+              status: "loaded",
+              error: null,
+            },
+          ]
+        : [],
+    isDocumentOpen: (candidateId) => open && candidateId === documentId,
+    onDocumentClosed: (listener) => {
+      listeners.closed = listener;
+      return () => {};
+    },
   });
   useWorkspaceStateStore.setState({
     projects: {
@@ -625,6 +618,17 @@ test("manual close performs the same observable cleanup when the adapter omits a
   assert.deepEqual(clearedPageRuntime, [documentId]);
   assert.deepEqual(getViewerState().openDocumentIds, []);
   assert.equal(getViewerState().documents[documentId], undefined);
+
+  assert.ok(listeners.closed);
+  listeners.closed(documentId);
+
+  assert.deepEqual(clearedHighlights, [
+    { type: "viewer", viewerDocumentId: documentId },
+  ]);
+  assert.deepEqual(clearedAutosave, [documentId]);
+  assert.deepEqual(clearedPageRuntime, [documentId]);
+  assert.deepEqual(getViewerState().openDocumentIds, []);
+  assert.equal(getViewerState().documents[documentId], undefined);
 });
 
 test("close cleanup uses the pre-close backend identity for synced local uploads", async () => {
@@ -633,14 +637,20 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
   const bufferCacheRef = createRef(
     new Map<string, ArrayBuffer>([[viewerDocumentId, new ArrayBuffer(3)]]),
   );
-  const clearedPendingSelectionIdentities: Array<{
-    backendDocumentId: string | null;
-    viewerDocumentId: string;
-  }> = [];
-  const canceledPendingSelectionIdentities: Array<{
-    backendDocumentId: string | null;
-    viewerDocumentId: string;
-  }> = [];
+  const pendingSelection = createPendingSelection({
+    identity: {
+      type: "backend",
+      backendDocumentId,
+      viewerDocumentId: "previous-viewer-doc",
+    },
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 0, x1: 1, y0: 0, y1: 1 }],
+      },
+    ],
+    text: "Selected text",
+  });
   const initialViewerState: ViewerState = {
     activeDocumentId: viewerDocumentId,
     openDocumentIds: [viewerDocumentId],
@@ -686,35 +696,35 @@ test("close cleanup uses the pre-close backend identity for synced local uploads
       },
     },
   });
-  const { documentControls, getViewerState } = renderCloseHarness({
+  const { documentControls, getPendingSelection, getViewerState } =
+    renderCloseHarness({
     bufferCacheRef,
-    cancelPendingSelectionRequestForDocument: (identity) => {
-      canceledPendingSelectionIdentities.push(identity);
-    },
     clearAnnotationAutosaveState: () => {},
     clearDocumentHighlights: () => {},
     clearDocumentPageRestoreRuntime: () => {},
-    clearPendingSelectionForDocument: (identity) => {
-      clearedPendingSelectionIdentities.push(identity);
-    },
     docManager,
+    initialPendingSelection: pendingSelection,
     initialViewerState,
     localUploadBackendDocumentIds: {
       [viewerDocumentId]: backendDocumentId,
     },
+    useProviderPendingSelection: true,
   });
 
-  await documentControls.closeDocument(viewerDocumentId);
+  await waitFor(() => {
+    assert.equal(getPendingSelection(), pendingSelection);
+  });
+
+  await act(async () => {
+    await documentControls.closeDocument(viewerDocumentId);
+  });
 
   assert.equal(bufferCacheRef.current.has(viewerDocumentId), false);
-  assert.deepEqual(clearedPendingSelectionIdentities, [
-    { backendDocumentId, viewerDocumentId },
-  ]);
-  assert.deepEqual(canceledPendingSelectionIdentities, [
-    { backendDocumentId, viewerDocumentId },
-  ]);
   assert.deepEqual(getViewerState().openDocumentIds, []);
   assert.deepEqual(getViewerState().documents, {});
+  await waitFor(() => {
+    assert.equal(getPendingSelection(), null);
+  });
 });
 
 test("manual close persists synced local preview backend preferences through the workspace bridge", async () => {

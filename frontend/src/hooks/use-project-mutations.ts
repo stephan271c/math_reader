@@ -1,0 +1,306 @@
+"use client";
+
+import { useCallback, useMemo } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+
+import { isApiErrorCode } from "@/lib/api-errors";
+import {
+  createProject as createProjectRequest,
+  deleteProject as deleteProjectRequest,
+  updateProjectName,
+  type ProjectRead,
+} from "@/lib/backend-api";
+import { queryKeys } from "@/lib/query-keys";
+import { projectsQueryOptions } from "@/hooks/use-server-state";
+
+export interface ProjectMutationOptions {
+  apiUrl?: string;
+}
+
+export interface ProjectMutations {
+  createProject: (
+    name: string,
+    options?: ProjectMutationOptions,
+  ) => Promise<ProjectRead>;
+  deleteProject: (projectId: string) => Promise<void>;
+  ensureProjectByName: (
+    name: string,
+    options?: ProjectMutationOptions,
+  ) => Promise<ProjectRead>;
+  isCreatingProject: boolean;
+  isDeletingProject: boolean;
+  isRenamingProject: boolean;
+  refreshProjectDocuments: (projectIdOverride?: string) => void;
+  renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
+  upsertProject: (
+    project: ProjectRead,
+    options?: ProjectMutationOptions,
+  ) => void;
+}
+
+interface UseProjectMutationsOptions {
+  activeProjectId: string;
+  apiUrl: string;
+}
+
+export function normalizeProjectName(name: string): string {
+  const trimmedName = name.trim();
+  if (!trimmedName) {
+    throw new Error("Project name is required.");
+  }
+  return trimmedName;
+}
+
+export function findProjectByName(
+  projects: ProjectRead[],
+  name: string,
+): ProjectRead | null {
+  return projects.find((project) => project.name === name) ?? null;
+}
+
+export function upsertProjectAtTop(
+  projects: ProjectRead[] | undefined,
+  project: ProjectRead,
+): ProjectRead[] {
+  return [
+    project,
+    ...(projects ?? []).filter((item) => item.id !== project.id),
+  ];
+}
+
+function replaceProjectInList(
+  projects: ProjectRead[],
+  project: ProjectRead,
+): ProjectRead[] {
+  return projects.map((item) => (item.id === project.id ? project : item));
+}
+
+function removeProjectFromList(
+  projects: ProjectRead[] | undefined,
+  projectId: string,
+): ProjectRead[] | undefined {
+  if (!projects) {
+    return undefined;
+  }
+  return projects.filter((project) => project.id !== projectId);
+}
+
+export function useProjectMutations({
+  activeProjectId,
+  apiUrl,
+}: UseProjectMutationsOptions): ProjectMutations {
+  const queryClient = useQueryClient();
+
+  const createProjectMutation = useMutation({
+    mutationFn: ({ apiUrl, name }: { apiUrl: string; name: string }) =>
+      createProjectRequest(apiUrl, name),
+  });
+  const renameProjectMutation = useMutation({
+    mutationFn: ({
+      apiUrl,
+      name,
+      projectId,
+    }: {
+      apiUrl: string;
+      name: string;
+      projectId: string;
+    }) => updateProjectName(apiUrl, projectId, name),
+  });
+  const deleteProjectMutation = useMutation({
+    mutationFn: ({
+      apiUrl,
+      projectId,
+    }: {
+      apiUrl: string;
+      projectId: string;
+    }) => deleteProjectRequest(apiUrl, projectId),
+  });
+
+  const upsertProject = useCallback(
+    (project: ProjectRead, options?: ProjectMutationOptions) => {
+      const requestApiUrl = options?.apiUrl ?? apiUrl;
+      queryClient.setQueryData<ProjectRead[]>(
+        queryKeys.projects(requestApiUrl),
+        (currentProjects) => upsertProjectAtTop(currentProjects, project),
+      );
+    },
+    [apiUrl, queryClient],
+  );
+
+  const createProject = useCallback(
+    async (
+      name: string,
+      options?: ProjectMutationOptions,
+    ): Promise<ProjectRead> => {
+      const trimmedName = normalizeProjectName(name);
+      const requestApiUrl = options?.apiUrl ?? apiUrl;
+      const project = await createProjectMutation.mutateAsync({
+        apiUrl: requestApiUrl,
+        name: trimmedName,
+      });
+      upsertProject(project, { apiUrl: requestApiUrl });
+      return project;
+    },
+    [apiUrl, createProjectMutation, upsertProject],
+  );
+
+  const ensureProjectByName = useCallback(
+    async (
+      name: string,
+      options?: ProjectMutationOptions,
+    ): Promise<ProjectRead> => {
+      const trimmedName = normalizeProjectName(name);
+      const requestApiUrl = options?.apiUrl ?? apiUrl;
+      const projectsKey = queryKeys.projects(requestApiUrl);
+      const cachedProjects =
+        queryClient.getQueryData<ProjectRead[]>(projectsKey);
+      const queryProjects =
+        cachedProjects ??
+        (await queryClient.ensureQueryData(
+          projectsQueryOptions(requestApiUrl),
+        ));
+
+      const existingProject = findProjectByName(queryProjects, trimmedName);
+      if (existingProject) {
+        upsertProject(existingProject, { apiUrl: requestApiUrl });
+        return existingProject;
+      }
+
+      try {
+        return await createProject(trimmedName, { apiUrl: requestApiUrl });
+      } catch (error) {
+        if (!isApiErrorCode(error, "project_name_conflict")) {
+          throw error;
+        }
+
+        await queryClient.invalidateQueries({
+          exact: true,
+          queryKey: projectsKey,
+        });
+        const refreshedProjects = await queryClient.fetchQuery(
+          projectsQueryOptions(requestApiUrl),
+        );
+        const conflictingProject = findProjectByName(
+          refreshedProjects,
+          trimmedName,
+        );
+        if (!conflictingProject) {
+          throw error;
+        }
+
+        upsertProject(conflictingProject, { apiUrl: requestApiUrl });
+        return conflictingProject;
+      }
+    },
+    [apiUrl, createProject, queryClient, upsertProject],
+  );
+
+  const renameProject = useCallback(
+    async (targetProjectId: string, name: string): Promise<ProjectRead> => {
+      const trimmedName = normalizeProjectName(name);
+      const requestApiUrl = apiUrl;
+      const project = await renameProjectMutation.mutateAsync({
+        apiUrl: requestApiUrl,
+        name: trimmedName,
+        projectId: targetProjectId,
+      });
+      const projectsKey = queryKeys.projects(requestApiUrl);
+      const currentProjects =
+        queryClient.getQueryData<ProjectRead[]>(projectsKey);
+      if (currentProjects === undefined) {
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: projectsKey,
+        });
+      } else {
+        queryClient.setQueryData<ProjectRead[]>(
+          projectsKey,
+          replaceProjectInList(currentProjects, project),
+        );
+      }
+      return project;
+    },
+    [apiUrl, queryClient, renameProjectMutation],
+  );
+
+  const deleteProject = useCallback(
+    async (targetProjectId: string): Promise<void> => {
+      const requestApiUrl = apiUrl;
+      const projectsKey = queryKeys.projects(requestApiUrl);
+      await deleteProjectMutation.mutateAsync({
+        apiUrl: requestApiUrl,
+        projectId: targetProjectId,
+      });
+
+      const currentProjects =
+        queryClient.getQueryData<ProjectRead[]>(projectsKey);
+      const remainingProjects = removeProjectFromList(
+        currentProjects,
+        targetProjectId,
+      );
+      if (remainingProjects) {
+        queryClient.setQueryData<ProjectRead[]>(projectsKey, remainingProjects);
+      }
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: projectsKey,
+      });
+      queryClient.removeQueries({
+        exact: true,
+        queryKey: queryKeys.projectDocuments(requestApiUrl, targetProjectId),
+      });
+      queryClient.removeQueries({
+        exact: true,
+        queryKey: queryKeys.projectThreads(requestApiUrl, targetProjectId),
+      });
+    },
+    [apiUrl, deleteProjectMutation, queryClient],
+  );
+
+  const refreshProjectDocuments = useCallback(
+    (projectIdOverride?: string) => {
+      const targetProjectId = projectIdOverride ?? activeProjectId;
+      if (!targetProjectId) return;
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.projectDocuments(apiUrl, targetProjectId),
+      });
+    },
+    [activeProjectId, apiUrl, queryClient],
+  );
+
+  const isCreatingProject =
+    createProjectMutation.isPending &&
+    createProjectMutation.variables?.apiUrl === apiUrl;
+  const isDeletingProject =
+    deleteProjectMutation.isPending &&
+    deleteProjectMutation.variables?.apiUrl === apiUrl;
+  const isRenamingProject =
+    renameProjectMutation.isPending &&
+    renameProjectMutation.variables?.apiUrl === apiUrl;
+
+  return useMemo<ProjectMutations>(
+    () => ({
+      createProject,
+      deleteProject,
+      ensureProjectByName,
+      isCreatingProject,
+      isDeletingProject,
+      isRenamingProject,
+      refreshProjectDocuments,
+      renameProject,
+      upsertProject,
+    }),
+    [
+      createProject,
+      deleteProject,
+      ensureProjectByName,
+      isCreatingProject,
+      isDeletingProject,
+      isRenamingProject,
+      refreshProjectDocuments,
+      renameProject,
+      upsertProject,
+    ],
+  );
+}

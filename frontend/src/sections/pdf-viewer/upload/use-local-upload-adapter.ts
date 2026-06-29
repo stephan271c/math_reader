@@ -44,43 +44,62 @@ export function useLocalUploadAdapter({
       currentDocumentOrder: () =>
         docManagerRef.current?.getDocumentOrder() ?? null,
       hasPreview,
-      openPreview: ({ fileName, openDocumentIds, viewerDocumentId }) => {
-        openLocalPreviewDocument({
-          fileName,
-          openDocumentIds,
-          viewerDocumentId,
-        });
-      },
-      openPreviewBuffer: async ({ file, fileName, viewerDocumentId }) => {
+      openPreview: async ({ file, fileName, openDocumentIds, tempId }) => {
         const generation = getAdapterGeneration();
         const docManager = docManagerRef.current;
         if (!docManager) {
           throw new Error("PDF viewer is still initializing.");
         }
 
+        openLocalPreviewDocument({
+          fileName,
+          openDocumentIds,
+          viewerDocumentId: tempId,
+        });
+
+        const cleanupPreviewArtifacts = async (
+          closeManagerDocument: boolean,
+        ) => {
+          bufferCacheRef.current.delete(tempId);
+          if (closeManagerDocument && docManager.isDocumentOpen(tempId)) {
+            try {
+              await taskToPromise(docManager.closeDocument(tempId));
+            } catch {
+              // Best-effort cleanup; the public preview state is still removed below.
+            }
+          }
+          removeClosedViewerDocument(tempId);
+        };
+
         try {
           const buffer = await file.arrayBuffer();
-          if (!isAdapterGenerationCurrent(generation)) {
+          if (!isAdapterGenerationCurrent(generation) || !hasPreview(tempId)) {
+            await cleanupPreviewArtifacts(false);
             return false;
           }
-          bufferCacheRef.current.set(viewerDocumentId, buffer);
+          bufferCacheRef.current.set(tempId, buffer);
           await taskToPromise(
             docManager.openDocumentBuffer({
               autoActivate: true,
               buffer,
-              documentId: viewerDocumentId,
+              documentId: tempId,
               name: fileName,
             }),
           );
-          if (!isAdapterGenerationCurrent(generation)) {
+          if (!isAdapterGenerationCurrent(generation) || !hasPreview(tempId)) {
+            await cleanupPreviewArtifacts(true);
             return false;
           }
           syncFromManagerSafely(syncFromManager);
           return true;
         } catch (error) {
-          if (!isAdapterGenerationCurrent(generation)) {
+          if (!isAdapterGenerationCurrent(generation) || !hasPreview(tempId)) {
+            await cleanupPreviewArtifacts(false);
             return false;
           }
+          bufferCacheRef.current.delete(tempId);
+          removeClosedViewerDocument(tempId);
+          syncFromManagerSafely(syncFromManager);
           throw new Error(pdfOpenErrorMessage(error));
         }
       },
@@ -89,7 +108,7 @@ export function useLocalUploadAdapter({
         removeClosedViewerDocument(viewerDocumentId);
         syncFromManagerSafely(syncFromManager);
       },
-      resolveSelection: ({
+      resolveSelectedDocumentIds: ({
         backendDocumentIdOverrides = {},
         documentOrder,
         localUploadBackendDocumentIds,

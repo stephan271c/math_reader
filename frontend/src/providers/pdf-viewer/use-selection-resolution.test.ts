@@ -1,12 +1,9 @@
+import "@/test/dom-test-setup";
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  createElement,
-  type Dispatch,
-  type RefObject,
-  type SetStateAction,
-} from "react";
-import { renderToString } from "react-dom/server";
+import { createElement, useEffect, type RefObject } from "react";
+import { act, render } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
@@ -19,7 +16,7 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
+import { SelectionProvider, useSelection } from "@/providers/selection";
 import type {
   EmbedPdfFormattedSelection,
   EmbedPdfSelectionCapability,
@@ -204,39 +201,6 @@ function createSelectionCapability({
   };
 }
 
-function hasText(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function pendingSelectionMatchesDocument(
-  pendingSelection: PendingSelection | null,
-  identity: ClearPendingSelectionDocumentIdentity,
-): boolean {
-  if (!pendingSelection) {
-    return false;
-  }
-
-  const viewerDocumentId = hasText(identity.viewerDocumentId)
-    ? identity.viewerDocumentId.trim()
-    : null;
-  const backendDocumentId = hasText(identity.backendDocumentId)
-    ? identity.backendDocumentId.trim()
-    : null;
-
-  if (
-    viewerDocumentId &&
-    pendingSelection.identity.viewerDocumentId === viewerDocumentId
-  ) {
-    return true;
-  }
-
-  return (
-    Boolean(backendDocumentId) &&
-    pendingSelection.identity.type === "backend" &&
-    pendingSelection.identity.backendDocumentId === backendDocumentId
-  );
-}
-
 function syncedLocalDocument(options: {
   backendDocumentId: string;
   name: string;
@@ -271,26 +235,34 @@ function createSelectionHarness({
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 } {
   let pendingSelection = initialPendingSelection;
+  let seededPendingSelection = false;
   const highlightEvents: HighlightEvent[] = [];
   const viewerDocumentsRef = createRef(viewerDocuments);
-  const setPendingSelection: Dispatch<
-    SetStateAction<PendingSelection | null>
-  > = (action) => {
-    pendingSelection =
-      typeof action === "function" ? action(pendingSelection) : action;
-  };
   let controls: SelectionControls | null = null;
 
   function Harness() {
+    const {
+      clearPendingSelectionForDocument,
+      pendingSelection: providerPendingSelection,
+      setPendingSelection,
+    } = useSelection();
+
+    pendingSelection = providerPendingSelection;
+
+    useEffect(() => {
+      if (seededPendingSelection) {
+        return;
+      }
+      seededPendingSelection = true;
+      setPendingSelection(initialPendingSelection);
+    }, [setPendingSelection]);
+
     controls = useSelectionResolution({
       apiUrl: "http://api.test",
       clearPendingSelectionForDocument: (identity) => {
-        pendingSelection = pendingSelectionMatchesDocument(
-          pendingSelection,
-          identity,
-        )
-          ? null
-          : pendingSelection;
+        act(() => {
+          clearPendingSelectionForDocument(identity);
+        });
       },
       clearDocumentHighlights: (target) => {
         highlightEvents.push({ target, type: "clear" });
@@ -301,13 +273,17 @@ function createSelectionHarness({
       localUploadBackendDocumentIdsRef: createRef(
         localUploadBackendDocumentIds,
       ),
-      setPendingSelection,
+      setPendingSelection: (action) => {
+        act(() => {
+          setPendingSelection(action);
+        });
+      },
       viewerDocumentsRef,
     });
     return null;
   }
 
-  renderToString(createElement(Harness));
+  render(createElement(SelectionProvider, null, createElement(Harness)));
   assert.ok(controls);
 
   return {

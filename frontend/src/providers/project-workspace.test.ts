@@ -27,7 +27,7 @@ function projectFixture(id: string): ProjectRead {
 
 type ProjectWorkspaceControls = {
   activateProject: (project: ProjectRead) => void;
-  createProject: (name: string) => Promise<ProjectRead>;
+  createAndSelectProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   setProjectId: (projectId: string) => void;
@@ -57,7 +57,7 @@ function ProjectWorkspaceProbe({
   useEffect(() => {
     onControls?.({
       activateProject: project.activateProject,
-      createProject: project.createProject,
+      createAndSelectProject: project.createAndSelectProject,
       deleteProject: project.deleteProject,
       renameProject: project.renameProject,
       setProjectId: project.setProjectId,
@@ -65,7 +65,7 @@ function ProjectWorkspaceProbe({
   }, [
     onControls,
     project.activateProject,
-    project.createProject,
+    project.createAndSelectProject,
     project.deleteProject,
     project.renameProject,
     project.setProjectId,
@@ -243,7 +243,7 @@ test("seeded project workspace does not replay stale initial projects after muta
     });
 
     await act(async () => {
-      await controls!.createProject("Created Project");
+      await controls!.createAndSelectProject("Created Project");
     });
 
     await waitFor(() => {
@@ -631,10 +631,7 @@ test("api url switch waits for resolved projects before normalizing project rout
           },
         }),
         initialData,
-        initialSearchParams: makeSearchParams(
-          initialData.apiUrl,
-          "project-1",
-        ),
+        initialSearchParams: makeSearchParams(initialData.apiUrl, "project-1"),
         onUrlUpdate: (event) => {
           urlUpdates.push(event.queryString);
         },
@@ -787,7 +784,7 @@ test("project create completion after api url switch patches captured cache with
       assert.equal(snapshots.at(-1)?.projectId, "project-1");
     });
 
-    const createRequest = controls!.createProject("Created Project");
+    const createRequest = controls!.createAndSelectProject("Created Project");
 
     rerender(
       createElement(ProjectWorkspaceTestHarness, {

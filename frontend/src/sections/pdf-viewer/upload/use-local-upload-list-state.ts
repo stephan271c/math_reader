@@ -128,6 +128,29 @@ export function useLocalUploadMutationSnapshots(apiUrl: string) {
   });
 }
 
+export function usePendingLocalUploadTempIds(apiUrl: string): Set<string> {
+  const pendingTempIds = useMutationState<string | null>({
+    filters: {
+      mutationKey: uploadDocumentMutationKeys.all(apiUrl),
+      status: "pending",
+    },
+    select: (mutation) => {
+      const variables = isUploadDocumentMutationVariables(
+        mutation.state.variables,
+      )
+        ? mutation.state.variables
+        : undefined;
+      return variables?.tempId ?? null;
+    },
+  });
+
+  return useMemo(
+    () =>
+      new Set(pendingTempIds.filter((tempId): tempId is string => !!tempId)),
+    [pendingTempIds],
+  );
+}
+
 export function useLocalUploadListState(options: {
   apiUrl: string;
   localUploadDraftsByTempId: Record<string, LocalUploadDraft>;

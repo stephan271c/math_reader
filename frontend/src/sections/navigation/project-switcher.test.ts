@@ -77,7 +77,7 @@ function renderProjectSwitcherHarness({
       null,
       createElement(ProjectSwitcher, {
         activeProject,
-        createProject: async (name) => {
+        createAndSelectProject: async (name) => {
           const createdProject = projectFixture(
             `project-created-${log.createdNames.length + 1}`,
             name,
@@ -135,7 +135,8 @@ function renderProjectSwitcherHarness({
 test("workspace snapshot enters required create when loading resolves empty", async () => {
   const props = {
     activeProject: null,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: true,
@@ -165,7 +166,8 @@ test("workspace snapshot enters required create when loading resolves empty", as
 test("required create exits when the workspace receives a project", async () => {
   const props = {
     activeProject: null,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -249,7 +251,7 @@ test("manual create escape returns to project selection", async () => {
   assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
 });
 
-test("manual create invokes createProject with the trimmed name", async () => {
+test("manual create invokes createAndSelectProject with the trimmed name", async () => {
   const view = renderProjectSwitcherHarness({
     initialProjectId: alpha.id,
     initialProjects: [alpha],
@@ -270,7 +272,7 @@ test("manual create invokes createProject with the trimmed name", async () => {
   );
 });
 
-test("whitespace-only create submit does not call createProject", async () => {
+test("whitespace-only create submit does not call createAndSelectProject", async () => {
   const view = renderProjectSwitcherHarness({
     initialProjectId: alpha.id,
     initialProjects: [alpha],
@@ -294,7 +296,8 @@ test("whitespace-only create submit does not call createProject", async () => {
 test("create pending UI follows provider mutation state", async () => {
   const props = {
     activeProject: alpha,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -308,7 +311,10 @@ test("create pending UI follows provider mutation state", async () => {
   const user = userEvent.setup();
 
   await user.click(view.getByRole("button", { name: "New project" }));
-  await user.type(projectNameInput(view.getByLabelText("Current Project")), "A");
+  await user.type(
+    projectNameInput(view.getByLabelText("Current Project")),
+    "A",
+  );
 
   view.rerender(
     createElement(ProjectSwitcher, {
@@ -327,7 +333,8 @@ test("create pending UI follows provider mutation state", async () => {
 test("rename pending UI follows provider mutation state", async () => {
   const props = {
     activeProject: alpha,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -359,7 +366,8 @@ test("delete pending UI follows provider mutation state", () => {
   const view = render(
     createElement(ProjectSwitcher, {
       activeProject: alpha,
-      createProject: async (name: string) => projectFixture("created", name),
+      createAndSelectProject: async (name: string) =>
+        projectFixture("created", name),
       deleteProject: async () => {},
       ...idleProjectMutationState,
       isDeletingProject: true,
@@ -460,7 +468,8 @@ test("rename failure followed by blur is not swallowed", async (t) => {
   console.error = () => {};
   const props = {
     activeProject: alpha,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -574,7 +583,8 @@ test("rename draft is preserved when the active project name changes", async () 
   let activeProject = alpha;
   const props = {
     activeProject,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -613,7 +623,8 @@ test("rename draft is preserved when the active project name changes", async () 
 test("rename exits when the active project id changes", async () => {
   const props = {
     activeProject: alpha,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -647,7 +658,8 @@ test("rename exits when the active project id changes", async () => {
 test("rename exits when the active project disappears", async () => {
   const props = {
     activeProject: alpha as ProjectRead | null,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -732,7 +744,7 @@ test("backend scope remount suppresses stale create failure UI", async () => {
   const createdNames: string[] = [];
   const props = {
     activeProject: alpha,
-    createProject: async (name: string) => {
+    createAndSelectProject: async (name: string) => {
       createdNames.push(name);
       return createDeferredProject.promise;
     },
@@ -784,7 +796,8 @@ test("backend scope remount suppresses stale rename failure UI", async () => {
   const renameCalls: Array<{ id: string; name: string }> = [];
   const props = {
     activeProject: alpha,
-    createProject: async (name: string) => projectFixture("created", name),
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -844,7 +857,8 @@ test("backend scope remount suppresses stale pending delete UI", async () => {
     const deleteCalls: string[] = [];
     const props = {
       activeProject: alpha,
-      createProject: async (name: string) => projectFixture("created", name),
+      createAndSelectProject: async (name: string) =>
+        projectFixture("created", name),
       deleteProject: async (projectId: string) => {
         deleteCalls.push(projectId);
         await deletePromise;
