@@ -20,10 +20,6 @@ export type ChatStreamRequest = (
   signal: AbortSignal,
 ) => Promise<ChatUiMessageStream>;
 
-export type ChatStreamRunResult =
-  | { status: "aborted" | "completed" | "stale" }
-  | { error: Error; status: "failed" };
-
 export function isAbortError(error: unknown): boolean {
   return (
     typeof error === "object" &&
@@ -69,16 +65,15 @@ export async function consumeChatStream({
   queryClient: QueryClient;
   source: ChatUiMessageStream;
   threadId: string;
-}): Promise<"completed" | "stale"> {
+}): Promise<void> {
   for await (const assistant of readChatSse(source)) {
     if (!isCurrentRun()) {
-      return "stale";
+      return;
     }
     patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
       applyStreamingAssistantSnapshot(currentMessages, assistant),
     );
   }
-  return "completed";
 }
 
 export async function runChatStream({
@@ -103,7 +98,7 @@ export async function runChatStream({
   rollbackMessages?: Message[];
   signal: AbortSignal;
   threadId: string;
-}): Promise<ChatStreamRunResult> {
+}): Promise<void> {
   try {
     const contextKey = pdfContextKey(apiUrl, threadId);
     const pdfDelta = buildChatRunContextWithPdfDelta(
@@ -111,35 +106,33 @@ export async function runChatStream({
       pdfContextSnapshots.get(contextKey),
     );
     const source = await request(pdfDelta.context, signal);
-    if (!isCurrentRun()) {
-      return { status: "stale" };
+    if (!isCurrentRun() || signal.aborted) {
+      return;
     }
     pdfContextSnapshots.set(contextKey, pdfDelta.nextSnapshot);
 
-    const streamStatus = await consumeChatStream({
+    await consumeChatStream({
       apiUrl,
       isCurrentRun,
       queryClient,
       source,
       threadId,
     });
-    if (streamStatus === "stale" || !isCurrentRun()) {
-      return { status: "stale" };
+    if (!isCurrentRun() || signal.aborted) {
+      return;
     }
 
     refreshChatThreadMetadata({ apiUrl, projectId, queryClient });
-    return { status: "completed" };
   } catch (error) {
-    if (isAbortError(error)) {
-      return { status: "aborted" };
+    if (isAbortError(error) || signal.aborted) {
+      return;
     }
     if (!isCurrentRun()) {
-      return { status: "stale" };
+      return;
     }
-    logApiError("Chat request failed", error);
     if (rollbackMessages) {
       setThreadMessages(queryClient, apiUrl, threadId, rollbackMessages);
     }
-    return { error: toError(error), status: "failed" };
+    throw toError(error);
   }
 }

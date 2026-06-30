@@ -221,6 +221,60 @@ test("upload target resolver abandons stale api selection without a failure toas
   }
 });
 
+test("upload target resolver abandons same-api project switch without a failure toast", async () => {
+  const toastCount = toast.getToasts().length;
+  const ensureCalls: Array<{
+    name: string;
+    options?: { apiUrl?: string; select?: boolean };
+  }> = [];
+  let resolveEnsure: (project: ProjectRead) => void = () => undefined;
+  const ensureProject = new Promise<ProjectRead>((resolve) => {
+    resolveEnsure = resolve;
+  });
+  const harness = renderUploadTargetProjectHarness({
+    apiUrl: "http://api.test",
+    ensureProjectByName: async (name, options) => {
+      ensureCalls.push({ name, options });
+      return ensureProject;
+    },
+    projectId: "",
+  });
+  const file = new File(["pdf"], "Stale Project Upload.pdf", {
+    type: "application/pdf",
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.getUploadProjectId);
+    });
+
+    let projectRequest!: Promise<string | null>;
+    await act(async () => {
+      projectRequest = harness.getUploadProjectId(file);
+    });
+    harness.rerender({ apiUrl: "http://api.test", projectId: "project-b" });
+
+    let projectId: string | null = "project-not-null";
+    await act(async () => {
+      resolveEnsure(
+        projectFixture("project-created", "Stale Project Upload"),
+      );
+      projectId = await projectRequest;
+    });
+
+    assert.equal(projectId, null);
+    assert.deepEqual(ensureCalls, [
+      {
+        name: "Stale Project Upload",
+        options: { apiUrl: "http://api.test", select: true },
+      },
+    ]);
+    assert.equal(toast.getToasts().length, toastCount);
+  } finally {
+    harness.unmount();
+  }
+});
+
 test("upload target resolver owns upload failure toast", async (t) => {
   const originalConsoleError = console.error;
   const toastCount = toast.getToasts().length;

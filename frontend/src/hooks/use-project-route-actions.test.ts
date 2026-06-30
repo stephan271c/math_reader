@@ -145,6 +145,58 @@ test("selectProjectForVisibleScope applies only to the captured visible project 
   }
 });
 
+test("applyProjectDeleteRouteFallback writes workspace preference after fallback route commit", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: "project-a", projects: {} });
+  const apiUrl = "http://api.test";
+  const routeWrite = createDeferred<void>();
+  let routeWriteStarted = false;
+  const harness = renderProjectRouteActionsHarness(apiUrl, "project-a", {
+    onRouteUpdate: async () => {
+      routeWriteStarted = true;
+      await routeWrite.promise;
+    },
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let fallbackRequest: Promise<void> | undefined;
+    await act(async () => {
+      fallbackRequest = harness.controls.applyProjectDeleteRouteFallback({
+        deletedProjectId: "project-a",
+        fallbackProjectId: "project-b",
+        requestApiUrl: apiUrl,
+        visibleProjectIdAtRequest: "project-a",
+      });
+    });
+    await waitFor(() => {
+      assert.equal(routeWriteStarted, true);
+    });
+
+    harness.rerender(apiUrl, "project-b");
+
+    await act(async () => {
+      routeWrite.resolve();
+      assert.ok(fallbackRequest);
+      await fallbackRequest;
+    });
+
+    assert.deepEqual(harness.routeUpdates.at(-1), {
+      documentIds: null,
+      projectId: "project-b",
+      threadId: null,
+    });
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-b",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
 test("applyProjectDeleteRouteFallback does not overwrite workspace after same-api project switch", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: "project-a", projects: {} });
   const apiUrl = "http://api.test";

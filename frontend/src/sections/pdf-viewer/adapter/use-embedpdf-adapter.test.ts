@@ -111,7 +111,7 @@ function renderLiveAdapterHarness(options: {
   const view = render(createElement(Harness, { apiUrl, projectId }));
   const markViewerReady = () => {
     act(() => {
-      adapter.onViewerReady(
+      adapter.viewerMount.onViewerReady(
         createRegistry({
           "document-manager": plugin(options.docManager),
           ...(options.scroll ? { scroll: plugin(options.scroll) } : {}),
@@ -369,6 +369,135 @@ test("PDF adapter ignores late page reports for closed backend documents", async
       undefined,
     );
   });
+});
+
+test("PDF adapter close removes only the closed backend document from public state", async () => {
+  const documentId = "backend-doc";
+  const otherDocumentId = "other-backend-doc";
+  let openDocumentIds = [documentId, otherDocumentId];
+  let activeDocumentId: string | null = documentId;
+  const documentsById: Record<string, EmbedPdfDocumentState> = {
+    [documentId]: {
+      id: documentId,
+      name: "Backend.pdf",
+      status: "loaded",
+      error: null,
+    },
+    [otherDocumentId]: {
+      id: otherDocumentId,
+      name: "Other.pdf",
+      status: "loaded",
+      error: null,
+    },
+  };
+  const docManager = createDocumentManager({
+    closeDocument: (closedDocumentId) => ({
+      toPromise: async () => {
+        openDocumentIds = openDocumentIds.filter(
+          (candidateId) => candidateId !== closedDocumentId,
+        );
+        if (activeDocumentId === closedDocumentId) {
+          activeDocumentId = openDocumentIds[0] ?? null;
+        }
+      },
+    }),
+    getActiveDocumentId: () => activeDocumentId,
+    getDocumentOrder: () => [...openDocumentIds],
+    getOpenDocuments: () =>
+      openDocumentIds.map((openDocumentId) => documentsById[openDocumentId]),
+    isDocumentOpen: (candidateId) => openDocumentIds.includes(candidateId),
+  });
+  const harness = renderLiveAdapterHarness({ docManager });
+
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      documentId,
+      otherDocumentId,
+    ]);
+    assert.equal(harness.adapter.state.activeViewerDocumentId, documentId);
+    assert.equal(harness.adapter.actions.isDocumentOpen(documentId), true);
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.closeDocument(documentId);
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      otherDocumentId,
+    ]);
+    assert.equal(
+      harness.adapter.state.activeViewerDocumentId,
+      otherDocumentId,
+    );
+    assert.equal(harness.adapter.actions.isDocumentOpen(documentId), false);
+    assert.equal(
+      harness.adapter.actions.isDocumentOpen(otherDocumentId),
+      true,
+    );
+    assert.equal(harness.adapter.state.openDocuments[documentId], undefined);
+    assert.deepEqual(harness.adapter.state.openDocuments[otherDocumentId], {
+      id: otherDocumentId,
+      name: "Other.pdf",
+      status: "loaded",
+      error: null,
+      source: "project",
+      backendDocumentId: otherDocumentId,
+    });
+  });
+});
+
+test("PDF adapter close stays UI-safe when post-close manager sync throws", async (t) => {
+  const consoleError = t.mock.method(console, "error", () => {});
+  const documentId = "backend-doc";
+  let open = true;
+  const docManager = createDocumentManager({
+    closeDocument: () => ({
+      toPromise: async () => {
+        open = false;
+      },
+    }),
+    getActiveDocumentId: () => (open ? documentId : null),
+    getDocumentOrder: () => (open ? [documentId] : []),
+    getOpenDocuments: () => {
+      if (!open) {
+        throw new Error("Manager sync failed");
+      }
+      return [
+        {
+          id: documentId,
+          name: "Backend.pdf",
+          status: "loaded",
+          error: null,
+        },
+      ];
+    },
+    isDocumentOpen: (candidateId) => open && candidateId === documentId,
+  });
+  const harness = renderLiveAdapterHarness({ docManager });
+
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      documentId,
+    ]);
+    assert.equal(harness.adapter.state.activeViewerDocumentId, documentId);
+    assert.equal(harness.adapter.actions.isDocumentOpen(documentId), true);
+  });
+
+  await act(async () => {
+    await assert.doesNotReject(() =>
+      harness.adapter.actions.closeDocument(documentId),
+    );
+  });
+
+  assert.equal(consoleError.mock.callCount(), 1);
+  assert.deepEqual(consoleError.mock.calls[0]?.arguments.slice(0, 1), [
+    "Failed to sync PDF viewer state",
+  ]);
+  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
+  assert.equal(harness.adapter.state.activeViewerDocumentId, null);
+  assert.equal(harness.adapter.state.openDocuments[documentId], undefined);
+  assert.equal(harness.adapter.actions.isDocumentOpen(documentId), false);
 });
 
 test("PDF adapter opens a local buffer and syncs public viewer state", async () => {

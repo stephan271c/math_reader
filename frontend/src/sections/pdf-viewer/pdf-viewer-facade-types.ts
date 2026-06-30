@@ -55,7 +55,6 @@ export interface PdfViewerActionsContextValue {
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
   backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
-  setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
   getPageRectContentPosition: (
     documentId: string,
     pageIndex: number,

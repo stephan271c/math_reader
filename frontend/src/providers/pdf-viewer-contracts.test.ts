@@ -53,7 +53,6 @@ test("highlight-only PDF viewer consumers do not rerender on document context ch
           closeDocument: async () => {},
           isDocumentOpen: () => false,
           openDocument: async () => {},
-          setDocumentCurrentPage: () => {},
         },
       },
       createElement(

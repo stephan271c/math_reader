@@ -60,6 +60,12 @@ interface SelectionRequestIdentity {
   viewerDocumentId: string;
 }
 
+interface ActiveSelectionResolution {
+  apiUrl: string;
+  controller: AbortController;
+  identity: SelectionRequestIdentity;
+}
+
 function normalizedText(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
@@ -93,11 +99,9 @@ export function useSelectionResolution({
   getViewerDocuments,
   viewerState,
 }: UseSelectionResolutionOptions) {
-  const selectionRequestRef = useRef(0);
   const apiUrlRef = useRef(apiUrl);
-  const activeSelectionRequestRef = useRef<
-    (SelectionRequestIdentity & { requestId: number }) | null
-  >(null);
+  const activeSelectionResolutionRef =
+    useRef<ActiveSelectionResolution | null>(null);
 
   const documentIdentityForViewerDocumentId = useCallback(
     (documentId: string): SelectionRequestIdentity => {
@@ -120,48 +124,69 @@ export function useSelectionResolution({
     [localUploadBackendDocumentIdsRef, getViewerDocuments],
   );
 
-  const beginSelectionRequest = useCallback(
+  const isSelectionDocumentOpen = useCallback(
     (identity: SelectionRequestIdentity) => {
-      const requestId = selectionRequestRef.current + 1;
-      selectionRequestRef.current = requestId;
-      activeSelectionRequestRef.current = { requestId, ...identity };
-      return requestId;
+      const viewerDocumentOpen = viewerState.openDocumentIds.includes(
+        identity.viewerDocumentId,
+      );
+      const backendDocumentOpen = identity.backendDocumentId
+        ? openViewerDocumentIdForBackendId(
+            viewerState,
+            identity.backendDocumentId,
+            {
+              localUploadBackendDocumentIds:
+                localUploadBackendDocumentIdsRef.current,
+            },
+          ) !== null
+        : false;
+
+      return viewerDocumentOpen || backendDocumentOpen;
     },
-    [],
+    [localUploadBackendDocumentIdsRef, viewerState],
   );
 
-  const updateActiveSelectionRequestIdentity = useCallback(
-    (requestId: number, identity: SelectionRequestIdentity) => {
-      const activeRequest = activeSelectionRequestRef.current;
-      if (
-        selectionRequestRef.current !== requestId ||
-        !activeRequest ||
-        activeRequest.requestId !== requestId
-      ) {
-        return;
-      }
-
-      activeSelectionRequestRef.current = { requestId, ...identity };
-    },
-    [],
-  );
-
-  const cancelPendingSelectionRequests = useCallback(() => {
-    activeSelectionRequestRef.current = null;
-    selectionRequestRef.current += 1;
+  const cancelActiveSelectionResolution = useCallback(() => {
+    const activeResolution = activeSelectionResolutionRef.current;
+    if (!activeResolution) {
+      return;
+    }
+    activeResolution.controller.abort();
+    activeSelectionResolutionRef.current = null;
   }, []);
 
-  const cancelPendingSelectionRequestForDocument = useCallback(
+  const cancelActiveSelectionResolutionForDocument = useCallback(
     (identity: SelectionRequestIdentity) => {
-      const activeRequest = activeSelectionRequestRef.current;
+      const activeResolution = activeSelectionResolutionRef.current;
       if (
-        activeRequest &&
-        selectionRequestMatchesDocument(activeRequest, identity)
+        activeResolution &&
+        selectionRequestMatchesDocument(activeResolution.identity, identity)
       ) {
-        cancelPendingSelectionRequests();
+        cancelActiveSelectionResolution();
       }
     },
-    [cancelPendingSelectionRequests],
+    [cancelActiveSelectionResolution],
+  );
+
+  const beginSelectionResolution = useCallback(
+    (identity: SelectionRequestIdentity): ActiveSelectionResolution => {
+      cancelActiveSelectionResolution();
+      const operation = {
+        apiUrl,
+        controller: new AbortController(),
+        identity,
+      };
+      activeSelectionResolutionRef.current = operation;
+      return operation;
+    },
+    [apiUrl, cancelActiveSelectionResolution],
+  );
+
+  const isCurrentResolution = useCallback(
+    (operation: ActiveSelectionResolution) =>
+      activeSelectionResolutionRef.current === operation &&
+      !operation.controller.signal.aborted &&
+      isSelectionDocumentOpen(operation.identity),
+    [isSelectionDocumentOpen],
   );
 
   useEffect(() => {
@@ -169,81 +194,37 @@ export function useSelectionResolution({
       return;
     }
     apiUrlRef.current = apiUrl;
-    cancelPendingSelectionRequests();
-  }, [apiUrl, cancelPendingSelectionRequests]);
+    cancelActiveSelectionResolution();
+  }, [apiUrl, cancelActiveSelectionResolution]);
 
   useEffect(() => {
-    const activeRequest = activeSelectionRequestRef.current;
-    if (!activeRequest) {
+    const activeResolution = activeSelectionResolutionRef.current;
+    if (!activeResolution) {
       return;
     }
 
-    const viewerDocumentOpen = viewerState.openDocumentIds.includes(
-      activeRequest.viewerDocumentId,
-    );
-    const backendDocumentOpen = activeRequest.backendDocumentId
-      ? openViewerDocumentIdForBackendId(
-          viewerState,
-          activeRequest.backendDocumentId,
-          {
-            localUploadBackendDocumentIds:
-              localUploadBackendDocumentIdsRef.current,
-          },
-        ) !== null
-      : false;
-    if (!viewerDocumentOpen && !backendDocumentOpen) {
-      cancelPendingSelectionRequests();
+    if (!isSelectionDocumentOpen(activeResolution.identity)) {
+      cancelActiveSelectionResolution();
     }
   }, [
-    cancelPendingSelectionRequests,
-    localUploadBackendDocumentIdsRef,
+    cancelActiveSelectionResolution,
+    isSelectionDocumentOpen,
     viewerState,
   ]);
 
   useEffect(
     () => () => {
-      cancelPendingSelectionRequests();
+      cancelActiveSelectionResolution();
     },
-    [cancelPendingSelectionRequests],
-  );
-
-  const identityForActiveSelectionRequest = useCallback(
-    (
-      requestId: number,
-      fallbackViewerDocumentId: string,
-    ): SelectionRequestIdentity => {
-      const activeRequest = activeSelectionRequestRef.current;
-      if (activeRequest?.requestId === requestId) {
-        return {
-          backendDocumentId: activeRequest.backendDocumentId,
-          viewerDocumentId: activeRequest.viewerDocumentId,
-        };
-      }
-
-      return documentIdentityForViewerDocumentId(fallbackViewerDocumentId);
-    },
-    [documentIdentityForViewerDocumentId],
-  );
-
-  const beginActiveSelectionRequest = useCallback(
-    (documentId: string) => {
-      return beginSelectionRequest(
-        documentIdentityForViewerDocumentId(documentId),
-      );
-    },
-    [beginSelectionRequest, documentIdentityForViewerDocumentId],
-  );
-
-  const isActiveSelectionRequest = useCallback(
-    (requestId: number) => selectionRequestRef.current === requestId,
-    [],
+    [cancelActiveSelectionResolution],
   );
 
   const syncPendingSelection = useCallback(
     async ({ documentId, hasSelection, reader }: PdfSelectionChange) => {
+      const identity = documentIdentityForViewerDocumentId(documentId);
+
       if (!hasSelection) {
-        const identity = documentIdentityForViewerDocumentId(documentId);
-        cancelPendingSelectionRequestForDocument(identity);
+        cancelActiveSelectionResolutionForDocument(identity);
         clearDocumentHighlights({
           type: "viewer",
           viewerDocumentId: identity.viewerDocumentId,
@@ -252,17 +233,15 @@ export function useSelectionResolution({
         return;
       }
 
-      const requestId = beginActiveSelectionRequest(documentId);
+      const operation = beginSelectionResolution(identity);
 
       if (!reader) {
-        cancelPendingSelectionRequests();
+        cancelActiveSelectionResolution();
         clearDocumentHighlights({
           type: "viewer",
-          viewerDocumentId: documentId,
+          viewerDocumentId: identity.viewerDocumentId,
         });
-        clearPendingSelectionForDocument(
-          documentIdentityForViewerDocumentId(documentId),
-        );
+        clearPendingSelectionForDocument(identity);
         return;
       }
 
@@ -272,82 +251,66 @@ export function useSelectionResolution({
         formattedSelections = reader.getFormattedSelection();
         textSegments = await reader.getSelectedText();
       } catch {
-        if (isActiveSelectionRequest(requestId)) {
-          const identity = identityForActiveSelectionRequest(
-            requestId,
-            documentId,
-          );
-          cancelPendingSelectionRequests();
+        if (isCurrentResolution(operation)) {
+          cancelActiveSelectionResolution();
           clearDocumentHighlights({
             type: "viewer",
-            viewerDocumentId: identity.viewerDocumentId,
+            viewerDocumentId: operation.identity.viewerDocumentId,
           });
-          clearPendingSelectionForDocument(identity);
+          clearPendingSelectionForDocument(operation.identity);
         }
         return;
       }
 
-      if (!isActiveSelectionRequest(requestId)) {
+      if (!isCurrentResolution(operation)) {
         return;
       }
 
       let rawSelection: PendingSelection | null;
       try {
         rawSelection = buildPendingSelectionFromEmbedPdf(
-          documentId,
+          operation.identity.viewerDocumentId,
           formattedSelections,
           textSegments,
-          getViewerDocuments()[documentId]?.name,
+          getViewerDocuments()[operation.identity.viewerDocumentId]?.name,
         );
       } catch {
-        if (isActiveSelectionRequest(requestId)) {
-          const identity = identityForActiveSelectionRequest(
-            requestId,
-            documentId,
-          );
-          cancelPendingSelectionRequests();
+        if (isCurrentResolution(operation)) {
+          cancelActiveSelectionResolution();
           clearDocumentHighlights({
             type: "viewer",
-            viewerDocumentId: identity.viewerDocumentId,
+            viewerDocumentId: operation.identity.viewerDocumentId,
           });
-          clearPendingSelectionForDocument(identity);
+          clearPendingSelectionForDocument(operation.identity);
         }
         return;
       }
 
       if (!rawSelection) {
-        const identity = identityForActiveSelectionRequest(
-          requestId,
-          documentId,
-        );
-        cancelPendingSelectionRequests();
+        if (!isCurrentResolution(operation)) {
+          return;
+        }
+        cancelActiveSelectionResolution();
         clearDocumentHighlights({
           type: "viewer",
-          viewerDocumentId: identity.viewerDocumentId,
+          viewerDocumentId: operation.identity.viewerDocumentId,
         });
-        clearPendingSelectionForDocument(identity);
+        clearPendingSelectionForDocument(operation.identity);
         return;
       }
 
-      const backendDocumentId = backendDocumentIdForViewerId(
-        { documents: getViewerDocuments() },
-        documentId,
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      );
-      updateActiveSelectionRequestIdentity(requestId, {
-        backendDocumentId,
-        viewerDocumentId: rawSelection.identity.viewerDocumentId,
-      });
+      if (!isCurrentResolution(operation)) {
+        return;
+      }
+
+      const backendDocumentId = operation.identity.backendDocumentId;
       if (!backendDocumentId) {
         clearDocumentHighlights({
           type: "viewer",
-          viewerDocumentId: rawSelection.identity.viewerDocumentId,
+          viewerDocumentId: operation.identity.viewerDocumentId,
         });
         setPendingSelection((current) => {
-          if (!isActiveSelectionRequest(requestId)) {
+          if (!isCurrentResolution(operation)) {
             return current;
           }
           return rawSelection;
@@ -356,17 +319,17 @@ export function useSelectionResolution({
       }
 
       const applyResolutionFailureFallback = (error: unknown) => {
-        if (!isActiveSelectionRequest(requestId)) {
+        if (!isCurrentResolution(operation)) {
           return;
         }
 
         logApiError("Selection resolution failed", error);
         clearDocumentHighlights({
           type: "viewer",
-          viewerDocumentId: rawSelection.identity.viewerDocumentId,
+          viewerDocumentId: operation.identity.viewerDocumentId,
         });
         setPendingSelection((current) => {
-          if (!isActiveSelectionRequest(requestId)) {
+          if (!isCurrentResolution(operation)) {
             return current;
           }
           return pendingSelectionFromResolutionFailure(
@@ -382,16 +345,24 @@ export function useSelectionResolution({
 
       let resolved: Awaited<ReturnType<typeof resolveDocumentSelection>>;
       try {
-        resolved = await resolveDocumentSelection(apiUrl, backendDocumentId, {
-          pages: rawSelection.pages,
-          text: rawSelection.text,
-        });
+        resolved = await resolveDocumentSelection(
+          operation.apiUrl,
+          backendDocumentId,
+          {
+            pages: rawSelection.pages,
+            text: rawSelection.text,
+          },
+          { signal: operation.controller.signal },
+        );
       } catch (error) {
+        if (!isCurrentResolution(operation)) {
+          return;
+        }
         applyResolutionFailureFallback(error);
         return;
       }
 
-      if (!isActiveSelectionRequest(requestId)) {
+      if (!isCurrentResolution(operation)) {
         return;
       }
 
@@ -410,20 +381,24 @@ export function useSelectionResolution({
         return;
       }
 
+      if (!isCurrentResolution(operation)) {
+        return;
+      }
+
       if (resolved.selection_expansion) {
         highlightOpenDocumentRegions(
-          rawSelection.identity.viewerDocumentId,
+          operation.identity.viewerDocumentId,
           normalizeRegions(resolved.line_regions),
         );
       } else {
         clearDocumentHighlights({
           type: "viewer",
-          viewerDocumentId: rawSelection.identity.viewerDocumentId,
+          viewerDocumentId: operation.identity.viewerDocumentId,
         });
       }
 
       setPendingSelection((current) => {
-        if (!isActiveSelectionRequest(requestId)) {
+        if (!isCurrentResolution(operation)) {
           return current;
         }
         return resolvedSelection;
@@ -431,25 +406,20 @@ export function useSelectionResolution({
     },
     [
       apiUrl,
-      beginActiveSelectionRequest,
-      cancelPendingSelectionRequestForDocument,
-      cancelPendingSelectionRequests,
+      beginSelectionResolution,
+      cancelActiveSelectionResolution,
+      cancelActiveSelectionResolutionForDocument,
       clearDocumentHighlights,
       clearPendingSelectionForDocument,
       documentIdentityForViewerDocumentId,
       highlightOpenDocumentRegions,
-      identityForActiveSelectionRequest,
-      isActiveSelectionRequest,
-      localUploadBackendDocumentIdsRef,
+      isCurrentResolution,
       setPendingSelection,
-      updateActiveSelectionRequestIdentity,
       getViewerDocuments,
     ],
   );
 
   return {
-    cancelPendingSelectionRequestForDocument,
-    cancelPendingSelectionRequests,
     syncPendingSelection,
   };
 }

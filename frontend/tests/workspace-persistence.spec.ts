@@ -18,7 +18,6 @@ import {
   readWorkspaceState,
   reportDocumentPage,
   seedWorkspaceState,
-  setDocumentPage,
   setupWorkspacePersistenceMocks,
   writeWorkspaceState,
 } from "./fixtures/workspace-persistence";
@@ -78,7 +77,7 @@ test("user-created workspace snapshot persists and restores on root navigation",
 
   await openDocumentFromProjects(page, "Alpha First Paper");
   await openDocumentFromProjects(page, "Alpha Second Paper");
-  await setDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
+  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
 
   await expect
     .poll(() => readWorkspaceState(page), { timeout: 20000 })

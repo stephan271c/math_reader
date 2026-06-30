@@ -17,7 +17,6 @@ export interface PdfViewerDocumentContextValue {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
-  setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
 }
 
 export const PdfViewerDocumentContext = createContext<

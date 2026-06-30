@@ -99,7 +99,6 @@ export function PdfViewerCompatibilityProvider({
       openDocument: documentFacade.openDocument,
       openLocalDocument: uploadFacade.openLocalDocument,
       retryUpload: uploadFacade.retryUpload,
-      setDocumentCurrentPage: documentFacade.setDocumentCurrentPage,
       subscribeToPdfViewportChanges:
         geometryFacade.subscribeToPdfViewportChanges,
     }),
@@ -109,7 +108,6 @@ export function PdfViewerCompatibilityProvider({
       documentFacade.closeDocument,
       documentFacade.isDocumentOpen,
       documentFacade.openDocument,
-      documentFacade.setDocumentCurrentPage,
       geometryFacade.backendDocumentIdForViewerId,
       geometryFacade.getPageContentBounds,
       geometryFacade.getPageRectContentPosition,

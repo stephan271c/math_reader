@@ -115,7 +115,6 @@ function RouteBackedPdfViewerStateProvider({
       closeDocument: async () => {},
       isDocumentOpen: () => false,
       openDocument: async () => {},
-      setDocumentCurrentPage: () => {},
     },
   });
 }

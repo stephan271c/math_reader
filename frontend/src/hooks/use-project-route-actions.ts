@@ -119,6 +119,7 @@ export function useProjectRouteActions({
       }
 
       const nextProjectId = fallbackProjectId || null;
+      const expectedVisibleProjectId = fallbackProjectId || "";
       await setProjectScopedRouteState({
         documentIds: null,
         projectId: nextProjectId,
@@ -127,7 +128,7 @@ export function useProjectRouteActions({
       const latestVisibleRoute = visibleRouteRef.current;
       if (
         latestVisibleRoute.apiUrl !== requestScope.apiUrl ||
-        latestVisibleRoute.projectId !== requestScope.projectId
+        latestVisibleRoute.projectId !== expectedVisibleProjectId
       ) {
         return;
       }

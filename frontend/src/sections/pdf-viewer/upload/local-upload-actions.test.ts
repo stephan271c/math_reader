@@ -139,16 +139,18 @@ test("openLocalDocument uses the upload target project for preview and upload st
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
 });
 
-test("openLocalDocument stops before preview when no upload project is available", async () => {
+test("openLocalDocument rejects direct non-PDF files before upload work", async () => {
   let fetchCalls = 0;
+  let projectResolutionCalls = 0;
   const toastCount = toast.getToasts().length;
   const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () => null,
-    initialProjectId: "",
+    getUploadProjectId: async () => {
+      projectResolutionCalls += 1;
+      return "project-active";
+    },
+    initialProjectId: "project-active",
   });
-  const file = new File(["pdf"], "No Project.pdf", {
-    type: "application/pdf",
-  });
+  const file = new File(["notes"], "Notes.txt", { type: "text/plain" });
 
   await withMockFetch(
     async () => {
@@ -160,10 +162,54 @@ test("openLocalDocument stops before preview when no upload project is available
     },
   );
 
+  assert.equal(projectResolutionCalls, 0);
+  assert.equal(fetchCalls, 0);
+  assertNoLocalUploadPreview(harness);
+  assert.deepEqual(harness.getLocalUploadDrafts(), {});
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Only PDF files are supported.");
+});
+
+test("openLocalDocument stops before preview when no upload project is available", async () => {
+  let fetchCalls = 0;
+  const toastCount = toast.getToasts().length;
+  const getUploadProjectId = createDeferred<string | null>();
+  const harness = renderLocalUploadActionsHarness({
+    getUploadProjectId: async () => getUploadProjectId.promise,
+    initialProjectId: "",
+  });
+  harness.seedProjectDocuments("project-unused");
+  const file = new File(["pdf"], "No Project.pdf", {
+    type: "application/pdf",
+  });
+
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("fetch should not run");
+    },
+    async () => {
+      const uploadPromise = harness.controls.openLocalDocument(file);
+
+      assert.equal(fetchCalls, 0);
+      assertNoLocalUploadPreview(harness);
+      assert.deepEqual(harness.getLocalUploadDrafts(), {});
+      assert.equal(toast.getToasts().length, toastCount);
+      assert.equal(
+        harness.projectDocumentsInvalidated("project-unused"),
+        false,
+      );
+
+      getUploadProjectId.resolve(null);
+      await uploadPromise;
+    },
+  );
+
   assert.equal(fetchCalls, 0);
   assertNoLocalUploadPreview(harness);
   assert.deepEqual(harness.getLocalUploadDrafts(), {});
   assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(harness.projectDocumentsInvalidated("project-unused"), false);
 });
 
 test("openLocalDocument with an active project opens locally and syncs through local upload", async () => {

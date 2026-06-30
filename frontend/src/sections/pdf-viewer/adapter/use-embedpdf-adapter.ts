@@ -263,7 +263,6 @@ export function useEmbedPdfAdapter(
     restorePendingDocumentPage,
     seedDocumentCurrentPage,
     setAdapterActiveDocument,
-    setDocumentCurrentPage,
     upsertAdapterLoadSnapshot,
     currentPageByDocumentRef,
     viewerDocumentsRef,
@@ -621,7 +620,6 @@ export function useEmbedPdfAdapter(
     actions: adapterActions,
     citationHighlightPort,
     geometry,
-    onViewerReady: viewerMount.onViewerReady,
     selectors: {
       getCurrentPageByDocument,
       getViewerDocuments,
@@ -630,7 +628,5 @@ export function useEmbedPdfAdapter(
     state: adapterState,
     transientAnnotationPort,
     viewerMount,
-    viewerRef: viewerMount.viewerRef,
-    setDocumentCurrentPage,
   };
 }

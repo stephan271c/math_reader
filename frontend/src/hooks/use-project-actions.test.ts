@@ -329,3 +329,220 @@ test("ensureProjectByName selection no-ops after same-api project switch", async
     harness.unmount();
   }
 });
+
+test("deleteProject removes active project state and immediately persists fallback workspace preference", async () => {
+  const apiUrl = "http://api.test";
+  const projectA = projectFixture("project-a");
+  const projectB = projectFixture("project-b");
+  const projectsKey = queryKeys.projects(apiUrl);
+  const projectADocumentsKey = queryKeys.projectDocuments(apiUrl, "project-a");
+  const projectAThreadsKey = queryKeys.projectThreads(apiUrl, "project-a");
+  const projectBDocumentsKey = queryKeys.projectDocuments(apiUrl, "project-b");
+  const projectBThreadsKey = queryKeys.projectThreads(apiUrl, "project-b");
+  const routeWrite = createDeferred<void>();
+  let routeWriteStarted = false;
+  const harness = renderProjectActionsHarness(
+    {
+      activeProjectId: "project-a",
+      apiUrl,
+    },
+    {
+      onRouteUpdate: async () => {
+        routeWriteStarted = true;
+        await routeWrite.promise;
+      },
+    },
+  );
+  harness.queryClient.setQueryData(projectsKey, [projectA, projectB]);
+  harness.queryClient.setQueryData(projectADocumentsKey, [
+    { id: "document-a" },
+  ]);
+  harness.queryClient.setQueryData(projectAThreadsKey, [{ id: "thread-a" }]);
+  harness.queryClient.setQueryData(projectBDocumentsKey, [
+    { id: "document-b" },
+  ]);
+  harness.queryClient.setQueryData(projectBThreadsKey, [{ id: "thread-b" }]);
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-a",
+    projects: {
+      "project-a": {
+        activeDocumentId: "document-a",
+        openDocumentIds: ["document-a"],
+        pageByDocumentId: { "document-a": 3 },
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      "project-b": {
+        activeDocumentId: "document-b",
+        openDocumentIds: ["document-b"],
+        pageByDocumentId: { "document-b": 7 },
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+    },
+  });
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (
+      request.method === "DELETE" &&
+      url.pathname === "/api/v1/projects/project-a"
+    ) {
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let deleteRequest: Promise<void> | undefined;
+    await act(async () => {
+      deleteRequest = harness.controls.deleteProject("project-a");
+    });
+    await waitFor(() => {
+      assert.equal(routeWriteStarted, true);
+    });
+
+    harness.rerenderActions({
+      activeProjectId: "project-b",
+      apiUrl,
+    });
+
+    await act(async () => {
+      routeWrite.resolve();
+      assert.ok(deleteRequest);
+      await deleteRequest;
+    });
+
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [projectB]);
+    assert.equal(
+      harness.queryClient.getQueryData(projectADocumentsKey),
+      undefined,
+    );
+    assert.equal(
+      harness.queryClient.getQueryData(projectAThreadsKey),
+      undefined,
+    );
+    assert.deepEqual(harness.queryClient.getQueryData(projectBDocumentsKey), [
+      { id: "document-b" },
+    ]);
+    assert.deepEqual(harness.queryClient.getQueryData(projectBThreadsKey), [
+      { id: "thread-b" },
+    ]);
+    assert.deepEqual(harness.routeUpdates.at(-1), {
+      documentIds: null,
+      projectId: "project-b",
+      threadId: null,
+    });
+    assert.equal(
+      useWorkspaceStateStore.getState().projects["project-a"],
+      undefined,
+    );
+    assert.deepEqual(useWorkspaceStateStore.getState().projects["project-b"], {
+      activeDocumentId: "document-b",
+      openDocumentIds: ["document-b"],
+      pageByDocumentId: { "document-b": 7 },
+      updatedAt: "2026-01-02T00:00:00.000Z",
+    });
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-b",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("deleteProject clears visible project and durable preference when deleting the only project", async () => {
+  const apiUrl = "http://api.test";
+  const projectA = projectFixture("project-a");
+  const projectsKey = queryKeys.projects(apiUrl);
+  const routeWrite = createDeferred<void>();
+  let routeWriteStarted = false;
+  const harness = renderProjectActionsHarness(
+    {
+      activeProjectId: "project-a",
+      apiUrl,
+    },
+    {
+      onRouteUpdate: async () => {
+        routeWriteStarted = true;
+        await routeWrite.promise;
+      },
+    },
+  );
+  harness.queryClient.setQueryData(projectsKey, [projectA]);
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-a",
+    projects: {
+      "project-a": {
+        activeDocumentId: "document-a",
+        openDocumentIds: ["document-a"],
+        pageByDocumentId: { "document-a": 3 },
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    },
+  });
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (
+      request.method === "DELETE" &&
+      url.pathname === "/api/v1/projects/project-a"
+    ) {
+      return new Response(null, { status: 204 });
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let deleteRequest: Promise<void> | undefined;
+    await act(async () => {
+      deleteRequest = harness.controls.deleteProject("project-a");
+    });
+    await waitFor(() => {
+      assert.equal(routeWriteStarted, true);
+    });
+
+    harness.rerenderActions({
+      activeProjectId: "",
+      apiUrl,
+      projectId: "",
+    });
+
+    await act(async () => {
+      routeWrite.resolve();
+      assert.ok(deleteRequest);
+      await deleteRequest;
+    });
+
+    assert.deepEqual(harness.queryClient.getQueryData(projectsKey), []);
+    assert.deepEqual(harness.routeUpdates.at(-1), {
+      documentIds: null,
+      projectId: null,
+      threadId: null,
+    });
+    assert.equal(
+      useWorkspaceStateStore.getState().projects["project-a"],
+      undefined,
+    );
+    assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});

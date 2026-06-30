@@ -43,7 +43,6 @@ export function createPdfViewerActionsTestValue(
     openDocument: async () => {},
     openLocalDocument: async () => {},
     retryUpload: () => {},
-    setDocumentCurrentPage: () => {},
     subscribeToPdfViewportChanges: () => () => {},
     ...overrides,
   };

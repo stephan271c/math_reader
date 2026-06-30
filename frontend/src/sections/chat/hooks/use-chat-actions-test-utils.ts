@@ -194,7 +194,6 @@ export const pdfViewerActions: PdfViewerActionsContextValue = {
   openDocument: async () => {},
   openLocalDocument: async () => {},
   retryUpload: () => {},
-  setDocumentCurrentPage: () => {},
   subscribeToPdfViewportChanges: () => () => {},
 };
 

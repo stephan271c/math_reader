@@ -224,25 +224,27 @@ export function useChatActions(): ChatActions {
       }
       const { apiUrl, projectId, threadId } = run.scope;
 
-      const result = await runChatStream({
-        apiUrl,
-        context,
-        isCurrentRun: () => isRunCurrent(run),
-        pdfContextSnapshots: lastSentPdfContextByThread.current,
-        projectId,
-        queryClient,
-        request,
-        rollbackMessages,
-        signal: run.controller.signal,
-        threadId,
-      });
-
-      if (result.status === "completed" || result.status === "aborted") {
+      try {
+        await runChatStream({
+          apiUrl,
+          context,
+          isCurrentRun: () => isRunCurrent(run),
+          pdfContextSnapshots: lastSentPdfContextByThread.current,
+          projectId,
+          queryClient,
+          request,
+          rollbackMessages,
+          signal: run.controller.signal,
+          threadId,
+        });
         finishRun(run);
-        return;
-      }
-      if (result.status === "failed") {
-        failRun(run, result.error);
+      } catch (error) {
+        if (!isRunCurrent(run)) {
+          return;
+        }
+        const nextError = toError(error);
+        logApiError("Chat request failed", error);
+        failRun(run, nextError);
       }
     },
     [failRun, finishRun, isRunCurrent, queryClient],

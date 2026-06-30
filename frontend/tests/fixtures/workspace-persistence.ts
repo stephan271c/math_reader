@@ -53,10 +53,6 @@ type ProbeState = {
 
 declare global {
   interface Window {
-    __mathReaderSetDocumentPage?: (
-      documentId: string,
-      pageNumber: number,
-    ) => void;
     __mathReaderReportDocumentPage?: (
       documentId: string,
       pageNumber: number,
@@ -347,22 +343,6 @@ export async function openDocumentFromProjects(page: Page, title: string) {
   await expect(card.getByRole("button", { name: "Active" })).toBeVisible({
     timeout: 15000,
   });
-}
-
-export async function setDocumentPage(
-  page: Page,
-  documentId: string,
-  pageNumber: number,
-) {
-  await page.waitForFunction(
-    () => typeof window.__mathReaderSetDocumentPage === "function",
-  );
-  await page.evaluate(
-    ({ targetDocumentId, targetPageNumber }) => {
-      window.__mathReaderSetDocumentPage?.(targetDocumentId, targetPageNumber);
-    },
-    { targetDocumentId: documentId, targetPageNumber: pageNumber },
-  );
 }
 
 export async function reportDocumentPage(

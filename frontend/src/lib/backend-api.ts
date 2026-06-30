@@ -370,6 +370,7 @@ export async function resolveDocumentSelection(
   apiUrl: string,
   documentId: string,
   payload: SelectionResolveRequest,
+  requestOptions: ApiRequestOptions = {},
 ): Promise<ResolvedSelection> {
   return withRequestError("Selection resolution failed", () =>
     resolveDocumentSelectionRequest({
@@ -377,6 +378,7 @@ export async function resolveDocumentSelection(
       body: payload,
       path: { document_id: documentId },
       throwOnError: true,
+      ...requestOptions,
     }),
   );
 }

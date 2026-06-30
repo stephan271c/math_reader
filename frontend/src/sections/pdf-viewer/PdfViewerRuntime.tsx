@@ -68,7 +68,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
 
   const documentFacade = usePdfViewerDocumentController({
     actions: pdfAdapter.actions,
-    setDocumentCurrentPage: pdfAdapter.setDocumentCurrentPage,
     state: pdfAdapter.state,
   });
   const uploadController = usePdfViewerUploadController({

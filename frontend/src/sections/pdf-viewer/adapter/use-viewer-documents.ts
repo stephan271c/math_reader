@@ -578,7 +578,6 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
     restorePendingDocumentPage,
     seedDocumentCurrentPage,
     setAdapterActiveDocument,
-    setDocumentCurrentPage,
     upsertAdapterLoadSnapshot,
     upsertAdapterDocumentSnapshot,
     currentPageByDocumentRef,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
@@ -12,25 +12,8 @@ import { useProject } from "@/providers/Project";
 
 export function PdfViewerCenter() {
   const { projectId } = useProject();
-  const { currentPageByDocument, setDocumentCurrentPage, viewerState } =
-    usePdfViewerDocument();
+  const { currentPageByDocument, viewerState } = usePdfViewerDocument();
   const { openLocalDocument } = usePdfViewerUpload();
-
-  useEffect(() => {
-    if (process.env.NEXT_PUBLIC_E2E !== "1") return;
-
-    const testWindow = window as typeof window & {
-      __mathReaderSetDocumentPage?: (
-        documentId: string,
-        pageNumber: number,
-      ) => void;
-    };
-    testWindow.__mathReaderSetDocumentPage = setDocumentCurrentPage;
-
-    return () => {
-      delete testWindow.__mathReaderSetDocumentPage;
-    };
-  }, [setDocumentCurrentPage]);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
