@@ -2,41 +2,13 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, createRef, memo } from "react";
-import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
+import { createElement, memo } from "react";
 import { render } from "@testing-library/react";
 
 import type { ChatRunContext, CurrentPdfPageContext } from "@/lib/chat-scope";
-import { createViewerState } from "@/lib/pdf-viewer-state";
-import {
-  PdfViewerActionsContext,
-  PdfViewerStateContext,
-} from "@/providers/PdfViewer";
-import { createPdfViewerActionsTestValue } from "@/sections/pdf-viewer/test-utils";
-import type {
-  PdfViewerCurrentContextSnapshot,
-  PdfViewerStateContextValue,
-} from "@/providers/pdf-viewer/types";
+import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
+import type { PdfViewerCurrentContextSnapshot } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useChatRunContext } from "./use-chat-run-context";
-
-function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
-  return {
-    currentPageByDocument:
-      stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
-    isReady: true,
-    localUploadListStateByTempId: {},
-    viewerKey: "project-1",
-    viewerRef: createRef<PDFViewerRef | null>(),
-    viewerState:
-      stateVersion === 0
-        ? createViewerState()
-        : {
-            activeDocumentId: "viewer-doc-1",
-            openDocumentIds: ["viewer-doc-1"],
-            documents: {},
-          },
-  };
-}
 
 test("chat run context reads current PDF snapshot only when callbacks run", () => {
   let snapshot: PdfViewerCurrentContextSnapshot = {
@@ -44,9 +16,9 @@ test("chat run context reads current PDF snapshot only when callbacks run", () =
     currentPdfName: null,
     currentPdfPage: null,
   };
-  const actions = createPdfViewerActionsTestValue({
+  const currentPdfContext = {
     getCurrentPdfContext: () => snapshot,
-  });
+  };
   let renderCount = 0;
   let buildCurrentRunContext: (() => ChatRunContext) | undefined;
 
@@ -59,14 +31,11 @@ test("chat run context reads current PDF snapshot only when callbacks run", () =
   });
 
   function Harness({ stateVersion }: { stateVersion: number }) {
+    void stateVersion;
     return createElement(
-      PdfViewerStateContext.Provider,
-      { value: stateValueFixture(stateVersion) },
-      createElement(
-        PdfViewerActionsContext.Provider,
-        { value: actions },
-        createElement(Consumer),
-      ),
+      PdfCurrentContext.Provider,
+      { value: currentPdfContext },
+      createElement(Consumer),
     );
   }
 

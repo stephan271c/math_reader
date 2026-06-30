@@ -8,4 +8,16 @@ export {
   usePdfViewerState,
 } from "@/sections/pdf-viewer/PdfViewerContext";
 export { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
-export type { PdfViewportRect } from "@/sections/pdf-viewer/PdfViewerContext";
+export type {
+  ClearDocumentHighlightsTarget,
+  OpenDocumentOptions,
+  PdfViewerActionsContextValue,
+  PdfViewerContextType,
+  PdfViewerCurrentContextSnapshot,
+  PdfViewerLayoutElementOptions,
+  PdfViewerLayoutElements,
+  PdfViewerStateContextValue,
+  PdfViewportRect,
+  ScrollPageTargetOptions,
+  ViewerHighlightAnnotationRef,
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";

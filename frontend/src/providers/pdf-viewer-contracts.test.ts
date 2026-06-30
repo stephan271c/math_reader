@@ -2,20 +2,21 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, createRef, memo } from "react";
-import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
+import { createElement, memo } from "react";
 import { render } from "@testing-library/react";
 
 import { createViewerState } from "@/lib/pdf-viewer-state";
+import { PdfViewerDocumentContext } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import {
-  PdfViewerActionsContext,
-  PdfViewerStateContext,
-  usePdfViewerActions,
-} from "./PdfViewer";
-import type { PdfViewerStateContextValue } from "./pdf-viewer/types";
-import { createPdfViewerActionsTestValue } from "@/sections/pdf-viewer/test-utils";
+  PdfViewerHighlightContext,
+  usePdfViewerHighlights,
+} from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import type { PdfViewerStateContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
-const stablePdfActions = createPdfViewerActionsTestValue();
+const stableHighlightActions = {
+  clearDocumentHighlights: () => {},
+  highlightBackendDocumentRegions: async () => {},
+};
 
 function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
   return {
@@ -23,8 +24,6 @@ function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
       stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
     isReady: stateVersion > 0,
     localUploadListStateByTempId: {},
-    viewerKey: "project-1",
-    viewerRef: createRef<PDFViewerRef | null>(),
     viewerState:
       stateVersion === 0
         ? createViewerState()
@@ -36,22 +35,31 @@ function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
   };
 }
 
-test("action-only PDF viewer consumers do not rerender on state context churn", () => {
+test("highlight-only PDF viewer consumers do not rerender on document context churn", () => {
   let renderCount = 0;
-  const ActionOnlyConsumer = memo(function ActionOnlyConsumer() {
-    usePdfViewerActions();
+  const HighlightOnlyConsumer = memo(function HighlightOnlyConsumer() {
+    usePdfViewerHighlights();
     renderCount += 1;
     return null;
   });
 
   function Harness({ stateVersion }: { stateVersion: number }) {
     return createElement(
-      PdfViewerStateContext.Provider,
-      { value: stateValueFixture(stateVersion) },
+      PdfViewerDocumentContext.Provider,
+      {
+        value: {
+          ...stateValueFixture(stateVersion),
+          activateDocument: () => {},
+          closeDocument: async () => {},
+          isDocumentOpen: () => false,
+          openDocument: async () => {},
+          setDocumentCurrentPage: () => {},
+        },
+      },
       createElement(
-        PdfViewerActionsContext.Provider,
-        { value: stablePdfActions },
-        createElement(ActionOnlyConsumer),
+        PdfViewerHighlightContext.Provider,
+        { value: stableHighlightActions },
+        createElement(HighlightOnlyConsumer),
       ),
     );
   }

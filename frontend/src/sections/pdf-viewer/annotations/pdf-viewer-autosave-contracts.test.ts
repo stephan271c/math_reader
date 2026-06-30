@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "@/providers/pdf-viewer/types";
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   createAutosaveHarness,
   createDeferred,

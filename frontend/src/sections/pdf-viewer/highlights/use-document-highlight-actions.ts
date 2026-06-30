@@ -21,7 +21,7 @@ import {
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "@/providers/pdf-viewer/types";
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 interface UseDocumentHighlightActionsOptions {
   adapter: CitationHighlightAdapterPort;

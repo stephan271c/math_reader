@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { act, render } from "@testing-library/react";
-import { renderToString } from "react-dom/server";
+import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast, type ToastT } from "sonner";
 
 import type {
   DocumentManagerCapability,
+  EmbedPdfDocumentState,
   PluginRegistry,
 } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
 import type { PdfAdapterState } from "./types";
@@ -17,11 +18,7 @@ import {
   documentFixture,
   waitFor,
 } from "@/sections/pdf-viewer/test-utils";
-import {
-  useEmbedPdfAdapterForRuntime,
-  useEmbedPdfAdapterRuntime,
-  type PdfAdapterRuntime,
-} from "./use-embedpdf-adapter";
+import { useEmbedPdfAdapter } from "./use-embedpdf-adapter";
 
 function createDocumentManager(
   overrides: Partial<DocumentManagerCapability> = {},
@@ -57,6 +54,8 @@ function createRegistry(
   };
 }
 
+type PageEvent = { documentId: string; pageNumber: number };
+
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
   assert.ok(toastEntry);
@@ -79,49 +78,28 @@ function fileBackedBy(buffer: ArrayBuffer): File {
 
 function renderAdapterHarness(options: {
   apiUrl?: string;
-  docManager: DocumentManagerCapability | null;
+  docManager: DocumentManagerCapability;
   projectId?: string;
-}): {
-  adapter: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
-  runtime: PdfAdapterRuntime;
-} {
-  let adapter!: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
-  let runtime!: PdfAdapterRuntime;
-
-  function Harness() {
-    runtime = useEmbedPdfAdapterRuntime();
-    runtime.docManagerRef.current = options.docManager;
-    adapter = useEmbedPdfAdapterForRuntime(runtime, {
-      apiUrl: options.apiUrl ?? "http://api.test",
-      handleAnnotationEvent: noop,
-      projectId: options.projectId ?? "project-1",
-      syncPendingSelection: noopSyncPendingSelection,
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-  return { adapter, runtime };
+}) {
+  return renderLiveAdapterHarness(options);
 }
 
 function renderLiveAdapterHarness(options: {
   apiUrl?: string;
   docManager: DocumentManagerCapability;
   projectId?: string;
+  scroll?: ScrollCapability;
 }): {
-  readonly adapter: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
+  readonly adapter: ReturnType<typeof useEmbedPdfAdapter>;
   markViewerReady: () => void;
   rerender: (next: { apiUrl?: string; projectId?: string }) => void;
-  readonly runtime: PdfAdapterRuntime;
 } {
-  let adapter!: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
-  let runtime!: PdfAdapterRuntime;
+  let adapter!: ReturnType<typeof useEmbedPdfAdapter>;
   let apiUrl = options.apiUrl ?? "http://api.test";
   let projectId = options.projectId ?? "project-1";
 
   function Harness(props: { apiUrl: string; projectId: string }) {
-    runtime = useEmbedPdfAdapterRuntime();
-    adapter = useEmbedPdfAdapterForRuntime(runtime, {
+    adapter = useEmbedPdfAdapter({
       apiUrl: props.apiUrl,
       handleAnnotationEvent: noop,
       projectId: props.projectId,
@@ -136,6 +114,7 @@ function renderLiveAdapterHarness(options: {
       adapter.onViewerReady(
         createRegistry({
           "document-manager": plugin(options.docManager),
+          ...(options.scroll ? { scroll: plugin(options.scroll) } : {}),
         }),
       );
     });
@@ -154,11 +133,243 @@ function renderLiveAdapterHarness(options: {
         view.rerender(createElement(Harness, { apiUrl, projectId }));
       });
     },
-    get runtime() {
-      return runtime;
+  };
+}
+
+function createPageRestoreDocumentManager(): DocumentManagerCapability {
+  const openDocuments = new Map<string, EmbedPdfDocumentState>();
+  let activeDocumentId: string | null = null;
+  const openedListeners: Array<(document: EmbedPdfDocumentState) => void> = [];
+  const closedListeners: Array<(documentId: string) => void> = [];
+
+  return {
+    closeDocument: (documentId) => ({
+      toPromise: async () => {
+        openDocuments.delete(documentId);
+        if (activeDocumentId === documentId) {
+          activeDocumentId = openDocuments.keys().next().value ?? null;
+        }
+        closedListeners.forEach((listener) => listener(documentId));
+      },
+    }),
+    getActiveDocumentId: () => activeDocumentId,
+    getDocumentOrder: () => [...openDocuments.keys()],
+    getOpenDocuments: () => [...openDocuments.values()],
+    isDocumentOpen: (documentId) => openDocuments.has(documentId),
+    onActiveDocumentChanged: () => () => {},
+    onDocumentClosed: (listener) => {
+      closedListeners.push(listener);
+      return () => {};
+    },
+    onDocumentError: () => () => {},
+    onDocumentOpened: (listener) => {
+      openedListeners.push(listener);
+      return () => {};
+    },
+    onDocumentOrderChanged: () => () => {},
+    openDocumentBuffer: ({ autoActivate, documentId, name }) => ({
+      toPromise: async () => {
+        const id = documentId ?? "generated-document";
+        const document = {
+          id,
+          name,
+          status: "loaded",
+          error: null,
+        } satisfies EmbedPdfDocumentState;
+        openDocuments.set(id, document);
+        if (autoActivate) {
+          activeDocumentId = id;
+        }
+        await Promise.resolve();
+        openedListeners.forEach((listener) => listener(document));
+      },
+    }),
+    setActiveDocument: (documentId) => {
+      if (openDocuments.has(documentId)) {
+        activeDocumentId = documentId;
+      }
     },
   };
 }
+
+function createScrollHarness(): {
+  scroll: ScrollCapability;
+  scrollCalls: Array<{ documentId: string; pageNumber: number }>;
+  triggerLayoutReady: (event: PageEvent) => void;
+  triggerPageChange: (event: PageEvent) => void;
+} {
+  const currentPages: Record<string, number> = {};
+  const layoutReadyListeners: Array<(event: PageEvent) => void> = [];
+  const pageChangeListeners: Array<(event: PageEvent) => void> = [];
+  const scrollCalls: Array<{ documentId: string; pageNumber: number }> = [];
+  const scroll = {
+    forDocument: (documentId: string) => ({
+      getCurrentPage: () => currentPages[documentId] ?? 1,
+      scrollToPage: ({ pageNumber }: { pageNumber: number }) => {
+        currentPages[documentId] = pageNumber;
+        scrollCalls.push({ documentId, pageNumber });
+      },
+    }),
+    onLayoutReady: (listener: (event: PageEvent) => void) => {
+      layoutReadyListeners.push(listener);
+      return () => {};
+    },
+    onPageChange: (listener: (event: PageEvent) => void) => {
+      pageChangeListeners.push(listener);
+      return () => {};
+    },
+  } as unknown as ScrollCapability;
+
+  return {
+    scroll,
+    scrollCalls,
+    triggerLayoutReady: (event) => {
+      act(() => {
+        layoutReadyListeners.forEach((listener) => listener(event));
+      });
+    },
+    triggerPageChange: (event) => {
+      act(() => {
+        currentPages[event.documentId] = event.pageNumber;
+        pageChangeListeners.forEach((listener) => listener(event));
+      });
+    },
+  };
+}
+
+function installPdfFetch(t: { after: (callback: () => void) => void }) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+}
+
+test("PDF adapter restored backend page ignores immediate stale page-one reports and accepts later page changes", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createPageRestoreDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+      { initialPageNumber: 4 },
+    );
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      "backend-doc",
+    ]);
+    assert.equal(harness.adapter.state.activeViewerDocumentId, "backend-doc");
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      4,
+    );
+  });
+  assert.deepEqual(scroll.scrollCalls, [
+    { documentId: "backend-doc", pageNumber: 4 },
+  ]);
+
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      4,
+    );
+  });
+
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 2 });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      2,
+    );
+  });
+});
+
+test("PDF adapter layout-ready restore keeps the requested target page", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createPageRestoreDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+      { initialPageNumber: 5 },
+    );
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      "backend-doc",
+    ]);
+  });
+
+  scroll.triggerLayoutReady({ documentId: "backend-doc", pageNumber: 1 });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      5,
+    );
+  });
+  assert.equal(
+    scroll.scrollCalls.some(
+      (call) => call.documentId === "backend-doc" && call.pageNumber === 5,
+    ),
+    true,
+  );
+});
+
+test("PDF adapter ignores late page reports for closed backend documents", async (t) => {
+  installPdfFetch(t);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createPageRestoreDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+      { initialPageNumber: 4 },
+    );
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      "backend-doc",
+    ]);
+    assert.equal(harness.adapter.state.activeViewerDocumentId, "backend-doc");
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      4,
+    );
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.closeDocument("backend-doc");
+  });
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 9 });
+
+  await waitFor(() => {
+    assertNoViewerDocument(harness.adapter.state, "backend-doc");
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      undefined,
+    );
+  });
+});
 
 test("PDF adapter opens a local buffer and syncs public viewer state", async () => {
   const buffer = new Uint8Array([1, 2, 3]).buffer;
@@ -168,14 +379,15 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
     documentId?: string;
     name: string;
   }> = [];
-  let order: string[] = [];
+  let activeDocumentId: string | null = "backend-doc";
+  let order: string[] = ["backend-doc"];
   const docManager = createDocumentManager({
-    getActiveDocumentId: () => order[0] ?? null,
+    getActiveDocumentId: () => activeDocumentId,
     getDocumentOrder: () => order,
     getOpenDocuments: () =>
       order.map((documentId) => ({
         id: documentId,
-        name: "Local.pdf",
+        name: documentId === "viewer-temp" ? "Local.pdf" : "Backend.pdf",
         status: "loaded",
         error: null,
       })),
@@ -184,7 +396,11 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
       openCalls.push(openOptions);
       return {
         toPromise: async () => {
-          order = [openOptions.documentId ?? "generated-id"];
+          const documentId = openOptions.documentId ?? "generated-id";
+          order = [...order.filter((id) => id !== documentId), documentId];
+          if (openOptions.autoActivate) {
+            activeDocumentId = documentId;
+          }
         },
       };
     },
@@ -195,7 +411,6 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
     await harness.adapter.actions.openLocalBuffer({
       file: fileBackedBy(buffer),
       fileName: "Local.pdf",
-      openDocumentIds: ["viewer-temp"],
       tempId: "viewer-temp",
     });
   });
@@ -210,6 +425,7 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
   ]);
   await waitFor(() => {
     assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      "backend-doc",
       "viewer-temp",
     ]);
     assert.equal(harness.adapter.state.activeViewerDocumentId, "viewer-temp");
@@ -240,7 +456,6 @@ test("PDF adapter cleans local preview artifacts when reset before viewer open",
     openResult = harness.adapter.actions.openLocalBuffer({
       file,
       fileName: "Local.pdf",
-      openDocumentIds: ["viewer-temp"],
       tempId: "viewer-temp",
     });
   });
@@ -286,7 +501,6 @@ test("PDF adapter removes visible preview when reset after viewer open starts", 
     openResult = harness.adapter.actions.openLocalBuffer({
       file: fileBackedBy(new Uint8Array([1, 2, 3]).buffer),
       fileName: "Local.pdf",
-      openDocumentIds: ["viewer-temp"],
       tempId: "viewer-temp",
     });
   });
@@ -374,14 +588,22 @@ test("PDF adapter resolves successful backend opens when post-open sync throws",
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
+  let syncShouldThrow = false;
   const { adapter } = renderAdapterHarness({
     docManager: createDocumentManager({
       getOpenDocuments: () => {
+        if (!syncShouldThrow) {
+          return [];
+        }
         throw new Error("Manager sync failed");
       },
       openDocumentBuffer: () => {
         openBufferCalls += 1;
-        return { toPromise: async () => undefined };
+        return {
+          toPromise: async () => {
+            syncShouldThrow = true;
+          },
+        };
       },
     }),
   });
@@ -486,15 +708,20 @@ test("PDF adapter openDocument keeps UI-safe fetch failure behavior", async (t) 
 
 test("PDF adapter openDocument remains UI-safe when sync throws for an already-open document", async (t) => {
   const consoleError = t.mock.method(console, "error", () => {});
+  let syncShouldThrow = false;
   const { adapter } = renderAdapterHarness({
     docManager: createDocumentManager({
       getOpenDocuments: () => {
+        if (!syncShouldThrow) {
+          return [];
+        }
         throw new Error("Manager sync failed");
       },
       isDocumentOpen: () => true,
     }),
   });
 
+  syncShouldThrow = true;
   await assert.doesNotReject(() =>
     adapter.actions.openDocument(documentFixture("backend-doc")),
   );

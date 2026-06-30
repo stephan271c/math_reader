@@ -8,7 +8,7 @@ import {
   type PendingSelection,
 } from "@/lib/chat-scope";
 import { useSettingsStore } from "@/lib/settings-store";
-import { usePdfViewerActions } from "@/providers/PdfViewer";
+import { useCurrentPdfContext } from "@/sections/pdf-viewer/pdf-current-context";
 
 interface UseChatRunContextOptions {
   projectId: string;
@@ -23,7 +23,7 @@ export function useChatRunContext(options: UseChatRunContextOptions) {
     agentBaseUrl,
     agentReasoningEffort,
   } = useSettingsStore();
-  const { getCurrentPdfContext } = usePdfViewerActions();
+  const { getCurrentPdfContext } = useCurrentPdfContext();
 
   const settingsPayload = useMemo<AgentSettingsInput>(
     () => ({

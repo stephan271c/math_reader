@@ -75,10 +75,8 @@ test("existing thread submit appends the human message and streams chunks into t
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -169,10 +167,8 @@ test("first submit exposes pending message, creates a thread, and streams into t
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-first", "first prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -274,10 +270,8 @@ test("stop aborts the active stream and clears loading without patching assistan
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -466,10 +460,8 @@ test("thread metadata refresh failures are logged without failing a completed st
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 

@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
+import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 export function createRef<T>(current: T): RefObject<T> {
   return { current };
@@ -36,9 +36,10 @@ export function createPdfViewerActionsTestValue(
     }),
     getPageContentBounds: () => null,
     getPageRectContentPosition: () => null,
+    getViewerLayoutElements: () => null,
+    getViewerLayoutMutationTarget: () => null,
     highlightBackendDocumentRegions: async () => {},
     isDocumentOpen: () => false,
-    onViewerReady: () => {},
     openDocument: async () => {},
     openLocalDocument: async () => {},
     retryUpload: () => {},

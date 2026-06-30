@@ -28,3 +28,10 @@ export const queryKeys = {
       statementIndex,
     ] as const,
 };
+
+export const mutationKeys = {
+  documentProcessingRetry: (apiUrl: string) =>
+    ["backend", apiUrl, "documents", "processing-retry"] as const,
+  uploadDocument: (apiUrl: string) =>
+    ["backend", apiUrl, "projects", "documents", "upload"] as const,
+};

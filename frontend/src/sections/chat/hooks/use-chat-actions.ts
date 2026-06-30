@@ -39,22 +39,11 @@ import {
   setThreadMessages,
 } from "@/sections/chat/cache/chat-message-cache";
 import {
-  requireSubmitHumanMessage,
-  type SubmitOptions,
-  type SubmitPayload,
-} from "@/sections/chat/hooks/chat-action-contracts";
-import {
   appendOrReplaceHumanMessage,
   planEditMessages,
   planRerunMessages,
   prepareSubmittedHumanMessage,
 } from "@/sections/chat/transforms/chat-message-transforms";
-
-export type {
-  StateType,
-  SubmitOptions,
-  SubmitPayload,
-} from "@/sections/chat/hooks/chat-action-contracts";
 
 export type ChatActions = {
   edit: (
@@ -67,7 +56,7 @@ export type ChatActions = {
   messages: Message[];
   rerun: (assistantMessageId: string, context: ChatRunContext) => void;
   stop: () => void;
-  submit: (payload: SubmitPayload, options: SubmitOptions) => void;
+  submit: (humanMessage: Message, context: ChatRunContext) => void;
 };
 
 type ChatRunScope = {
@@ -228,15 +217,8 @@ export function useChatActions(): ChatActions {
       request: ChatStreamRequest;
       rollbackMessages?: Message[];
       run: ActiveThreadChatRun;
-      submitAnchor?: SubmitAnchorPlan | null;
     }) => {
-      const {
-        context,
-        request,
-        rollbackMessages,
-        run,
-        submitAnchor = null,
-      } = options;
+      const { context, request, rollbackMessages, run } = options;
       if (!isRunCurrent(run)) {
         return;
       }
@@ -246,15 +228,6 @@ export function useChatActions(): ChatActions {
         apiUrl,
         context,
         isCurrentRun: () => isRunCurrent(run),
-        onStreamStarted: () =>
-          createAnchorForSubmit({
-            apiUrl,
-            isCurrentScope: () =>
-              !run.controller.signal.aborted && isScopeCurrent(run.scope),
-            queryClient,
-            submitAnchor,
-            threadId,
-          }),
         pdfContextSnapshots: lastSentPdfContextByThread.current,
         projectId,
         queryClient,
@@ -272,7 +245,38 @@ export function useChatActions(): ChatActions {
         failRun(run, result.error);
       }
     },
-    [failRun, finishRun, isRunCurrent, isScopeCurrent, queryClient],
+    [failRun, finishRun, isRunCurrent, queryClient],
+  );
+
+  const createSubmitStreamRequest = useCallback(
+    ({
+      request,
+      run,
+      submitAnchor,
+    }: {
+      request: ChatStreamRequest;
+      run: ActiveThreadChatRun;
+      submitAnchor: SubmitAnchorPlan | null;
+    }): ChatStreamRequest =>
+      async (context, signal) => {
+        const source = await request(context, signal);
+        if (
+          isRunCurrent(run) &&
+          isScopeCurrent(run.scope) &&
+          !signal.aborted
+        ) {
+          createAnchorForSubmit({
+            apiUrl: run.scope.apiUrl,
+            isCurrentScope: () =>
+              isScopeCurrent(run.scope) && !signal.aborted,
+            queryClient,
+            submitAnchor,
+            threadId: run.scope.threadId,
+          });
+        }
+        return source;
+      },
+    [isRunCurrent, isScopeCurrent, queryClient],
   );
 
   useEffect(() => {
@@ -303,8 +307,7 @@ export function useChatActions(): ChatActions {
   }, [abortRunForScope, visibleScope]);
 
   const submit = useCallback(
-    (payload: SubmitPayload, options: SubmitOptions) => {
-      const humanMessage = requireSubmitHumanMessage(payload);
+    (humanMessage: Message, context: ChatRunContext) => {
       const submitPlan = prepareSubmittedHumanMessage(humanMessage);
       if (!submitPlan) {
         return;
@@ -315,7 +318,7 @@ export function useChatActions(): ChatActions {
 
       const submitAnchor = createSubmitAnchorPlan(
         submitPlan.humanMessage,
-        options.context,
+        context,
       );
 
       if (threadId) {
@@ -325,18 +328,21 @@ export function useChatActions(): ChatActions {
           appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
         );
         void runStream({
-          context: options.context,
-          request: (context, signal) =>
-            streamChatRun(
-              apiUrl,
-              threadId,
-              submitPlan.trimmedMessage,
-              context,
-              submitPlan.humanMessage.id,
-              signal,
-            ),
+          context,
+          request: createSubmitStreamRequest({
+            request: (nextContext, signal) =>
+              streamChatRun(
+                apiUrl,
+                threadId,
+                submitPlan.trimmedMessage,
+                nextContext,
+                submitPlan.humanMessage.id,
+                signal,
+              ),
+            run,
+            submitAnchor,
+          }),
           run,
-          submitAnchor,
         });
         return;
       }
@@ -383,18 +389,21 @@ export function useChatActions(): ChatActions {
           setPendingMessages(null);
           await setThreadId(thread.id);
           await runStream({
-            context: options.context,
-            request: (context, signal) =>
-              streamChatRun(
-                apiUrl,
-                thread.id,
-                submitPlan.trimmedMessage,
-                context,
-                submitPlan.humanMessage.id,
-                signal,
-              ),
+            context,
+            request: createSubmitStreamRequest({
+              request: (nextContext, signal) =>
+                streamChatRun(
+                  apiUrl,
+                  thread.id,
+                  submitPlan.trimmedMessage,
+                  nextContext,
+                  submitPlan.humanMessage.id,
+                  signal,
+                ),
+              run: threadRun,
+              submitAnchor,
+            }),
             run: threadRun,
-            submitAnchor,
           });
         } catch (error) {
           if (isAbortError(error)) {
@@ -412,6 +421,7 @@ export function useChatActions(): ChatActions {
     },
     [
       apiUrl,
+      createSubmitStreamRequest,
       failRun,
       finishRun,
       isRunCurrent,

@@ -92,6 +92,7 @@ function renderProjectResolutionUploadHarness(initialRoute: VisibleRoute) {
     const projectActions = useProjectActions({
       activeProjectId: route.projectId,
       apiUrl: route.apiUrl,
+      projectId: route.projectId,
       setProjectScopedRouteState: async (routeState) => {
         visibleRoute = {
           ...visibleRoute,
@@ -276,6 +277,132 @@ test("local upload abandons stale api project resolution without upload side eff
   assert.deepEqual(
     harness.queryClient.getQueryData(
       queryKeys.projectDocuments(apiUrlA, createdProject.id),
+    ),
+    [],
+  );
+});
+
+test("local upload abandons same-api stale project resolution without upload side effects", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const projectA = projectFixture("project-a");
+  const projectB = projectFixture("project-b");
+  const createdProject = projectFixture(
+    "project-created",
+    "Stale Project Upload",
+  );
+  const createProjectResponse = createDeferred<ProjectRead>();
+  const createRequests: RecordedFetchRequest[] = [];
+  const documentUploadRequests: RecordedFetchRequest[] = [];
+  const toastCount = toast.getToasts().length;
+  const harness = renderProjectResolutionUploadHarness({
+    apiUrl,
+    projectId: "",
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectA,
+    projectB,
+  ]);
+
+  await withMockFetch(
+    async (input, init) => {
+      const request = await captureFetchRequest(input, init);
+      const url = new URL(request.url);
+
+      if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+        createRequests.push(request);
+        return jsonResponse(await createProjectResponse.promise);
+      }
+
+      if (
+        request.method === "POST" &&
+        url.pathname.endsWith("/documents/upload")
+      ) {
+        documentUploadRequests.push(request);
+        return jsonResponse(documentFixture("backend-unexpected"));
+      }
+
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    },
+    async () => {
+      const file = new File(["pdf"], "Stale Project Upload.pdf", {
+        type: "application/pdf",
+      });
+      let uploadPromise!: Promise<void>;
+
+      await act(async () => {
+        uploadPromise = harness.controls.openLocalDocument(file);
+      });
+      await waitFor(() => assert.equal(createRequests.length, 1));
+      assert.equal(new URL(createRequests[0].url).origin, apiUrl);
+      assertNoUploadSideEffects({
+        documentUploadRequests,
+        harness,
+        toastCount,
+      });
+
+      await act(async () => {
+        harness.setVisibleRoute({ apiUrl, projectId: projectB.id });
+      });
+      await waitFor(() =>
+        assert.deepEqual(harness.getVisibleRoute(), {
+          apiUrl,
+          projectId: projectB.id,
+        }),
+      );
+      assertNoUploadSideEffects({
+        documentUploadRequests,
+        harness,
+        toastCount,
+      });
+
+      seedProjectDocumentsQuery(harness.queryClient, apiUrl, createdProject.id);
+
+      await act(async () => {
+        createProjectResponse.resolve(createdProject);
+        await uploadPromise;
+      });
+    },
+  );
+
+  assertNoUploadSideEffects({
+    documentUploadRequests,
+    harness,
+    toastCount,
+  });
+  assert.equal(
+    isProjectDocumentsQueryInvalidated(
+      harness.queryClient,
+      apiUrl,
+      createdProject.id,
+    ),
+    false,
+  );
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.deepEqual(harness.getVisibleRoute(), {
+    apiUrl,
+    projectId: projectB.id,
+  });
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, projectB.id);
+  const projects =
+    harness.queryClient.getQueryData<ProjectRead[]>(
+      queryKeys.projects(apiUrl),
+    ) ?? [];
+  assert.equal(
+    projects.some((project) => project.id === createdProject.id),
+    true,
+  );
+  assert.equal(
+    projects.some((project) => project.id === projectA.id),
+    true,
+  );
+  assert.equal(
+    projects.some((project) => project.id === projectB.id),
+    true,
+  );
+  assert.deepEqual(
+    harness.queryClient.getQueryData(
+      queryKeys.projectDocuments(apiUrl, createdProject.id),
     ),
     [],
   );

@@ -68,10 +68,8 @@ test("empty assistant stream snapshots leave only the submitted human message", 
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 

@@ -102,7 +102,82 @@ test("createProject composes mutation cache updates with optional route selectio
   }
 });
 
-test("ensureProjectByName returns null when stale api selection cannot apply but still patches captured cache", async () => {
+test("createProject selection no-ops after same-api project switch", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+  const createdProject = projectFixture("project-created", "Created Project");
+  const createDeferredProject = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: projectOne.id,
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectOne,
+    projectTwo,
+  ]);
+  let createRequestStarted = false;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      createRequestStarted = true;
+      return Response.json(await createDeferredProject.promise);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let createRequest: Promise<ProjectRead> | undefined;
+    await act(async () => {
+      createRequest = harness.controls.createProject("Created Project", {
+        select: true,
+      });
+    });
+    await waitFor(() => {
+      assert.equal(createRequestStarted, true);
+    });
+
+    harness.rerenderActions({
+      activeProjectId: projectTwo.id,
+      apiUrl,
+    });
+
+    let project: ProjectRead | undefined;
+    await act(async () => {
+      createDeferredProject.resolve(createdProject);
+      assert.ok(createRequest);
+      project = await createRequest;
+    });
+
+    assert.deepEqual(project, createdProject);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [createdProject, projectOne, projectTwo],
+    );
+    assert.equal(
+      harness.routeUpdates.some(
+        (routeState) => routeState.projectId === createdProject.id,
+      ),
+      false,
+    );
+    assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("ensureProjectByName returns ensured project while stale api selection no-ops", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrlA = "http://api-a.test";
   const apiUrlB = "http://api-b.test";
@@ -136,7 +211,7 @@ test("ensureProjectByName returns null when stale api selection cannot apply but
       assert.ok(harness.controls);
     });
 
-    let ensureRequest: Promise<ProjectRead | null> | undefined;
+    let ensureRequest: Promise<ProjectRead> | undefined;
     await act(async () => {
       ensureRequest = harness.controls.ensureProjectByName("Created Upload", {
         select: true,
@@ -151,14 +226,14 @@ test("ensureProjectByName returns null when stale api selection cannot apply but
       apiUrl: apiUrlB,
     });
 
-    let project: ProjectRead | null | undefined;
+    let project: ProjectRead | undefined;
     await act(async () => {
       createDeferredProject.resolve(createdProject);
       assert.ok(ensureRequest);
       project = await ensureRequest;
     });
 
-    assert.equal(project, null);
+    assert.deepEqual(project, createdProject);
     assert.deepEqual(
       harness.queryClient.getQueryData(queryKeys.projects(apiUrlA)),
       [createdProject, projectA],
@@ -170,6 +245,81 @@ test("ensureProjectByName returns null when stale api selection cannot apply but
     assert.equal(
       harness.routeUpdates.some(
         (routeState) => routeState.projectId === "project-created",
+      ),
+      false,
+    );
+    assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("ensureProjectByName selection no-ops after same-api project switch", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const projectTwo = projectFixture("project-2");
+  const createdProject = projectFixture("project-created", "Created Upload");
+  const createDeferredProject = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: projectOne.id,
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectOne,
+    projectTwo,
+  ]);
+  let createRequestStarted = false;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      createRequestStarted = true;
+      return Response.json(await createDeferredProject.promise);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let ensureRequest: Promise<ProjectRead> | undefined;
+    await act(async () => {
+      ensureRequest = harness.controls.ensureProjectByName("Created Upload", {
+        select: true,
+      });
+    });
+    await waitFor(() => {
+      assert.equal(createRequestStarted, true);
+    });
+
+    harness.rerenderActions({
+      activeProjectId: projectTwo.id,
+      apiUrl,
+    });
+
+    let project: ProjectRead | undefined;
+    await act(async () => {
+      createDeferredProject.resolve(createdProject);
+      assert.ok(ensureRequest);
+      project = await ensureRequest;
+    });
+
+    assert.deepEqual(project, createdProject);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [createdProject, projectOne, projectTwo],
+    );
+    assert.equal(
+      harness.routeUpdates.some(
+        (routeState) => routeState.projectId === createdProject.id,
       ),
       false,
     );

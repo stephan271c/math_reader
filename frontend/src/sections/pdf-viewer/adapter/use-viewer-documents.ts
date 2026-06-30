@@ -27,7 +27,6 @@ interface UseViewerDocumentsOptions {
 export interface OpenLocalPreviewDocumentInput {
   viewerDocumentId: string;
   fileName: string;
-  openDocumentIds: string[];
 }
 
 type PageRestoreRuntime = {
@@ -482,11 +481,12 @@ export function useViewerDocuments({ scrollRef }: UseViewerDocumentsOptions) {
   const openLocalPreviewDocument = useCallback(
     ({
       fileName,
-      openDocumentIds,
       viewerDocumentId,
     }: OpenLocalPreviewDocumentInput) => {
       const trimmedViewerDocumentId = requireViewerDocumentId(viewerDocumentId);
-      const documentIds = uniqueTextValues(openDocumentIds);
+      const documentIds = uniqueTextValues(
+        viewerStateRef.current.openDocumentIds,
+      );
       if (!documentIds.includes(trimmedViewerDocumentId)) {
         documentIds.push(trimmedViewerDocumentId);
       }

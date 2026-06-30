@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo } from "react";
 
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 
@@ -11,23 +12,38 @@ type SetProjectScopedRouteState = ReturnType<
 
 interface UseProjectRouteActionsOptions {
   apiUrl: string;
+  visibleProjectId: string;
   setProjectScopedRouteState: SetProjectScopedRouteState;
 }
 
+interface VisibleProjectScope {
+  apiUrl: string;
+  projectId: string;
+}
+
 export interface ProjectRouteActions {
+  applyProjectDeleteRouteFallback: (input: {
+    deletedProjectId: string;
+    fallbackProjectId: string | null;
+    requestApiUrl: string;
+    visibleProjectIdAtRequest: string;
+  }) => Promise<void>;
   selectProject: (projectId: string) => Promise<void>;
-  selectProjectForVisibleApi: (
+  selectProjectForVisibleScope: (
     projectId: string,
-    requestApiUrl: string,
-  ) => Promise<boolean>;
+    requestScope: VisibleProjectScope,
+  ) => Promise<void>;
 }
 
 export function useProjectRouteActions({
   apiUrl,
+  visibleProjectId,
   setProjectScopedRouteState,
 }: UseProjectRouteActionsOptions): ProjectRouteActions {
-  const visibleApiUrlRef = useRef(apiUrl);
-  visibleApiUrlRef.current = apiUrl;
+  const visibleRouteRef = useLatestRef({
+    apiUrl,
+    projectId: visibleProjectId,
+  });
   const setWorkspaceActiveProjectId = useWorkspaceStateStore(
     (state) => state.setActiveProjectId,
   );
@@ -45,30 +61,91 @@ export function useProjectRouteActions({
     [setProjectScopedRouteState, setWorkspaceActiveProjectId],
   );
 
-  const selectProjectForVisibleApi = useCallback(
-    async (nextProjectId: string, requestApiUrl: string): Promise<boolean> => {
-      if (visibleApiUrlRef.current !== requestApiUrl) {
-        return false;
+  const selectProjectForVisibleScope = useCallback(
+    async (
+      nextProjectId: string,
+      requestScope: VisibleProjectScope,
+    ): Promise<void> => {
+      const visibleRoute = visibleRouteRef.current;
+      if (
+        visibleRoute.apiUrl !== requestScope.apiUrl ||
+        visibleRoute.projectId !== requestScope.projectId
+      ) {
+        return;
       }
       await setProjectScopedRouteState({
         documentIds: null,
         projectId: nextProjectId || null,
         threadId: null,
       });
-      if (visibleApiUrlRef.current !== requestApiUrl) {
-        return false;
+      const latestVisibleRoute = visibleRouteRef.current;
+      if (
+        latestVisibleRoute.apiUrl !== requestScope.apiUrl ||
+        latestVisibleRoute.projectId !== requestScope.projectId
+      ) {
+        return;
       }
       setWorkspaceActiveProjectId(nextProjectId || null);
-      return true;
     },
-    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
+    [setProjectScopedRouteState, setWorkspaceActiveProjectId, visibleRouteRef],
+  );
+
+  const applyProjectDeleteRouteFallback = useCallback(
+    async ({
+      deletedProjectId,
+      fallbackProjectId,
+      requestApiUrl,
+      visibleProjectIdAtRequest,
+    }: {
+      deletedProjectId: string;
+      fallbackProjectId: string | null;
+      requestApiUrl: string;
+      visibleProjectIdAtRequest: string;
+    }) => {
+      const requestScope = {
+        apiUrl: requestApiUrl,
+        projectId: visibleProjectIdAtRequest,
+      };
+      const visibleRoute = visibleRouteRef.current;
+      if (visibleRoute.apiUrl !== requestScope.apiUrl) {
+        return;
+      }
+      if (requestScope.projectId) {
+        if (visibleRoute.projectId !== deletedProjectId) {
+          return;
+        }
+      } else if (visibleRoute.projectId) {
+        return;
+      }
+
+      const nextProjectId = fallbackProjectId || null;
+      await setProjectScopedRouteState({
+        documentIds: null,
+        projectId: nextProjectId,
+        threadId: null,
+      });
+      const latestVisibleRoute = visibleRouteRef.current;
+      if (
+        latestVisibleRoute.apiUrl !== requestScope.apiUrl ||
+        latestVisibleRoute.projectId !== requestScope.projectId
+      ) {
+        return;
+      }
+      setWorkspaceActiveProjectId(nextProjectId);
+    },
+    [setProjectScopedRouteState, setWorkspaceActiveProjectId, visibleRouteRef],
   );
 
   return useMemo<ProjectRouteActions>(
     () => ({
+      applyProjectDeleteRouteFallback,
       selectProject,
-      selectProjectForVisibleApi,
+      selectProjectForVisibleScope,
     }),
-    [selectProject, selectProjectForVisibleApi],
+    [
+      applyProjectDeleteRouteFallback,
+      selectProject,
+      selectProjectForVisibleScope,
+    ],
   );
 }

@@ -1,12 +1,7 @@
-export type EmbedPdfLayoutElements = {
-  viewportElement: HTMLElement;
-  scrollerElement: HTMLElement;
-};
-
-type LayoutElementOptions = {
-  cachedElements?: EmbedPdfLayoutElements | null;
-  forceRescan?: boolean;
-};
+import type {
+  PdfViewerLayoutElementOptions,
+  PdfViewerLayoutElements,
+} from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
 const scrollableOverflowValues = new Set(["auto", "scroll"]);
 
@@ -40,7 +35,7 @@ function isRelativeLayoutElement(element: HTMLElement): boolean {
   return style.position === "relative" && hasVisibleBox(element);
 }
 
-export function chooseLargestElementByArea<T>(
+function chooseLargestElementByArea<T>(
   candidates: Iterable<T>,
   getArea: (candidate: T) => number,
 ): T | null {
@@ -69,10 +64,10 @@ function getLargestMatchingDescendant(
   );
 }
 
-export function areEmbedPdfLayoutElementsConnected(
+function areEmbedPdfLayoutElementsConnected(
   container: HTMLElement | null | undefined,
-  elements: EmbedPdfLayoutElements | null | undefined,
-): elements is EmbedPdfLayoutElements {
+  elements: PdfViewerLayoutElements | null | undefined,
+): elements is PdfViewerLayoutElements {
   if (!container?.shadowRoot || !elements) return false;
 
   const { viewportElement, scrollerElement } = elements;
@@ -87,8 +82,8 @@ export function areEmbedPdfLayoutElementsConnected(
 
 export function getEmbedPdfLayoutElements(
   container: HTMLElement | null | undefined,
-  { cachedElements, forceRescan = false }: LayoutElementOptions = {},
-): EmbedPdfLayoutElements | null {
+  { cachedElements, forceRescan = false }: PdfViewerLayoutElementOptions = {},
+): PdfViewerLayoutElements | null {
   if (
     !forceRescan &&
     areEmbedPdfLayoutElementsConnected(container, cachedElements)

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { queryKeys } from "./query-keys";
+import { mutationKeys, queryKeys } from "./query-keys";
 
 test("query keys include backend api url and scoped ids", () => {
   assert.deepEqual(queryKeys.projects("http://api-a.test"), [
@@ -71,4 +71,20 @@ test("query keys keep different api origins isolated", () => {
     queryKeys.projectDocuments("http://api-a.test", "project-1"),
     queryKeys.projectDocuments("http://api-b.test", "project-1"),
   );
+});
+
+test("mutation keys include backend api url and operation scope", () => {
+  assert.deepEqual(mutationKeys.documentProcessingRetry("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "documents",
+    "processing-retry",
+  ]);
+  assert.deepEqual(mutationKeys.uploadDocument("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "projects",
+    "documents",
+    "upload",
+  ]);
 });

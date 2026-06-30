@@ -22,7 +22,7 @@ export interface ProjectMutations {
     name: string,
     options?: ProjectMutationOptions,
   ) => Promise<ProjectRead>;
-  deleteProject: (projectId: string) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<ProjectRead[] | undefined>;
   ensureProjectByName: (
     name: string,
     options?: ProjectMutationOptions,
@@ -224,7 +224,7 @@ export function useProjectMutations({
   );
 
   const deleteProject = useCallback(
-    async (targetProjectId: string): Promise<void> => {
+    async (targetProjectId: string): Promise<ProjectRead[] | undefined> => {
       const requestApiUrl = apiUrl;
       const projectsKey = queryKeys.projects(requestApiUrl);
       await deleteProjectMutation.mutateAsync({
@@ -253,6 +253,7 @@ export function useProjectMutations({
         exact: true,
         queryKey: queryKeys.projectThreads(requestApiUrl, targetProjectId),
       });
+      return remainingProjects;
     },
     [apiUrl, deleteProjectMutation, queryClient],
   );

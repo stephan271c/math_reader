@@ -1,40 +1,29 @@
 "use client";
 
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useCallback, useRef, type ReactNode } from "react";
 
-import {
-  activeViewerDocumentSnapshot,
-  backendDocumentIdForViewerId as selectBackendDocumentIdForViewerId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
 import { useProject } from "@/providers/Project";
 import { useSelection } from "@/providers/selection";
+import { EmbedPdfViewerMountProvider } from "@/sections/pdf-viewer/adapter/embedpdf-viewer-mount";
 import { useEmbedPdfAdapter } from "@/sections/pdf-viewer/adapter/use-embedpdf-adapter";
 import type {
   PdfAnnotationEvent,
   PdfSelectionChange,
 } from "@/sections/pdf-viewer/adapter/types";
-import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
-import { ensureBackendDocumentOpen as ensureBackendDocumentOpenById } from "@/sections/pdf-viewer/highlights/ensure-backend-document-open";
-import { useDocumentHighlightActions } from "@/sections/pdf-viewer/highlights/use-document-highlight-actions";
-import { useTransientHighlights } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
-import { usePendingSelectionDocumentCleanup } from "@/sections/pdf-viewer/selection/use-pending-selection-document-cleanup";
-import { useSelectionResolution } from "@/sections/pdf-viewer/selection/use-selection-resolution";
-import {
-  useLocalUploadActionsRuntime,
-  useLocalUploadDraftRuntime,
-} from "@/sections/pdf-viewer/upload/use-local-upload-runtime";
-import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
-import type {
-  PdfViewerActionsContextValue,
-  PdfViewerStateContextValue,
-} from "@/providers/pdf-viewer/types";
-import { PdfViewerContextProvider } from "./PdfViewerContext";
+import { usePdfViewerAnnotationController } from "@/sections/pdf-viewer/annotations/use-pdf-viewer-annotation-controller";
+import { PdfCurrentProvider } from "@/sections/pdf-viewer/pdf-current-context";
+import { usePdfCurrentContextController } from "@/sections/pdf-viewer/pdf-current-context-controller";
+import { PdfViewerCompatibilityProvider } from "@/sections/pdf-viewer/PdfViewerContext";
+import { usePdfViewerDocumentController } from "@/sections/pdf-viewer/pdf-viewer-document-controller";
+import { PdfViewerDocumentProvider } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import { usePdfViewerGeometryController } from "@/sections/pdf-viewer/pdf-viewer-geometry-controller";
+import { PdfViewerGeometryProvider } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
+import { PdfViewerHighlightProvider } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { PdfViewerUploadProvider } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
+import { usePdfViewerHighlightController } from "@/sections/pdf-viewer/highlights/use-pdf-viewer-highlight-controller";
+import { usePdfViewerSelectionController } from "@/sections/pdf-viewer/selection/use-pdf-viewer-selection-controller";
+import { usePdfViewerUploadController } from "@/sections/pdf-viewer/upload/use-pdf-viewer-upload-controller";
+import { usePdfViewerWorkspaceController } from "@/sections/pdf-viewer/workspace/use-pdf-viewer-workspace-controller";
 
 export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const {
@@ -58,8 +47,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const syncPendingSelectionRef = useRef<
     (change: PdfSelectionChange) => Promise<void>
   >(async () => undefined);
-  const projectDocumentsRef = useRef(projectDocuments);
-  projectDocumentsRef.current = projectDocuments;
+
   const handleAdapterAnnotationEvent = useCallback(
     (event: PdfAnnotationEvent, fallbackDocumentId?: string | null) => {
       handleAnnotationEventRef.current(event, fallbackDocumentId);
@@ -77,270 +65,108 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectId,
     syncPendingSelection: syncAdapterPendingSelection,
   });
-  const {
-    annotationAutosavePort,
-    actions: {
-      activateDocument,
-      closeDocument,
-      isDocumentOpen,
-      openBackendDocument,
-      openDocument,
-      openLocalBuffer,
-    },
-    citationHighlightPort,
-    geometry: {
-      getPageContentBounds,
-      getPageRectContentPosition,
-      subscribeToPdfViewportChanges,
-    },
-    onViewerReady,
-    selectors,
-    setDocumentCurrentPage,
-    state: adapterState,
-    transientAnnotationPort,
-    viewerRef,
-  } = pdfAdapter;
-  const viewerState = useMemo<ViewerState>(
-    () => ({
-      activeDocumentId: adapterState.activeViewerDocumentId,
-      documents: adapterState.openDocuments,
-      openDocumentIds: adapterState.openViewerDocumentIds,
-    }),
-    [adapterState],
-  );
-  const currentPageByDocument = adapterState.pageByViewerDocumentId;
-  const isReady = adapterState.isReady;
-  const viewerKey = projectId || "no-project";
-  const uploadDrafts = useLocalUploadDraftRuntime({
-    apiUrl,
-    projectId,
-    viewerState,
-  });
-  const {
-    localUploadBackendDocumentIds,
-    localUploadBackendDocumentIdsRef,
-    localUploadListStateByTempId,
-  } = uploadDrafts;
 
-  const {
-    clearDocumentHighlights,
-    highlightOpenDocumentRegions,
-    highlightRefs,
-    restoreDocumentHighlights,
-    setDocumentHighlightRefs,
-  } = useTransientHighlights({
-    annotationPort: transientAnnotationPort,
-    getViewerDocuments: selectors.getViewerDocuments,
-    localUploadBackendDocumentIdsRef,
-    viewerState,
+  const documentFacade = usePdfViewerDocumentController({
+    actions: pdfAdapter.actions,
+    setDocumentCurrentPage: pdfAdapter.setDocumentCurrentPage,
+    state: pdfAdapter.state,
   });
-
-  const { handleAnnotationEvent } = useAnnotationAutosave({
-    annotationAutosavePort,
-    apiUrl,
-    clearDocumentHighlights,
-    getViewerDocuments: selectors.getViewerDocuments,
-    highlightRefs,
-    localUploadBackendDocumentIdsRef,
-    restoreDocumentHighlights,
-    viewerState,
-  });
-  handleAnnotationEventRef.current = handleAnnotationEvent;
-
-  const { syncPendingSelection } = useSelectionResolution({
-    apiUrl,
-    clearPendingSelectionForDocument,
-    clearDocumentHighlights,
-    highlightOpenDocumentRegions,
-    localUploadBackendDocumentIdsRef,
-    setPendingSelection,
-    getViewerDocuments: selectors.getViewerDocuments,
-    viewerState,
-  });
-  syncPendingSelectionRef.current = syncPendingSelection;
-
-  const { openLocalDocument, retryUpload } = useLocalUploadActionsRuntime({
+  const uploadController = usePdfViewerUploadController({
     apiUrl,
     ensureProjectByName,
-    getViewerState: selectors.getViewerState,
-    openLocalBuffer,
+    getViewerState: pdfAdapter.selectors.getViewerState,
+    openLocalBuffer: pdfAdapter.actions.openLocalBuffer,
     projectId,
-    uploadDrafts,
+    viewerState: documentFacade.viewerState,
+  });
+  const highlightController = usePdfViewerHighlightController({
+    citationHighlightPort: pdfAdapter.citationHighlightPort,
+    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
+    getViewerState: pdfAdapter.selectors.getViewerState,
+    localUploadBackendDocumentIdsRef:
+      uploadController.localUploadBackendDocumentIdsRef,
+    openBackendDocument: pdfAdapter.actions.openBackendDocument,
+    projectDocuments,
+    transientAnnotationPort: pdfAdapter.transientAnnotationPort,
+    viewerState: documentFacade.viewerState,
   });
 
-  const ensureBackendDocumentOpen = useCallback(
-    (backendDocumentId: string) =>
-      ensureBackendDocumentOpenById({
-        backendDocumentId,
-        getViewerState: selectors.getViewerState,
-        lookup: {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-        openBackendDocument,
-        projectDocuments: projectDocumentsRef.current,
-      }),
-    [
-      selectors.getViewerState,
-      localUploadBackendDocumentIdsRef,
-      openBackendDocument,
-      projectDocumentsRef,
-    ],
-  );
-
-  const getHighlightViewerBackendLookup = useCallback(
-    () => ({
-      localUploadBackendDocumentIds: localUploadBackendDocumentIdsRef.current,
-    }),
-    [localUploadBackendDocumentIdsRef],
-  );
-  const getHighlightViewerState = useCallback(
-    () => selectors.getViewerState(),
-    [selectors],
-  );
-
-  const { highlightBackendDocumentRegions } = useDocumentHighlightActions({
-    adapter: citationHighlightPort,
-    clearDocumentHighlights,
-    ensureBackendDocumentOpen,
-    getViewerBackendLookup: getHighlightViewerBackendLookup,
-    getViewerState: getHighlightViewerState,
-    setDocumentHighlightRefs,
+  usePdfViewerAnnotationController({
+    annotationAutosavePort: pdfAdapter.annotationAutosavePort,
+    apiUrl,
+    clearDocumentHighlights: highlightController.clearDocumentHighlights,
+    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
+    handleAnnotationEventRef,
+    highlightRefs: highlightController.highlightRefs,
+    localUploadBackendDocumentIdsRef:
+      uploadController.localUploadBackendDocumentIdsRef,
+    restoreDocumentHighlights: highlightController.restoreDocumentHighlights,
+    viewerState: documentFacade.viewerState,
   });
-
-  usePdfWorkspaceSync({
-    activateDocument,
-    currentPageByDocument,
+  usePdfViewerSelectionController({
+    apiUrl,
+    clearDocumentHighlights: highlightController.clearDocumentHighlights,
+    clearPendingSelectionForDocument,
+    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
+    highlightOpenDocumentRegions:
+      highlightController.highlightOpenDocumentRegions,
+    localUploadBackendDocumentIdsRef:
+      uploadController.localUploadBackendDocumentIdsRef,
+    setPendingSelection,
+    syncPendingSelectionRef,
+    viewerState: documentFacade.viewerState,
+  });
+  usePdfViewerWorkspaceController({
+    activateDocument: documentFacade.activateDocument,
+    clearPendingSelection,
+    currentPageByDocument: documentFacade.currentPageByDocument,
     hydrationScopeKey: `${apiUrl}:${projectId}`,
-    isReady,
-    localUploadBackendDocumentIds,
-    openDocument,
+    isReady: documentFacade.isReady,
+    localUploadBackendDocumentIds:
+      uploadController.localUploadBackendDocumentIds,
+    openDocument: documentFacade.openDocument,
+    pendingSelection,
     projectDocuments,
     projectDocumentsLoaded,
     projectId,
     selectedDocumentIds,
     setSelectedDocumentIds,
-    viewerState,
+    viewerState: documentFacade.viewerState,
   });
 
-  usePendingSelectionDocumentCleanup({
-    clearPendingSelection,
-    localUploadBackendDocumentIds,
-    pendingSelection,
-    viewerState,
+  const currentPdfFacade = usePdfCurrentContextController({
+    getCurrentPageByDocument: pdfAdapter.selectors.getCurrentPageByDocument,
+    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
+    getViewerState: pdfAdapter.selectors.getViewerState,
+    localUploadBackendDocumentIdsRef:
+      uploadController.localUploadBackendDocumentIdsRef,
   });
-
-  const backendDocumentIdForViewerId = useCallback(
-    (viewerDocumentId: string) =>
-      selectBackendDocumentIdForViewerId(
-        { documents: selectors.getViewerDocuments() },
-        viewerDocumentId,
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      ),
-    [localUploadBackendDocumentIdsRef, selectors],
-  );
-
-  const getCurrentPdfContext = useCallback(() => {
-    const currentViewerState = selectors.getViewerState();
-    const activeDocument = activeViewerDocumentSnapshot(currentViewerState);
-    const activeDocumentId = currentViewerState.activeDocumentId;
-    const currentPdfDocumentId =
-      activeDocumentId !== null && activeDocument
-        ? selectBackendDocumentIdForViewerId(
-            { documents: selectors.getViewerDocuments() },
-            activeDocumentId,
-            {
-              localUploadBackendDocumentIds:
-                localUploadBackendDocumentIdsRef.current,
-            },
-          )
-        : null;
-    const currentPdfPageNumber =
-      activeDocumentId !== null
-        ? (selectors.getCurrentPageByDocument()[activeDocumentId] ?? null)
-        : null;
-
-    return {
-      currentPdfName: activeDocument?.name ?? null,
-      currentPdfDocumentId,
-      currentPdfPage:
-        currentPdfDocumentId && currentPdfPageNumber
-          ? {
-              document_id: currentPdfDocumentId,
-              page_index: currentPdfPageNumber - 1,
-              page_number: currentPdfPageNumber,
-            }
-          : null,
-    };
-  }, [
-    localUploadBackendDocumentIdsRef,
-    selectors,
-  ]);
-
-  const stateValue = useMemo<PdfViewerStateContextValue>(
-    () => ({
-      viewerKey,
-      viewerRef,
-      viewerState,
-      currentPageByDocument,
-      isReady,
-      localUploadListStateByTempId,
-    }),
-    [
-      currentPageByDocument,
-      isReady,
-      localUploadListStateByTempId,
-      viewerKey,
-      viewerState,
-    ],
-  );
-
-  const actionsValue = useMemo<PdfViewerActionsContextValue>(
-    () => ({
-      onViewerReady,
-      openDocument,
-      openLocalDocument,
-      retryUpload,
-      activateDocument,
-      closeDocument,
-      isDocumentOpen,
-      backendDocumentIdForViewerId,
-      setDocumentCurrentPage,
-      getPageRectContentPosition,
-      getPageContentBounds,
-      subscribeToPdfViewportChanges,
-      highlightBackendDocumentRegions,
-      clearDocumentHighlights,
-      getCurrentPdfContext,
-    }),
-    [
-      activateDocument,
-      backendDocumentIdForViewerId,
-      clearDocumentHighlights,
-      closeDocument,
-      getCurrentPdfContext,
-      getPageContentBounds,
-      getPageRectContentPosition,
-      highlightBackendDocumentRegions,
-      isDocumentOpen,
-      onViewerReady,
-      openDocument,
-      openLocalDocument,
-      retryUpload,
-      setDocumentCurrentPage,
-      subscribeToPdfViewportChanges,
-    ],
-  );
+  const geometryFacade = usePdfViewerGeometryController({
+    activeViewerDocumentId: documentFacade.viewerState.activeDocumentId,
+    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
+    geometry: pdfAdapter.geometry,
+    localUploadBackendDocumentIdsRef:
+      uploadController.localUploadBackendDocumentIdsRef,
+  });
 
   return (
-    <PdfViewerContextProvider
-      actionsValue={actionsValue}
-      stateValue={stateValue}
+    <EmbedPdfViewerMountProvider
+      controls={pdfAdapter.viewerMount}
+      projectId={projectId}
     >
-      {children}
-    </PdfViewerContextProvider>
+      <PdfViewerDocumentProvider value={documentFacade}>
+        <PdfViewerUploadProvider value={uploadController.facade}>
+          <PdfViewerHighlightProvider value={highlightController.facade}>
+            <PdfViewerGeometryProvider value={geometryFacade}>
+              <PdfCurrentProvider value={currentPdfFacade}>
+                <PdfViewerCompatibilityProvider>
+                  {children}
+                </PdfViewerCompatibilityProvider>
+              </PdfCurrentProvider>
+            </PdfViewerGeometryProvider>
+          </PdfViewerHighlightProvider>
+        </PdfViewerUploadProvider>
+      </PdfViewerDocumentProvider>
+    </EmbedPdfViewerMountProvider>
   );
 }

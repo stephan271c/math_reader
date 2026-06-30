@@ -10,7 +10,9 @@ import type { ProjectRead } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
+import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
+import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { PdfViewerActionsContext } from "@/providers/PdfViewer";
 import { useProject, useProjectWorkspaceSync } from "@/providers/Project";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
@@ -185,9 +187,10 @@ export const pdfViewerActions: PdfViewerActionsContextValue = {
   }),
   getPageContentBounds: () => null,
   getPageRectContentPosition: () => null,
+  getViewerLayoutElements: () => null,
+  getViewerLayoutMutationTarget: () => null,
   highlightBackendDocumentRegions: async () => {},
   isDocumentOpen: () => false,
-  onViewerReady: () => {},
   openDocument: async () => {},
   openLocalDocument: async () => {},
   retryUpload: () => {},
@@ -349,11 +352,30 @@ export function ChatRuntimeTestHarness({
           null,
           createElement(ProjectWorkspaceSyncProbe),
           createElement(
-            PdfViewerActionsContext.Provider,
+            PdfCurrentContext.Provider,
             {
-              value: pdfActions,
+              value: {
+                getCurrentPdfContext: pdfActions.getCurrentPdfContext,
+              },
             },
-            children,
+            createElement(
+              PdfViewerHighlightContext.Provider,
+              {
+                value: {
+                  clearDocumentHighlights:
+                    pdfActions.clearDocumentHighlights,
+                  highlightBackendDocumentRegions:
+                    pdfActions.highlightBackendDocumentRegions,
+                },
+              },
+              createElement(
+                PdfViewerActionsContext.Provider,
+                {
+                  value: pdfActions,
+                },
+                children,
+              ),
+            ),
           ),
         ),
       ),

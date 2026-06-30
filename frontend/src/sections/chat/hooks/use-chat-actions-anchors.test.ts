@@ -110,8 +110,8 @@ test("submit without selection, edit, and rerun do not create chat anchors", asy
 
   await act(async () => {
     controls.submit(
-      { messages: [humanMessage("human-submit", "submit prompt")] },
-      { context: runContext("project-1") },
+      humanMessage("human-submit", "submit prompt"),
+      runContext("project-1"),
     );
   });
   await waitFor(() => assert.equal(snapshots.at(-1)?.isLoading, false));
@@ -220,8 +220,8 @@ test("submit with a PDF selection creates and caches a chat anchor for the curre
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-anchor", "anchored prompt")] },
-      { context },
+      humanMessage("human-anchor", "anchored prompt"),
+      context,
     );
   });
 
@@ -319,8 +319,8 @@ test("submit with a PDF selection caches a chat anchor that resolves after the s
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-late-anchor", "anchored prompt")] },
-      { context },
+      humanMessage("human-late-anchor", "anchored prompt"),
+      context,
     );
   });
 

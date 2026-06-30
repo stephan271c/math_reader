@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { DocumentChatAnchorRead } from "@/lib/backend-api";
 import {
@@ -8,20 +8,14 @@ import {
   type ChatAnchorViewportRect,
   type PositionedChatAnchor,
 } from "@/lib/pdf-chat-anchor-positioning";
-import {
-  getEmbedPdfLayoutElements,
-  getEmbedPdfLayoutMutationTarget,
-  type EmbedPdfLayoutElements,
-} from "@/lib/embedpdf-layout-elements";
-
-type ChatAnchorViewerRef = {
-  container?: HTMLElement | null;
-};
+import type {
+  PdfViewerLayoutElementOptions,
+  PdfViewerLayoutElements,
+} from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
 export interface UseChatAnchorPositionsOptions {
   activeDocumentId: string | null;
   anchors: DocumentChatAnchorRead[];
-  viewerRef: RefObject<ChatAnchorViewerRef | null>;
   getPageRectContentPosition: (
     documentId: string,
     pageIndex: number,
@@ -35,18 +29,23 @@ export interface UseChatAnchorPositionsOptions {
     documentId: string,
     listener: () => void,
   ) => () => void;
+  getViewerLayoutElements: (
+    options?: PdfViewerLayoutElementOptions,
+  ) => PdfViewerLayoutElements | null;
+  getViewerLayoutMutationTarget: () => Node | null;
 }
 
 export function useChatAnchorPositions({
   activeDocumentId,
   anchors,
-  viewerRef,
   getPageRectContentPosition,
   getPageContentBounds,
+  getViewerLayoutElements,
+  getViewerLayoutMutationTarget,
   subscribeToPdfViewportChanges,
 }: UseChatAnchorPositionsOptions) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  const layoutElementsRef = useRef<EmbedPdfLayoutElements | null>(null);
+  const layoutElementsRef = useRef<PdfViewerLayoutElements | null>(null);
   const missingViewportWarnedRef = useRef(false);
   const [positions, setPositions] = useState<PositionedChatAnchor[]>([]);
 
@@ -57,12 +56,9 @@ export function useChatAnchorPositions({
       return;
     }
 
-    const layoutElements = getEmbedPdfLayoutElements(
-      viewerRef.current?.container,
-      {
-        cachedElements: layoutElementsRef.current,
-      },
-    );
+    const layoutElements = getViewerLayoutElements({
+      cachedElements: layoutElementsRef.current,
+    });
     if (!layoutElements) {
       layoutElementsRef.current = null;
       setPositions([]);
@@ -72,7 +68,7 @@ export function useChatAnchorPositions({
       ) {
         missingViewportWarnedRef.current = true;
         console.warn(
-          "PDF chat anchors are hidden because the EmbedPDF viewport or scroller element is unavailable.",
+          "PDF chat anchors are hidden because the PDF viewer viewport or scroller element is unavailable.",
         );
       }
       return;
@@ -111,7 +107,7 @@ export function useChatAnchorPositions({
     anchors,
     getPageContentBounds,
     getPageRectContentPosition,
-    viewerRef,
+    getViewerLayoutElements,
   ]);
 
   useEffect(() => {
@@ -145,13 +141,10 @@ export function useChatAnchorPositions({
       if (overlayRef.current) {
         resizeObserver.observe(overlayRef.current);
       }
-      const layoutElements = getEmbedPdfLayoutElements(
-        viewerRef.current?.container,
-        {
-          cachedElements: layoutElementsRef.current,
-          forceRescan,
-        },
-      );
+      const layoutElements = getViewerLayoutElements({
+        cachedElements: layoutElementsRef.current,
+        forceRescan,
+      });
       layoutElementsRef.current = layoutElements;
       if (layoutElements) {
         resizeObserver.observe(layoutElements.viewportElement);
@@ -164,9 +157,7 @@ export function useChatAnchorPositions({
         return;
       }
 
-      const nextTarget = getEmbedPdfLayoutMutationTarget(
-        viewerRef.current?.container,
-      );
+      const nextTarget = getViewerLayoutMutationTarget();
       if (nextTarget === mutationObserverTarget) {
         return;
       }
@@ -212,9 +203,10 @@ export function useChatAnchorPositions({
     };
   }, [
     activeDocumentId,
+    getViewerLayoutElements,
+    getViewerLayoutMutationTarget,
     recomputePositions,
     subscribeToPdfViewportChanges,
-    viewerRef,
   ]);
 
   return { overlayRef, positions };

@@ -14,7 +14,7 @@ import {
 } from "@/lib/pdf-viewer-state";
 import { PdfAdapterUserVisibleError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import type { CitationHighlightAdapterPort } from "@/sections/pdf-viewer/adapter/types";
-import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
+import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
 
 function lastToast(): ToastT {

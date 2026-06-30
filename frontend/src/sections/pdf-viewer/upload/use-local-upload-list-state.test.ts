@@ -10,8 +10,8 @@ import {
 } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
+import { mutationKeys } from "@/lib/query-keys";
 import type { UploadDocumentMutationVariables } from "./local-upload-types";
-import { uploadDocumentMutationKeys } from "./use-upload-document";
 import { usePendingLocalUploadTempIds } from "./use-local-upload-list-state";
 
 function createTestQueryClient(): QueryClient {
@@ -49,7 +49,7 @@ test("usePendingLocalUploadTempIds exposes pending upload mutation temp IDs", as
     pendingTempIds = usePendingLocalUploadTempIds(apiUrl);
     const mutation = useMutation<void, Error, UploadDocumentMutationVariables>({
       gcTime: Infinity,
-      mutationKey: uploadDocumentMutationKeys.all(apiUrl),
+      mutationKey: mutationKeys.uploadDocument(apiUrl),
       mutationFn: (variables) => uploads[variables.tempId].promise,
     });
     startUpload = (tempId: string) => {

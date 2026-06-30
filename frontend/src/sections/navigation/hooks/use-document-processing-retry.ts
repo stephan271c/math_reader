@@ -15,7 +15,7 @@ import {
 } from "@/lib/backend-api";
 import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import { logApiError } from "@/lib/frontend-logger";
-import { queryKeys } from "@/lib/query-keys";
+import { mutationKeys, queryKeys } from "@/lib/query-keys";
 
 interface UseDocumentProcessingRetryOptions {
   apiUrl: string;
@@ -29,11 +29,6 @@ interface DocumentProcessingRetryMutationVariables {
   intent: DocumentProcessingRetryIntent;
   projectId: string;
 }
-
-export const documentProcessingRetryMutationKeys = {
-  all: (apiUrl: string) =>
-    ["backend", apiUrl, "documents", "processing-retry"] as const,
-};
 
 function isRetryMutationVariables(
   value: unknown,
@@ -56,7 +51,7 @@ export function useDocumentProcessingRetry(
   const queryClient = useQueryClient();
   const pendingDocumentIds = useMutationState<string | null>({
     filters: {
-      mutationKey: documentProcessingRetryMutationKeys.all(apiUrl),
+      mutationKey: mutationKeys.documentProcessingRetry(apiUrl),
       status: "pending",
     },
     select: (mutation) => {
@@ -85,7 +80,7 @@ export function useDocumentProcessingRetry(
     Error,
     DocumentProcessingRetryMutationVariables
   >({
-    mutationKey: documentProcessingRetryMutationKeys.all(apiUrl),
+    mutationKey: mutationKeys.documentProcessingRetry(apiUrl),
     mutationFn: ({ apiUrl, extractionSettings, intent }) =>
       dispatchRetryIntent(apiUrl, extractionSettings, intent),
     onError: (error, variables) => {

@@ -13,16 +13,16 @@ import { toast } from "sonner";
 
 import { getDocumentPdfBuffer, type DocumentRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type {
+  OpenDocumentOptions,
+  ScrollPageTargetOptions,
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   pdfOpenFailedError,
   pdfViewerUnavailableError,
   toastablePdfAdapterError,
 } from "./pdf-adapter-errors";
-import {
-  pdfOpenErrorMessage,
-  syncFromManagerSafely,
-} from "./pdf-open-helpers";
+import { pdfOpenErrorMessage, syncFromManagerSafely } from "./pdf-open-helpers";
 import {
   taskToPromise,
   type AnnotationAutosaveCapabilities,
@@ -31,6 +31,7 @@ import {
   type ExportCapability,
   type PluginRegistry,
 } from "./embedpdf-capabilities";
+import type { EmbedPdfViewerMountControls } from "./embedpdf-viewer-mount-context";
 import { useViewerDocumentControls } from "./use-viewer-document-controls";
 import { useViewerDocumentGeometry } from "./use-viewer-document-geometry";
 import { useViewerDocuments } from "./use-viewer-documents";
@@ -39,12 +40,10 @@ import type {
   AnnotationAutosaveAdapterPort,
   CitationHighlightAdapterPort,
   LocalBufferOpenInput,
-  OpenDocumentOptions,
   PdfAdapterActions,
   PdfAnnotationEvent,
   PdfAdapterState,
   PdfSelectionChange,
-  ScrollPageTargetOptions,
   TransientAnnotationAdapterPort,
 } from "./types";
 
@@ -68,52 +67,6 @@ interface UseEmbedPdfAdapterOptions {
   projectId: string;
   syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
 }
-
-export function useEmbedPdfAdapterRuntime() {
-  const viewerRef = useRef<PDFViewerRef | null>(null);
-  const docManagerRef = useRef<DocumentManagerCapability | null>(null);
-  const annotationRef = useRef<AnnotationCapability | null>(null);
-  const annotationAutosaveRef = useRef<AnnotationAutosaveCapabilities | null>(
-    null,
-  );
-  const scrollRef = useRef<ScrollCapability | null>(null);
-  const viewportRef = useRef<ViewportCapability | null>(null);
-  const exportRef = useRef<ExportCapability | null>(null);
-  const runTokenRef = useRef(0);
-  const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const [isReady, setIsReady] = useState(false);
-
-  const viewerDocuments = useViewerDocuments({ scrollRef });
-
-  const runState = useMemo<AdapterRunState>(
-    () => ({
-      currentRunToken: () => runTokenRef.current,
-      invalidate: () => {
-        runTokenRef.current += 1;
-      },
-      isRunTokenActive: (token: number) => runTokenRef.current === token,
-    }),
-    [],
-  );
-
-  const runtime = {
-    ...viewerDocuments,
-    annotationAutosaveRef,
-    annotationRef,
-    bufferCacheRef,
-    docManagerRef,
-    exportRef,
-    isReady,
-    runState,
-    scrollRef,
-    setIsReady,
-    viewerRef,
-    viewportRef,
-  };
-  return runtime;
-}
-
-export type PdfAdapterRuntime = ReturnType<typeof useEmbedPdfAdapterRuntime>;
 
 function useBackendDocumentOpen({
   apiUrl,
@@ -277,13 +230,7 @@ function useBackendDocumentOpen({
   return { openBackendDocument, openDocument };
 }
 
-export function useEmbedPdfAdapter(options: UseEmbedPdfAdapterOptions) {
-  const runtime = useEmbedPdfAdapterRuntime();
-  return useEmbedPdfAdapterForRuntime(runtime, options);
-}
-
-export function useEmbedPdfAdapterForRuntime(
-  runtime: PdfAdapterRuntime,
+export function useEmbedPdfAdapter(
   {
     apiUrl,
     handleAnnotationEvent,
@@ -291,36 +238,49 @@ export function useEmbedPdfAdapterForRuntime(
     syncPendingSelection,
   }: UseEmbedPdfAdapterOptions,
 ) {
+  const viewerRef = useRef<PDFViewerRef | null>(null);
+  const docManagerRef = useRef<DocumentManagerCapability | null>(null);
+  const annotationRef = useRef<AnnotationCapability | null>(null);
+  const annotationAutosaveRef = useRef<AnnotationAutosaveCapabilities | null>(
+    null,
+  );
+  const scrollRef = useRef<ScrollCapability | null>(null);
+  const viewportRef = useRef<ViewportCapability | null>(null);
+  const exportRef = useRef<ExportCapability | null>(null);
+  const runTokenRef = useRef(0);
+  const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
+  const [isReady, setIsReady] = useState(false);
+
   const {
     adapterHasDocument,
-    annotationAutosaveRef,
-    annotationRef,
-    bufferCacheRef,
     commitAdapterViewerState,
     currentPageByDocument,
-    docManagerRef,
-    exportRef,
     handleDocumentPageChange,
-    isReady,
     openLocalPreviewDocument,
     removeClosedViewerDocument,
     resetViewerDocuments,
     restoreDocumentPage,
     restorePendingDocumentPage,
-    runState,
-    scrollRef,
     seedDocumentCurrentPage,
     setAdapterActiveDocument,
     setDocumentCurrentPage,
-    setIsReady,
     upsertAdapterLoadSnapshot,
     currentPageByDocumentRef,
     viewerDocumentsRef,
-    viewerRef,
     viewerState,
     viewerStateRef,
-    viewportRef,
-  } = runtime;
+  } = useViewerDocuments({ scrollRef });
+
+  const runState = useMemo<AdapterRunState>(
+    () => ({
+      currentRunToken: () => runTokenRef.current,
+      invalidate: () => {
+        runTokenRef.current += 1;
+      },
+      isRunTokenActive: (token: number) => runTokenRef.current === token,
+    }),
+    [],
+  );
 
   const {
     clearSubscriptions,
@@ -358,7 +318,6 @@ export function useEmbedPdfAdapterForRuntime(
     async ({
       file,
       fileName,
-      openDocumentIds,
       tempId,
     }: LocalBufferOpenInput): Promise<string> => {
       const token = runState.currentRunToken();
@@ -369,7 +328,6 @@ export function useEmbedPdfAdapterForRuntime(
 
       openLocalPreviewDocument({
         fileName,
-        openDocumentIds,
         viewerDocumentId: tempId,
       });
 
@@ -504,9 +462,10 @@ export function useEmbedPdfAdapterForRuntime(
     ],
   );
 
-  const getViewerState = useCallback(() => viewerStateRef.current, [
-    viewerStateRef,
-  ]);
+  const getViewerState = useCallback(
+    () => viewerStateRef.current,
+    [viewerStateRef],
+  );
   const getViewerDocuments = useCallback(
     () => viewerDocumentsRef.current,
     [viewerDocumentsRef],
@@ -515,35 +474,45 @@ export function useEmbedPdfAdapterForRuntime(
     () => currentPageByDocumentRef.current,
     [currentPageByDocumentRef],
   );
-  const geometry = useViewerDocumentGeometry({ scrollRef, viewportRef });
+  const geometry = useViewerDocumentGeometry({
+    scrollRef,
+    viewerRef,
+    viewportRef,
+  });
+  const viewerMount = useMemo<EmbedPdfViewerMountControls>(
+    () => ({
+      onViewerReady: onViewerReady as (registry: PluginRegistry) => void,
+      viewerRef,
+    }),
+    [onViewerReady, viewerRef],
+  );
 
-  const annotationAutosavePort =
-    useMemo<AnnotationAutosaveAdapterPort>(
-      () => ({
-        getAutosaveHandle: () => {
-          const capabilities = annotationAutosaveRef.current;
-          if (!capabilities) {
-            return null;
-          }
-          return {
-            commitAnnotations: async (viewerDocumentId) => {
-              const annotationScope =
-                capabilities.annotation.forDocument(viewerDocumentId);
-              if (annotationScope.commit) {
-                await taskToPromise(annotationScope.commit());
-              }
-            },
-            exportAnnotatedPdf: async (viewerDocumentId) => {
-              const exportScope =
-                capabilities.exportApi.forDocument?.(viewerDocumentId) ??
-                capabilities.exportApi;
-              return taskToPromise(exportScope.saveAsCopy());
-            },
-          };
-        },
-      }),
-      [annotationAutosaveRef],
-    );
+  const annotationAutosavePort = useMemo<AnnotationAutosaveAdapterPort>(
+    () => ({
+      getAutosaveHandle: () => {
+        const capabilities = annotationAutosaveRef.current;
+        if (!capabilities) {
+          return null;
+        }
+        return {
+          commitAnnotations: async (viewerDocumentId) => {
+            const annotationScope =
+              capabilities.annotation.forDocument(viewerDocumentId);
+            if (annotationScope.commit) {
+              await taskToPromise(annotationScope.commit());
+            }
+          },
+          exportAnnotatedPdf: async (viewerDocumentId) => {
+            const exportScope =
+              capabilities.exportApi.forDocument?.(viewerDocumentId) ??
+              capabilities.exportApi;
+            return taskToPromise(exportScope.saveAsCopy());
+          },
+        };
+      },
+    }),
+    [annotationAutosaveRef],
+  );
 
   const transientAnnotationPort = useMemo<TransientAnnotationAdapterPort>(
     () => ({
@@ -561,7 +530,11 @@ export function useEmbedPdfAdapterForRuntime(
         if (scope.purgeAnnotation) {
           scope.purgeAnnotation(pageIndex, annotationId);
         } else {
-          annotation.purgeAnnotation?.(pageIndex, annotationId, viewerDocumentId);
+          annotation.purgeAnnotation?.(
+            pageIndex,
+            annotationId,
+            viewerDocumentId,
+          );
         }
       },
     }),
@@ -648,7 +621,7 @@ export function useEmbedPdfAdapterForRuntime(
     actions: adapterActions,
     citationHighlightPort,
     geometry,
-    onViewerReady: onViewerReady as (registry: PluginRegistry) => void,
+    onViewerReady: viewerMount.onViewerReady,
     selectors: {
       getCurrentPageByDocument,
       getViewerDocuments,
@@ -656,7 +629,8 @@ export function useEmbedPdfAdapterForRuntime(
     },
     state: adapterState,
     transientAnnotationPort,
-    viewerRef,
+    viewerMount,
+    viewerRef: viewerMount.viewerRef,
     setDocumentCurrentPage,
   };
 }

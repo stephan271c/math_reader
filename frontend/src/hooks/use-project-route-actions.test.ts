@@ -16,13 +16,16 @@ function ProjectRouteActionsProbe({
   apiUrl,
   onControls,
   onRouteUpdate,
+  projectId,
 }: {
   apiUrl: string;
   onControls: (controls: ProjectRouteActions) => void;
   onRouteUpdate: (routeState: ProjectScopedRouteState) => Promise<void> | void;
+  projectId: string;
 }) {
   const actions = useProjectRouteActions({
     apiUrl,
+    visibleProjectId: projectId,
     setProjectScopedRouteState: async (routeState) => {
       await onRouteUpdate(routeState);
       return new URLSearchParams();
@@ -36,11 +39,29 @@ function ProjectRouteActionsProbe({
   return null;
 }
 
-function renderProjectRouteActionsHarness(apiUrl: string) {
+function createDeferred<T>() {
+  let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
+  let reject: (reason?: unknown) => void = () => undefined;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
+function renderProjectRouteActionsHarness(
+  apiUrl: string,
+  projectId = "",
+  options: {
+    onRouteUpdate?: (
+      routeState: ProjectScopedRouteState,
+    ) => Promise<void> | void;
+  } = {},
+) {
   const routeUpdates: ProjectScopedRouteState[] = [];
   let controls: ProjectRouteActions | null = null;
 
-  const renderElement = (nextApiUrl: string) =>
+  const renderElement = (nextApiUrl: string, nextProjectId = projectId) =>
     createElement(ProjectRouteActionsProbe, {
       apiUrl: nextApiUrl,
       onControls: (nextControls) => {
@@ -48,7 +69,9 @@ function renderProjectRouteActionsHarness(apiUrl: string) {
       },
       onRouteUpdate: (routeState) => {
         routeUpdates.push(routeState);
+        return options.onRouteUpdate?.(routeState);
       },
+      projectId: nextProjectId,
     });
 
   const view = render(renderElement(apiUrl));
@@ -59,8 +82,8 @@ function renderProjectRouteActionsHarness(apiUrl: string) {
       assert.ok(controls);
       return controls;
     },
-    rerender: (nextApiUrl: string) => {
-      view.rerender(renderElement(nextApiUrl));
+    rerender: (nextApiUrl: string, nextProjectId = projectId) => {
+      view.rerender(renderElement(nextApiUrl, nextProjectId));
     },
     unmount: view.unmount,
   };
@@ -95,53 +118,84 @@ test("selectProject clears project-scoped route params and writes workspace pref
   }
 });
 
-test("selectProjectForVisibleApi applies only to the current visible api", async () => {
+test("selectProjectForVisibleScope applies only to the captured visible project scope", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
-  const apiUrlA = "http://api-a.test";
-  const apiUrlB = "http://api-b.test";
-  const harness = renderProjectRouteActionsHarness(apiUrlA);
+  const apiUrl = "http://api.test";
+  const harness = renderProjectRouteActionsHarness(apiUrl, "project-a");
 
   try {
     await waitFor(() => {
       assert.ok(harness.controls);
     });
 
-    let applied = false;
+    harness.rerender(apiUrl, "project-b");
+
+    const updateCount = harness.routeUpdates.length;
     await act(async () => {
-      applied = await harness.controls.selectProjectForVisibleApi(
-        "project-a",
-        apiUrlA,
-      );
+      await harness.controls.selectProjectForVisibleScope("project-created", {
+        apiUrl,
+        projectId: "project-a",
+      });
     });
 
-    assert.equal(applied, true);
+    assert.equal(harness.routeUpdates.length, updateCount);
+    assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("applyProjectDeleteRouteFallback does not overwrite workspace after same-api project switch", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: "project-a", projects: {} });
+  const apiUrl = "http://api.test";
+  const routeWrite = createDeferred<void>();
+  let routeWriteStarted = false;
+  const harness = renderProjectRouteActionsHarness(apiUrl, "project-a", {
+    onRouteUpdate: async () => {
+      routeWriteStarted = true;
+      await routeWrite.promise;
+    },
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let fallbackRequest: Promise<void> | undefined;
+    await act(async () => {
+      fallbackRequest = harness.controls.applyProjectDeleteRouteFallback({
+        deletedProjectId: "project-a",
+        fallbackProjectId: "project-b",
+        requestApiUrl: apiUrl,
+        visibleProjectIdAtRequest: "project-a",
+      });
+    });
+    await waitFor(() => {
+      assert.equal(routeWriteStarted, true);
+    });
+
+    useWorkspaceStateStore.setState({
+      activeProjectId: "project-c",
+      projects: {},
+    });
+    harness.rerender(apiUrl, "project-c");
+
+    await act(async () => {
+      routeWrite.resolve();
+      assert.ok(fallbackRequest);
+      await fallbackRequest;
+    });
+
     assert.deepEqual(harness.routeUpdates.at(-1), {
       documentIds: null,
-      projectId: "project-a",
+      projectId: "project-b",
       threadId: null,
     });
     assert.equal(
       useWorkspaceStateStore.getState().activeProjectId,
-      "project-a",
+      "project-c",
     );
-
-    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
-    harness.rerender(apiUrlB);
-
-    await waitFor(() => {
-      assert.ok(harness.controls);
-    });
-    const updateCount = harness.routeUpdates.length;
-    await act(async () => {
-      applied = await harness.controls.selectProjectForVisibleApi(
-        "project-stale",
-        apiUrlA,
-      );
-    });
-
-    assert.equal(applied, false);
-    assert.equal(harness.routeUpdates.length, updateCount);
-    assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
   } finally {
     harness.unmount();
   }

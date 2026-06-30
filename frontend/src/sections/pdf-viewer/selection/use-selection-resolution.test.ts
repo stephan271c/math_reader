@@ -22,7 +22,7 @@ import type {
   PdfSelectionChange,
   PdfSelectionReader,
 } from "@/sections/pdf-viewer/adapter/types";
-import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
+import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useSelectionResolution } from "./use-selection-resolution";
 
 type SelectionControls = ReturnType<typeof useSelectionResolution>;

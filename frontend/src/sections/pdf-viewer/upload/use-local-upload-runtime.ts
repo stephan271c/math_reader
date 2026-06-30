@@ -1,6 +1,5 @@
-import { useRef } from "react";
-
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { ProjectRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useLocalUploadActions } from "./use-local-upload-actions";
@@ -23,11 +22,10 @@ interface UseLocalUploadActionsRuntimeOptions {
   ensureProjectByName: (
     name: string,
     options?: { apiUrl?: string; select?: boolean },
-  ) => Promise<ProjectRead | null>;
+  ) => Promise<ProjectRead>;
   openLocalBuffer: (input: {
     file: File;
     fileName: string;
-    openDocumentIds: string[];
     tempId: string;
   }) => Promise<string>;
   projectId: string;
@@ -49,10 +47,9 @@ export function useLocalUploadDraftRuntime({
     rememberLocalUploadDraft,
     updateLocalUploadDraft,
   } = useLocalUploadDrafts();
-  const localUploadBackendDocumentIdsRef = useRef(
+  const localUploadBackendDocumentIdsRef = useLatestRef(
     localUploadBackendDocumentIds,
   );
-  localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
 
   const localUploadListStateByTempId = useLocalUploadListState({
     apiUrl,

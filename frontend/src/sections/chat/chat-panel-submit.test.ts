@@ -15,7 +15,7 @@ import {
 import type { Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { queryKeys } from "@/lib/query-keys";
-import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
+import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   apiUrl,
   createDeferred,

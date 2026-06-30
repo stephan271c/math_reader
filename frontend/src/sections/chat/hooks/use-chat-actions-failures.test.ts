@@ -74,10 +74,8 @@ test("useChatActions records non-abort failure without showing a hook-level toas
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 

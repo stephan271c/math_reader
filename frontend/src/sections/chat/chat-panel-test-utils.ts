@@ -6,7 +6,7 @@ import NextImage from "next/image";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { PendingSelection } from "@/lib/chat-scope";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
+import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { SelectionProvider, useSelection } from "@/providers/selection";
 import {
   apiUrl,

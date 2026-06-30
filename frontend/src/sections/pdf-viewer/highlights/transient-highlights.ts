@@ -6,7 +6,7 @@ import {
   type DrawableHighlightRegion,
   type HighlightRect,
 } from "@/lib/pdf-highlights";
-import type { ViewerHighlightAnnotationRef } from "@/providers/pdf-viewer/types";
+import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 const TRANSIENT_HIGHLIGHT_ID_PREFIX = "math-reader-highlight-";
 const TRANSIENT_HIGHLIGHT_SOURCE = "math-reader-highlight";

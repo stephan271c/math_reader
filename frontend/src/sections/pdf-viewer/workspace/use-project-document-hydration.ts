@@ -5,7 +5,7 @@ import {
   filterProjectWorkspaceDocuments,
   type PersistedProjectWorkspaceState,
 } from "@/lib/workspace-state-store";
-import type { OpenDocumentOptions } from "@/sections/pdf-viewer/adapter/types";
+import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 interface UseProjectDocumentHydrationOptions {
   activateDocument: (documentId: string) => void;

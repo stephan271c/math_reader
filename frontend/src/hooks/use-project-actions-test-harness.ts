@@ -21,6 +21,7 @@ export type RouteUpdateHandler = (
 export interface ProjectActionHarnessProps {
   activeProjectId: string;
   apiUrl: string;
+  projectId?: string;
 }
 
 export function projectFixture(id: string, name = id): ProjectRead {
@@ -49,6 +50,7 @@ export function createTestQueryClient(): QueryClient {
 function ProjectActionsProbe({
   activeProjectId,
   apiUrl,
+  projectId,
   onControls,
   onRouteUpdate,
 }: ProjectActionHarnessProps & {
@@ -63,6 +65,7 @@ function ProjectActionsProbe({
   const actions = useProjectActions({
     activeProjectId,
     apiUrl,
+    projectId: projectId ?? activeProjectId,
     setProjectScopedRouteState,
   });
 
@@ -82,9 +85,10 @@ export function renderProjectActionsHarness(
   let controls: ProjectActions | null = null;
 
   const renderElement = (props: ProjectActionHarnessProps) =>
-    createElement(QueryClientProvider, {
-      client: queryClient,
-      children: createElement(ProjectActionsProbe, {
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(ProjectActionsProbe, {
         ...props,
         onControls: (nextControls) => {
           controls = nextControls;
@@ -94,7 +98,7 @@ export function renderProjectActionsHarness(
           return options.onRouteUpdate?.(routeState);
         },
       }),
-    });
+    );
 
   const view = render(renderElement(initialProps));
 

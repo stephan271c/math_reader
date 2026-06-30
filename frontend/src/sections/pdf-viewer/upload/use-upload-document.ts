@@ -7,7 +7,7 @@ import {
   type ExtractionPipelineSettings,
 } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
-import { queryKeys } from "@/lib/query-keys";
+import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import {
   showUploadFinishedToast,
   uploadErrorMessage,
@@ -16,11 +16,6 @@ import type { UploadDocumentMutationVariables } from "./local-upload-types";
 
 export const LOCAL_UPLOAD_MUTATION_GC_TIME_MS =
   typeof window === "undefined" ? 100 : 10 * 60 * 1000;
-
-export const uploadDocumentMutationKeys = {
-  all: (apiUrl: string) =>
-    ["backend", apiUrl, "projects", "documents", "upload"] as const,
-};
 
 export function upsertDocumentInProjectDocuments(
   documents: DocumentRead[] | undefined,
@@ -47,7 +42,7 @@ export function useUploadDocument(options: {
 
   return useMutation<DocumentRead, Error, UploadDocumentMutationVariables>({
     gcTime: LOCAL_UPLOAD_MUTATION_GC_TIME_MS,
-    mutationKey: uploadDocumentMutationKeys.all(options.apiUrl),
+    mutationKey: mutationKeys.uploadDocument(options.apiUrl),
     mutationFn: ({ file, fileName, projectId }) =>
       uploadProjectDocument(
         options.apiUrl,

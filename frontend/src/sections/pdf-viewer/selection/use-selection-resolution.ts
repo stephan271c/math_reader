@@ -29,7 +29,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
-import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
+import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import type {
   PdfFormattedSelection,
   PdfSelectionChange,

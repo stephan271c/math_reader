@@ -8,7 +8,6 @@ interface UseLocalUploadAdapterOptions {
   openLocalBuffer: (input: {
     file: File;
     fileName: string;
-    openDocumentIds: string[];
     tempId: string;
   }) => Promise<string>;
 }
@@ -22,11 +21,9 @@ export function useLocalUploadAdapter({
       hasPreview: (viewerDocumentId) =>
         getViewerState().openDocumentIds.includes(viewerDocumentId),
       openPreview: ({ file, fileName, tempId }) => {
-        const openDocumentIds = [...getViewerState().openDocumentIds, tempId];
         return openLocalBuffer({
           file,
           fileName,
-          openDocumentIds,
           tempId,
         }).then(() => undefined);
       },

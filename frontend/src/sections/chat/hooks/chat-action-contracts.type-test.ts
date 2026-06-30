@@ -1,27 +1,28 @@
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
-import type { SubmitOptions, SubmitPayload } from "./chat-action-contracts";
+import type { ChatActions } from "./use-chat-actions";
 
 declare const context: ChatRunContext;
-declare const optionalMessages: { messages?: Message[] };
+declare const humanMessage: Message;
+declare const optionalMessage: Message | undefined;
 declare const record: Record<string, unknown>;
-declare const submit: (payload: SubmitPayload, options: SubmitOptions) => void;
+declare const submit: ChatActions["submit"];
 
-submit({ messages: [] }, { context });
+submit(humanMessage, context);
 
-// @ts-expect-error submit requires a concrete payload object.
-submit(undefined, { context });
+// @ts-expect-error submit requires a concrete human message.
+submit(undefined, context);
 
-// @ts-expect-error submit requires a payload with concrete messages.
-submit(record, { context });
+// @ts-expect-error submit requires a concrete human message, not an arbitrary record.
+submit(record, context);
 
-// @ts-expect-error submit requires a payload with concrete messages.
-submit({}, { context });
+// @ts-expect-error submit requires a concrete human message, not an optional message.
+submit(optionalMessage, context);
 
-// @ts-expect-error submit requires messages, not optional messages.
-submit(optionalMessages, { context });
+// @ts-expect-error submit no longer accepts the old message-array payload.
+submit({ messages: [humanMessage] }, { context });
 
-// @ts-expect-error submit options require a concrete run context.
-submit({ messages: [] }, {});
+// @ts-expect-error submit requires a concrete run context as the second argument.
+submit(humanMessage, {});
 
 export {};

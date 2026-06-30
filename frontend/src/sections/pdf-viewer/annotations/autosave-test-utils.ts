@@ -18,7 +18,7 @@ import { taskToPromise } from "@/sections/pdf-viewer/adapter/embedpdf-capabiliti
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "@/providers/pdf-viewer/types";
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
 
 export const exportCapability: ExportCapability = {

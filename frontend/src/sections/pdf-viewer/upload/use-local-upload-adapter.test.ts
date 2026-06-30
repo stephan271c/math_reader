@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
 import {
+  createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
@@ -22,7 +23,6 @@ function renderAdapterHarness(options: {
   openLocalBuffer?: (input: {
     file: File;
     fileName: string;
-    openDocumentIds: string[];
     tempId: string;
   }) => Promise<string>;
   viewerState?: ViewerState;
@@ -53,7 +53,6 @@ test("local upload adapter delegates preview open to the PDF adapter boundary", 
   const openCalls: Array<{
     file: File;
     fileName: string;
-    openDocumentIds: string[];
     tempId: string;
   }> = [];
   const adapter = renderAdapterHarness({
@@ -85,10 +84,28 @@ test("local upload adapter delegates preview open to the PDF adapter boundary", 
     {
       file,
       fileName: "Local.pdf",
-      openDocumentIds: ["backend-doc", "viewer-temp"],
       tempId: "viewer-temp",
     },
   ]);
+});
+
+test("local upload adapter treats only open viewer IDs as active previews", () => {
+  const adapter = renderAdapterHarness({
+    viewerState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      documents: {
+        "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+          viewerId: "viewer-temp",
+          name: "Local.pdf",
+          status: "loaded",
+          error: null,
+        }),
+      },
+    },
+  });
+
+  assert.equal(adapter.hasPreview("viewer-temp"), false);
 });
 
 test("local upload adapter propagates user-visible preview open failures", async () => {

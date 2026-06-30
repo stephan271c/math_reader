@@ -1,62 +1,20 @@
 "use client";
 
 import { useCallback, useEffect } from "react";
-import { PDFViewer, type PDFViewerConfig } from "@embedpdf/react-pdf-viewer";
 import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
 import { ChatAnchorOverlay } from "@/sections/pdf-viewer/pdf-chat-anchor-overlay";
-import { usePdfViewerActions, usePdfViewerState } from "@/providers/PdfViewer";
+import { EmbedPdfViewerHost } from "@/sections/pdf-viewer/adapter/EmbedPdfViewerHost";
+import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import { usePdfViewerUpload } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { useProject } from "@/providers/Project";
-
-const viewerConfig: PDFViewerConfig = {
-  tabBar: "multiple",
-  theme: {
-    preference: "system",
-    light: {
-      accent: {
-        primary: "#2F6868",
-        primaryHover: "#275858",
-        primaryActive: "#214a4a",
-        primaryLight: "#dfeeee",
-        primaryForeground: "#ffffff",
-      },
-    },
-    dark: {
-      accent: {
-        primary: "#73b3b1",
-        primaryHover: "#5ca3a0",
-        primaryActive: "#4a8f8c",
-        primaryLight: "#173334",
-        primaryForeground: "#071314",
-      },
-    },
-  },
-  documentManager: {
-    maxDocuments: 12,
-  },
-  annotations: {
-    annotationAuthor: "Math Reader",
-    autoCommit: false,
-  },
-  export: {
-    defaultFileName: "annotated-document.pdf",
-  },
-};
 
 export function PdfViewerCenter() {
   const { projectId } = useProject();
-  const {
-    currentPageByDocument,
-    viewerKey,
-    viewerRef,
-    viewerState,
-  } = usePdfViewerState();
-  const {
-    onViewerReady,
-    openLocalDocument,
-    setDocumentCurrentPage,
-  } = usePdfViewerActions();
+  const { currentPageByDocument, setDocumentCurrentPage, viewerState } =
+    usePdfViewerDocument();
+  const { openLocalDocument } = usePdfViewerUpload();
 
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_E2E !== "1") return;
@@ -100,14 +58,7 @@ export function PdfViewerCenter() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_60px_-30px_rgba(15,23,42,0.35)]">
       <div className="relative min-h-0 flex-1">
-        <PDFViewer
-          key={viewerKey}
-          ref={viewerRef}
-          className="h-full w-full"
-          style={{ height: "100%", width: "100%" }}
-          onReady={onViewerReady}
-          config={viewerConfig}
-        />
+        <EmbedPdfViewerHost className="h-full w-full" />
         <ChatAnchorOverlay />
 
         {process.env.NEXT_PUBLIC_E2E === "1" && (

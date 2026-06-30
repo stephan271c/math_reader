@@ -32,7 +32,7 @@ function UploadTargetProjectProbe({
   ensureProjectByName: (
     name: string,
     options?: { apiUrl?: string; select?: boolean },
-  ) => Promise<ProjectRead | null>;
+  ) => Promise<ProjectRead>;
   onGetUploadProjectId: (getUploadProjectId: GetUploadProjectId) => void;
   projectId: string;
 }) {
@@ -58,7 +58,7 @@ function renderUploadTargetProjectHarness({
   ensureProjectByName: (
     name: string,
     options?: { apiUrl?: string; select?: boolean },
-  ) => Promise<ProjectRead | null>;
+  ) => Promise<ProjectRead>;
   projectId: string;
 }) {
   let getUploadProjectId: GetUploadProjectId | null = null;
@@ -77,6 +77,25 @@ function renderUploadTargetProjectHarness({
     get getUploadProjectId() {
       assert.ok(getUploadProjectId);
       return getUploadProjectId;
+    },
+    rerender: (next: {
+      apiUrl?: string;
+      ensureProjectByName?: (
+        name: string,
+        options?: { apiUrl?: string; select?: boolean },
+      ) => Promise<ProjectRead>;
+      projectId?: string;
+    }) => {
+      view.rerender(
+        createElement(UploadTargetProjectProbe, {
+          apiUrl: next.apiUrl ?? apiUrl,
+          ensureProjectByName: next.ensureProjectByName ?? ensureProjectByName,
+          onGetUploadProjectId: (nextGetUploadProjectId) => {
+            getUploadProjectId = nextGetUploadProjectId;
+          },
+          projectId: next.projectId ?? projectId,
+        }),
+      );
     },
     unmount: view.unmount,
   };
@@ -156,11 +175,15 @@ test("upload target resolver abandons stale api selection without a failure toas
     name: string;
     options?: { apiUrl?: string; select?: boolean };
   }> = [];
+  let resolveEnsure: (project: ProjectRead) => void = () => undefined;
+  const ensureProject = new Promise<ProjectRead>((resolve) => {
+    resolveEnsure = resolve;
+  });
   const harness = renderUploadTargetProjectHarness({
     apiUrl: "http://api.upload.test",
     ensureProjectByName: async (name, options) => {
       ensureCalls.push({ name, options });
-      return null;
+      return ensureProject;
     },
     projectId: "",
   });
@@ -173,9 +196,16 @@ test("upload target resolver abandons stale api selection without a failure toas
       assert.ok(harness.getUploadProjectId);
     });
 
+    let projectRequest!: Promise<string | null>;
+    await act(async () => {
+      projectRequest = harness.getUploadProjectId(file);
+    });
+    harness.rerender({ apiUrl: "http://api-next.test", projectId: "" });
+
     let projectId: string | null = "project-not-null";
     await act(async () => {
-      projectId = await harness.getUploadProjectId(file);
+      resolveEnsure(projectFixture("project-stale", "Stale Api"));
+      projectId = await projectRequest;
     });
 
     assert.equal(projectId, null);

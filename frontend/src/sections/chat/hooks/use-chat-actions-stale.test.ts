@@ -109,10 +109,8 @@ test("api url switch aborts active stream and aborted work does not patch visibl
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -225,10 +223,8 @@ test("thread switch clears visible loading and hides stale run failure", async (
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -330,10 +326,8 @@ test("new chat clears old thread loading state", async (t) => {
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -432,10 +426,8 @@ test("stale run failure does not rollback cache after a newer run starts", async
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -515,10 +507,8 @@ test("first submit does not expose a thread resolved after project switch", asyn
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-first", "first prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -614,10 +604,8 @@ test("first submit does not expose a thread resolved after thread switch", async
 
   await act(async () => {
     runtimeControls?.submit(
-      { messages: [humanMessage("human-first", "first prompt")] },
-      {
-        context: runContext("project-1"),
-      },
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
     );
   });
 
@@ -774,10 +762,8 @@ for (const { name, switchScope } of staleCreateFailureScopes) {
 
     await act(async () => {
       runtimeControls?.submit(
-        { messages: [humanMessage("human-first", "first prompt")] },
-        {
-          context: runContext("project-1"),
-        },
+        humanMessage("human-first", "first prompt"),
+        runContext("project-1"),
       );
     });
 

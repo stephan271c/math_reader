@@ -2,13 +2,22 @@
 
 import { createContext, use, useMemo, type ReactNode } from "react";
 
+import { useCurrentPdfContext } from "./pdf-current-context";
+import { usePdfViewerDocument } from "./pdf-viewer-document-context";
 import type {
   PdfViewerActionsContextValue,
   PdfViewerContextType,
   PdfViewerStateContextValue,
-} from "@/providers/pdf-viewer/types";
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { usePdfViewerGeometry } from "./pdf-viewer-geometry-context";
+import { usePdfViewerHighlights } from "./pdf-viewer-highlight-context";
+import { usePdfViewerUpload } from "./pdf-viewer-upload-context";
 
-export type { PdfViewportRect } from "@/providers/pdf-viewer/types";
+export type {
+  PdfViewerLayoutElementOptions,
+  PdfViewerLayoutElements,
+  PdfViewportRect,
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 export const PdfViewerStateContext = createContext<
   PdfViewerStateContextValue | undefined
@@ -42,6 +51,85 @@ export function PdfViewerContextProvider({
         </PdfViewerContext.Provider>
       </PdfViewerActionsContext.Provider>
     </PdfViewerStateContext.Provider>
+  );
+}
+
+export function PdfViewerCompatibilityProvider({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  const documentFacade = usePdfViewerDocument();
+  const uploadFacade = usePdfViewerUpload();
+  const highlightFacade = usePdfViewerHighlights();
+  const geometryFacade = usePdfViewerGeometry();
+  const currentPdfFacade = useCurrentPdfContext();
+
+  const stateValue = useMemo<PdfViewerStateContextValue>(
+    () => ({
+      currentPageByDocument: documentFacade.currentPageByDocument,
+      isReady: documentFacade.isReady,
+      localUploadListStateByTempId:
+        uploadFacade.localUploadListStateByTempId,
+      viewerState: documentFacade.viewerState,
+    }),
+    [
+      documentFacade.currentPageByDocument,
+      documentFacade.isReady,
+      documentFacade.viewerState,
+      uploadFacade.localUploadListStateByTempId,
+    ],
+  );
+  const actionsValue = useMemo<PdfViewerActionsContextValue>(
+    () => ({
+      activateDocument: documentFacade.activateDocument,
+      backendDocumentIdForViewerId:
+        geometryFacade.backendDocumentIdForViewerId,
+      clearDocumentHighlights: highlightFacade.clearDocumentHighlights,
+      closeDocument: documentFacade.closeDocument,
+      getCurrentPdfContext: currentPdfFacade.getCurrentPdfContext,
+      getPageContentBounds: geometryFacade.getPageContentBounds,
+      getPageRectContentPosition: geometryFacade.getPageRectContentPosition,
+      getViewerLayoutElements: geometryFacade.getViewerLayoutElements,
+      getViewerLayoutMutationTarget:
+        geometryFacade.getViewerLayoutMutationTarget,
+      highlightBackendDocumentRegions:
+        highlightFacade.highlightBackendDocumentRegions,
+      isDocumentOpen: documentFacade.isDocumentOpen,
+      openDocument: documentFacade.openDocument,
+      openLocalDocument: uploadFacade.openLocalDocument,
+      retryUpload: uploadFacade.retryUpload,
+      setDocumentCurrentPage: documentFacade.setDocumentCurrentPage,
+      subscribeToPdfViewportChanges:
+        geometryFacade.subscribeToPdfViewportChanges,
+    }),
+    [
+      currentPdfFacade.getCurrentPdfContext,
+      documentFacade.activateDocument,
+      documentFacade.closeDocument,
+      documentFacade.isDocumentOpen,
+      documentFacade.openDocument,
+      documentFacade.setDocumentCurrentPage,
+      geometryFacade.backendDocumentIdForViewerId,
+      geometryFacade.getPageContentBounds,
+      geometryFacade.getPageRectContentPosition,
+      geometryFacade.getViewerLayoutElements,
+      geometryFacade.getViewerLayoutMutationTarget,
+      geometryFacade.subscribeToPdfViewportChanges,
+      highlightFacade.clearDocumentHighlights,
+      highlightFacade.highlightBackendDocumentRegions,
+      uploadFacade.openLocalDocument,
+      uploadFacade.retryUpload,
+    ],
+  );
+
+  return (
+    <PdfViewerContextProvider
+      actionsValue={actionsValue}
+      stateValue={stateValue}
+    >
+      {children}
+    </PdfViewerContextProvider>
   );
 }
 

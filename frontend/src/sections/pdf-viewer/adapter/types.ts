@@ -1,7 +1,9 @@
-import type { ScrollToPageOptions } from "@embedpdf/plugin-scroll";
-
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type {
+  OpenDocumentOptions,
+  ScrollPageTargetOptions,
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 export interface PdfAnnotationEvent {
   type?: string;
@@ -49,27 +51,6 @@ export interface PdfSelectionChange {
   reader: PdfSelectionReader | null;
 }
 
-export interface OpenDocumentOptions {
-  autoActivate?: boolean;
-  initialPageNumber?: number;
-}
-
-export interface PdfViewportRect {
-  origin: {
-    x: number;
-    y: number;
-  };
-  size: {
-    width: number;
-    height: number;
-  };
-}
-
-export type ScrollPageTargetOptions = Pick<
-  ScrollToPageOptions,
-  "alignX" | "alignY" | "pageCoordinates"
->;
-
 export interface AnnotationAutosaveHandle {
   commitAnnotations: (viewerDocumentId: string) => Promise<void>;
   exportAnnotatedPdf: (viewerDocumentId: string) => Promise<ArrayBuffer>;
@@ -110,7 +91,6 @@ export interface CitationHighlightAdapterPort {
 export interface LocalBufferOpenInput {
   file: File;
   fileName: string;
-  openDocumentIds: string[];
   tempId: string;
 }
 

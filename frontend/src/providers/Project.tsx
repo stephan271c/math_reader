@@ -3,30 +3,17 @@
 import { useCallback, useEffect, useMemo } from "react";
 
 import { type DocumentRead, type ProjectRead } from "@/lib/backend-api";
-import { resolveActiveProjectId } from "@/lib/projects";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
   useProjectActions,
   type EnsureProjectByNameOptions,
 } from "@/hooks/use-project-actions";
-import { useProjects, useProjectDocuments } from "@/hooks/use-server-state";
+import { useActiveProject } from "@/hooks/use-active-project";
+import { useProjectDocuments } from "@/hooks/use-server-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 export { useSelection } from "./selection";
-
-interface ProjectWorkspaceState {
-  apiUrl: string;
-  assistantId: string;
-  documentIds: string[];
-  activeProjectId: string;
-  hasProjectIdQuery: boolean;
-  projects: ProjectRead[];
-  projectsQuery: ReturnType<typeof useProjects>;
-  requestedProjectId: string;
-  setDocumentIds: ReturnType<typeof useWorkspaceRouteState>["setDocumentIds"];
-  setProjectScopedRouteState: ReturnType<
-    typeof useWorkspaceRouteState
-  >["setProjectScopedRouteState"];
-}
+export { useActiveProject };
+export type { ActiveProjectIdentity } from "@/hooks/use-active-project";
 
 export interface ProjectWorkspace {
   apiUrl: string;
@@ -45,52 +32,12 @@ export interface ProjectWorkspace {
   ensureProjectByName: (
     name: string,
     options?: EnsureProjectByNameOptions,
-  ) => Promise<ProjectRead | null>;
+  ) => Promise<ProjectRead>;
   isCreatingProject: boolean;
   isDeletingProject: boolean;
   isRenamingProject: boolean;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
-}
-
-function useProjectWorkspaceState(): ProjectWorkspaceState {
-  const {
-    apiUrl,
-    assistantId,
-    projectId: requestedProjectId,
-    documentIds,
-    hasProjectIdQuery,
-    setDocumentIds,
-    setProjectScopedRouteState,
-  } = useWorkspaceRouteState();
-  const persistedProjectId = useWorkspaceStateStore(
-    (state) => state.activeProjectId,
-  );
-  const projectsQuery = useProjects(apiUrl);
-  const projects = projectsQuery.data ?? [];
-  const activeProjectId = useMemo(
-    () =>
-      resolveActiveProjectId({
-        hasProjectIdQuery,
-        persistedProjectId,
-        projects,
-        requestedProjectId,
-      }),
-    [hasProjectIdQuery, persistedProjectId, projects, requestedProjectId],
-  );
-
-  return {
-    apiUrl,
-    assistantId,
-    documentIds,
-    activeProjectId,
-    hasProjectIdQuery,
-    projects,
-    projectsQuery,
-    requestedProjectId,
-    setDocumentIds,
-    setProjectScopedRouteState,
-  };
 }
 
 export function useProjectWorkspaceSync() {
@@ -100,7 +47,7 @@ export function useProjectWorkspaceSync() {
     projectsQuery,
     requestedProjectId,
     setProjectScopedRouteState,
-  } = useProjectWorkspaceState();
+  } = useActiveProject();
   const pruneWorkspaceProjects = useWorkspaceStateStore(
     (state) => state.pruneProjects,
   );
@@ -145,18 +92,24 @@ export function useProjectWorkspaceSync() {
 
 export function useProject(): ProjectWorkspace {
   const {
-    activeProjectId,
     apiUrl,
     assistantId,
     documentIds,
-    projects,
-    projectsQuery,
     setDocumentIds,
+  } = useWorkspaceRouteState();
+  const {
+    activeProjectId,
+    loading,
+    projects,
+    requestedProjectId,
     setProjectScopedRouteState,
-  } = useProjectWorkspaceState();
+  } = useActiveProject();
 
   const projectDocumentsQuery = useProjectDocuments(apiUrl, activeProjectId);
-  const projectDocuments = projectDocumentsQuery.data ?? [];
+  const projectDocuments = useMemo(
+    () => projectDocumentsQuery.data ?? [],
+    [projectDocumentsQuery.data],
+  );
   const projectDocumentsLoaded =
     !activeProjectId ||
     projectDocumentsQuery.isSuccess ||
@@ -176,6 +129,7 @@ export function useProject(): ProjectWorkspace {
   } = useProjectActions({
     activeProjectId,
     apiUrl,
+    projectId: requestedProjectId,
     setProjectScopedRouteState,
   });
 
@@ -208,9 +162,7 @@ export function useProject(): ProjectWorkspace {
       projects,
       projectDocuments,
       projectDocumentsLoaded,
-      loading:
-        projectsQuery.isLoading ||
-        (projectsQuery.isFetching && projects.length === 0),
+      loading,
       activateProject,
       createAndSelectProject,
       deleteProject,
@@ -233,11 +185,10 @@ export function useProject(): ProjectWorkspace {
       isCreatingProject,
       isDeletingProject,
       isRenamingProject,
+      loading,
       projectDocuments,
       projectDocumentsLoaded,
       projects,
-      projectsQuery.isFetching,
-      projectsQuery.isLoading,
       refreshProjectDocuments,
       renameProject,
       setProjectId,

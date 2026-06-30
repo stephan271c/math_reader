@@ -16,7 +16,7 @@ import type {
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "@/providers/pdf-viewer/types";
+} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {

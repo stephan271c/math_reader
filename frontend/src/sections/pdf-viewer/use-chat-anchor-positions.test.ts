@@ -3,17 +3,19 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { act, render, waitFor } from "@testing-library/react";
-import { createElement, useEffect, type RefObject } from "react";
+import { createElement, useEffect } from "react";
 
 import type { DocumentChatAnchorRead } from "@/lib/backend-api";
 import type { PositionedChatAnchor } from "@/lib/pdf-chat-anchor-positioning";
+import type {
+  PdfViewerLayoutElementOptions,
+  PdfViewerLayoutElements,
+} from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 import { triggerResize } from "@/test/dom-test-setup";
 import {
   useChatAnchorPositions,
   type UseChatAnchorPositionsOptions,
 } from "./use-chat-anchor-positions";
-
-type ViewerRef = UseChatAnchorPositionsOptions["viewerRef"];
 
 type ElementBox = {
   left: number;
@@ -40,10 +42,6 @@ function anchorFixture(id = "anchor-1"): DocumentChatAnchorRead {
     created_at: "2026-05-25T00:00:00Z",
     updated_at: "2026-05-25T00:00:00Z",
   };
-}
-
-function createRef<T>(current: T): RefObject<T> {
-  return { current };
 }
 
 function domRectFromBox(box: ElementBox): DOMRect {
@@ -83,22 +81,15 @@ function installElementBox(element: HTMLElement, initialBox: ElementBox) {
   };
 }
 
-function createEmbedPdfContainer() {
-  const container = document.createElement("div");
-  const shadowRoot = container.attachShadow({ mode: "open" });
-  const documentContent = document.createElement("div");
-  documentContent.id = "document-content";
-  shadowRoot.append(documentContent);
-  document.body.append(container);
-
-  return { container, documentContent };
-}
-
-function appendLayoutElements(documentContent: HTMLElement) {
+function createLayoutFixture({
+  available = true,
+}: {
+  available?: boolean;
+} = {}) {
   const viewportElement = document.createElement("div");
-  viewportElement.style.overflow = "auto";
   const scrollerElement = document.createElement("div");
-  scrollerElement.style.position = "relative";
+  const mutationTarget = document.createElement("div");
+  document.body.append(mutationTarget);
 
   const setViewportBox = installElementBox(viewportElement, {
     left: 0,
@@ -114,9 +105,37 @@ function appendLayoutElements(documentContent: HTMLElement) {
   });
 
   viewportElement.append(scrollerElement);
-  documentContent.append(viewportElement);
+  mutationTarget.append(viewportElement);
+
+  const layoutElements = {
+    viewportElement,
+    scrollerElement,
+  };
+  let currentLayoutElements: PdfViewerLayoutElements | null = available
+    ? layoutElements
+    : null;
+  const layoutRequests: PdfViewerLayoutElementOptions[] = [];
 
   return {
+    get currentLayoutElements() {
+      return currentLayoutElements;
+    },
+    set currentLayoutElements(
+      nextLayoutElements: PdfViewerLayoutElements | null,
+    ) {
+      currentLayoutElements = nextLayoutElements;
+    },
+    getViewerLayoutElements: (options?: PdfViewerLayoutElementOptions) => {
+      layoutRequests.push(options ?? {});
+      if (!options?.forceRescan && options?.cachedElements) {
+        return options.cachedElements;
+      }
+      return currentLayoutElements;
+    },
+    getViewerLayoutMutationTarget: () => mutationTarget,
+    layoutElements,
+    layoutRequests,
+    mutationTarget,
     viewportElement,
     scrollerElement,
     setViewportBox,
@@ -156,21 +175,20 @@ function HookHarness({
 
 function createHookOptions({
   anchors = [anchorFixture()],
-  container,
   events = [],
+  layout,
   onPageRect,
   onSubscribe,
 }: {
   anchors?: DocumentChatAnchorRead[];
-  container: HTMLElement;
   events?: string[];
+  layout: ReturnType<typeof createLayoutFixture>;
   onPageRect?: () => void;
   onSubscribe?: (listener: () => void) => void;
 }): UseChatAnchorPositionsOptions {
   return {
     activeDocumentId: "viewer-doc-1",
     anchors,
-    viewerRef: createRef({ container }) as ViewerRef,
     getPageRectContentPosition: (_documentId, _pageIndex, _rect) => {
       onPageRect?.();
       return {
@@ -179,6 +197,8 @@ function createHookOptions({
       };
     },
     getPageContentBounds: () => null,
+    getViewerLayoutElements: layout.getViewerLayoutElements,
+    getViewerLayoutMutationTarget: layout.getViewerLayoutMutationTarget,
     subscribeToPdfViewportChanges: (_documentId, listener) => {
       events.push("subscribe");
       onSubscribe?.(listener);
@@ -195,8 +215,8 @@ async function waitForAnimationFrame() {
   });
 }
 
-test("hides anchors and warns once when EmbedPDF layout elements are missing", async () => {
-  const { container } = createEmbedPdfContainer();
+test("hides anchors and warns once when viewer layout elements are missing", async () => {
+  const layout = createLayoutFixture({ available: false });
   const warnMessages: unknown[][] = [];
   const originalWarn = console.warn;
   console.warn = (...message: unknown[]) => {
@@ -206,7 +226,7 @@ test("hides anchors and warns once when EmbedPDF layout elements are missing", a
   try {
     const view = render(
       createElement(HookHarness, {
-        options: createHookOptions({ container }),
+        options: createHookOptions({ layout }),
       }),
     );
     installElementBox(view.getByTestId("overlay"), {
@@ -234,10 +254,10 @@ test("hides anchors and warns once when EmbedPDF layout elements are missing", a
 });
 
 test("rescans layout after mutations and positions anchors once layout appears", async () => {
-  const { container, documentContent } = createEmbedPdfContainer();
+  const layout = createLayoutFixture({ available: false });
   const view = render(
     createElement(HookHarness, {
-      options: createHookOptions({ container }),
+      options: createHookOptions({ layout }),
     }),
   );
   installElementBox(view.getByTestId("overlay"), {
@@ -250,7 +270,8 @@ test("rescans layout after mutations and positions anchors once layout appears",
   assert.equal(view.queryAllByTestId("position").length, 0);
 
   act(() => {
-    appendLayoutElements(documentContent);
+    layout.currentLayoutElements = layout.layoutElements;
+    layout.mutationTarget.setAttribute("data-ready", "true");
   });
 
   await waitFor(() => {
@@ -258,17 +279,19 @@ test("rescans layout after mutations and positions anchors once layout appears",
     assert.equal(position.getAttribute("data-left"), "106");
     assert.equal(position.getAttribute("data-top"), "80");
   });
+  assert.ok(
+    layout.layoutRequests.some((request) => request.forceRescan === true),
+  );
 });
 
 test("recomputes positions after resize and PDF viewport notifications", async () => {
-  const { container, documentContent } = createEmbedPdfContainer();
-  const { scrollerElement, setScrollerBox } =
-    appendLayoutElements(documentContent);
+  const layout = createLayoutFixture();
+  const { scrollerElement, setScrollerBox } = layout;
   let viewportListener: (() => void) | null = null;
   const view = render(
     createElement(HookHarness, {
       options: createHookOptions({
-        container,
+        layout,
         onSubscribe: (listener) => {
           viewportListener = listener;
         },
@@ -306,15 +329,15 @@ test("recomputes positions after resize and PDF viewport notifications", async (
 });
 
 test("cleanup unsubscribes and cancels pending recomputes", async () => {
-  const { container, documentContent } = createEmbedPdfContainer();
-  const { scrollerElement } = appendLayoutElements(documentContent);
+  const layout = createLayoutFixture();
+  const { scrollerElement } = layout;
   const events: string[] = [];
   let pageRectCalls = 0;
   const view = render(
     createElement(HookHarness, {
       options: createHookOptions({
-        container,
         events,
+        layout,
         onPageRect: () => {
           pageRectCalls += 1;
         },

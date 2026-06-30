@@ -26,7 +26,7 @@ import {
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
 import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-transforms";
-import { usePdfViewerActions } from "@/providers/PdfViewer";
+import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useProject } from "@/providers/Project";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
@@ -50,7 +50,7 @@ export function ChatPanel() {
 
   const { apiUrl, projectId, projectDocuments } = useProject();
   const { clearPendingSelection, pendingSelection } = useSelection();
-  const { clearDocumentHighlights } = usePdfViewerActions();
+  const { clearDocumentHighlights } = usePdfViewerHighlights();
   const chatActions = useChatActions();
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
@@ -120,7 +120,7 @@ export function ChatPanel() {
     );
     const context = buildRunContextForSelection(pendingSelection);
 
-    chatActions.submit({ messages: [newHumanMessage] }, { context });
+    chatActions.submit(newHumanMessage, context);
 
     setInput("");
     if (pendingSelection) {

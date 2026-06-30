@@ -3,15 +3,28 @@ import { useCallback, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import type { ScopedScrollCapability } from "./embedpdf-capabilities";
-import type { PdfViewportRect } from "./types";
+import {
+  getEmbedPdfLayoutElements,
+  getEmbedPdfLayoutMutationTarget,
+} from "./embedpdf-layout-elements";
+import type {
+  PdfViewerLayoutElementOptions,
+  PdfViewportRect,
+} from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
+
+type ViewerLayoutRef = {
+  container?: HTMLElement | null;
+};
 
 interface UseViewerDocumentGeometryOptions {
   scrollRef: RefObject<ScrollCapability | null>;
+  viewerRef: RefObject<ViewerLayoutRef | null>;
   viewportRef: RefObject<ViewportCapability | null>;
 }
 
 export function useViewerDocumentGeometry({
   scrollRef,
+  viewerRef,
   viewportRef,
 }: UseViewerDocumentGeometryOptions) {
   const getPageRectContentPosition = useCallback(
@@ -107,9 +120,22 @@ export function useViewerDocumentGeometry({
     [scrollRef, viewportRef],
   );
 
+  const getViewerLayoutElements = useCallback(
+    (options?: PdfViewerLayoutElementOptions) =>
+      getEmbedPdfLayoutElements(viewerRef.current?.container, options),
+    [viewerRef],
+  );
+
+  const getViewerLayoutMutationTarget = useCallback(
+    () => getEmbedPdfLayoutMutationTarget(viewerRef.current?.container),
+    [viewerRef],
+  );
+
   return {
     getPageContentBounds,
     getPageRectContentPosition,
+    getViewerLayoutElements,
+    getViewerLayoutMutationTarget,
     subscribeToPdfViewportChanges,
   };
 }

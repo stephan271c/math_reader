@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import type { OpenDocumentOptions } from "@/sections/pdf-viewer/adapter/types";
+import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useProjectDocumentHydration } from "./use-project-document-hydration";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
 import { useWorkspacePersistence } from "./use-workspace-persistence";

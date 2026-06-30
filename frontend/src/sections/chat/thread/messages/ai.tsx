@@ -7,7 +7,7 @@ import { ToolResult } from "./tool-calls";
 import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
-import { usePdfViewerActions } from "@/providers/PdfViewer";
+import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { CitationButton } from "@/sections/chat/thread/citation-button";
 import { useAssistantCitations } from "./use-assistant-citations";
 
@@ -39,7 +39,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 }: AssistantMessageProps) {
   const contentString = contentToString(message);
   const { clearDocumentHighlights, highlightBackendDocumentRegions } =
-    usePdfViewerActions();
+    usePdfViewerHighlights();
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
     null,
   );

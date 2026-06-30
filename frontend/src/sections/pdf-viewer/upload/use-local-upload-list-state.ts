@@ -2,16 +2,15 @@ import { useMemo } from "react";
 import { useMutationState } from "@tanstack/react-query";
 
 import type { DocumentRead } from "@/lib/backend-api";
+import { mutationKeys } from "@/lib/query-keys";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type {
   LocalUploadDraft,
-  LocalUploadListState,
   LocalUploadListStateByTempId,
   UploadDocumentMutationSnapshot,
 } from "./local-upload-types";
 import { isUploadDocumentMutationVariables } from "./local-upload-types";
 import { uploadErrorMessage } from "./upload-document-messages";
-import { uploadDocumentMutationKeys } from "./use-upload-document";
 
 function mutationByTempId(
   snapshots: UploadDocumentMutationSnapshot[],
@@ -114,7 +113,7 @@ function mutationErrorSnapshot(error: unknown): Error | null | undefined {
 
 export function useLocalUploadMutationSnapshots(apiUrl: string) {
   return useMutationState<UploadDocumentMutationSnapshot>({
-    filters: { mutationKey: uploadDocumentMutationKeys.all(apiUrl) },
+    filters: { mutationKey: mutationKeys.uploadDocument(apiUrl) },
     select: (mutation) => ({
       data: isDocumentRead(mutation.state.data)
         ? mutation.state.data
@@ -131,7 +130,7 @@ export function useLocalUploadMutationSnapshots(apiUrl: string) {
 export function usePendingLocalUploadTempIds(apiUrl: string): Set<string> {
   const pendingTempIds = useMutationState<string | null>({
     filters: {
-      mutationKey: uploadDocumentMutationKeys.all(apiUrl),
+      mutationKey: mutationKeys.uploadDocument(apiUrl),
       status: "pending",
     },
     select: (mutation) => {

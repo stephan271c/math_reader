@@ -10,7 +10,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { usePdfViewerActions, usePdfViewerState } from "@/providers/PdfViewer";
+import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import { useProject } from "@/providers/Project";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
 
@@ -19,14 +19,16 @@ const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 export function ChatAnchorOverlay() {
   const [, setThreadId] = useQueryState("threadId");
   const { apiUrl } = useProject();
-  const { viewerRef, viewerState } = usePdfViewerState();
   const {
+    activeViewerDocumentId,
     backendDocumentIdForViewerId,
     getPageRectContentPosition,
     getPageContentBounds,
+    getViewerLayoutElements,
+    getViewerLayoutMutationTarget,
     subscribeToPdfViewportChanges,
-  } = usePdfViewerActions();
-  const activeDocumentId = viewerState.activeDocumentId;
+  } = usePdfViewerGeometry();
+  const activeDocumentId = activeViewerDocumentId;
   const backendDocumentId = activeDocumentId
     ? backendDocumentIdForViewerId(activeDocumentId)
     : null;
@@ -40,8 +42,9 @@ export function ChatAnchorOverlay() {
     anchors,
     getPageContentBounds,
     getPageRectContentPosition,
+    getViewerLayoutElements,
+    getViewerLayoutMutationTarget,
     subscribeToPdfViewportChanges,
-    viewerRef,
   });
 
   return (

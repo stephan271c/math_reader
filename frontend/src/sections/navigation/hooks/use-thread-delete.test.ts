@@ -97,10 +97,11 @@ function renderThreadDeleteHarness(
     projectId: string;
     threadId: string | null;
   }) =>
-    createElement(QueryClientProvider, {
-      client: queryClient,
-      children: createElement(Harness, props),
-    });
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Harness, props),
+    );
 
   const initialProps = {
     apiUrl: options.apiUrl ?? request.apiUrl,
@@ -126,7 +127,7 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
   const calls: RecordedFetchRequest[] = [];
   const response = createDeferred<Response>();
   let clearedActiveThread = false;
-  let deleteOutcome: Promise<string> | undefined;
+  let deleteRequest: Promise<void> | undefined;
   queryClient.setQueryData(key, [
     threadFixture("thread-1"),
     threadFixture("thread-2"),
@@ -145,7 +146,7 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
     },
     async () => {
       act(() => {
-        deleteOutcome = controls.current!.deleteThread(request);
+        deleteRequest = controls.current!.deleteThread(request);
       });
       await waitFor(() => {
         assert.equal(controls.current!.deletingThreadId, request.threadId);
@@ -153,7 +154,8 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
 
       await act(async () => {
         response.resolve(new Response(null, { status: 204 }));
-        assert.equal(await deleteOutcome, "deleted");
+        assert.ok(deleteRequest);
+        await deleteRequest;
       });
     },
   );
@@ -175,7 +177,7 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
   assert.equal(lastToast().title, "Thread deleted");
 });
 
-test("useThreadDelete returns stale without calling the backend after route scope changes", async () => {
+test("useThreadDelete no-ops without calling the backend after route scope changes", async () => {
   const calls: RecordedFetchRequest[] = [];
   let clearedActiveThread = false;
   const { controls, rerender } = renderThreadDeleteHarness({
@@ -192,7 +194,7 @@ test("useThreadDelete returns stale without calling the backend after route scop
     },
     async () => {
       await act(async () => {
-        assert.equal(await controls.current!.deleteThread(request), "stale");
+        await controls.current!.deleteThread(request);
       });
     },
   );
@@ -201,7 +203,7 @@ test("useThreadDelete returns stale without calling the backend after route scop
   assert.equal(clearedActiveThread, false);
 });
 
-test("useThreadDelete reports backend failures without closing through a success outcome", async (t) => {
+test("useThreadDelete reports and throws backend failures", async (t) => {
   const calls: RecordedFetchRequest[] = [];
   const { controls } = renderThreadDeleteHarness();
   t.mock.method(console, "error", () => undefined);
@@ -213,7 +215,7 @@ test("useThreadDelete reports backend failures without closing through a success
     },
     async () => {
       await act(async () => {
-        assert.equal(await controls.current!.deleteThread(request), "failed");
+        await assert.rejects(() => controls.current!.deleteThread(request));
       });
     },
   );

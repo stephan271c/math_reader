@@ -9,7 +9,7 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import type { ViewerHighlightAnnotationRef } from "@/providers/pdf-viewer/types";
+import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useTransientHighlights } from "./use-transient-highlights";
 
 function highlightRefFixture(id: string): ViewerHighlightAnnotationRef {

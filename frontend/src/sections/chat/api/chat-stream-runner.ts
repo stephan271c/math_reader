@@ -85,7 +85,6 @@ export async function runChatStream({
   apiUrl,
   context,
   isCurrentRun,
-  onStreamStarted,
   pdfContextSnapshots,
   projectId,
   queryClient,
@@ -97,7 +96,6 @@ export async function runChatStream({
   apiUrl: string;
   context: ChatRunContext;
   isCurrentRun: () => boolean;
-  onStreamStarted?: () => void;
   pdfContextSnapshots: Map<string, ChatPdfContextSnapshot>;
   projectId: string;
   queryClient: QueryClient;
@@ -117,7 +115,6 @@ export async function runChatStream({
       return { status: "stale" };
     }
     pdfContextSnapshots.set(contextKey, pdfDelta.nextSnapshot);
-    onStreamStarted?.();
 
     const streamStatus = await consumeChatStream({
       apiUrl,

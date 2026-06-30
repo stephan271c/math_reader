@@ -1,7 +1,7 @@
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 
-import type { PdfViewportRect } from "./types";
+import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
 export interface TaskLike<T> {
   toPromise?: () => Promise<T>;

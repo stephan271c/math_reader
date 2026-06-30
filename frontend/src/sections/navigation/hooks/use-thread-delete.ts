@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useRef } from "react";
+import { useCallback } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   deleteThreadWithCache,
   type DeleteThreadRequest,
@@ -15,8 +16,6 @@ type ThreadDeleteRouteScope = {
   projectId: string;
   threadId: string | null;
 };
-
-export type ThreadDeleteOutcome = "deleted" | "failed" | "stale";
 
 interface UseThreadDeleteOptions {
   apiUrl: string;
@@ -42,21 +41,20 @@ export function useThreadDelete({
   threadId,
 }: UseThreadDeleteOptions) {
   const queryClient = useQueryClient();
-  const latestRouteScopeRef = useRef<ThreadDeleteRouteScope>({
+  const latestRouteScopeRef = useLatestRef<ThreadDeleteRouteScope>({
     apiUrl,
     projectId,
     threadId,
   });
-  latestRouteScopeRef.current = { apiUrl, projectId, threadId };
 
   const { isPending, mutateAsync, variables } = useMutation<
-    ThreadDeleteOutcome,
+    void,
     Error,
     DeleteThreadRequest
   >({
     mutationFn: async (request) => {
       if (!visibleScopeMatchesRequest(latestRouteScopeRef.current, request)) {
-        return "stale";
+        return;
       }
 
       await deleteThreadWithCache({
@@ -75,7 +73,6 @@ export function useThreadDelete({
         queryClient,
         request,
       });
-      return "deleted";
     },
     onError: (error) => {
       logApiError("Failed to delete thread", error);
@@ -85,8 +82,10 @@ export function useThreadDelete({
         description: message,
       });
     },
-    onSuccess: (outcome) => {
-      if (outcome !== "deleted") return;
+    onSuccess: (_data, variables) => {
+      if (!visibleScopeMatchesRequest(latestRouteScopeRef.current, variables)) {
+        return;
+      }
       toast.success("Thread deleted", {
         description: "The thread and its messages were removed.",
       });
@@ -94,13 +93,7 @@ export function useThreadDelete({
   });
 
   const deleteThread = useCallback(
-    async (request: DeleteThreadRequest): Promise<ThreadDeleteOutcome> => {
-      try {
-        return await mutateAsync(request);
-      } catch {
-        return "failed";
-      }
-    },
+    (request: DeleteThreadRequest): Promise<void> => mutateAsync(request),
     [mutateAsync],
   );
 
