@@ -6,7 +6,7 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
 } from "@/lib/pdf-viewer-state";
-import { createWorkspacePreferencesFromViewerState } from "@/providers/pdf-viewer/use-workspace-persistence";
+import { createWorkspacePreferencesFromViewerState } from "@/sections/pdf-viewer/workspace/use-workspace-persistence";
 
 function documentFixture(id: string, title: string): DocumentRead {
   return {

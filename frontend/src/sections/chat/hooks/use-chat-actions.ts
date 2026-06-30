@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
 
@@ -63,46 +70,63 @@ export type ChatActions = {
   submit: (payload: SubmitPayload, options: SubmitOptions) => void;
 };
 
-type ChatRuntimeState = {
-  error: Error | null;
-  isLoading: boolean;
+type ChatRunScope = {
+  apiUrl: string;
+  projectId: string;
+  threadId: string | null;
 };
 
-type ActiveRunRef = {
+type ThreadChatRunScope = ChatRunScope & { threadId: string };
+
+type ActiveChatRun = {
+  scope: ChatRunScope;
   controller: AbortController;
-  runId: string;
+  error: Error | null;
+};
+
+type ActiveThreadChatRun = ActiveChatRun & {
+  scope: ThreadChatRunScope;
 };
 
 type PendingMessagesState = {
-  apiUrl: string;
   messages: Message[];
-  projectId: string;
+  scope: ChatRunScope;
 };
 
 const EMPTY_MESSAGES: Message[] = [];
-const initialRuntimeState: ChatRuntimeState = {
-  error: null,
-  isLoading: false,
-};
+
+function sameChatRunScope(left: ChatRunScope, right: ChatRunScope): boolean {
+  return (
+    left.apiUrl === right.apiUrl &&
+    left.projectId === right.projectId &&
+    left.threadId === right.threadId
+  );
+}
 
 export function useChatActions(): ChatActions {
   const [threadId, setThreadId] = useQueryState("threadId");
   const { apiUrl, projectId } = useProject();
+  const visibleScope = useMemo<ChatRunScope>(
+    () => ({ apiUrl, projectId, threadId: threadId ?? null }),
+    [apiUrl, projectId, threadId],
+  );
   const queryClient = useQueryClient();
   const messagesQuery = useThreadMessages(apiUrl, threadId ?? "", {
     enabled: Boolean(threadId),
   });
-  const [runtime, setRuntime] = useState<ChatRuntimeState>(initialRuntimeState);
+  const [activeRun, setActiveRun] = useState<ActiveChatRun | null>(null);
   const [pendingMessages, setPendingMessages] =
     useState<PendingMessagesState | null>(null);
-  const activeRunRef = useRef<ActiveRunRef | null>(null);
-  const currentScopeRef = useRef({ apiUrl, projectId });
-  currentScopeRef.current = { apiUrl, projectId };
-  const previousEffectScopeRef = useRef({ apiUrl, projectId });
+  const activeRunRef = useRef<ActiveChatRun | null>(null);
+  const currentScopeRef = useRef<ChatRunScope>(visibleScope);
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
-  const nextChatRunSequence = useRef(0);
+  const visibleRun = activeRun
+    ? sameChatRunScope(activeRun.scope, visibleScope)
+      ? activeRun
+      : null
+    : null;
 
   const messages = useMemo(() => {
     if (threadId) {
@@ -110,155 +134,173 @@ export function useChatActions(): ChatActions {
     }
     if (
       pendingMessages &&
-      pendingMessages.apiUrl === apiUrl &&
-      pendingMessages.projectId === projectId
+      sameChatRunScope(pendingMessages.scope, visibleScope)
     ) {
       return pendingMessages.messages;
     }
     return EMPTY_MESSAGES;
-  }, [apiUrl, messagesQuery.data, pendingMessages, projectId, threadId]);
+  }, [messagesQuery.data, pendingMessages, threadId, visibleScope]);
 
   const error =
-    runtime.error ?? (threadId ? (messagesQuery.error ?? null) : null);
-  const isLoading = runtime.isLoading;
+    visibleRun?.error ?? (threadId ? (messagesQuery.error ?? null) : null);
+  const isLoading = visibleRun !== null && visibleRun.error === null;
 
-  const createChatRunId = useCallback(() => {
-    nextChatRunSequence.current += 1;
-    return `chat-run-${nextChatRunSequence.current}`;
+  useLayoutEffect(() => {
+    currentScopeRef.current = visibleScope;
+  }, [visibleScope]);
+
+  const writeActiveRun = useCallback((nextRun: ActiveChatRun | null) => {
+    activeRunRef.current = nextRun;
+    setActiveRun(nextRun);
   }, []);
 
-  const isRunCurrent = useCallback((runId: string) => {
-    return activeRunRef.current?.runId === runId;
-  }, []);
-
-  const abortActiveRun = useCallback(() => {
-    const activeRun = activeRunRef.current;
-    if (activeRun) {
-      activeRun.controller.abort();
-      activeRunRef.current = null;
-    }
-    setRuntime(initialRuntimeState);
-  }, []);
-
-  const startRun = useCallback(() => {
+  const isRunCurrent = useCallback((run: ActiveChatRun) => {
     const currentRun = activeRunRef.current;
-    if (currentRun) {
-      currentRun.controller.abort();
+    if (!currentRun) {
+      return false;
     }
+    return (
+      currentRun.controller === run.controller &&
+      sameChatRunScope(currentRun.scope, run.scope)
+    );
+  }, []);
 
-    const runId = createChatRunId();
-    const controller = new AbortController();
-    activeRunRef.current = {
-      controller,
-      runId,
-    };
-    setRuntime({ error: null, isLoading: true });
-    return { runId };
-  }, [createChatRunId]);
-
-  const finishRunAsIdle = useCallback(
-    (runId: string) => {
-      if (!isRunCurrent(runId)) {
+  const abortRunForScope = useCallback(
+    (scope: ChatRunScope) => {
+      const currentRun = activeRunRef.current;
+      if (!currentRun || !sameChatRunScope(currentRun.scope, scope)) {
         return;
       }
-      activeRunRef.current = null;
-      setRuntime(initialRuntimeState);
+      currentRun.controller.abort();
+      writeActiveRun(null);
     },
-    [isRunCurrent],
+    [writeActiveRun],
+  );
+
+  const startRun = useCallback(
+    <Scope extends ChatRunScope>(scope: Scope): ActiveChatRun & {
+      scope: Scope;
+    } => {
+      const currentRun = activeRunRef.current;
+      if (currentRun) {
+        currentRun.controller.abort();
+      }
+
+      const controller = new AbortController();
+      const run: ActiveChatRun & { scope: Scope } = {
+        controller,
+        error: null,
+        scope,
+      };
+      writeActiveRun(run);
+      return run;
+    },
+    [writeActiveRun],
+  );
+
+  const finishRun = useCallback(
+    (run: ActiveChatRun) => {
+      if (!isRunCurrent(run)) {
+        return;
+      }
+      writeActiveRun(null);
+    },
+    [isRunCurrent, writeActiveRun],
   );
 
   const failRun = useCallback(
-    (runId: string, error: Error) => {
-      if (!isRunCurrent(runId)) {
+    (run: ActiveChatRun, error: Error) => {
+      if (!isRunCurrent(run)) {
         return;
       }
-      activeRunRef.current = null;
-      setRuntime({ error, isLoading: false });
+      writeActiveRun({ ...run, error });
     },
-    [isRunCurrent],
+    [isRunCurrent, writeActiveRun],
   );
 
-  const isScopeCurrent = useCallback(
-    (runApiUrl: string, runProjectId: string) =>
-      currentScopeRef.current.apiUrl === runApiUrl &&
-      currentScopeRef.current.projectId === runProjectId,
-    [],
-  );
+  const isScopeCurrent = useCallback((scope: ChatRunScope) => {
+    return sameChatRunScope(currentScopeRef.current, scope);
+  }, []);
 
   const runStream = useCallback(
     async (options: {
       context: ChatRunContext;
       request: ChatStreamRequest;
       rollbackMessages?: Message[];
-      runApiUrl: string;
-      runId: string;
-      runProjectId: string;
-      runThreadId: string;
+      run: ActiveThreadChatRun;
       submitAnchor?: SubmitAnchorPlan | null;
     }) => {
       const {
         context,
         request,
         rollbackMessages,
-        runApiUrl,
-        runId,
-        runProjectId,
-        runThreadId,
+        run,
         submitAnchor = null,
       } = options;
-      const activeRun = activeRunRef.current;
-      if (!activeRun || activeRun.runId !== runId) {
+      if (!isRunCurrent(run)) {
         return;
       }
+      const { apiUrl, projectId, threadId } = run.scope;
 
       const result = await runChatStream({
-        apiUrl: runApiUrl,
+        apiUrl,
         context,
-        isCurrentRun: () => isRunCurrent(runId),
+        isCurrentRun: () => isRunCurrent(run),
         onStreamStarted: () =>
           createAnchorForSubmit({
-            apiUrl: runApiUrl,
-            isCurrentScope: () => isScopeCurrent(runApiUrl, runProjectId),
+            apiUrl,
+            isCurrentScope: () =>
+              !run.controller.signal.aborted && isScopeCurrent(run.scope),
             queryClient,
             submitAnchor,
-            threadId: runThreadId,
+            threadId,
           }),
         pdfContextSnapshots: lastSentPdfContextByThread.current,
-        projectId: runProjectId,
+        projectId,
         queryClient,
         request,
         rollbackMessages,
-        signal: activeRun.controller.signal,
-        threadId: runThreadId,
+        signal: run.controller.signal,
+        threadId,
       });
 
       if (result.status === "completed" || result.status === "aborted") {
-        finishRunAsIdle(runId);
+        finishRun(run);
         return;
       }
       if (result.status === "failed") {
-        failRun(runId, result.error);
+        failRun(run, result.error);
       }
     },
-    [failRun, finishRunAsIdle, isRunCurrent, isScopeCurrent, queryClient],
+    [failRun, finishRun, isRunCurrent, isScopeCurrent, queryClient],
   );
 
   useEffect(() => {
-    const previousScope = previousEffectScopeRef.current;
-    if (
-      previousScope.apiUrl !== apiUrl ||
-      previousScope.projectId !== projectId
-    ) {
-      abortActiveRun();
-      setPendingMessages(null);
-      lastSentPdfContextByThread.current.clear();
-    }
-    previousEffectScopeRef.current = { apiUrl, projectId };
-  }, [abortActiveRun, apiUrl, projectId]);
+    const cleanupScope = visibleScope;
+    return () => {
+      const currentScope = currentScopeRef.current;
+      if (sameChatRunScope(cleanupScope, currentScope)) {
+        return;
+      }
+      abortRunForScope(cleanupScope);
+      setPendingMessages((currentMessages) =>
+        currentMessages &&
+        sameChatRunScope(currentMessages.scope, cleanupScope)
+          ? null
+          : currentMessages,
+      );
+      if (
+        cleanupScope.apiUrl !== currentScope.apiUrl ||
+        cleanupScope.projectId !== currentScope.projectId
+      ) {
+        lastSentPdfContextByThread.current.clear();
+      }
+    };
+  }, [abortRunForScope, visibleScope]);
 
   const stop = useCallback(() => {
-    abortActiveRun();
-  }, [abortActiveRun]);
+    abortRunForScope(visibleScope);
+  }, [abortRunForScope, visibleScope]);
 
   const submit = useCallback(
     (payload: SubmitPayload, options: SubmitOptions) => {
@@ -277,7 +319,8 @@ export function useChatActions(): ChatActions {
       );
 
       if (threadId) {
-        const { runId } = startRun();
+        const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+        const run = startRun(runScope);
         patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
           appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
         );
@@ -292,43 +335,53 @@ export function useChatActions(): ChatActions {
               submitPlan.humanMessage.id,
               signal,
             ),
-          runApiUrl: apiUrl,
-          runId,
-          runProjectId: projectId,
-          runThreadId: threadId,
+          run,
           submitAnchor,
         });
         return;
       }
 
-      const { runId } = startRun();
+      const runScope: ChatRunScope = { apiUrl, projectId, threadId: null };
+      const run = startRun(runScope);
       setPendingMessages({
-        apiUrl,
         messages: submitPlan.pendingMessages,
-        projectId,
+        scope: runScope,
       });
 
       void (async () => {
-        const activeRun = activeRunRef.current;
-        if (!activeRun || activeRun.runId !== runId) {
+        if (!isRunCurrent(run)) {
           return;
         }
         try {
           const thread = await createFirstChatThread({
             apiUrl,
             isCurrentScope: () =>
-              isRunCurrent(runId) && isScopeCurrent(apiUrl, projectId),
+              isRunCurrent(run) && isScopeCurrent(runScope),
             pendingMessages: submitPlan.pendingMessages,
             projectId,
             queryClient,
-            signal: activeRun.controller.signal,
+            signal: run.controller.signal,
             title: submitPlan.trimmedMessage,
           });
           if (!thread) {
             return;
           }
+          if (!isRunCurrent(run) || !isScopeCurrent(runScope)) {
+            return;
+          }
+          const threadScope: ThreadChatRunScope = {
+            apiUrl,
+            projectId,
+            threadId: thread.id,
+          };
+          const threadRun: ActiveThreadChatRun = {
+            ...run,
+            error: null,
+            scope: threadScope,
+          };
+          writeActiveRun(threadRun);
           setPendingMessages(null);
-          void setThreadId(thread.id);
+          await setThreadId(thread.id);
           await runStream({
             context: options.context,
             request: (context, signal) =>
@@ -340,30 +393,27 @@ export function useChatActions(): ChatActions {
                 submitPlan.humanMessage.id,
                 signal,
               ),
-            runApiUrl: apiUrl,
-            runId,
-            runProjectId: projectId,
-            runThreadId: thread.id,
+            run: threadRun,
             submitAnchor,
           });
         } catch (error) {
           if (isAbortError(error)) {
-            finishRunAsIdle(runId);
+            finishRun(run);
             return;
           }
-          if (!isRunCurrent(runId) || !isScopeCurrent(apiUrl, projectId)) {
+          if (!isRunCurrent(run) || !isScopeCurrent(runScope)) {
             return;
           }
           const nextError = toError(error);
           logApiError("Chat request failed", error);
-          failRun(runId, nextError);
+          failRun(run, nextError);
         }
       })();
     },
     [
       apiUrl,
       failRun,
-      finishRunAsIdle,
+      finishRun,
       isRunCurrent,
       isScopeCurrent,
       projectId,
@@ -372,6 +422,7 @@ export function useChatActions(): ChatActions {
       setThreadId,
       startRun,
       threadId,
+      writeActiveRun,
     ],
   );
 
@@ -379,8 +430,9 @@ export function useChatActions(): ChatActions {
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
 
+      const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
-      const { runId } = startRun();
+      const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, rerunPlan.nextMessages);
       void runStream({
         context,
@@ -393,10 +445,7 @@ export function useChatActions(): ChatActions {
             signal,
           ),
         rollbackMessages: rerunPlan.rollbackMessages,
-        runApiUrl: apiUrl,
-        runId,
-        runProjectId: projectId,
-        runThreadId: threadId,
+        run,
       });
     },
     [
@@ -416,7 +465,8 @@ export function useChatActions(): ChatActions {
       if (!threadId || isLoading) return;
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
-      const { runId } = startRun();
+      const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+      const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
       void runStream({
         context,
@@ -430,10 +480,7 @@ export function useChatActions(): ChatActions {
             signal,
           ),
         rollbackMessages: editPlan.rollbackMessages,
-        runApiUrl: apiUrl,
-        runId,
-        runProjectId: projectId,
-        runThreadId: threadId,
+        run,
       });
     },
     [

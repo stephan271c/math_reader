@@ -12,7 +12,7 @@ import {
   PdfViewerActionsContext,
   PdfViewerStateContext,
 } from "@/providers/PdfViewer";
-import { createPdfViewerActionsTestValue } from "@/providers/pdf-viewer-test-utils";
+import { createPdfViewerActionsTestValue } from "@/sections/pdf-viewer/test-utils";
 import type {
   PdfViewerCurrentContextSnapshot,
   PdfViewerStateContextValue,

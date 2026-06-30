@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement, useState } from "react";
-import { act } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 
 import { useProjectActions } from "@/hooks/use-project-actions";
@@ -9,11 +9,6 @@ import type {
   ExtractionPipelineSettings,
   ProjectRead,
 } from "@/lib/backend-api";
-import {
-  createLocalUploadViewerDocumentSnapshot,
-  createViewerState,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
@@ -26,14 +21,14 @@ import {
   createLocalUploadDraftStore,
   createUploadTestQueryClient,
   isProjectDocumentsQueryInvalidated,
+  type LocalUploadPreviewState,
   renderWithQueryClient,
   seedProjectDocumentsQuery,
-} from "@/providers/pdf-viewer-local-upload-test-harness";
+} from "@/sections/pdf-viewer/upload/local-upload-test-harness";
 import {
   createDeferred,
   documentFixture,
-  waitFor,
-} from "@/providers/pdf-viewer-test-utils";
+} from "@/sections/pdf-viewer/test-utils";
 import type { LocalUploadAdapterPort } from "./use-local-upload-actions";
 import { useLocalUploadActions } from "./use-local-upload-actions";
 import { useUploadTargetProject } from "./use-upload-target-project";
@@ -47,18 +42,17 @@ function projectFixture(id: string, name = id): ProjectRead {
   return { id, name };
 }
 
-function emptyViewerState(): ViewerState {
+function emptyPreviewState(): LocalUploadPreviewState {
   return {
-    activeDocumentId: null,
-    openDocumentIds: [],
-    documents: {},
+    activePreviewId: null,
+    previewIds: [],
+    previewsById: {},
   };
 }
 
 function renderProjectResolutionUploadHarness(initialRoute: VisibleRoute) {
   const queryClient = createUploadTestQueryClient();
   const localUploadDraftStore = createLocalUploadDraftStore();
-  const selectedDocumentIds: string[][] = [];
   const extractionSettings: ExtractionPipelineSettings = {
     apiKey: "",
     baseUrl: "",
@@ -67,38 +61,22 @@ function renderProjectResolutionUploadHarness(initialRoute: VisibleRoute) {
   };
   let visibleRoute = initialRoute;
   let setVisibleRoute: (route: VisibleRoute) => void = () => undefined;
-  let viewerState = createViewerState();
+  let previewState = emptyPreviewState();
   let controls: ReturnType<typeof useLocalUploadActions> | null = null;
 
   const localUploadAdapter: LocalUploadAdapterPort = {
     hasPreview: (viewerDocumentId) =>
-      viewerState.openDocumentIds.includes(viewerDocumentId),
-    openPreview: async ({ fileName, tempId }) => {
-      const openDocumentIds = [...viewerState.openDocumentIds, tempId];
-      viewerState = {
-        activeDocumentId: tempId,
-        openDocumentIds,
-        documents: {
-          ...viewerState.documents,
-          [tempId]: createLocalUploadViewerDocumentSnapshot({
-            viewerId: tempId,
-            name: fileName,
-            status: "loaded",
-            error: null,
-          }),
+      previewState.previewIds.includes(viewerDocumentId),
+    openPreview: async ({ file, fileName, tempId }) => {
+      previewState = {
+        activePreviewId: tempId,
+        previewIds: [...previewState.previewIds, tempId],
+        previewsById: {
+          ...previewState.previewsById,
+          [tempId]: { file, fileName },
         },
       };
     },
-    resolveSelectedDocumentIds: ({
-      backendDocumentIdOverrides = {},
-      localUploadBackendDocumentIds,
-    }) =>
-      viewerState.openDocumentIds.map(
-        (viewerDocumentId) =>
-          backendDocumentIdOverrides[viewerDocumentId] ??
-          localUploadBackendDocumentIds[viewerDocumentId] ??
-          viewerDocumentId,
-      ),
   };
 
   function Harness() {
@@ -139,9 +117,6 @@ function renderProjectResolutionUploadHarness(initialRoute: VisibleRoute) {
       getUploadProjectId,
       localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
       rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
-      setSelectedDocumentIds: (documentIds) => {
-        selectedDocumentIds.push(documentIds);
-      },
       updateLocalUploadDraft: localUploadDraftStore.updateLocalUploadDraft,
     });
 
@@ -156,10 +131,9 @@ function renderProjectResolutionUploadHarness(initialRoute: VisibleRoute) {
       return controls;
     },
     getLocalUploadDrafts: localUploadDraftStore.getLocalUploadDrafts,
+    getPreviewState: () => previewState,
     getVisibleRoute: () => visibleRoute,
-    getViewerState: () => viewerState,
     queryClient,
-    selectedDocumentIds,
     setVisibleRoute: (route: VisibleRoute) => {
       setVisibleRoute(route);
     },
@@ -175,9 +149,8 @@ function assertNoUploadSideEffects({
   harness: ReturnType<typeof renderProjectResolutionUploadHarness>;
   toastCount: number;
 }) {
-  assert.deepEqual(harness.getViewerState(), emptyViewerState());
+  assert.deepEqual(harness.getPreviewState(), emptyPreviewState());
   assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
   assert.deepEqual(documentUploadRequests, []);
   assert.equal(toast.getToasts().length, toastCount);
 }

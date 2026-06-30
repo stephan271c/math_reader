@@ -1,4 +1,3 @@
-import type { ScrollToPageOptions } from "@embedpdf/plugin-scroll";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import type { RefObject } from "react";
 
@@ -9,19 +8,13 @@ import type {
   HighlightRect,
 } from "@/lib/pdf-highlights";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { PluginRegistry } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
+import type {
+  OpenDocumentOptions,
+  PdfViewportRect,
+  ScrollPageTargetOptions,
+} from "@/sections/pdf-viewer/adapter/types";
 import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
-import type { PluginRegistry } from "./embedpdf-capabilities";
-
-export interface PdfViewportRect {
-  origin: {
-    x: number;
-    y: number;
-  };
-  size: {
-    width: number;
-    height: number;
-  };
-}
 
 export type ClearDocumentHighlightsTarget =
   | { type: "all" }
@@ -81,10 +74,6 @@ export interface PdfViewerActionsContextValue {
 export type PdfViewerContextType = PdfViewerStateContextValue &
   PdfViewerActionsContextValue;
 
-export interface OpenDocumentOptions {
-  autoActivate?: boolean;
-}
-
 export interface ViewerHighlightAnnotationRef {
   id: string;
   pageIndex: number;
@@ -93,7 +82,8 @@ export interface ViewerHighlightAnnotationRef {
   contents: string;
 }
 
-export type ScrollPageTargetOptions = Pick<
-  ScrollToPageOptions,
-  "alignX" | "alignY" | "pageCoordinates"
->;
+export type {
+  OpenDocumentOptions,
+  PdfViewportRect,
+  ScrollPageTargetOptions,
+};

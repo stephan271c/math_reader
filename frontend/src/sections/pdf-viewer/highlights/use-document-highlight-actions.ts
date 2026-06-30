@@ -1,35 +1,34 @@
-import { useCallback, type RefObject } from "react";
-import type { ScrollCapability } from "@embedpdf/plugin-scroll";
+import { useCallback } from "react";
 import { toast } from "sonner";
 
 import {
   highlightScrollTargetFromRegions,
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
-import { toastablePdfAdapterError } from "./backend-document-open";
+import {
+  openViewerDocumentIdForBackendId,
+  type ViewerDocumentBackendLookup,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import type {
-  AnnotationCapability,
-  DocumentManagerCapability,
-} from "./embedpdf-capabilities";
+  CitationHighlightAdapterPort,
+} from "@/sections/pdf-viewer/adapter/types";
+import { toastablePdfAdapterError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import {
   buildTransientHighlightsFromRegions,
   TRANSIENT_HIGHLIGHT_CONTENTS,
 } from "./transient-highlights";
 import type {
   ClearDocumentHighlightsTarget,
-  ScrollPageTargetOptions,
   ViewerHighlightAnnotationRef,
-} from "./types";
+} from "@/providers/pdf-viewer/types";
 
 interface UseDocumentHighlightActionsOptions {
-  annotationRef: RefObject<AnnotationCapability | null>;
+  adapter: CitationHighlightAdapterPort;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  docManagerRef: RefObject<DocumentManagerCapability | null>;
-  ensureBackendDocumentOpen: (
-    backendDocumentId: string,
-  ) => Promise<string | null>;
-  scrollRef: RefObject<ScrollCapability | null>;
-  setAdapterActiveDocument: (documentId: string | null) => void;
+  ensureBackendDocumentOpen: (backendDocumentId: string) => Promise<void>;
+  getViewerBackendLookup?: () => ViewerDocumentBackendLookup;
+  getViewerState: () => ViewerState;
   setDocumentHighlightRefs: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
@@ -37,48 +36,19 @@ interface UseDocumentHighlightActionsOptions {
 }
 
 export function useDocumentHighlightActions({
-  annotationRef,
+  adapter,
   clearDocumentHighlights,
-  docManagerRef,
   ensureBackendDocumentOpen,
-  scrollRef,
-  setAdapterActiveDocument,
+  getViewerBackendLookup = () => ({}),
+  getViewerState,
   setDocumentHighlightRefs,
 }: UseDocumentHighlightActionsOptions) {
-  const scrollDocumentToPage = useCallback(
-    (
-      documentId: string,
-      pageIndex: number,
-      options?: ScrollPageTargetOptions,
-    ) => {
-      if (!Number.isInteger(pageIndex) || pageIndex < 0) {
-        return;
-      }
-      const scroll = scrollRef.current;
-      if (!scroll) {
-        return;
-      }
-      const scope = scroll.forDocument?.(documentId) ?? scroll;
-      scope.scrollToPage({
-        pageNumber: pageIndex + 1,
-        pageCoordinates: options?.pageCoordinates,
-        behavior: "smooth",
-        alignX: options?.alignX ?? 50,
-        alignY: options?.alignY ?? 50,
-      });
-    },
-    [scrollRef],
-  );
-
   const highlightBackendDocumentRegions = useCallback(
     async (
       backendDocumentId: string,
       regions: DrawableHighlightRegion[],
       options?: { pageIndices?: number[] },
     ) => {
-      const docManager = docManagerRef.current;
-      const annotation = annotationRef.current;
-
       const scrollTarget = highlightScrollTargetFromRegions(regions);
       const firstPageIndex =
         scrollTarget?.pageIndex ??
@@ -91,9 +61,8 @@ export function useDocumentHighlightActions({
           }
         : undefined;
 
-      let viewerDocumentId: string | null;
       try {
-        viewerDocumentId = await ensureBackendDocumentOpen(backendDocumentId);
+        await ensureBackendDocumentOpen(backendDocumentId);
       } catch (error) {
         const toastError = toastablePdfAdapterError(error);
         toast.error(toastError.title, {
@@ -101,24 +70,25 @@ export function useDocumentHighlightActions({
         });
         return;
       }
-      if (viewerDocumentId === null) {
+      const viewerDocumentId = openViewerDocumentIdForBackendId(
+        getViewerState(),
+        backendDocumentId,
+        getViewerBackendLookup(),
+      );
+      if (!viewerDocumentId) {
         return;
       }
-      if (!docManager) {
-        toast.error("PDF viewer is still initializing.");
-        return;
-      }
-      if (!docManager.isDocumentOpen(viewerDocumentId)) {
+
+      if (!adapter.isViewerDocumentAvailable(viewerDocumentId)) {
         toast.error("Document is not available in the PDF viewer.");
         return;
       }
 
-      docManager.setActiveDocument(viewerDocumentId);
+      adapter.activateViewerDocument(viewerDocumentId);
       clearDocumentHighlights({
         type: "viewer",
         viewerDocumentId,
       });
-      setAdapterActiveDocument(viewerDocumentId);
 
       const highlights = buildTransientHighlightsFromRegions(regions, {
         contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
@@ -126,7 +96,7 @@ export function useDocumentHighlightActions({
 
       if (!highlights.length) {
         if (firstPageIndex !== undefined) {
-          scrollDocumentToPage(
+          adapter.scrollToPage(
             viewerDocumentId,
             firstPageIndex,
             scrollTargetOptions,
@@ -138,25 +108,26 @@ export function useDocumentHighlightActions({
         return;
       }
 
-      if (!annotation) {
-        if (firstPageIndex !== undefined) {
-          scrollDocumentToPage(
-            viewerDocumentId,
-            firstPageIndex,
-            scrollTargetOptions,
-          );
+      const refs: ViewerHighlightAnnotationRef[] = [];
+      for (const { pageIndex, annotation, ref } of highlights) {
+        const created = adapter.createAnnotation(
+          viewerDocumentId,
+          pageIndex,
+          annotation,
+        );
+        if (!created) {
+          if (firstPageIndex !== undefined) {
+            adapter.scrollToPage(
+              viewerDocumentId,
+              firstPageIndex,
+              scrollTargetOptions,
+            );
+          }
+          toast.error("PDF annotations are still initializing.");
+          return;
         }
-        toast.error("PDF annotations are still initializing.");
-        return;
+        refs.push(ref);
       }
-
-      const scope = annotation.forDocument(viewerDocumentId);
-      const refs: ViewerHighlightAnnotationRef[] = highlights.map(
-        ({ pageIndex, annotation, ref }) => {
-          scope.createAnnotation(pageIndex, annotation);
-          return ref;
-        },
-      );
 
       setDocumentHighlightRefs(viewerDocumentId, refs);
       if (process.env.NODE_ENV !== "production") {
@@ -173,7 +144,7 @@ export function useDocumentHighlightActions({
         };
       }
       if (firstPageIndex !== undefined) {
-        scrollDocumentToPage(
+        adapter.scrollToPage(
           viewerDocumentId,
           firstPageIndex,
           scrollTargetOptions,
@@ -181,12 +152,11 @@ export function useDocumentHighlightActions({
       }
     },
     [
-      annotationRef,
+      adapter,
       clearDocumentHighlights,
-      docManagerRef,
       ensureBackendDocumentOpen,
-      scrollDocumentToPage,
-      setAdapterActiveDocument,
+      getViewerBackendLookup,
+      getViewerState,
       setDocumentHighlightRefs,
     ],
   );

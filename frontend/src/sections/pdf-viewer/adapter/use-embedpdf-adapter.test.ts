@@ -7,18 +7,18 @@ import { act, render } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { toast, type ToastT } from "sonner";
 
-import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type {
   DocumentManagerCapability,
   PluginRegistry,
-} from "@/providers/pdf-viewer/embedpdf-capabilities";
+} from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
+import type { PdfAdapterState } from "./types";
 import {
   createDeferred,
   documentFixture,
   waitFor,
-} from "@/providers/pdf-viewer-test-utils";
+} from "@/sections/pdf-viewer/test-utils";
 import {
-  useEmbedPdfAdapter,
+  useEmbedPdfAdapterForRuntime,
   useEmbedPdfAdapterRuntime,
   type PdfAdapterRuntime,
 } from "./use-embedpdf-adapter";
@@ -82,19 +82,19 @@ function renderAdapterHarness(options: {
   docManager: DocumentManagerCapability | null;
   projectId?: string;
 }): {
-  adapter: ReturnType<typeof useEmbedPdfAdapter>;
+  adapter: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
   runtime: PdfAdapterRuntime;
 } {
-  let adapter!: ReturnType<typeof useEmbedPdfAdapter>;
+  let adapter!: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
   let runtime!: PdfAdapterRuntime;
 
   function Harness() {
     runtime = useEmbedPdfAdapterRuntime();
     runtime.docManagerRef.current = options.docManager;
-    adapter = useEmbedPdfAdapter(runtime, {
+    adapter = useEmbedPdfAdapterForRuntime(runtime, {
       apiUrl: options.apiUrl ?? "http://api.test",
+      handleAnnotationEvent: noop,
       projectId: options.projectId ?? "project-1",
-      scheduleAnnotationAutosave: noop,
       syncPendingSelection: noopSyncPendingSelection,
     });
     return null;
@@ -109,22 +109,22 @@ function renderLiveAdapterHarness(options: {
   docManager: DocumentManagerCapability;
   projectId?: string;
 }): {
-  readonly adapter: ReturnType<typeof useEmbedPdfAdapter>;
+  readonly adapter: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
   markViewerReady: () => void;
   rerender: (next: { apiUrl?: string; projectId?: string }) => void;
   readonly runtime: PdfAdapterRuntime;
 } {
-  let adapter!: ReturnType<typeof useEmbedPdfAdapter>;
+  let adapter!: ReturnType<typeof useEmbedPdfAdapterForRuntime>;
   let runtime!: PdfAdapterRuntime;
   let apiUrl = options.apiUrl ?? "http://api.test";
   let projectId = options.projectId ?? "project-1";
 
   function Harness(props: { apiUrl: string; projectId: string }) {
     runtime = useEmbedPdfAdapterRuntime();
-    adapter = useEmbedPdfAdapter(runtime, {
+    adapter = useEmbedPdfAdapterForRuntime(runtime, {
       apiUrl: props.apiUrl,
+      handleAnnotationEvent: noop,
       projectId: props.projectId,
-      scheduleAnnotationAutosave: noop,
       syncPendingSelection: noopSyncPendingSelection,
     });
     return null;
@@ -189,16 +189,17 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
       };
     },
   });
-  const { adapter, runtime } = renderAdapterHarness({ docManager });
+  const harness = renderLiveAdapterHarness({ docManager });
 
-  const viewerDocumentId = await adapter.actions.openLocalBuffer({
-    file: fileBackedBy(buffer),
-    fileName: "Local.pdf",
-    openDocumentIds: ["viewer-temp"],
-    tempId: "viewer-temp",
+  await act(async () => {
+    await harness.adapter.actions.openLocalBuffer({
+      file: fileBackedBy(buffer),
+      fileName: "Local.pdf",
+      openDocumentIds: ["viewer-temp"],
+      tempId: "viewer-temp",
+    });
   });
 
-  assert.equal(viewerDocumentId, "viewer-temp");
   assert.deepEqual(openCalls, [
     {
       autoActivate: true,
@@ -207,23 +208,23 @@ test("PDF adapter opens a local buffer and syncs public viewer state", async () 
       name: "Local.pdf",
     },
   ]);
-  assert.equal(runtime.bufferCacheRef.current.get("viewer-temp"), buffer);
-  assert.deepEqual(runtime.viewerStateRef.current.openDocumentIds, [
-    "viewer-temp",
-  ]);
-  assert.equal(
-    runtime.viewerStateRef.current.documents["viewer-temp"].status,
-    "loaded",
-  );
+  await waitFor(() => {
+    assert.deepEqual(harness.adapter.state.openViewerDocumentIds, [
+      "viewer-temp",
+    ]);
+    assert.equal(harness.adapter.state.activeViewerDocumentId, "viewer-temp");
+    assert.equal(
+      harness.adapter.state.openDocuments["viewer-temp"].status,
+      "loaded",
+    );
+  });
 });
 
 test("PDF adapter cleans local preview artifacts when reset before viewer open", async () => {
   const buffer = new Uint8Array([1, 2, 3]).buffer;
   const bufferRead = createDeferred<ArrayBuffer>();
-  const openCalls: unknown[] = [];
   const docManager = createDocumentManager({
-    openDocumentBuffer: (openOptions) => {
-      openCalls.push(openOptions);
+    openDocumentBuffer: () => {
       return { toPromise: async () => undefined };
     },
   });
@@ -246,9 +247,7 @@ test("PDF adapter cleans local preview artifacts when reset before viewer open",
 
   await waitFor(() =>
     assert.equal(
-      harness.runtime.viewerStateRef.current.openDocumentIds.includes(
-        "viewer-temp",
-      ),
+      harness.adapter.state.openViewerDocumentIds.includes("viewer-temp"),
       true,
     ),
   );
@@ -256,28 +255,18 @@ test("PDF adapter cleans local preview artifacts when reset before viewer open",
 
   await act(async () => {
     bufferRead.resolve(buffer);
-    await assert.rejects(openResult, {
-      name: "AbortError",
-      message: "PDF preview open was interrupted.",
-    });
+    await assert.doesNotReject(() => openResult);
   });
 
-  assert.equal(
-    harness.runtime.bufferCacheRef.current.has("viewer-temp"),
-    false,
-  );
-  assert.deepEqual(openCalls, []);
-  assertNoViewerDocument(harness.runtime.viewerStateRef.current, "viewer-temp");
+  assertNoViewerDocument(harness.adapter.state, "viewer-temp");
 });
 
-test("PDF adapter closes manager document when reset after viewer open", async () => {
-  const closedDocumentIds: string[] = [];
+test("PDF adapter removes visible preview when reset after viewer open starts", async () => {
   let managerOpen = false;
   const managerOpenStarted = createDeferred<void>();
   const managerOpenCanFinish = createDeferred<void>();
   const docManager = createDocumentManager({
-    closeDocument: (documentId) => {
-      closedDocumentIds.push(documentId);
+    closeDocument: () => {
       managerOpen = false;
       return { toPromise: async () => undefined };
     },
@@ -307,18 +296,10 @@ test("PDF adapter closes manager document when reset after viewer open", async (
 
   await act(async () => {
     managerOpenCanFinish.resolve();
-    await assert.rejects(openResult, {
-      name: "AbortError",
-      message: "PDF preview open was interrupted.",
-    });
+    await assert.doesNotReject(() => openResult);
   });
 
-  assert.equal(
-    harness.runtime.bufferCacheRef.current.has("viewer-temp"),
-    false,
-  );
-  assert.deepEqual(closedDocumentIds, ["viewer-temp"]);
-  assertNoViewerDocument(harness.runtime.viewerStateRef.current, "viewer-temp");
+  assertNoViewerDocument(harness.adapter.state, "viewer-temp");
 });
 
 test("PDF adapter throws fetch failures before viewer open is attempted", async (t) => {
@@ -331,7 +312,7 @@ test("PDF adapter throws fetch failures before viewer open is attempted", async 
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { adapter, runtime } = renderAdapterHarness({
+  const { adapter } = renderAdapterHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
@@ -346,10 +327,6 @@ test("PDF adapter throws fetch failures before viewer open is attempted", async 
   );
 
   assert.equal(openBufferCalls, 0);
-  assert.equal(
-    runtime.viewerStateRef.current.documents["backend-doc"],
-    undefined,
-  );
   assert.equal(consoleError.mock.callCount(), 1);
 });
 
@@ -365,7 +342,7 @@ test("PDF adapter throws viewer open failures after successful PDF fetch", async
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { adapter, runtime } = renderAdapterHarness({
+  const { adapter } = renderAdapterHarness({
     docManager: createDocumentManager({
       openDocumentBuffer: () => {
         openBufferCalls += 1;
@@ -385,14 +362,10 @@ test("PDF adapter throws viewer open failures after successful PDF fetch", async
 
   assert.equal(fetchCalls, 1);
   assert.equal(openBufferCalls, 1);
-  assert.equal(
-    runtime.viewerStateRef.current.documents["backend-doc"],
-    undefined,
-  );
   assert.equal(consoleError.mock.callCount(), 1);
 });
 
-test("PDF adapter keeps successful open value when post-open sync throws", async (t) => {
+test("PDF adapter resolves successful backend opens when post-open sync throws", async (t) => {
   const originalFetch = globalThis.fetch;
   const consoleError = t.mock.method(console, "error", () => {});
   globalThis.fetch = async () =>
@@ -401,7 +374,7 @@ test("PDF adapter keeps successful open value when post-open sync throws", async
     globalThis.fetch = originalFetch;
   });
   let openBufferCalls = 0;
-  const { adapter, runtime } = renderAdapterHarness({
+  const { adapter } = renderAdapterHarness({
     docManager: createDocumentManager({
       getOpenDocuments: () => {
         throw new Error("Manager sync failed");
@@ -413,68 +386,15 @@ test("PDF adapter keeps successful open value when post-open sync throws", async
     }),
   });
 
-  const result = await adapter.actions.openBackendDocument(
-    documentFixture("backend-doc"),
+  await assert.doesNotReject(() =>
+    adapter.actions.openBackendDocument(documentFixture("backend-doc")),
   );
 
-  assert.equal(result, "backend-doc");
   assert.equal(openBufferCalls, 1);
-  assert.equal(
-    runtime.viewerStateRef.current.documents["backend-doc"],
-    undefined,
-  );
   assert.equal(consoleError.mock.callCount(), 1);
 });
 
-test("PDF adapter dedupes concurrent backend opens with a shared promise", async (t) => {
-  const originalFetch = globalThis.fetch;
-  let fetchCalls = 0;
-  const pdfResponse = createDeferred<Response>();
-  globalThis.fetch = async () => {
-    fetchCalls += 1;
-    return pdfResponse.promise;
-  };
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  let openBufferCalls = 0;
-  let opened = false;
-  const { adapter, runtime } = renderAdapterHarness({
-    docManager: createDocumentManager({
-      isDocumentOpen: (documentId) => opened && documentId === "backend-doc",
-      openDocumentBuffer: () => {
-        openBufferCalls += 1;
-        return {
-          toPromise: async () => {
-            opened = true;
-          },
-        };
-      },
-    }),
-  });
-
-  const firstOpen = adapter.actions.openBackendDocument(
-    documentFixture("backend-doc"),
-  );
-  await waitFor(() => assert.equal(fetchCalls, 1));
-  const secondOpen = adapter.actions.openBackendDocument(
-    documentFixture("backend-doc"),
-  );
-  pdfResponse.resolve(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
-
-  assert.deepEqual(await Promise.all([firstOpen, secondOpen]), [
-    "backend-doc",
-    "backend-doc",
-  ]);
-  assert.equal(fetchCalls, 1);
-  assert.equal(openBufferCalls, 1);
-  assert.equal(
-    runtime.viewerStateRef.current.documents["backend-doc"],
-    undefined,
-  );
-});
-
-test("PDF adapter returns null for a backend open cancelled by reset", async (t) => {
+test("PDF adapter abandons a reset backend open without visible errors and keeps later opens usable", async (t) => {
   const originalFetch = globalThis.fetch;
   const toastCount = toast.getToasts().length;
   const pdfResponses: Array<ReturnType<typeof createDeferred<Response>>> = [];
@@ -502,7 +422,7 @@ test("PDF adapter returns null for a backend open cancelled by reset", async (t)
     }),
   });
 
-  let cancelledOpen!: Promise<string | null>;
+  let cancelledOpen!: Promise<void>;
   act(() => {
     cancelledOpen = harness.adapter.actions.openBackendDocument(
       documentFixture("backend-doc"),
@@ -512,7 +432,7 @@ test("PDF adapter returns null for a backend open cancelled by reset", async (t)
   harness.rerender({ projectId: "project-2" });
   harness.markViewerReady();
 
-  let currentOpen!: Promise<string | null>;
+  let currentOpen!: Promise<void>;
   act(() => {
     currentOpen = harness.adapter.actions.openBackendDocument(
       documentFixture("backend-doc"),
@@ -520,33 +440,22 @@ test("PDF adapter returns null for a backend open cancelled by reset", async (t)
   });
   await waitFor(() => assert.equal(pdfResponses.length, 2));
 
-  let cancelledResult: string | null = "unexpected";
   await act(async () => {
     pdfResponses[0].resolve(
       new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
     );
-    cancelledResult = await cancelledOpen;
+    await cancelledOpen;
   });
-  assert.equal(cancelledResult, null);
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.deepEqual(harness.adapter.state.openViewerDocumentIds, []);
 
-  let dedupedCurrentOpen!: Promise<string | null>;
-  act(() => {
-    dedupedCurrentOpen = harness.adapter.actions.openBackendDocument(
-      documentFixture("backend-doc"),
-    );
-  });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(pdfResponses.length, 2);
-
-  let currentResults: Array<string | null> = [];
   await act(async () => {
     pdfResponses[1].resolve(
       new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
     );
-    currentResults = await Promise.all([currentOpen, dedupedCurrentOpen]);
+    await currentOpen;
   });
 
-  assert.deepEqual(currentResults, ["backend-doc", "backend-doc"]);
   assert.equal(openBufferCalls, 1);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -561,7 +470,7 @@ test("PDF adapter openDocument keeps UI-safe fetch failure behavior", async (t) 
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
-  const { adapter, runtime } = renderAdapterHarness({
+  const { adapter } = renderAdapterHarness({
     docManager: createDocumentManager(),
   });
 
@@ -569,10 +478,6 @@ test("PDF adapter openDocument keeps UI-safe fetch failure behavior", async (t) 
     adapter.actions.openDocument(documentFixture("backend-doc")),
   );
 
-  assert.equal(
-    runtime.viewerStateRef.current.documents["backend-doc"],
-    undefined,
-  );
   assert.equal(toast.getToasts().length, toastCount + 1);
   const toastEntry = lastToast();
   assert.equal(toastEntry.title, "Failed to open PDF");
@@ -597,9 +502,12 @@ test("PDF adapter openDocument remains UI-safe when sync throws for an already-o
 });
 
 function assertNoViewerDocument(
-  viewerState: ViewerState,
+  viewerState: PdfAdapterState,
   viewerDocumentId: string,
 ): void {
-  assert.equal(viewerState.openDocumentIds.includes(viewerDocumentId), false);
-  assert.equal(viewerState.documents[viewerDocumentId], undefined);
+  assert.equal(
+    viewerState.openViewerDocumentIds.includes(viewerDocumentId),
+    false,
+  );
+  assert.equal(viewerState.openDocuments[viewerDocumentId], undefined);
 }

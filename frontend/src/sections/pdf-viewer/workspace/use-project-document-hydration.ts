@@ -1,17 +1,19 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import {
   filterProjectWorkspaceDocuments,
   type PersistedProjectWorkspaceState,
 } from "@/lib/workspace-state-store";
-import type { OpenDocumentOptions } from "./types";
+import type { OpenDocumentOptions } from "@/sections/pdf-viewer/adapter/types";
 
 interface UseProjectDocumentHydrationOptions {
   activateDocument: (documentId: string) => void;
   hasDocumentIdsQuery: boolean;
-  hydratedProjectRef: RefObject<string | null>;
+  hydratedScopeKey: string | null;
+  hydrationScopeKey: string;
   isReady: boolean;
+  markHydrated: (scopeKey: string) => void;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -20,21 +22,21 @@ interface UseProjectDocumentHydrationOptions {
   projectDocuments: DocumentRead[];
   projectDocumentsLoaded: boolean;
   projectId: string;
-  restoreDocumentPage: (documentId: string, pageNumber: number) => void;
   selectedDocumentIds: string[];
 }
 
 export function useProjectDocumentHydration({
   activateDocument,
   hasDocumentIdsQuery,
-  hydratedProjectRef,
+  hydratedScopeKey,
+  hydrationScopeKey,
   isReady,
+  markHydrated,
   openDocument,
   persistedWorkspace,
   projectDocuments,
   projectDocumentsLoaded,
   projectId,
-  restoreDocumentPage,
   selectedDocumentIds,
 }: UseProjectDocumentHydrationOptions) {
   const hydratingProjectRef = useRef<string | null>(null);
@@ -43,8 +45,8 @@ export function useProjectDocumentHydration({
     if (
       !isReady ||
       !projectDocumentsLoaded ||
-      hydratedProjectRef.current === projectId ||
-      hydratingProjectRef.current === projectId
+      hydratedScopeKey === hydrationScopeKey ||
+      hydratingProjectRef.current === hydrationScopeKey
     ) {
       return;
     }
@@ -59,7 +61,7 @@ export function useProjectDocumentHydration({
       : validWorkspace.openDocumentIds;
 
     if (!documentIdsToOpen.length) {
-      hydratedProjectRef.current = projectId;
+      markHydrated(hydrationScopeKey);
       return;
     }
 
@@ -70,11 +72,11 @@ export function useProjectDocumentHydration({
       .map((documentId) => documentsById.get(documentId))
       .filter((document): document is DocumentRead => Boolean(document));
     if (!bootstrapDocuments.length) {
-      hydratedProjectRef.current = projectId;
+      markHydrated(hydrationScopeKey);
       return;
     }
 
-    hydratingProjectRef.current = projectId;
+    hydratingProjectRef.current = hydrationScopeKey;
     void (async () => {
       try {
         for (const document of bootstrapDocuments) {
@@ -84,16 +86,14 @@ export function useProjectDocumentHydration({
           const pageNumber = hasDocumentIdsQuery
             ? undefined
             : validWorkspace.pageByDocumentId[document.id];
-          if (pageNumber) {
-            restoreDocumentPage(document.id, pageNumber);
-          }
+          const openOptions = hasDocumentIdsQuery
+            ? undefined
+            : ({
+                autoActivate: false,
+                ...(pageNumber ? { initialPageNumber: pageNumber } : {}),
+              } satisfies OpenDocumentOptions);
           // Hydrate selected documents back into viewer tabs on initial load.
-          await openDocument(
-            document,
-            hasDocumentIdsQuery
-              ? undefined
-              : ({ autoActivate: false } satisfies OpenDocumentOptions),
-          );
+          await openDocument(document, openOptions);
         }
 
         if (
@@ -105,7 +105,7 @@ export function useProjectDocumentHydration({
         }
       } finally {
         if (!cancelled) {
-          hydratedProjectRef.current = projectId;
+          markHydrated(hydrationScopeKey);
           hydratingProjectRef.current = null;
         }
       }
@@ -113,21 +113,22 @@ export function useProjectDocumentHydration({
 
     return () => {
       cancelled = true;
-      if (hydratingProjectRef.current === projectId) {
+      if (hydratingProjectRef.current === hydrationScopeKey) {
         hydratingProjectRef.current = null;
       }
     };
   }, [
     activateDocument,
     hasDocumentIdsQuery,
-    hydratedProjectRef,
+    hydratedScopeKey,
+    hydrationScopeKey,
     isReady,
+    markHydrated,
     openDocument,
     persistedWorkspace,
     projectDocuments,
     projectDocumentsLoaded,
     projectId,
-    restoreDocumentPage,
     selectedDocumentIds,
   ]);
 }

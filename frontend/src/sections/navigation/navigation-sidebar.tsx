@@ -20,7 +20,7 @@ import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectThreads } from "@/hooks/use-server-state";
 import { threadPreview } from "@/lib/thread-preview";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions, usePdfViewerState } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
 
 type SidebarMode = "threads" | "projects";
@@ -59,14 +59,16 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
   const threadsLoading = threadsQuery.isLoading;
   const {
     viewerState,
+    isReady,
+    localUploadListStateByTempId,
+  } = usePdfViewerState();
+  const {
     openDocument,
     openLocalDocument,
     retryUpload,
     activateDocument,
     closeDocument,
-    isReady,
-    localUploadListStateByTempId,
-  } = usePdfViewer();
+  } = usePdfViewerActions();
   const extractionSettings = useExtractionSettings();
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
     apiUrl,

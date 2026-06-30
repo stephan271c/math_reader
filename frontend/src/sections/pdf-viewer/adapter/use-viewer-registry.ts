@@ -12,27 +12,26 @@ import { toast } from "sonner";
 import {
   createViewerDocumentFromLoadSnapshot,
   createViewerState,
+  applyViewerActiveDocument,
+  applyViewerDocumentOrder,
   upsertViewerDocument,
   type ViewerDocumentLoadSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import {
-  applyViewerActiveDocument,
-  applyViewerDocumentOrder,
-} from "./viewer-runtime-state";
-import {
   readViewerCapabilities,
   taskToPromise,
+  type AnnotationEvent,
   type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type DocumentManagerCapability,
   type EmbedPdfDocumentErrorEvent,
   type EmbedPdfDocumentState,
-  type EmbedPdfSelectionCapability,
   type ExportCapability,
   type PluginRegistry,
 } from "./embedpdf-capabilities";
-import { syncFromManagerSafely } from "./document-open-action-helpers";
+import { syncFromManagerSafely } from "./pdf-open-helpers";
+import type { PdfSelectionChange } from "./types";
 
 interface UseViewerRegistryOptions {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
@@ -42,16 +41,15 @@ interface UseViewerRegistryOptions {
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
   removeClosedViewerDocument: (documentId: string) => void;
   commitAdapterViewerState: (next: ViewerState) => void;
+  handleAnnotationEvent: (
+    event: AnnotationEvent,
+    fallbackDocumentId?: string | null,
+  ) => void;
   restorePendingDocumentPage: (documentId: string) => boolean;
-  scheduleAnnotationAutosave: (documentId: string) => void;
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
   setIsReady: Dispatch<SetStateAction<boolean>>;
-  syncPendingSelection: (
-    capability: EmbedPdfSelectionCapability,
-    documentId: string,
-    hasSelection: boolean,
-  ) => Promise<void>;
+  syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
   upsertAdapterLoadSnapshot: (document: ViewerDocumentLoadSnapshot) => void;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
   viewportRef: RefObject<ViewportCapability | null>;
@@ -101,10 +99,10 @@ export function useViewerRegistry({
   docManagerRef,
   exportRef,
   handleDocumentPageChange,
+  handleAnnotationEvent,
   removeClosedViewerDocument,
   commitAdapterViewerState,
   restorePendingDocumentPage,
-  scheduleAnnotationAutosave,
   scrollRef,
   seedDocumentCurrentPage,
   setIsReady,
@@ -212,14 +210,10 @@ export function useViewerRegistry({
       const unsubscribeAnnotation =
         capabilities.annotationAutosave?.annotation.onAnnotationEvent?.(
           (event) => {
-            if (event.type === "loaded") return;
-            const custom =
-              event.annotation?.custom ?? event.annotation?.object?.custom;
-            if (custom?.transient) return;
-            const eventDocumentId =
-              event.documentId ?? docManagerRef.current?.getActiveDocumentId();
-            if (!eventDocumentId) return;
-            scheduleAnnotationAutosave(eventDocumentId);
+            handleAnnotationEvent(
+              event,
+              docManagerRef.current?.getActiveDocumentId(),
+            );
           },
         );
       const unsubscribePageChange = capabilities.scroll?.onPageChange?.(
@@ -258,11 +252,24 @@ export function useViewerRegistry({
         ...(selectionCapability
           ? [
               selectionCapability.onSelectionChange((event) => {
-                void syncPendingSelection(
-                  selectionCapability,
-                  event.documentId,
-                  event.selection !== null,
-                );
+                const hasSelection = event.selection !== null;
+                void syncPendingSelection({
+                  documentId: event.documentId,
+                  hasSelection,
+                  reader: hasSelection
+                    ? {
+                        getFormattedSelection: () =>
+                          selectionCapability
+                            .forDocument(event.documentId)
+                            .getFormattedSelection(),
+                        getSelectedText: () =>
+                          selectionCapability
+                            .forDocument(event.documentId)
+                            .getSelectedText()
+                            .toPromise(),
+                      }
+                    : null,
+                });
               }),
             ]
           : []),
@@ -281,10 +288,10 @@ export function useViewerRegistry({
       docManagerRef,
       exportRef,
       handleAdapterClosedDocument,
+      handleAnnotationEvent,
       handleDocumentPageChange,
       registerDocumentError,
       restorePendingDocumentPage,
-      scheduleAnnotationAutosave,
       scrollRef,
       seedDocumentCurrentPage,
       setIsReady,
@@ -299,6 +306,6 @@ export function useViewerRegistry({
     clearSubscriptions,
     closeViewerDocument,
     onViewerReady,
-    syncFromManager,
+    refreshViewerStateFromManager: syncFromManager,
   };
 }

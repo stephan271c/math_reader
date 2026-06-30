@@ -70,6 +70,42 @@ export function upsertViewerDocument(
   };
 }
 
+export function applyViewerDocumentOrder(
+  state: ViewerState,
+  openDocumentIds: string[],
+): ViewerState {
+  return {
+    ...state,
+    openDocumentIds: [...new Set(openDocumentIds)],
+  };
+}
+
+export function applyViewerActiveDocument(
+  state: ViewerState,
+  activeDocumentId: string | null,
+): ViewerState {
+  return {
+    ...state,
+    activeDocumentId,
+  };
+}
+
+export function applyViewerClosedDocument(
+  state: ViewerState,
+  documentId: string,
+): ViewerState {
+  const nextDocuments = { ...state.documents };
+  delete nextDocuments[documentId];
+
+  const nextOpenIds = state.openDocumentIds.filter((id) => id !== documentId);
+  return {
+    openDocumentIds: nextOpenIds,
+    activeDocumentId:
+      state.activeDocumentId === documentId ? null : state.activeDocumentId,
+    documents: nextDocuments,
+  };
+}
+
 export function createProjectViewerDocumentSnapshot(options: {
   id: string;
   name?: string;
@@ -164,6 +200,23 @@ export function projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
   lookup: ViewerDocumentBackendLookup = {},
 ): string {
   return backendDocumentIdForViewerId(state, viewerId, lookup) ?? viewerId;
+}
+
+export function resolvedViewerDocumentOrder(
+  documentOrder: string[],
+  viewerDocuments: ViewerState["documents"],
+  overrides: Record<string, string> = {},
+  lookup: ViewerDocumentBackendLookup = {},
+): string[] {
+  return documentOrder.map(
+    (viewerId) =>
+      overrides[viewerId] ??
+      projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
+        { documents: viewerDocuments },
+        viewerId,
+        lookup,
+      ),
+  );
 }
 
 export function isPersistableViewerDocument(

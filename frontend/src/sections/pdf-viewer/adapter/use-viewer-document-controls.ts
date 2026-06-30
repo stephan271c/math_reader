@@ -1,15 +1,15 @@
 import { useCallback, type RefObject } from "react";
 
 import type { ViewerState } from "@/lib/pdf-viewer-state";
-import { syncFromManagerSafely } from "./document-open-action-helpers";
 import type { DocumentManagerCapability } from "./embedpdf-capabilities";
+import { syncFromManagerSafely } from "./pdf-open-helpers";
 
 interface UseViewerDocumentControlsOptions {
   bufferCacheRef: RefObject<Map<string, ArrayBuffer>>;
   closeViewerDocument: (documentId: string) => Promise<boolean>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
+  refreshViewerStateFromManager: () => void;
   setAdapterActiveDocument: (documentId: string | null) => void;
-  syncFromManager: () => void;
   viewerStateRef: RefObject<ViewerState>;
 }
 
@@ -17,8 +17,8 @@ export function useViewerDocumentControls({
   bufferCacheRef,
   closeViewerDocument,
   docManagerRef,
+  refreshViewerStateFromManager,
   setAdapterActiveDocument,
-  syncFromManager,
   viewerStateRef,
 }: UseViewerDocumentControlsOptions) {
   const activateDocument = useCallback(
@@ -29,9 +29,9 @@ export function useViewerDocumentControls({
       }
       docManager.setActiveDocument(documentId);
       setAdapterActiveDocument(documentId);
-      syncFromManagerSafely(syncFromManager);
+      syncFromManagerSafely(refreshViewerStateFromManager);
     },
-    [docManagerRef, setAdapterActiveDocument, syncFromManager],
+    [docManagerRef, refreshViewerStateFromManager, setAdapterActiveDocument],
   );
 
   const closeDocument = useCallback(

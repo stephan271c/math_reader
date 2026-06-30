@@ -1,32 +1,28 @@
-import { useMemo, type RefObject } from "react";
+import { useMemo } from "react";
 
 import type { ViewerState } from "@/lib/pdf-viewer-state";
-import { resolvedDocumentOrder } from "@/providers/pdf-viewer/document-open-action-helpers";
 import type { LocalUploadAdapterPort } from "./use-local-upload-actions";
 
 interface UseLocalUploadAdapterOptions {
+  getViewerState: () => ViewerState;
   openLocalBuffer: (input: {
     file: File;
     fileName: string;
     openDocumentIds: string[];
     tempId: string;
   }) => Promise<string>;
-  viewerStateRef: RefObject<ViewerState>;
 }
 
 export function useLocalUploadAdapter({
+  getViewerState,
   openLocalBuffer,
-  viewerStateRef,
 }: UseLocalUploadAdapterOptions): LocalUploadAdapterPort {
   return useMemo<LocalUploadAdapterPort>(
     () => ({
       hasPreview: (viewerDocumentId) =>
-        viewerStateRef.current.openDocumentIds.includes(viewerDocumentId),
+        getViewerState().openDocumentIds.includes(viewerDocumentId),
       openPreview: ({ file, fileName, tempId }) => {
-        const openDocumentIds = [
-          ...viewerStateRef.current.openDocumentIds,
-          tempId,
-        ];
+        const openDocumentIds = [...getViewerState().openDocumentIds, tempId];
         return openLocalBuffer({
           file,
           fileName,
@@ -34,19 +30,7 @@ export function useLocalUploadAdapter({
           tempId,
         }).then(() => undefined);
       },
-      resolveSelectedDocumentIds: ({
-        backendDocumentIdOverrides = {},
-        localUploadBackendDocumentIds,
-      }) => {
-        const viewerState = viewerStateRef.current;
-        return resolvedDocumentOrder(
-          viewerState.openDocumentIds,
-          viewerState.documents,
-          backendDocumentIdOverrides,
-          { localUploadBackendDocumentIds },
-        );
-      },
     }),
-    [openLocalBuffer, viewerStateRef],
+    [getViewerState, openLocalBuffer],
   );
 }

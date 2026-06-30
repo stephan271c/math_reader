@@ -5,17 +5,15 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   createViewerDocumentFromLoadSnapshot,
   createViewerState,
+  applyViewerActiveDocument,
+  applyViewerClosedDocument,
+  applyViewerDocumentOrder,
   upsertViewerDocument,
   type ViewerDocumentLoadSnapshot,
   type ViewerDocumentSession,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { isValidWorkspacePageNumber } from "@/lib/workspace-state-store";
-import {
-  applyViewerActiveDocument,
-  applyViewerClosedDocument,
-  applyViewerDocumentOrder,
-} from "./viewer-runtime-state";
 import {
   isStalePageOneReport,
   stalePageOneReportGuardForRestoredPage,

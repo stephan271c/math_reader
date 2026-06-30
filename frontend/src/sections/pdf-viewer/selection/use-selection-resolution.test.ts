@@ -18,10 +18,11 @@ import {
 } from "@/lib/pdf-viewer-state";
 import { SelectionProvider, useSelection } from "@/providers/selection";
 import type {
-  EmbedPdfFormattedSelection,
-  EmbedPdfSelectionCapability,
-} from "./embedpdf-capabilities";
-import type { ClearDocumentHighlightsTarget } from "./types";
+  PdfFormattedSelection,
+  PdfSelectionChange,
+  PdfSelectionReader,
+} from "@/sections/pdf-viewer/adapter/types";
+import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
 import { useSelectionResolution } from "./use-selection-resolution";
 
 type SelectionControls = ReturnType<typeof useSelectionResolution>;
@@ -54,7 +55,7 @@ const rawSelectionPages = [
   },
 ];
 
-const formattedSelection: EmbedPdfFormattedSelection[] = [
+const formattedSelection: PdfFormattedSelection[] = [
   {
     pageIndex: 0,
     rect: {
@@ -181,24 +182,27 @@ function resolvedSelectionResponse(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function createSelectionCapability({
+function createSelectionReader({
   formattedSelections = formattedSelection,
   selectedTextPromise,
   textSegments = ["Raw PDF text"],
 }: {
-  formattedSelections?: EmbedPdfFormattedSelection[];
+  formattedSelections?: PdfFormattedSelection[];
   selectedTextPromise?: Promise<string[]>;
   textSegments?: string[];
-} = {}): EmbedPdfSelectionCapability {
+} = {}): PdfSelectionReader {
   return {
-    forDocument: () => ({
-      getFormattedSelection: () => formattedSelections,
-      getSelectedText: () => ({
-        toPromise: () => selectedTextPromise ?? Promise.resolve(textSegments),
-      }),
-    }),
-    onSelectionChange: () => () => {},
+    getFormattedSelection: () => formattedSelections,
+    getSelectedText: () => selectedTextPromise ?? Promise.resolve(textSegments),
   };
+}
+
+function selectionChange({
+  documentId = "viewer-doc",
+  hasSelection = true,
+  reader = createSelectionReader(),
+}: Partial<PdfSelectionChange> = {}): PdfSelectionChange {
+  return { documentId, hasSelection, reader };
 }
 
 function syncedLocalDocument(options: {
@@ -232,7 +236,6 @@ function createSelectionHarness({
   controls: SelectionControls;
   getPendingSelection: () => PendingSelection | null;
   highlightEvents: HighlightEvent[];
-  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 } {
   let pendingSelection = initialPendingSelection;
   let seededPendingSelection = false;
@@ -285,7 +288,7 @@ function createSelectionHarness({
         });
       },
       viewerState,
-      viewerDocumentsRef,
+      getViewerDocuments: () => viewerDocumentsRef.current,
     });
     return null;
   }
@@ -297,7 +300,6 @@ function createSelectionHarness({
     controls,
     getPendingSelection: () => pendingSelection,
     highlightEvents,
-    viewerDocumentsRef,
   };
 }
 
@@ -346,11 +348,7 @@ test("selection resolution posts raw geometry and applies expanded resolved meta
   const { controls, getPendingSelection, highlightEvents } =
     createSelectionHarness();
 
-  await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  await controls.syncPendingSelection(selectionChange());
 
   assert.equal(calls.length, 1);
   assert.equal(
@@ -414,11 +412,7 @@ test("resolved selections without expansion clear transient viewer highlights", 
   const { controls, getPendingSelection, highlightEvents } =
     createSelectionHarness();
 
-  await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  await controls.syncPendingSelection(selectionChange());
 
   assert.deepEqual(highlightEvents, [
     {
@@ -457,11 +451,7 @@ test("invalid resolved selections fall back before applying expanded highlights"
   const { controls, getPendingSelection, highlightEvents } =
     createSelectionHarness();
 
-  await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  await controls.syncPendingSelection(selectionChange());
 
   assert.equal(consoleError.mock.callCount(), 1);
   assert.equal(
@@ -510,9 +500,7 @@ test("local-only selections preserve explicit viewer identity without backend re
     });
 
   await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-local",
-    true,
+    selectionChange({ documentId: "viewer-local" }),
   );
 
   assert.equal(calls.length, 0);
@@ -543,17 +531,17 @@ test("malformed viewer selection clears pending selection and viewer highlights"
     });
 
   await controls.syncPendingSelection(
-    createSelectionCapability({
-      formattedSelections: [
-        {
-          pageIndex: 0,
-          rect: {},
-          segmentRects: [],
-        },
-      ],
+    selectionChange({
+      reader: createSelectionReader({
+        formattedSelections: [
+          {
+            pageIndex: 0,
+            rect: {},
+            segmentRects: [],
+          },
+        ],
+      }),
     }),
-    "viewer-doc",
-    true,
   );
 
   assert.equal(calls.length, 0);
@@ -576,11 +564,11 @@ test("selected-text capture failure clears pending selection and viewer highligh
     });
 
   await controls.syncPendingSelection(
-    createSelectionCapability({
-      selectedTextPromise: Promise.reject(new Error("Capture failed")),
+    selectionChange({
+      reader: createSelectionReader({
+        selectedTextPromise: Promise.reject(new Error("Capture failed")),
+      }),
     }),
-    "viewer-doc",
-    true,
   );
 
   assert.equal(calls.length, 0);
@@ -619,11 +607,11 @@ test("selected-text capture failure preserves unrelated pending selection", asyn
     });
 
   await controls.syncPendingSelection(
-    createSelectionCapability({
-      selectedTextPromise: Promise.reject(new Error("Capture failed")),
+    selectionChange({
+      reader: createSelectionReader({
+        selectedTextPromise: Promise.reject(new Error("Capture failed")),
+      }),
     }),
-    "viewer-doc",
-    true,
   );
 
   assert.equal(calls.length, 0);
@@ -645,11 +633,7 @@ test("backend resolution failure preserves raw PDF selection as mapped fallback"
   const { controls, getPendingSelection, highlightEvents } =
     createSelectionHarness();
 
-  await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  await controls.syncPendingSelection(selectionChange());
 
   assert.equal(calls.length, 1);
   assert.deepEqual(JSON.parse(calls[0].bodyText), {
@@ -697,15 +681,13 @@ test("stale selected-text capture does not resolve or mutate after cancel", asyn
     });
 
   const staleSync = controls.syncPendingSelection(
-    createSelectionCapability({ selectedTextPromise: selectedText.promise }),
-    "viewer-doc",
-    true,
+    selectionChange({
+      reader: createSelectionReader({
+        selectedTextPromise: selectedText.promise,
+      }),
+    }),
   );
-  await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    false,
-  );
+  await controls.syncPendingSelection(selectionChange({ hasSelection: false }));
 
   selectedText.resolve(["Raw PDF text"]);
   await staleSync;
@@ -726,17 +708,9 @@ test("stale backend resolution does not update pending selection or highlights",
   const { controls, getPendingSelection, highlightEvents } =
     createSelectionHarness();
 
-  const staleSync = controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  const staleSync = controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
-  await controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    false,
-  );
+  await controls.syncPendingSelection(selectionChange({ hasSelection: false }));
 
   backendResponse.resolve(
     jsonResponse(
@@ -768,11 +742,7 @@ test("canceling in-flight backend resolution for a document does not restore pen
   const { controls, getPendingSelection, highlightEvents } =
     createSelectionHarness();
 
-  const pendingSync = controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  const pendingSync = controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
 
   controls.cancelPendingSelectionRequestForDocument({
@@ -825,11 +795,7 @@ test("canceling unrelated document preserves in-flight backend resolution for ac
       },
     });
 
-  const pendingSync = controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    true,
-  );
+  const pendingSync = controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
 
   controls.cancelPendingSelectionRequestForDocument({
@@ -876,9 +842,7 @@ test("selection loss clears pending selection state and viewer highlights", asyn
   });
 
   await harness.controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    false,
+    selectionChange({ hasSelection: false }),
   );
 
   assert.equal(harness.getPendingSelection(), null);
@@ -912,9 +876,7 @@ test("selection loss preserves pending selection for a different document", asyn
   });
 
   await harness.controls.syncPendingSelection(
-    createSelectionCapability(),
-    "viewer-doc",
-    false,
+    selectionChange({ hasSelection: false }),
   );
 
   assert.equal(harness.getPendingSelection(), unrelatedPendingSelection);

@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import {
-  backendDocumentIdForViewerId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
@@ -15,15 +12,14 @@ import {
   withMockFetch,
   type RecordedFetchRequest,
 } from "@/lib/test-fetch";
-import type { LocalUploadDraft } from "@/sections/pdf-viewer/upload/local-upload-types";
-import { localUploadBackendDocumentIdsByTempId } from "@/sections/pdf-viewer/upload/use-local-upload-drafts";
-import { applyViewerClosedDocument } from "./pdf-viewer/viewer-runtime-state";
-import { renderOpenLocalDocumentHarness } from "./pdf-viewer-local-upload-test-harness";
+import {
+  previewIdByFileName,
+  renderLocalUploadActionsHarness,
+} from "@/sections/pdf-viewer/upload/local-upload-test-harness";
 import {
   createDeferred,
   documentFixture,
-  waitFor,
-} from "./pdf-viewer-test-utils";
+} from "@/sections/pdf-viewer/test-utils";
 
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
@@ -32,35 +28,22 @@ function lastToast(): ToastT {
   return toastEntry;
 }
 
-function backendDocumentIdForHarnessViewer(
-  viewerState: ViewerState,
-  viewerDocumentId: string,
-  localUploadDraftsByTempId: Record<string, LocalUploadDraft>,
-): string | null {
-  return backendDocumentIdForViewerId(viewerState, viewerDocumentId, {
-    localUploadBackendDocumentIds: localUploadBackendDocumentIdsByTempId(
-      localUploadDraftsByTempId,
-    ),
-  });
-}
-
-function localUploadViewerDocumentIdByName(
-  viewerState: ViewerState,
-  name: string,
+function requirePreviewId(
+  harness: ReturnType<typeof renderLocalUploadActionsHarness>,
+  fileName: string,
 ): string {
-  const documentId = viewerState.openDocumentIds.find((viewerDocumentId) => {
-    const document = viewerState.documents[viewerDocumentId];
-    return document?.source === "local-upload" && document.name === name;
-  });
-  assert.ok(documentId, `Expected local upload preview named "${name}"`);
-  return documentId;
+  const previewId = previewIdByFileName(harness.getPreviewState(), fileName);
+  assert.ok(previewId, `Expected local upload preview named "${fileName}"`);
+  return previewId;
 }
 
-function assertNoViewerDocuments(viewerState: ViewerState): void {
-  assert.deepEqual(viewerState, {
-    activeDocumentId: null,
-    openDocumentIds: [],
-    documents: {},
+function assertNoLocalUploadPreview(
+  harness: ReturnType<typeof renderLocalUploadActionsHarness>,
+): void {
+  assert.deepEqual(harness.getPreviewState(), {
+    activePreviewId: null,
+    previewIds: [],
+    previewsById: {},
   });
 }
 
@@ -92,7 +75,7 @@ function assertQueriesNotInvalidated(
 
 test("openLocalDocument uses the upload target project for preview and upload state", async () => {
   const uploadRequests: RecordedFetchRequest[] = [];
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     getUploadProjectId: async () => "project-resolved",
     initialProjectId: "",
   });
@@ -122,32 +105,19 @@ test("openLocalDocument uses the upload target project for preview and upload st
       const result = await harness.controls.openLocalDocument(file);
       assert.equal(result, undefined);
       await waitFor(() => {
-        const openedDocumentId = localUploadViewerDocumentIdByName(
-          harness.getViewerState(),
-          "Resolved Upload.pdf",
-        );
+        const previewId = requirePreviewId(harness, "Resolved Upload.pdf");
         assert.equal(
-          backendDocumentIdForHarnessViewer(
-            harness.getViewerState(),
-            openedDocumentId,
-            harness.getLocalUploadDrafts(),
-          ),
+          harness.getLocalUploadDrafts()[previewId]?.backendDocumentId,
           "backend-resolved",
         );
       });
     },
   );
 
-  const openedDocumentId = localUploadViewerDocumentIdByName(
-    harness.getViewerState(),
-    "Resolved Upload.pdf",
-  );
-  const openedDocument = harness.getViewerState().documents[openedDocumentId];
-  assert.equal(openedDocument.source, "local-upload");
-  assert.equal(openedDocument.name, "Resolved Upload.pdf");
-  assert.equal(openedDocument.status, "loaded");
-  assert.equal(harness.getViewerState().activeDocumentId, openedDocumentId);
-  const draft = harness.getLocalUploadDrafts()[openedDocumentId];
+  const previewId = requirePreviewId(harness, "Resolved Upload.pdf");
+  assert.equal(harness.getPreviewState().activePreviewId, previewId);
+  assert.equal(harness.getPreviewState().previewsById[previewId]?.file, file);
+  const draft = harness.getLocalUploadDrafts()[previewId];
   assert.ok(draft);
   assert.equal(draft.file, file);
   assert.equal(draft.projectId, "project-resolved");
@@ -165,7 +135,6 @@ test("openLocalDocument uses the upload target project for preview and upload st
     cachedDocuments?.map((document) => document.id),
     ["backend-resolved"],
   );
-  assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-resolved"]);
   assert.equal(harness.projectDocumentsInvalidated("project-resolved"), true);
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
 });
@@ -173,7 +142,7 @@ test("openLocalDocument uses the upload target project for preview and upload st
 test("openLocalDocument stops before preview when no upload project is available", async () => {
   let fetchCalls = 0;
   const toastCount = toast.getToasts().length;
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     getUploadProjectId: async () => null,
     initialProjectId: "",
   });
@@ -192,15 +161,14 @@ test("openLocalDocument stops before preview when no upload project is available
   );
 
   assert.equal(fetchCalls, 0);
-  assertNoViewerDocuments(harness.getViewerState());
+  assertNoLocalUploadPreview(harness);
   assert.deepEqual(harness.getLocalUploadDrafts(), {});
-  assert.deepEqual(harness.selectedDocumentIds, []);
   assert.equal(toast.getToasts().length, toastCount);
 });
 
 test("openLocalDocument with an active project opens locally and syncs through local upload", async () => {
   const requests: RecordedFetchRequest[] = [];
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     initialProjectId: "project-active",
   });
   harness.seedProjectDocuments("project-active");
@@ -228,33 +196,19 @@ test("openLocalDocument with an active project opens locally and syncs through l
     async () => {
       await harness.controls.openLocalDocument(file);
       await waitFor(() => {
-        const openedDocumentId = localUploadViewerDocumentIdByName(
-          harness.getViewerState(),
-          "Active Upload.pdf",
-        );
+        const previewId = requirePreviewId(harness, "Active Upload.pdf");
         assert.equal(
-          backendDocumentIdForHarnessViewer(
-            harness.getViewerState(),
-            openedDocumentId,
-            harness.getLocalUploadDrafts(),
-          ),
+          harness.getLocalUploadDrafts()[previewId]?.backendDocumentId,
           "backend-active",
         );
       });
     },
   );
 
-  const openedDocumentId = localUploadViewerDocumentIdByName(
-    harness.getViewerState(),
-    "Active Upload.pdf",
-  );
-  const openedDocument = harness.getViewerState().documents[openedDocumentId];
-  assert.equal(openedDocument.source, "local-upload");
-  assert.equal(openedDocument.name, "Active Upload.pdf");
-  assert.equal(openedDocument.status, "loaded");
-  assert.equal(harness.getViewerState().activeDocumentId, openedDocumentId);
+  const previewId = requirePreviewId(harness, "Active Upload.pdf");
+  assert.equal(harness.getPreviewState().activePreviewId, previewId);
   assert.equal(
-    harness.getLocalUploadDrafts()[openedDocumentId]?.projectId,
+    harness.getLocalUploadDrafts()[previewId]?.projectId,
     "project-active",
   );
   assert.deepEqual(
@@ -274,7 +228,6 @@ test("openLocalDocument with an active project opens locally and syncs through l
   );
   assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
-  assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-active"]);
 });
 
 test("overlapping local uploads from one hook resolve out of order independently", async () => {
@@ -282,7 +235,7 @@ test("overlapping local uploads from one hook resolve out of order independently
     request: RecordedFetchRequest;
     response: ReturnType<typeof createDeferred<Response>>;
   }> = [];
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     initialProjectId: "project-active",
   });
   harness.seedProjectDocuments("project-active");
@@ -318,25 +271,15 @@ test("overlapping local uploads from one hook resolve out of order independently
       ]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
-      const firstViewerId = localUploadViewerDocumentIdByName(
-        harness.getViewerState(),
-        "First Upload.pdf",
-      );
-      const secondViewerId = localUploadViewerDocumentIdByName(
-        harness.getViewerState(),
-        "Second Upload.pdf",
-      );
+      const firstPreviewId = requirePreviewId(harness, "First Upload.pdf");
+      const secondPreviewId = requirePreviewId(harness, "Second Upload.pdf");
 
       uploadResponses[1].response.resolve(
         jsonResponse(documentFixture("backend-second")),
       );
       await waitFor(() =>
         assert.equal(
-          backendDocumentIdForHarnessViewer(
-            harness.getViewerState(),
-            secondViewerId,
-            harness.getLocalUploadDrafts(),
-          ),
+          harness.getLocalUploadDrafts()[secondPreviewId]?.backendDocumentId,
           "backend-second",
         ),
       );
@@ -346,11 +289,7 @@ test("overlapping local uploads from one hook resolve out of order independently
       );
       await waitFor(() =>
         assert.equal(
-          backendDocumentIdForHarnessViewer(
-            harness.getViewerState(),
-            firstViewerId,
-            harness.getLocalUploadDrafts(),
-          ),
+          harness.getLocalUploadDrafts()[firstPreviewId]?.backendDocumentId,
           "backend-first",
         ),
       );
@@ -370,16 +309,12 @@ test("overlapping local uploads from one hook resolve out of order independently
   );
   assert.equal(harness.projectDocumentsInvalidated("project-active"), true);
   assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
-  assert.deepEqual(harness.selectedDocumentIds.at(-1), [
-    "backend-first",
-    "backend-second",
-  ]);
 });
 
 test("overlapping local uploads still invalidate when one preview is stale", async () => {
   const uploadResponses: Array<ReturnType<typeof createDeferred<Response>>> =
     [];
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     initialProjectId: "project-active",
   });
   harness.seedProjectDocuments("project-active");
@@ -415,37 +350,19 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
       ]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
-      const firstViewerId = localUploadViewerDocumentIdByName(
-        harness.getViewerState(),
-        "First Upload.pdf",
-      );
-      const secondViewerId = localUploadViewerDocumentIdByName(
-        harness.getViewerState(),
-        "Second Upload.pdf",
-      );
+      const firstPreviewId = requirePreviewId(harness, "First Upload.pdf");
+      const secondPreviewId = requirePreviewId(harness, "Second Upload.pdf");
 
-      harness.setViewerState((current) =>
-        applyViewerClosedDocument(current, firstViewerId),
-      );
-      harness.forgetLocalUploadDraft(firstViewerId);
+      harness.closePreview(firstPreviewId);
 
       uploadResponses[1].resolve(
         jsonResponse(documentFixture("backend-second")),
       );
       await waitFor(() =>
         assert.equal(
-          backendDocumentIdForHarnessViewer(
-            harness.getViewerState(),
-            secondViewerId,
-            harness.getLocalUploadDrafts(),
-          ),
+          harness.getLocalUploadDrafts()[secondPreviewId]?.backendDocumentId,
           "backend-second",
         ),
-      );
-      assert.deepEqual(harness.selectedDocumentIds.at(-1), ["backend-second"]);
-      assert.equal(
-        harness.selectedDocumentIds.at(-1)?.includes(firstViewerId),
-        false,
       );
 
       uploadResponses[0].resolve(
@@ -454,12 +371,8 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
       await new Promise((resolve) => setTimeout(resolve, 0));
 
       assert.equal(
-        backendDocumentIdForHarnessViewer(
-          harness.getViewerState(),
-          firstViewerId,
-          harness.getLocalUploadDrafts(),
-        ),
-        null,
+        harness.getLocalUploadDrafts()[firstPreviewId]?.backendDocumentId,
+        undefined,
       );
     },
   );
@@ -482,7 +395,7 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
   t.after(() => {
     console.error = originalConsoleError;
   });
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     initialProjectId: "project-active",
   });
   const projectDocumentsKey = queryKeys.projectDocuments(
@@ -514,36 +427,18 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
     async () => {
       await harness.controls.openLocalDocument(file);
       await waitFor(() => {
-        localUploadViewerDocumentIdByName(
-          harness.getViewerState(),
-          "Failed Upload.pdf",
-        );
+        requirePreviewId(harness, "Failed Upload.pdf");
         assert.equal(toast.getToasts().length, toastCount + 1);
       });
     },
   );
 
-  const openedDocumentId = localUploadViewerDocumentIdByName(
-    harness.getViewerState(),
-    "Failed Upload.pdf",
-  );
-  const draft = harness.getLocalUploadDrafts()[openedDocumentId];
+  const previewId = requirePreviewId(harness, "Failed Upload.pdf");
+  const draft = harness.getLocalUploadDrafts()[previewId];
   assert.ok(draft);
   assert.equal(draft.file, file);
   assert.equal(draft.projectId, "project-active");
   assert.equal(draft.backendDocumentId, undefined);
-  const openedDocument = harness.getViewerState().documents[openedDocumentId];
-  assert.equal(openedDocument.source, "local-upload");
-  assert.equal(openedDocument.name, "Failed Upload.pdf");
-  assert.equal(openedDocument.status, "loaded");
-  assert.equal(
-    backendDocumentIdForHarnessViewer(
-      harness.getViewerState(),
-      openedDocumentId,
-      harness.getLocalUploadDrafts(),
-    ),
-    null,
-  );
   assert.equal(harness.projectDocumentsInvalidated("project-active"), false);
   assert.deepEqual(harness.queryClient.getQueryData(projectDocumentsKey), []);
   const uploadToast = lastToast();
@@ -557,7 +452,7 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
 test("openLocalDocument reports viewer readiness at the preview boundary", async () => {
   let fetchCalls = 0;
   const toastCount = toast.getToasts().length;
-  const harness = renderOpenLocalDocumentHarness({
+  const harness = renderLocalUploadActionsHarness({
     initialProjectId: "project-active",
     initialViewerReady: false,
   });
@@ -576,8 +471,67 @@ test("openLocalDocument reports viewer readiness at the preview boundary", async
   );
 
   assert.equal(fetchCalls, 0);
-  assertNoViewerDocuments(harness.getViewerState());
+  assertNoLocalUploadPreview(harness);
   assert.deepEqual(harness.getLocalUploadDrafts(), {});
   assert.equal(toast.getToasts().length, toastCount + 1);
-  assert.equal(lastToast().title, "PDF viewer is still initializing.");
+  const readinessToast = lastToast();
+  assert.equal(readinessToast.title, "Failed to open PDF");
+  assert.equal(readinessToast.description, "PDF viewer is still initializing.");
+});
+
+test("openLocalDocument reports local preview failures without upload side effects", async () => {
+  let fetchCalls = 0;
+  const toastCount = toast.getToasts().length;
+  const harness = renderLocalUploadActionsHarness({
+    initialProjectId: "project-active",
+    localPreviewOpenError: new Error("Viewer rejected local PDF"),
+  });
+  const file = new File(["pdf"], "Broken Local.pdf", {
+    type: "application/pdf",
+  });
+
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("fetch should not run");
+    },
+    async () => {
+      await harness.controls.openLocalDocument(file);
+    },
+  );
+
+  assert.equal(fetchCalls, 0);
+  assertNoLocalUploadPreview(harness);
+  assert.deepEqual(harness.getLocalUploadDrafts(), {});
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  const toastEntry = lastToast();
+  assert.equal(toastEntry.title, "Failed to open PDF");
+  assert.equal(toastEntry.description, "Viewer rejected local PDF");
+});
+
+test("openLocalDocument leaves no upload state when preview is no longer visible", async () => {
+  let fetchCalls = 0;
+  const toastCount = toast.getToasts().length;
+  const harness = renderLocalUploadActionsHarness({
+    initialProjectId: "project-active",
+    localPreviewVisible: false,
+  });
+  const file = new File(["pdf"], "Stale Preview.pdf", {
+    type: "application/pdf",
+  });
+
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("fetch should not run");
+    },
+    async () => {
+      await harness.controls.openLocalDocument(file);
+    },
+  );
+
+  assert.equal(fetchCalls, 0);
+  assertNoLocalUploadPreview(harness);
+  assert.deepEqual(harness.getLocalUploadDrafts(), {});
+  assert.equal(toast.getToasts().length, toastCount);
 });

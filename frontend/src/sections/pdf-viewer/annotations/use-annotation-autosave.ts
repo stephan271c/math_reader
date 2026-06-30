@@ -8,12 +8,11 @@ import {
   backendDocumentIdForViewerDocument,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import {
-  taskToPromise,
-  type AnnotationAutosaveCapabilities,
-  type AnnotationCapability,
-  type ExportCapability,
-} from "@/providers/pdf-viewer/embedpdf-capabilities";
+import type {
+  AnnotationAutosaveAdapterPort,
+  AnnotationAutosaveHandle,
+  PdfAnnotationEvent,
+} from "@/sections/pdf-viewer/adapter/types";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
@@ -25,7 +24,7 @@ const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
 } satisfies RefObject<Record<string, string>>;
 
 interface UseAnnotationAutosaveOptions {
-  annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
+  annotationAutosavePort: AnnotationAutosaveAdapterPort;
   apiUrl: string;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
@@ -35,25 +34,13 @@ interface UseAnnotationAutosaveOptions {
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
   viewerState: ViewerState;
-  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+  getViewerDocuments: () => ViewerState["documents"];
 }
 
 type AutosaveAttempt = {
   apiUrl: string;
   backendDocumentId: string;
   controller: AbortController;
-};
-
-type AutosaveScope = {
-  apiUrl: string;
-  backendDocumentId: string;
-};
-
-type AutosaveEntry = {
-  debounceTimer: number | null;
-  dirty: boolean;
-  failedScope: AutosaveScope | null;
-  saving: AutosaveAttempt | null;
 };
 
 type SaveAnnotatedPdfMutationVariables = {
@@ -96,15 +83,13 @@ function isSameBackendDocument(
 }
 
 async function saveAnnotatedPdfForViewerDocument({
-  annotation,
+  autosaveHandle,
   backendDocumentId,
-  exportApi,
   isCurrent,
   viewerDocumentId,
 }: {
-  annotation: AnnotationCapability;
+  autosaveHandle: AnnotationAutosaveHandle;
   backendDocumentId: string;
-  exportApi: ExportCapability;
   isCurrent: () => boolean;
   viewerDocumentId: string;
 }): Promise<File> {
@@ -114,15 +99,10 @@ async function saveAnnotatedPdfForViewerDocument({
     }
   };
 
-  const annotationScope = annotation.forDocument(viewerDocumentId);
-  if (annotationScope.commit) {
-    throwIfStale();
-    await taskToPromise(annotationScope.commit());
-  }
-
-  const exportScope = exportApi.forDocument?.(viewerDocumentId) ?? exportApi;
   throwIfStale();
-  const arrayBuffer = await taskToPromise(exportScope.saveAsCopy());
+  await autosaveHandle.commitAnnotations(viewerDocumentId);
+  throwIfStale();
+  const arrayBuffer = await autosaveHandle.exportAnnotatedPdf(viewerDocumentId);
   throwIfStale();
   const file = new File(
     [new Blob([arrayBuffer], { type: "application/pdf" })],
@@ -133,14 +113,14 @@ async function saveAnnotatedPdfForViewerDocument({
 }
 
 export function useAnnotationAutosave({
-  annotationAutosaveRef,
+  annotationAutosavePort,
   apiUrl,
   clearDocumentHighlights,
   highlightRefs,
   localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   restoreDocumentHighlights,
+  getViewerDocuments,
   viewerState,
-  viewerDocumentsRef,
 }: UseAnnotationAutosaveOptions) {
   const saveAnnotatedPdfMutation = useMutation({
     mutationFn: ({
@@ -154,95 +134,58 @@ export function useAnnotationAutosave({
       }),
     retry: false,
   });
-  const autosaveEntriesRef = useRef<Map<string, AutosaveEntry>>(new Map());
+  const debounceTimersRef = useRef<Map<string, number>>(new Map());
+  const dirtyDocumentIdsRef = useRef<Set<string>>(new Set());
+  const inFlightAttemptsRef = useRef<Map<string, AutosaveAttempt>>(new Map());
   const apiUrlRef = useRef(apiUrl);
-  const runAutosaveRef = useRef<
-    (viewerDocumentId: string, entry: AutosaveEntry) => void
-  >(() => undefined);
+  const runAutosaveRef = useRef<(viewerDocumentId: string) => void>(
+    () => undefined,
+  );
   apiUrlRef.current = apiUrl;
 
-  const clearEntryTimer = useCallback((entry: AutosaveEntry) => {
-    if (entry.debounceTimer !== null) {
-      window.clearTimeout(entry.debounceTimer);
-      entry.debounceTimer = null;
+  const clearDebounceTimer = useCallback((viewerDocumentId: string) => {
+    const timer = debounceTimersRef.current.get(viewerDocumentId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      debounceTimersRef.current.delete(viewerDocumentId);
     }
   }, []);
 
-  const abortEntrySave = useCallback((entry: AutosaveEntry) => {
-    entry.saving?.controller.abort();
+  const abortInFlightSave = useCallback((viewerDocumentId: string) => {
+    inFlightAttemptsRef.current.get(viewerDocumentId)?.controller.abort();
   }, []);
 
-  const getOrCreateEntry = useCallback((viewerDocumentId: string) => {
-    let entry = autosaveEntriesRef.current.get(viewerDocumentId);
-    if (!entry) {
-      entry = {
-        debounceTimer: null,
-        dirty: false,
-        failedScope: null,
-        saving: null,
-      };
-      autosaveEntriesRef.current.set(viewerDocumentId, entry);
+  const scheduleAutosave = useCallback((viewerDocumentId: string) => {
+    if (
+      !dirtyDocumentIdsRef.current.has(viewerDocumentId) ||
+      inFlightAttemptsRef.current.has(viewerDocumentId) ||
+      debounceTimersRef.current.has(viewerDocumentId)
+    ) {
+      return;
     }
-    return entry;
+
+    const timer = window.setTimeout(() => {
+      debounceTimersRef.current.delete(viewerDocumentId);
+      runAutosaveRef.current(viewerDocumentId);
+    }, ANNOTATION_AUTOSAVE_DELAY_MS);
+    debounceTimersRef.current.set(viewerDocumentId, timer);
   }, []);
-
-  const isBlockedForCurrentBackend = useCallback(
-    (entry: AutosaveEntry, viewerDocumentId: string) => {
-      if (!entry.failedScope) {
-        return false;
-      }
-      const currentBackendDocumentId = backendDocumentIdForViewerDocument(
-        viewerDocumentsRef.current[viewerDocumentId],
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      );
-      return (
-        apiUrlRef.current === entry.failedScope.apiUrl &&
-        currentBackendDocumentId === entry.failedScope.backendDocumentId
-      );
-    },
-    [localUploadBackendDocumentIdsRef, viewerDocumentsRef],
-  );
-
-  const scheduleAutosave = useCallback(
-    (viewerDocumentId: string) => {
-      const entry = autosaveEntriesRef.current.get(viewerDocumentId);
-      if (
-        !entry ||
-        !entry.dirty ||
-        entry.saving ||
-        isBlockedForCurrentBackend(entry, viewerDocumentId) ||
-        entry.debounceTimer !== null
-      ) {
-        return;
-      }
-
-      entry.debounceTimer = window.setTimeout(() => {
-        entry.debounceTimer = null;
-        runAutosaveRef.current(viewerDocumentId, entry);
-      }, ANNOTATION_AUTOSAVE_DELAY_MS);
-    },
-    [isBlockedForCurrentBackend],
-  );
 
   const runAutosave = useCallback(
-    async (viewerDocumentId: string, entry: AutosaveEntry) => {
+    async (viewerDocumentId: string) => {
       if (
-        entry.saving ||
-        !entry.dirty ||
-        isBlockedForCurrentBackend(entry, viewerDocumentId)
+        inFlightAttemptsRef.current.has(viewerDocumentId) ||
+        !dirtyDocumentIdsRef.current.has(viewerDocumentId)
       ) {
         return;
       }
-      const capabilities = annotationAutosaveRef.current;
-      if (!capabilities) {
+      const autosaveHandle = annotationAutosavePort.getAutosaveHandle();
+      if (!autosaveHandle) {
         return;
       }
 
       const backendDocumentId = backendDocumentIdForViewerDocument(
-        viewerDocumentsRef.current[viewerDocumentId],
+        getViewerDocuments()[viewerDocumentId],
         {
           localUploadBackendDocumentIds:
             localUploadBackendDocumentIdsRef.current,
@@ -258,24 +201,24 @@ export function useAnnotationAutosave({
         controller: new AbortController(),
       };
       const isCurrent = () =>
-        autosaveEntriesRef.current.get(viewerDocumentId) === entry &&
+        inFlightAttemptsRef.current.get(viewerDocumentId) === attempt &&
         apiUrlRef.current === attempt.apiUrl &&
         isSameBackendDocument(
-          viewerDocumentsRef.current,
+          getViewerDocuments(),
           localUploadBackendDocumentIdsRef.current,
           viewerDocumentId,
           attempt.backendDocumentId,
         );
 
-      clearEntryTimer(entry);
-      abortEntrySave(entry);
-      entry.saving = attempt;
-      entry.dirty = false;
-      entry.failedScope = null;
+      clearDebounceTimer(viewerDocumentId);
+      abortInFlightSave(viewerDocumentId);
+      inFlightAttemptsRef.current.set(viewerDocumentId, attempt);
+      dirtyDocumentIdsRef.current.delete(viewerDocumentId);
 
       const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
       const clearedTransientHighlights = transientRefs.length > 0;
       let savedCurrentAttempt = false;
+      let canceledOrStale = false;
 
       try {
         if (clearedTransientHighlights) {
@@ -289,9 +232,8 @@ export function useAnnotationAutosave({
         }
 
         const file = await saveAnnotatedPdfForViewerDocument({
-          annotation: capabilities.annotation,
+          autosaveHandle,
           backendDocumentId: attempt.backendDocumentId,
-          exportApi: capabilities.exportApi,
           isCurrent,
           viewerDocumentId,
         });
@@ -316,98 +258,93 @@ export function useAnnotationAutosave({
           attempt.controller.signal.aborted ||
           !isCurrent()
         ) {
+          canceledOrStale = true;
           return;
         }
 
-        const hadLaterEdit = entry.dirty;
-        entry.dirty = true;
         const message = saveFailureMessage(error);
-        if (!hadLaterEdit) {
-          entry.failedScope = {
-            apiUrl: attempt.apiUrl,
-            backendDocumentId: attempt.backendDocumentId,
-          };
-        }
         logApiError("Failed to save document annotations", error);
         toast.error("Annotation save failed", { description: message });
       } finally {
-        const sameEntry =
-          autosaveEntriesRef.current.get(viewerDocumentId) === entry;
+        const sameAttempt =
+          inFlightAttemptsRef.current.get(viewerDocumentId) === attempt;
         const stillCurrent = isCurrent();
         if (clearedTransientHighlights && stillCurrent) {
           restoreDocumentHighlights(viewerDocumentId, transientRefs);
         }
-        if (!sameEntry) {
+        if (!sameAttempt) {
           return;
         }
 
-        if (entry.saving === attempt) {
-          entry.saving = null;
-        }
-
-        if (!savedCurrentAttempt) {
-          entry.dirty = true;
-        } else if (!entry.dirty) {
-          entry.failedScope = null;
+        inFlightAttemptsRef.current.delete(viewerDocumentId);
+        if (!savedCurrentAttempt && canceledOrStale) {
+          dirtyDocumentIdsRef.current.add(viewerDocumentId);
         }
 
         const hasCurrentBackendDocumentId = Boolean(
           backendDocumentIdForViewerDocument(
-            viewerDocumentsRef.current[viewerDocumentId],
+            getViewerDocuments()[viewerDocumentId],
             {
               localUploadBackendDocumentIds:
                 localUploadBackendDocumentIdsRef.current,
             },
           ),
         );
-        if (entry.dirty && hasCurrentBackendDocumentId) {
+        if (
+          dirtyDocumentIdsRef.current.has(viewerDocumentId) &&
+          hasCurrentBackendDocumentId
+        ) {
           scheduleAutosave(viewerDocumentId);
         }
       }
     },
     [
-      abortEntrySave,
-      annotationAutosaveRef,
+      abortInFlightSave,
+      annotationAutosavePort,
       clearDocumentHighlights,
-      clearEntryTimer,
+      clearDebounceTimer,
       highlightRefs,
-      isBlockedForCurrentBackend,
       localUploadBackendDocumentIdsRef,
       restoreDocumentHighlights,
       scheduleAutosave,
       saveAnnotatedPdfMutation,
-      viewerDocumentsRef,
+      getViewerDocuments,
     ],
   );
 
-  runAutosaveRef.current = (viewerDocumentId, entry) => {
-    void runAutosave(viewerDocumentId, entry);
+  runAutosaveRef.current = (viewerDocumentId) => {
+    void runAutosave(viewerDocumentId);
   };
 
   const clearAutosaveTimers = useCallback(() => {
-    for (const entry of autosaveEntriesRef.current.values()) {
-      abortEntrySave(entry);
-      clearEntryTimer(entry);
+    for (const viewerDocumentId of debounceTimersRef.current.keys()) {
+      clearDebounceTimer(viewerDocumentId);
     }
-    autosaveEntriesRef.current.clear();
-  }, [abortEntrySave, clearEntryTimer]);
+    for (const attempt of inFlightAttemptsRef.current.values()) {
+      attempt.controller.abort();
+    }
+    dirtyDocumentIdsRef.current.clear();
+    inFlightAttemptsRef.current.clear();
+  }, [clearDebounceTimer]);
 
   const clearAnnotationAutosaveState = useCallback(
     (documentId: string) => {
-      const entry = autosaveEntriesRef.current.get(documentId);
-      if (!entry) {
-        return;
-      }
-      abortEntrySave(entry);
-      clearEntryTimer(entry);
-      autosaveEntriesRef.current.delete(documentId);
+      abortInFlightSave(documentId);
+      clearDebounceTimer(documentId);
+      dirtyDocumentIdsRef.current.delete(documentId);
+      inFlightAttemptsRef.current.delete(documentId);
     },
-    [abortEntrySave, clearEntryTimer],
+    [abortInFlightSave, clearDebounceTimer],
   );
 
   useEffect(() => {
     const openDocumentIds = new Set(viewerState.openDocumentIds);
-    for (const viewerDocumentId of autosaveEntriesRef.current.keys()) {
+    const trackedDocumentIds = new Set([
+      ...dirtyDocumentIdsRef.current,
+      ...debounceTimersRef.current.keys(),
+      ...inFlightAttemptsRef.current.keys(),
+    ]);
+    for (const viewerDocumentId of trackedDocumentIds) {
       if (!openDocumentIds.has(viewerDocumentId)) {
         clearAnnotationAutosaveState(viewerDocumentId);
       }
@@ -418,73 +355,81 @@ export function useAnnotationAutosave({
 
   const markDocumentAnnotationsDirty = useCallback(
     (viewerDocumentId: string) => {
-      if (!annotationAutosaveRef.current) return;
-      const entry = getOrCreateEntry(viewerDocumentId);
-      entry.dirty = true;
-      entry.failedScope = null;
-      clearEntryTimer(entry);
-      if (entry.saving) {
+      if (!annotationAutosavePort.getAutosaveHandle()) return;
+      dirtyDocumentIdsRef.current.add(viewerDocumentId);
+      clearDebounceTimer(viewerDocumentId);
+      if (inFlightAttemptsRef.current.has(viewerDocumentId)) {
         return;
       }
       scheduleAutosave(viewerDocumentId);
     },
-    [
-      annotationAutosaveRef,
-      clearEntryTimer,
-      getOrCreateEntry,
-      scheduleAutosave,
-    ],
+    [annotationAutosavePort, clearDebounceTimer, scheduleAutosave],
+  );
+
+  const handleAnnotationEvent = useCallback(
+    (event: PdfAnnotationEvent, fallbackDocumentId?: string | null) => {
+      if (event.type === "loaded") return;
+      const custom =
+        event.annotation?.custom ?? event.annotation?.object?.custom;
+      if (custom?.transient) return;
+      const eventDocumentId = event.documentId ?? fallbackDocumentId;
+      if (!eventDocumentId) return;
+      markDocumentAnnotationsDirty(eventDocumentId);
+    },
+    [markDocumentAnnotationsDirty],
   );
 
   useEffect(() => {
-    for (const [viewerDocumentId, entry] of autosaveEntriesRef.current) {
-      const currentBackendDocumentId = backendDocumentIdForViewerDocument(
-        viewerDocumentsRef.current[viewerDocumentId],
+    const currentBackendDocumentIdFor = (viewerDocumentId: string) =>
+      backendDocumentIdForViewerDocument(
+        getViewerDocuments()[viewerDocumentId],
         {
           localUploadBackendDocumentIds:
             localUploadBackendDocumentIdsRef.current,
         },
       );
-      if (
-        entry.saving &&
-        (entry.saving.apiUrl !== apiUrlRef.current ||
-          entry.saving.backendDocumentId !== currentBackendDocumentId)
-      ) {
-        abortEntrySave(entry);
-      }
 
-      if (!entry.dirty || entry.saving || entry.debounceTimer !== null) {
+    for (const [viewerDocumentId, attempt] of inFlightAttemptsRef.current) {
+      const currentBackendDocumentId =
+        currentBackendDocumentIdFor(viewerDocumentId);
+      if (
+        attempt.apiUrl !== apiUrlRef.current ||
+        attempt.backendDocumentId !== currentBackendDocumentId
+      ) {
+        abortInFlightSave(viewerDocumentId);
+      }
+    }
+
+    for (const viewerDocumentId of dirtyDocumentIdsRef.current) {
+      const currentBackendDocumentId = backendDocumentIdForViewerDocument(
+        getViewerDocuments()[viewerDocumentId],
+        {
+          localUploadBackendDocumentIds:
+            localUploadBackendDocumentIdsRef.current,
+        },
+      );
+
+      if (
+        !currentBackendDocumentId ||
+        inFlightAttemptsRef.current.has(viewerDocumentId) ||
+        debounceTimersRef.current.has(viewerDocumentId)
+      ) {
         continue;
       }
 
-      if (entry.failedScope) {
-        if (
-          !currentBackendDocumentId ||
-          (entry.failedScope.apiUrl === apiUrlRef.current &&
-            entry.failedScope.backendDocumentId === currentBackendDocumentId)
-        ) {
-          continue;
-        }
-        entry.failedScope = null;
-      }
-
-      if (currentBackendDocumentId) {
-        scheduleAutosave(viewerDocumentId);
-      }
+      scheduleAutosave(viewerDocumentId);
     }
   }, [
-    abortEntrySave,
+    abortInFlightSave,
     apiUrl,
     localUploadBackendDocumentIdsRef,
     scheduleAutosave,
-    viewerDocumentsRef,
+    getViewerDocuments,
     viewerState.documents,
   ]);
 
   return {
-    clearAnnotationAutosaveState,
-    clearAutosaveTimers,
-    scheduleAnnotationAutosave: markDocumentAnnotationsDirty,
+    handleAnnotationEvent,
   };
 }
 

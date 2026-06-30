@@ -34,6 +34,7 @@ export type ProjectControls = {
 
 export type RouteControls = {
   setApiUrl: (nextApiUrl: string) => void;
+  setThreadId: (nextThreadId: string | null) => void;
 };
 
 export type RuntimeControls = {
@@ -251,14 +252,18 @@ function RouteProbe({
   onControls: (controls: RouteControls) => void;
 }) {
   const [, setApiUrl] = useQueryState("apiUrl");
+  const [, setThreadId] = useQueryState("threadId");
 
   useEffect(() => {
     onControls({
       setApiUrl: (nextApiUrl) => {
         void setApiUrl(nextApiUrl);
       },
+      setThreadId: (nextThreadId) => {
+        void setThreadId(nextThreadId);
+      },
     });
-  }, [onControls, setApiUrl]);
+  }, [onControls, setApiUrl, setThreadId]);
 
   return null;
 }
@@ -310,7 +315,7 @@ export function ChatRuntimeTestHarness({
   pdfActions = pdfViewerActions,
   queryClient,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   initialSearchParams: string;
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfActions?: PdfViewerActionsContextValue;
@@ -327,22 +332,32 @@ export function ChatRuntimeTestHarness({
     [queryClient],
   );
 
+  // eslint-disable-next-line react/no-children-prop
   return createElement(NuqsTestingAdapter, {
-    children: createElement(QueryClientProvider, {
-      children: createElement(SearchParamsContext.Provider, {
-        children: createElement(
+    children: createElement(
+      QueryClientProvider,
+      {
+        client: queryClient,
+      },
+      createElement(
+        SearchParamsContext.Provider,
+        {
+          value: searchParams,
+        },
+        createElement(
           VisibleRuntimeFragment,
           null,
           createElement(ProjectWorkspaceSyncProbe),
-          createElement(PdfViewerActionsContext.Provider, {
+          createElement(
+            PdfViewerActionsContext.Provider,
+            {
+              value: pdfActions,
+            },
             children,
-            value: pdfActions,
-          }),
+          ),
         ),
-        value: searchParams,
-      }),
-      client: queryClient,
-    }),
+      ),
+    ),
     hasMemory: true,
     onUrlUpdate: (event) => {
       setSearchParams(new URLSearchParams(event.searchParams));
@@ -357,7 +372,9 @@ function ProjectWorkspaceSyncProbe() {
   return null;
 }
 
-export function createQueryClient(initialData: InitialWorkspaceData): QueryClient {
+export function createQueryClient(
+  initialData: InitialWorkspaceData,
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
@@ -390,8 +407,15 @@ export function renderRuntime({
   queryClient: QueryClient;
 }) {
   return render(
-    createElement(ChatRuntimeTestHarness, {
-      children: createElement(
+    createElement(
+      ChatRuntimeTestHarness,
+      {
+        initialSearchParams,
+        onUrlUpdate,
+        pdfActions,
+        queryClient,
+      },
+      createElement(
         RuntimeTestFragment,
         null,
         createElement(ProjectProbe, { onControls: onProjectControls }),
@@ -401,11 +425,7 @@ export function renderRuntime({
           onSnapshot: onRuntimeSnapshot,
         }),
       ),
-      initialSearchParams,
-      onUrlUpdate,
-      pdfActions,
-      queryClient,
-    }),
+    ),
   );
 }
 

@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "./pdf-viewer/types";
+} from "@/providers/pdf-viewer/types";
 import {
   createAutosaveHarness,
   createDeferred,
@@ -17,14 +17,14 @@ import {
   installWindowTimers,
   lastToast,
   waitFor,
-} from "./pdf-viewer-autosave-test-utils";
+} from "./autosave-test-utils";
 
 test("annotation autosave successful save commits, exports, and uploads the viewer document", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
   let committedDocumentId: string | null = null;
   let exportedDocumentId: string | null = null;
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     annotation: {
       forDocument: (documentId) => {
         committedDocumentId = documentId;
@@ -47,7 +47,7 @@ test("annotation autosave successful save commits, exports, and uploads the view
     },
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await waitFor(() => {
@@ -67,7 +67,7 @@ test("annotation autosave replays a change captured during an active save", asyn
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
   const commit = createDeferred();
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     annotation: {
       forDocument: () => ({
         commit: () => ({ toPromise: () => commit.promise }),
@@ -79,12 +79,11 @@ test("annotation autosave replays a change captured during an active save", asyn
     },
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  controls.scheduleAnnotationAutosave("doc-1");
-  assert.equal(timers.pendingTimerCount(), 0);
+  emitDirtyAnnotationEvent();
 
   await act(async () => {
     commit.resolve();
@@ -92,15 +91,12 @@ test("annotation autosave replays a change captured during an active save", asyn
   });
   await waitFor(() => {
     assert.equal(calls.length, 1);
-    assert.equal(timers.pendingTimerCount(), 1);
   });
   await act(async () => {
-    timers.flushAutosaveTimer();
+    await waitFor(() => timers.flushAutosaveTimer());
     await Promise.resolve();
   });
   await waitFor(() => assert.equal(calls.length, 2));
-
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
 test("annotation autosave retries a failed save once when a new edit arrives in flight", async (t) => {
@@ -111,7 +107,7 @@ test("annotation autosave retries a failed save once when a new edit arrives in 
   );
   const commit = createDeferred();
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     annotation: {
       forDocument: () => ({
         commit: () => ({ toPromise: () => commit.promise }),
@@ -123,51 +119,48 @@ test("annotation autosave retries a failed save once when a new edit arrives in 
     },
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  controls.scheduleAnnotationAutosave("doc-1");
-  assert.equal(timers.pendingTimerCount(), 0);
+  emitDirtyAnnotationEvent();
   commit.resolve();
 
   await waitFor(() => {
     assert.equal(calls.length, 1);
     assert.equal(autosaveErrors.callCount(), 1);
-    assert.equal(timers.pendingTimerCount(), 1);
   });
 
-  timers.flushAutosaveTimer();
+  await waitFor(() => timers.flushAutosaveTimer());
   await waitFor(() => {
     assert.equal(calls.length, 2);
     assert.equal(autosaveErrors.callCount(), 2);
   });
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
 test("annotation autosave waits for a local upload to gain a backend id", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
-  const { controls, setUploadStatus } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent, setUploadStatus } = createAutosaveHarness({
     uploadState: "uploading",
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(calls.length, 0);
-  assert.equal(timers.pendingTimerCount(), 0);
 
-  setUploadStatus("synced");
-  assert.equal(timers.pendingTimerCount(), 1);
-  timers.flushAutosaveTimer();
+  await act(async () => {
+    setUploadStatus("synced");
+    await Promise.resolve();
+  });
+  await waitFor(() => timers.flushAutosaveTimer());
 
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave failure stays dirty and a later save can recover", async (t) => {
+test("annotation autosave failed save is visible and a later change can recover", async (t) => {
   const timers = installWindowTimers(t);
   let fail = true;
   const calls = installAnnotationSaveFetch(t, (callCount) => {
@@ -184,9 +177,9 @@ test("annotation autosave failure stays dirty and a later save can recover", asy
     );
   });
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
-  const { controls } = createAutosaveHarness();
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness();
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await waitFor(() => {
@@ -194,14 +187,11 @@ test("annotation autosave failure stays dirty and a later save can recover", asy
     assert.equal(autosaveErrors.callCount(), 1);
   });
   assert.equal(lastToast()?.title, "Annotation save failed");
-  assert.equal(timers.pendingTimerCount(), 0);
 
   fail = false;
-  controls.scheduleAnnotationAutosave("doc-1");
-  assert.equal(timers.pendingTimerCount(), 1);
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await waitFor(() => assert.equal(calls.length, 2));
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
 test("late autosave completion after upload failure is stale and does not toast or restore highlights", async (t) => {
@@ -212,7 +202,7 @@ test("late autosave completion after upload failure is stale and does not toast 
   const toastCount = toast.getToasts().length;
   const clearedTargets: ClearDocumentHighlightsTarget[] = [];
   const restoredDocumentIds: string[] = [];
-  const { controls, setUploadStatus } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent, setUploadStatus } = createAutosaveHarness({
     annotation: {
       forDocument: () => ({
         commit: () => ({ toPromise: () => commit.promise }),
@@ -233,7 +223,7 @@ test("late autosave completion after upload failure is stale and does not toast 
     },
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await waitFor(() =>
     assert.deepEqual(clearedTargets, [
@@ -241,7 +231,10 @@ test("late autosave completion after upload failure is stale and does not toast 
     ]),
   );
 
-  setUploadStatus("error");
+  await act(async () => {
+    setUploadStatus("error");
+    await Promise.resolve();
+  });
   commit.resolve();
 
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -249,7 +242,6 @@ test("late autosave completion after upload failure is stale and does not toast 
   assert.deepEqual(restoredDocumentIds, []);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
 test("annotation autosave aborts an in-flight upload after backend remap", async (t) => {
@@ -259,6 +251,16 @@ test("annotation autosave aborts an in-flight upload after backend remap", async
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     uploadSignals.push(request.signal);
+    if (uploadSignals.length === 2) {
+      return new Response(
+        JSON.stringify({
+          annotation_revision: 2,
+          document_id: "backend-doc-2",
+          has_annotated_pdf: true,
+        }),
+        { headers: { "content-type": "application/json" }, status: 200 },
+      );
+    }
     return new Promise<Response>((_resolve, reject) => {
       request.signal.addEventListener("abort", () => {
         reject(new DOMException("Aborted", "AbortError"));
@@ -269,20 +271,22 @@ test("annotation autosave aborts an in-flight upload after backend remap", async
     globalThis.fetch = originalFetch;
   });
 
-  const { controls, replaceCurrentDocument } = createAutosaveHarness();
+  const { emitDirtyAnnotationEvent, replaceCurrentDocument } =
+    createAutosaveHarness();
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await waitFor(() => assert.equal(uploadSignals.length, 1));
 
   await act(async () => {
     replaceCurrentDocument("backend-doc-2");
-    await Promise.resolve();
+    await waitFor(() => {
+      assert.equal(uploadSignals[0].aborted, true);
+    });
   });
-
-  await waitFor(() => {
-    assert.equal(uploadSignals[0].aborted, true);
-    assert.equal(timers.pendingTimerCount(), 1);
+  await act(async () => {
+    await waitFor(() => timers.flushAutosaveTimer());
+    await waitFor(() => assert.equal(uploadSignals.length, 2));
   });
 });
 
@@ -317,24 +321,23 @@ test("annotation autosave aborts an in-flight upload after API URL change and re
     globalThis.fetch = originalFetch;
   });
 
-  const { controls, setApiUrl } = createAutosaveHarness();
+  const { emitDirtyAnnotationEvent, setApiUrl } = createAutosaveHarness();
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await waitFor(() => assert.equal(uploadSignals.length, 1));
 
-  setApiUrl("http://api.next");
-
-  await waitFor(() => {
-    assert.equal(uploadSignals[0].aborted, true);
-    assert.equal(timers.pendingTimerCount(), 1);
+  await act(async () => {
+    setApiUrl("http://api.next");
+    await waitFor(() => {
+      assert.equal(uploadSignals[0].aborted, true);
+    });
   });
 
-  timers.flushAutosaveTimer();
+  await waitFor(() => timers.flushAutosaveTimer());
 
   await waitFor(() => {
     assert.equal(uploadUrls.length, 2);
-    assert.equal(timers.pendingTimerCount(), 0);
   });
   assert.equal(
     uploadUrls[0],
@@ -348,7 +351,7 @@ test("annotation autosave aborts an in-flight upload after API URL change and re
   assert.equal(toast.getToasts().length, toastCount);
 });
 
-test("clearing annotation autosave state suppresses stale close completion side effects", async (t) => {
+test("closing a viewer document suppresses stale autosave completion side effects", async (t) => {
   const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
   const commit = createDeferred();
@@ -356,28 +359,29 @@ test("clearing annotation autosave state suppresses stale close completion side 
   const toastCount = toast.getToasts().length;
   const clearedTargets: ClearDocumentHighlightsTarget[] = [];
   const restoredDocumentIds: string[] = [];
-  const { controls } = createAutosaveHarness({
-    annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
-        createAnnotation: () => ({}),
-      }),
-    },
-    clearDocumentHighlights: (target) => {
-      clearedTargets.push(target);
-    },
-    exportApi: {
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
-    },
-    highlightRefs: {
-      "doc-1": [{} as ViewerHighlightAnnotationRef],
-    },
-    restoreDocumentHighlights: (documentId) => {
-      restoredDocumentIds.push(documentId);
-    },
-  });
+  const { closeViewerDocument, emitDirtyAnnotationEvent } =
+    createAutosaveHarness({
+      annotation: {
+        forDocument: () => ({
+          commit: () => ({ toPromise: () => commit.promise }),
+          createAnnotation: () => ({}),
+        }),
+      },
+      clearDocumentHighlights: (target) => {
+        clearedTargets.push(target);
+      },
+      exportApi: {
+        saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
+      },
+      highlightRefs: {
+        "doc-1": [{} as ViewerHighlightAnnotationRef],
+      },
+      restoreDocumentHighlights: (documentId) => {
+        restoredDocumentIds.push(documentId);
+      },
+    });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await waitFor(() =>
     assert.deepEqual(clearedTargets, [
@@ -385,7 +389,10 @@ test("clearing annotation autosave state suppresses stale close completion side 
     ]),
   );
 
-  controls.clearAnnotationAutosaveState("doc-1");
+  await act(async () => {
+    closeViewerDocument("doc-1");
+    await Promise.resolve();
+  });
   commit.resolve();
 
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -393,10 +400,9 @@ test("clearing annotation autosave state suppresses stale close completion side 
   assert.deepEqual(restoredDocumentIds, []);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("clearing autosave timers aborts project/API reset uploads without completion side effects", async (t) => {
+test("unmounting autosave aborts uploads without completion side effects", async (t) => {
   const timers = installWindowTimers(t);
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const toastCount = toast.getToasts().length;
@@ -415,18 +421,20 @@ test("clearing autosave timers aborts project/API reset uploads without completi
     globalThis.fetch = originalFetch;
   });
 
-  const { controls } = createAutosaveHarness();
+  const { emitDirtyAnnotationEvent, unmount } = createAutosaveHarness();
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
   await waitFor(() => assert.equal(uploadSignals.length, 1));
 
-  controls.clearAutosaveTimers();
+  await act(async () => {
+    unmount();
+    await Promise.resolve();
+  });
 
   await waitFor(() => assert.equal(uploadSignals[0].aborted, true));
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
 test("annotation autosave restores transient highlights after a current save", async (t) => {
@@ -438,7 +446,7 @@ test("annotation autosave restores transient highlights after a current save", a
     documentId: string;
     refs: ViewerHighlightAnnotationRef[];
   }> = [];
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     clearDocumentHighlights: (target) => {
       clearedTargets.push(target);
     },
@@ -450,7 +458,7 @@ test("annotation autosave restores transient highlights after a current save", a
     },
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await waitFor(() => assert.equal(calls.length, 1));

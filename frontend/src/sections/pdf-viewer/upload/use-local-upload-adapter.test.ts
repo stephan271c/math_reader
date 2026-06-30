@@ -4,11 +4,9 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
 import {
-  createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { createRef } from "@/providers/pdf-viewer-test-utils";
 import { useLocalUploadAdapter } from "./use-local-upload-adapter";
 import type { LocalUploadAdapterPort } from "./use-local-upload-actions";
 
@@ -30,19 +28,18 @@ function renderAdapterHarness(options: {
   viewerState?: ViewerState;
 }): LocalUploadAdapterPort {
   let adapter!: LocalUploadAdapterPort;
-  const viewerStateRef = createRef<ViewerState>(
+  const viewerState =
     options.viewerState ?? {
       activeDocumentId: null,
       openDocumentIds: [],
       documents: {},
-    },
-  );
+    };
 
   function Harness() {
     adapter = useLocalUploadAdapter({
+      getViewerState: () => viewerState,
       openLocalBuffer:
         options.openLocalBuffer ?? (async ({ tempId }) => tempId),
-      viewerStateRef,
     });
     return null;
   }
@@ -110,36 +107,4 @@ test("local upload adapter propagates user-visible preview open failures", async
       }),
     { message: "Viewer rejected local PDF" },
   );
-});
-
-test("local upload adapter resolves selected documents from public viewer state", () => {
-  const adapter = renderAdapterHarness({
-    viewerState: {
-      activeDocumentId: "viewer-temp",
-      openDocumentIds: ["backend-doc", "viewer-temp"],
-      documents: {
-        "backend-doc": createProjectViewerDocumentSnapshot({
-          id: "backend-doc",
-          name: "Backend.pdf",
-          status: "loaded",
-          error: null,
-        }),
-        "viewer-temp": createLocalUploadViewerDocumentSnapshot({
-          viewerId: "viewer-temp",
-          name: "Local.pdf",
-          status: "loaded",
-          error: null,
-        }),
-      },
-    },
-  });
-
-  const selectedDocumentIds = adapter.resolveSelectedDocumentIds({
-    localUploadBackendDocumentIds: { "viewer-temp": "uploaded-backend-doc" },
-  });
-
-  assert.deepEqual(selectedDocumentIds, [
-    "backend-doc",
-    "uploaded-backend-doc",
-  ]);
 });

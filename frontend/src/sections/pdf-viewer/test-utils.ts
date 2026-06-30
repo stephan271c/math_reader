@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import type { PdfViewerActionsContextValue } from "./pdf-viewer/types";
+import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
 
 export function createRef<T>(current: T): RefObject<T> {
   return { current };

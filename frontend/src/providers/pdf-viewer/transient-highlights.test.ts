@@ -7,7 +7,7 @@ import {
   buildRestoredTransientHighlight,
   buildTransientHighlightsFromRegions,
   TRANSIENT_HIGHLIGHT_CONTENTS,
-} from "./transient-highlights";
+} from "@/sections/pdf-viewer/highlights/transient-highlights";
 import type { ViewerHighlightAnnotationRef } from "./types";
 
 function sequenceIdFactory(...ids: string[]): () => string {

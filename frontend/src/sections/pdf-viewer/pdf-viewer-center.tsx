@@ -6,7 +6,7 @@ import { FileText, PanelsTopLeft } from "lucide-react";
 import { toast } from "sonner";
 
 import { ChatAnchorOverlay } from "@/sections/pdf-viewer/pdf-chat-anchor-overlay";
-import { usePdfViewer } from "@/providers/PdfViewer";
+import { usePdfViewerActions, usePdfViewerState } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
 
 const viewerConfig: PDFViewerConfig = {
@@ -48,13 +48,15 @@ export function PdfViewerCenter() {
   const { projectId } = useProject();
   const {
     currentPageByDocument,
-    setDocumentCurrentPage,
     viewerKey,
     viewerRef,
     viewerState,
+  } = usePdfViewerState();
+  const {
     onViewerReady,
     openLocalDocument,
-  } = usePdfViewer();
+    setDocumentCurrentPage,
+  } = usePdfViewerActions();
 
   useEffect(() => {
     if (process.env.NEXT_PUBLIC_E2E !== "1") return;

@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import {
@@ -13,7 +13,7 @@ import {
 
 interface UseWorkspacePersistenceOptions {
   currentPageByDocument: Record<string, number>;
-  hydratedProjectRef: RefObject<string | null>;
+  isWorkspaceHydrated: boolean;
   localUploadBackendDocumentIds?: Record<string, string>;
   projectDocuments: DocumentRead[];
   projectId: string;
@@ -38,7 +38,7 @@ export function createWorkspacePreferencesFromViewerState({
   viewerState,
 }: Omit<
   UseWorkspacePersistenceOptions,
-  "hydratedProjectRef" | "projectId"
+  "isWorkspaceHydrated" | "projectId"
 >): ProjectWorkspacePreferences {
   const validDocumentIds = new Set(
     projectDocuments.map((document) => document.id),
@@ -93,7 +93,7 @@ export function createWorkspacePreferencesFromViewerState({
 
 export function useWorkspacePersistence({
   currentPageByDocument,
-  hydratedProjectRef,
+  isWorkspaceHydrated,
   localUploadBackendDocumentIds,
   projectDocuments,
   projectId,
@@ -104,7 +104,7 @@ export function useWorkspacePersistence({
   );
 
   useEffect(() => {
-    if (!projectId || hydratedProjectRef.current !== projectId) {
+    if (!projectId || !isWorkspaceHydrated) {
       return;
     }
 
@@ -119,7 +119,7 @@ export function useWorkspacePersistence({
     );
   }, [
     currentPageByDocument,
-    hydratedProjectRef,
+    isWorkspaceHydrated,
     localUploadBackendDocumentIds,
     projectDocuments,
     projectId,

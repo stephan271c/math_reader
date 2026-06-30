@@ -13,42 +13,47 @@ import {
   installWindowTimers,
   lastToast,
   waitFor,
-} from "./pdf-viewer-autosave-test-utils";
+} from "./autosave-test-utils";
 
-test("annotation autosave hook does not expose a direct save operation", () => {
+test("annotation autosave hook only exposes annotation event handling", () => {
   const { controls } = createAutosaveHarness();
 
+  assert.deepEqual(Object.keys(controls), ["handleAnnotationEvent"]);
   assert.equal("saveDocumentAnnotations" in controls, false);
 });
 
-test("annotation autosave scheduler ignores missing export capability", (t) => {
-  const timers = installWindowTimers(t);
+test("annotation autosave ignores dirty events without export capability", async (t) => {
+  installWindowTimers(t);
+  const calls = installAnnotationSaveFetch(t);
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const toastCount = toast.getToasts().length;
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     exportApi: null,
     uploadState: "synced",
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
+  await Promise.resolve();
 
-  assert.equal(timers.pendingTimerCount(), 0);
+  assert.equal(calls.length, 0);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
 
-test("annotation autosave scheduler ignores missing annotation capability", (t) => {
-  const timers = installWindowTimers(t);
+test("annotation autosave ignores dirty events without annotation capability", async (t) => {
+  installWindowTimers(t);
+  const calls = installAnnotationSaveFetch(t);
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const toastCount = toast.getToasts().length;
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     annotation: null,
     uploadState: "synced",
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
+  await Promise.resolve();
 
-  assert.equal(timers.pendingTimerCount(), 0);
+  assert.equal(calls.length, 0);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -57,25 +62,44 @@ test("annotation autosave schedules after validated capabilities become availabl
   const timers = installWindowTimers(t);
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const calls = installAnnotationSaveFetch(t);
-  const { annotationAutosaveRef, controls } = createAutosaveHarness({
-    exportApi: null,
-    uploadState: "synced",
-  });
+  const { annotationAutosaveRef, emitDirtyAnnotationEvent } =
+    createAutosaveHarness({
+      exportApi: null,
+      uploadState: "synced",
+    });
 
-  controls.scheduleAnnotationAutosave("doc-1");
-
-  assert.equal(timers.pendingTimerCount(), 0);
+  emitDirtyAnnotationEvent();
 
   annotationAutosaveRef.current = {
     annotation: annotationCapability,
     exportApi: exportCapability,
   };
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await waitFor(() => assert.equal(calls.length, 1));
   assert.equal(autosaveErrors.callCount(), 0);
-  assert.equal(timers.pendingTimerCount(), 0);
+});
+
+test("annotation autosave handles dirty annotation events and ignores viewer-only events", async (t) => {
+  const timers = installWindowTimers(t);
+  const calls = installAnnotationSaveFetch(t);
+  const { controls } = createAutosaveHarness();
+
+  controls.handleAnnotationEvent({ documentId: "doc-1", type: "loaded" });
+  controls.handleAnnotationEvent({
+    annotation: { custom: { transient: true } },
+    documentId: "doc-1",
+  });
+  controls.handleAnnotationEvent({
+    annotation: { object: { custom: { transient: true } } },
+    documentId: "doc-1",
+  });
+
+  controls.handleAnnotationEvent({}, "doc-1");
+  timers.flushAutosaveTimer();
+
+  await waitFor(() => assert.equal(calls.length, 1));
 });
 
 test("annotation autosave ordinary export failures are visible and a later change retries", async (t) => {
@@ -83,7 +107,7 @@ test("annotation autosave ordinary export failures are visible and a later chang
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const calls = installAnnotationSaveFetch(t);
   let failExport = true;
-  const { controls } = createAutosaveHarness({
+  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     exportApi: {
       saveAsCopy: () => ({
         toPromise: async () => {
@@ -96,7 +120,7 @@ test("annotation autosave ordinary export failures are visible and a later chang
     },
   });
 
-  controls.scheduleAnnotationAutosave("doc-1");
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await waitFor(() => {
@@ -104,32 +128,28 @@ test("annotation autosave ordinary export failures are visible and a later chang
   });
   assert.equal(lastToast()?.title, "Annotation save failed");
   assert.equal(lastToast()?.description, "Export failed");
-  assert.equal(timers.pendingTimerCount(), 0);
 
   failExport = false;
-  controls.scheduleAnnotationAutosave("doc-1");
-  assert.equal(timers.pendingTimerCount(), 1);
+  emitDirtyAnnotationEvent();
   timers.flushAutosaveTimer();
 
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(timers.pendingTimerCount(), 0);
 });
 
-test("annotation autosave scheduler ignores upload states when autosave is unavailable", (t) => {
-  const timers = installWindowTimers(t);
+test("annotation autosave ignores upload states when autosave is unavailable", (t) => {
+  installWindowTimers(t);
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
 
   for (const uploadState of ["uploading", "error"] as const) {
-    const { controls } = createAutosaveHarness({
+    const { emitDirtyAnnotationEvent } = createAutosaveHarness({
       annotation: null,
       exportApi: null,
       uploadState,
     });
     const toastCount = toast.getToasts().length;
-    controls.scheduleAnnotationAutosave("doc-1");
+    emitDirtyAnnotationEvent();
 
     assert.equal(toast.getToasts().length, toastCount);
-    assert.equal(timers.pendingTimerCount(), 0);
   }
 
   assert.equal(autosaveErrors.callCount(), 0);

@@ -29,11 +29,11 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
+import type { ClearDocumentHighlightsTarget } from "@/providers/pdf-viewer/types";
 import type {
-  EmbedPdfFormattedSelection,
-  EmbedPdfSelectionCapability,
-} from "./embedpdf-capabilities";
-import type { ClearDocumentHighlightsTarget } from "./types";
+  PdfFormattedSelection,
+  PdfSelectionChange,
+} from "@/sections/pdf-viewer/adapter/types";
 
 const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
   current: {},
@@ -52,7 +52,7 @@ interface UseSelectionResolutionOptions {
   localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   viewerState: ViewerState;
-  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+  getViewerDocuments: () => ViewerState["documents"];
 }
 
 interface SelectionRequestIdentity {
@@ -90,8 +90,8 @@ export function useSelectionResolution({
   highlightOpenDocumentRegions,
   localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   setPendingSelection,
+  getViewerDocuments,
   viewerState,
-  viewerDocumentsRef,
 }: UseSelectionResolutionOptions) {
   const selectionRequestRef = useRef(0);
   const apiUrlRef = useRef(apiUrl);
@@ -106,7 +106,7 @@ export function useSelectionResolution({
       return {
         backendDocumentId: viewerDocumentId
           ? backendDocumentIdForViewerId(
-              { documents: viewerDocumentsRef.current },
+              { documents: getViewerDocuments() },
               viewerDocumentId,
               {
                 localUploadBackendDocumentIds:
@@ -117,7 +117,7 @@ export function useSelectionResolution({
         viewerDocumentId: viewerDocumentId ?? documentId,
       };
     },
-    [localUploadBackendDocumentIdsRef, viewerDocumentsRef],
+    [localUploadBackendDocumentIdsRef, getViewerDocuments],
   );
 
   const beginSelectionRequest = useCallback(
@@ -240,11 +240,7 @@ export function useSelectionResolution({
   );
 
   const syncPendingSelection = useCallback(
-    async (
-      capability: EmbedPdfSelectionCapability,
-      documentId: string,
-      hasSelection: boolean,
-    ) => {
+    async ({ documentId, hasSelection, reader }: PdfSelectionChange) => {
       if (!hasSelection) {
         const identity = documentIdentityForViewerDocumentId(documentId);
         cancelPendingSelectionRequestForDocument(identity);
@@ -258,12 +254,23 @@ export function useSelectionResolution({
 
       const requestId = beginActiveSelectionRequest(documentId);
 
-      let formattedSelections: EmbedPdfFormattedSelection[];
+      if (!reader) {
+        cancelPendingSelectionRequests();
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId: documentId,
+        });
+        clearPendingSelectionForDocument(
+          documentIdentityForViewerDocumentId(documentId),
+        );
+        return;
+      }
+
+      let formattedSelections: PdfFormattedSelection[];
       let textSegments: string[];
       try {
-        const scope = capability.forDocument(documentId);
-        formattedSelections = scope.getFormattedSelection();
-        textSegments = await scope.getSelectedText().toPromise();
+        formattedSelections = reader.getFormattedSelection();
+        textSegments = await reader.getSelectedText();
       } catch {
         if (isActiveSelectionRequest(requestId)) {
           const identity = identityForActiveSelectionRequest(
@@ -290,7 +297,7 @@ export function useSelectionResolution({
           documentId,
           formattedSelections,
           textSegments,
-          viewerDocumentsRef.current[documentId]?.name,
+          getViewerDocuments()[documentId]?.name,
         );
       } catch {
         if (isActiveSelectionRequest(requestId)) {
@@ -323,7 +330,7 @@ export function useSelectionResolution({
       }
 
       const backendDocumentId = backendDocumentIdForViewerId(
-        { documents: viewerDocumentsRef.current },
+        { documents: getViewerDocuments() },
         documentId,
         {
           localUploadBackendDocumentIds:
@@ -436,7 +443,7 @@ export function useSelectionResolution({
       localUploadBackendDocumentIdsRef,
       setPendingSelection,
       updateActiveSelectionRequestIdentity,
-      viewerDocumentsRef,
+      getViewerDocuments,
     ],
   );
 

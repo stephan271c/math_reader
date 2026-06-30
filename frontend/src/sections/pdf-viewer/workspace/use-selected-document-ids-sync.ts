@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect } from "react";
 
 import {
   projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
@@ -6,16 +6,14 @@ import {
 } from "@/lib/pdf-viewer-state";
 
 export function useSelectedDocumentIdsSync({
-  hydratedProjectRef,
+  isWorkspaceHydrated,
   localUploadBackendDocumentIds,
-  projectId,
   selectedDocumentIds,
   setSelectedDocumentIds,
   viewerState,
 }: {
-  hydratedProjectRef: RefObject<string | null>;
+  isWorkspaceHydrated: boolean;
   localUploadBackendDocumentIds: Record<string, string>;
-  projectId: string;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
   viewerState: ViewerState;
@@ -23,7 +21,7 @@ export function useSelectedDocumentIdsSync({
   useEffect(() => {
     if (
       viewerState.openDocumentIds.length === 0 &&
-      hydratedProjectRef.current !== projectId &&
+      !isWorkspaceHydrated &&
       selectedDocumentIds.length > 0
     ) {
       return;
@@ -38,9 +36,8 @@ export function useSelectedDocumentIdsSync({
     );
     setSelectedDocumentIds(resolvedIds);
   }, [
-    hydratedProjectRef,
+    isWorkspaceHydrated,
     localUploadBackendDocumentIds,
-    projectId,
     selectedDocumentIds.length,
     setSelectedDocumentIds,
     viewerState,

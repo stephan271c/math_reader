@@ -3,7 +3,6 @@ import { toast } from "sonner";
 
 import type { ExtractionPipelineSettings } from "@/lib/backend-api";
 import type { LocalUploadDraft } from "./local-upload-types";
-import { localUploadBackendDocumentIdsByTempId } from "./use-local-upload-drafts";
 import { usePendingLocalUploadTempIds } from "./use-local-upload-list-state";
 import { useUploadDocument } from "./use-upload-document";
 import { uploadErrorMessage } from "./upload-document-messages";
@@ -15,10 +14,6 @@ export interface LocalUploadAdapterPort {
     fileName: string;
     tempId: string;
   }) => Promise<void>;
-  resolveSelectedDocumentIds: (input: {
-    backendDocumentIdOverrides?: Record<string, string>;
-    localUploadBackendDocumentIds: Record<string, string>;
-  }) => string[];
 }
 
 interface UseLocalUploadActionsOptions {
@@ -29,7 +24,6 @@ interface UseLocalUploadActionsOptions {
   getUploadProjectId: (file: File) => Promise<string | null>;
   localUploadDraftsRef: RefObject<Record<string, LocalUploadDraft>>;
   rememberLocalUploadDraft: (draft: LocalUploadDraft) => void;
-  setSelectedDocumentIds: (documentIds: string[]) => void;
   updateLocalUploadDraft: (
     tempId: string,
     patch: Partial<
@@ -51,10 +45,6 @@ function isPdfFile(file: File): boolean {
   );
 }
 
-function isPreviewOpenAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 export function useLocalUploadActions({
   adapter,
   apiUrl,
@@ -63,7 +53,6 @@ export function useLocalUploadActions({
   getUploadProjectId,
   localUploadDraftsRef,
   rememberLocalUploadDraft,
-  setSelectedDocumentIds,
   updateLocalUploadDraft,
 }: UseLocalUploadActionsOptions) {
   const pendingUploadTempIds = usePendingLocalUploadTempIds(apiUrl);
@@ -86,23 +75,6 @@ export function useLocalUploadActions({
         fileName: variables.fileName,
         projectId: variables.projectId,
       });
-      const localUploadBackendDocumentIds =
-        localUploadBackendDocumentIdsByTempId({
-          ...localUploadDraftsRef.current,
-          [variables.tempId]: {
-            ...draft,
-            tempId: variables.tempId,
-            projectId: variables.projectId,
-            fileName: variables.fileName,
-            file: variables.file,
-            backendDocumentId: doc.id,
-          },
-        });
-      const selectedDocumentIds = adapter.resolveSelectedDocumentIds({
-        backendDocumentIdOverrides: { [variables.tempId]: doc.id },
-        localUploadBackendDocumentIds,
-      });
-      setSelectedDocumentIds(selectedDocumentIds);
     },
   });
 
@@ -141,6 +113,9 @@ export function useLocalUploadActions({
           fileName: file.name,
           tempId,
         });
+        if (!adapter.hasPreview(tempId)) {
+          return;
+        }
 
         rememberLocalUploadDraft({
           tempId,
@@ -148,12 +123,6 @@ export function useLocalUploadActions({
           fileName: file.name,
           file,
         });
-        const localUploadBackendDocumentIds =
-          localUploadBackendDocumentIdsByTempId(localUploadDraftsRef.current);
-        const selectedDocumentIds = adapter.resolveSelectedDocumentIds({
-          localUploadBackendDocumentIds,
-        });
-        setSelectedDocumentIds(selectedDocumentIds);
 
         uploadLocalDocument({
           failureDescriptionPrefix:
@@ -163,16 +132,7 @@ export function useLocalUploadActions({
           viewerDocumentId: tempId,
         });
       } catch (error) {
-        if (isPreviewOpenAbort(error)) {
-          return;
-        }
         forgetLocalUploadDraft(tempId);
-        const nextSelectedDocumentIds = adapter.resolveSelectedDocumentIds({
-          localUploadBackendDocumentIds: localUploadBackendDocumentIdsByTempId(
-            localUploadDraftsRef.current,
-          ),
-        });
-        setSelectedDocumentIds(nextSelectedDocumentIds);
         toast.error("Failed to open PDF", {
           description:
             error instanceof Error ? error.message : "Unable to open the PDF.",
@@ -183,9 +143,7 @@ export function useLocalUploadActions({
       adapter,
       forgetLocalUploadDraft,
       getUploadProjectId,
-      localUploadDraftsRef,
       rememberLocalUploadDraft,
-      setSelectedDocumentIds,
       uploadLocalDocument,
     ],
   );

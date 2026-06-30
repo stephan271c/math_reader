@@ -5,7 +5,7 @@ import {
   viewerDocumentIdsForBackendId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import type { AnnotationCapability } from "./embedpdf-capabilities";
+import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import {
   buildRestoredTransientHighlight,
   buildTransientHighlightsFromRegions,
@@ -14,24 +14,24 @@ import {
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "./types";
+} from "@/providers/pdf-viewer/types";
 
 const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
   current: {},
 } satisfies RefObject<Record<string, string>>;
 
 interface UseTransientHighlightsOptions {
-  annotationRef: RefObject<AnnotationCapability | null>;
+  annotationPort: TransientAnnotationAdapterPort;
   localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   viewerState: ViewerState;
-  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
+  getViewerDocuments: () => ViewerState["documents"];
 }
 
 export function useTransientHighlights({
-  annotationRef,
+  annotationPort,
   localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
+  getViewerDocuments,
   viewerState,
-  viewerDocumentsRef,
 }: UseTransientHighlightsOptions) {
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
     {},
@@ -52,21 +52,13 @@ export function useTransientHighlights({
           : target.type === "viewer"
             ? [target.viewerDocumentId]
             : viewerDocumentIdsForBackendId(
-                { documents: viewerDocumentsRef.current },
+                { documents: getViewerDocuments() },
                 target.backendDocumentId,
                 {
                   localUploadBackendDocumentIds:
                     localUploadBackendDocumentIdsRef.current,
                 },
               );
-      const annotation = annotationRef.current;
-      if (!annotation) {
-        documentIds.forEach((id) => {
-          delete highlightRefs.current[id];
-        });
-        return;
-      }
-
       documentIds.forEach((id) => {
         const refs = highlightRefs.current[id] ?? [];
         if (!refs.length) {
@@ -75,35 +67,32 @@ export function useTransientHighlights({
         }
 
         refs.forEach((ref) => {
-          const scope = annotation.forDocument(id);
-          if (scope.purgeAnnotation) {
-            scope.purgeAnnotation(ref.pageIndex, ref.id);
-          } else {
-            annotation.purgeAnnotation?.(ref.pageIndex, ref.id, id);
-          }
+          annotationPort.purgeAnnotation(id, ref.pageIndex, ref.id);
         });
         delete highlightRefs.current[id];
       });
     },
-    [annotationRef, localUploadBackendDocumentIdsRef, viewerDocumentsRef],
+    [annotationPort, localUploadBackendDocumentIdsRef, getViewerDocuments],
   );
 
   const restoreDocumentHighlights = useCallback(
     (documentId: string, refs: ViewerHighlightAnnotationRef[]) => {
-      const annotation = annotationRef.current;
-      if (!annotation || !refs.length) return;
-      const scope = annotation.forDocument(documentId);
+      if (!refs.length) return;
       const restored: ViewerHighlightAnnotationRef[] = [];
 
       refs.forEach((ref) => {
         const highlight = buildRestoredTransientHighlight(ref);
-        scope.createAnnotation(highlight.pageIndex, highlight.annotation);
+        annotationPort.createAnnotation(
+          documentId,
+          highlight.pageIndex,
+          highlight.annotation,
+        );
         restored.push(highlight.ref);
       });
 
       highlightRefs.current[documentId] = restored;
     },
-    [annotationRef],
+    [annotationPort],
   );
 
   const highlightOpenDocumentRegions = useCallback(
@@ -113,8 +102,7 @@ export function useTransientHighlights({
         viewerDocumentId: documentId,
       });
 
-      const annotation = annotationRef.current;
-      if (!annotation || !regions.length) {
+      if (!regions.length) {
         return;
       }
 
@@ -125,16 +113,15 @@ export function useTransientHighlights({
         return;
       }
 
-      const scope = annotation.forDocument(documentId);
       const refs: ViewerHighlightAnnotationRef[] = highlights.map(
         ({ pageIndex, annotation, ref }) => {
-          scope.createAnnotation(pageIndex, annotation);
+          annotationPort.createAnnotation(documentId, pageIndex, annotation);
           return ref;
         },
       );
       setDocumentHighlightRefs(documentId, refs);
     },
-    [annotationRef, clearDocumentHighlights, setDocumentHighlightRefs],
+    [annotationPort, clearDocumentHighlights, setDocumentHighlightRefs],
   );
 
   const clearHighlightState = useCallback(() => {

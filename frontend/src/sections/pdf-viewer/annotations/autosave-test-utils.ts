@@ -13,11 +13,12 @@ import type {
   AnnotationAutosaveCapabilities,
   AnnotationCapability,
   ExportCapability,
-} from "./pdf-viewer/embedpdf-capabilities";
+} from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
+import { taskToPromise } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "./pdf-viewer/types";
+} from "@/providers/pdf-viewer/types";
 import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
 
 export const exportCapability: ExportCapability = {
@@ -120,7 +121,9 @@ export function createAutosaveHarness({
   uploadState?: AutosaveUploadStatus;
 } = {}): {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
+  closeViewerDocument: (viewerDocumentId?: string) => void;
   controls: AutosaveControls;
+  emitDirtyAnnotationEvent: (viewerDocumentId?: string) => void;
   getViewerState: () => ViewerState;
   replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
     backendDocumentId: string,
@@ -128,6 +131,7 @@ export function createAutosaveHarness({
   replaceCurrentDocument: (backendDocumentId: string) => void;
   setApiUrl: (apiUrl: string) => void;
   setUploadStatus: (status: AutosaveUploadStatus) => void;
+  unmount: () => void;
 } {
   let currentApiUrl = apiUrl;
   let viewerState: ViewerState = {
@@ -168,14 +172,35 @@ export function createAutosaveHarness({
 
   function Harness() {
     controls = useAnnotationAutosave({
-      annotationAutosaveRef,
+      annotationAutosavePort: {
+        getAutosaveHandle: () => {
+          const capabilities = annotationAutosaveRef.current;
+          if (!capabilities) return null;
+          return {
+            commitAnnotations: async (viewerDocumentId) => {
+              const scope =
+                capabilities.annotation.forDocument(viewerDocumentId);
+              if (scope.commit) {
+                await taskToPromise(scope.commit());
+              }
+            },
+            exportAnnotatedPdf: (viewerDocumentId) =>
+              taskToPromise(
+                (
+                  capabilities.exportApi.forDocument?.(viewerDocumentId) ??
+                  capabilities.exportApi
+                ).saveAsCopy(),
+              ),
+          };
+        },
+      },
       apiUrl: currentApiUrl,
       clearDocumentHighlights,
+      getViewerDocuments: () => viewerDocumentsRef.current,
       highlightRefs: highlightRefsRef,
       restoreDocumentHighlights,
       localUploadBackendDocumentIdsRef,
       viewerState,
-      viewerDocumentsRef,
     });
     return null;
   }
@@ -183,9 +208,38 @@ export function createAutosaveHarness({
   renderedHarness = render(harnessElement());
   assert.ok(controls);
 
+  const currentControls = () => {
+    assert.ok(controls);
+    return controls;
+  };
+
   return {
     annotationAutosaveRef,
+    closeViewerDocument: (viewerDocumentId = "doc-1") => {
+      const nextDocuments = { ...viewerState.documents };
+      delete nextDocuments[viewerDocumentId];
+      const nextLocalUploadBackendDocumentIds = {
+        ...localUploadBackendDocumentIds,
+      };
+      delete nextLocalUploadBackendDocumentIds[viewerDocumentId];
+      localUploadBackendDocumentIds = nextLocalUploadBackendDocumentIds;
+      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
+      rerender({
+        ...viewerState,
+        activeDocumentId:
+          viewerState.activeDocumentId === viewerDocumentId
+            ? null
+            : viewerState.activeDocumentId,
+        openDocumentIds: viewerState.openDocumentIds.filter(
+          (documentId) => documentId !== viewerDocumentId,
+        ),
+        documents: nextDocuments,
+      });
+    },
     controls,
+    emitDirtyAnnotationEvent: (viewerDocumentId = "doc-1") => {
+      currentControls().handleAnnotationEvent({}, viewerDocumentId);
+    },
     getViewerState: () => viewerState,
     replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
       backendDocumentId,
@@ -237,12 +291,14 @@ export function createAutosaveHarness({
         documents: { ...viewerState.documents },
       });
     },
+    unmount: () => {
+      renderedHarness?.unmount();
+    },
   };
 }
 
 export function installWindowTimers(t: { after: (fn: () => void) => void }): {
   flushAutosaveTimer: () => void;
-  pendingTimerCount: () => number;
 } {
   const originalClearTimeout = window.clearTimeout;
   const originalSetTimeout = window.setTimeout;
@@ -269,7 +325,6 @@ export function installWindowTimers(t: { after: (fn: () => void) => void }): {
       timers.delete(timerId);
       handler();
     },
-    pendingTimerCount: () => timers.size,
   };
 }
 
