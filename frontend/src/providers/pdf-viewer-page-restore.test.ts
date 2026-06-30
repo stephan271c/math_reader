@@ -4,7 +4,6 @@ import { createElement } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { renderToString } from "react-dom/server";
 
-import { PAGE_RESTORE_STALE_EVENT_WINDOW_MS } from "./pdf-viewer/page-restore-state";
 import { useViewerDocuments } from "./pdf-viewer/use-viewer-documents";
 import { createRef } from "./pdf-viewer-test-utils";
 
@@ -12,7 +11,10 @@ function installViewerTimingWindow({
   requestAnimationFrame,
 }: {
   requestAnimationFrame: (callback: FrameRequestCallback) => number;
-}) {
+}): {
+  restoreWindow: () => void;
+  runPendingTimeouts: () => void;
+} {
   const originalWindowDescriptor = Object.getOwnPropertyDescriptor(
     globalThis,
     "window",
@@ -36,12 +38,23 @@ function installViewerTimingWindow({
     },
   });
 
-  return () => {
-    if (originalWindowDescriptor) {
-      Object.defineProperty(globalThis, "window", originalWindowDescriptor);
-    } else {
-      delete (globalThis as { window?: Window }).window;
-    }
+  return {
+    restoreWindow: () => {
+      if (originalWindowDescriptor) {
+        Object.defineProperty(globalThis, "window", originalWindowDescriptor);
+      } else {
+        delete (globalThis as { window?: Window }).window;
+      }
+    },
+    runPendingTimeouts: () => {
+      const callbacks = [...timeoutCallbacks.values()];
+      timeoutCallbacks.clear();
+      callbacks.forEach((callback) => {
+        if (typeof callback === "function") {
+          callback();
+        }
+      });
+    },
   };
 }
 
@@ -57,7 +70,7 @@ test("restoring a non-page-one target ignores the immediate stale page-one repor
   } as unknown as ScrollCapability;
   let documents!: ReturnType<typeof useViewerDocuments>;
 
-  const restoreWindow = installViewerTimingWindow({
+  const { restoreWindow } = installViewerTimingWindow({
     requestAnimationFrame: (callback) => {
       callback(0);
       return 1;
@@ -98,7 +111,7 @@ test("non-page-one report before pending restore attempt does not cancel restore
   } as unknown as ScrollCapability;
   let documents!: ReturnType<typeof useViewerDocuments>;
 
-  const restoreWindow = installViewerTimingWindow({
+  const { restoreWindow } = installViewerTimingWindow({
     requestAnimationFrame: (callback) => {
       animationFrames.push(callback);
       return animationFrames.length;
@@ -130,9 +143,7 @@ test("non-page-one report before pending restore attempt does not cancel restore
   }
 });
 
-test("page-one reports are accepted after the restore guard expires", (t) => {
-  let nowMs = 1000;
-  t.mock.method(Date, "now", () => nowMs);
+test("page-one reports are accepted after the restore guard clears", () => {
   const scrollCalls: Array<{ documentId: string; pageNumber: number }> = [];
   const scroll = {
     forDocument: (documentId: string) => ({
@@ -144,7 +155,7 @@ test("page-one reports are accepted after the restore guard expires", (t) => {
   } as unknown as ScrollCapability;
   let documents!: ReturnType<typeof useViewerDocuments>;
 
-  const restoreWindow = installViewerTimingWindow({
+  const { restoreWindow, runPendingTimeouts } = installViewerTimingWindow({
     requestAnimationFrame: (callback) => {
       callback(0);
       return 1;
@@ -159,11 +170,10 @@ test("page-one reports are accepted after the restore guard expires", (t) => {
     renderToString(createElement(Harness));
 
     documents.restoreDocumentPage("doc-1", 4);
-    nowMs = 1000 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS - 1;
     documents.handleDocumentPageChange("doc-1", 1);
     assert.equal(documents.currentPageByDocumentRef.current["doc-1"], 4);
 
-    nowMs = 1000 + PAGE_RESTORE_STALE_EVENT_WINDOW_MS;
+    runPendingTimeouts();
     documents.handleDocumentPageChange("doc-1", 1);
     assert.equal(documents.currentPageByDocumentRef.current["doc-1"], 1);
   } finally {
@@ -180,7 +190,7 @@ test("clearing page restore runtime makes late closed-document reports inert", (
   } as unknown as ScrollCapability;
   let documents!: ReturnType<typeof useViewerDocuments>;
 
-  const restoreWindow = installViewerTimingWindow({
+  const { restoreWindow } = installViewerTimingWindow({
     requestAnimationFrame: (callback) => {
       callback(0);
       return 1;

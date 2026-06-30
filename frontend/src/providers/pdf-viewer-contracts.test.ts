@@ -166,28 +166,18 @@ test("viewer registry does not register annotation autosave without export capab
     controls = useViewerRegistry({
       annotationAutosaveRef,
       annotationRef,
-      cancelPendingSelectionRequestForDocument: () => {},
-      clearAnnotationAutosaveState: () => {},
-      clearDocumentPageRestoreRuntime: () => {},
-      clearDocumentHighlights: () => {},
-      clearLocalUploadForDocument: () => {},
-      clearPendingSelectionForDocument: () => {},
       docManagerRef: createRef<DocumentManagerCapability | null>(null),
       exportRef,
       handleDocumentPageChange: () => {},
-      hydratedProjectRef: createRef<string | null>(null),
-      projectId: "project-1",
       restorePendingDocumentPage: () => false,
       scheduleAnnotationAutosave: (documentId) => {
         scheduledDocumentId = documentId;
       },
       scrollRef: createRef<ScrollCapability | null>(null),
       seedDocumentCurrentPage: () => {},
-      selectedDocumentIdsLengthRef: createRef(0),
       setIsReady: (action) => {
         isReady = typeof action === "function" ? action(isReady) : action;
       },
-      setSelectedDocumentIds: () => {},
       syncPendingSelection: async () => {},
       removeClosedViewerDocument: () => {},
       commitAdapterViewerState: () => {},
@@ -209,7 +199,7 @@ test("viewer registry does not register annotation autosave without export capab
   assert.equal(scheduledDocumentId, null);
 });
 
-test("viewer registry adapter close event owns observable cleanup", () => {
+test("viewer registry close event removes the closed document from viewer state", () => {
   let open = true;
   let closedListener: ((documentId: string) => void) | null = null;
   const docManager = createDocumentManager({
@@ -252,9 +242,6 @@ test("viewer registry adapter close event owns observable cleanup", () => {
     viewerState = next;
     viewerDocumentsRef.current = next.documents;
   };
-  const clearedHighlights: ClearDocumentHighlightsTarget[] = [];
-  const clearedAutosave: string[] = [];
-  const clearedPageRuntime: string[] = [];
   let controls!: ReturnType<typeof useViewerRegistry>;
   function Harness() {
     controls = useViewerRegistry({
@@ -262,30 +249,14 @@ test("viewer registry adapter close event owns observable cleanup", () => {
         null,
       ),
       annotationRef: createRef<AnnotationCapability | null>(null),
-      cancelPendingSelectionRequestForDocument: () => {},
-      clearAnnotationAutosaveState: (documentId) => {
-        clearedAutosave.push(documentId);
-      },
-      clearDocumentPageRestoreRuntime: (documentId) => {
-        clearedPageRuntime.push(documentId);
-      },
-      clearDocumentHighlights: (target) => {
-        clearedHighlights.push(target);
-      },
-      clearLocalUploadForDocument: () => {},
-      clearPendingSelectionForDocument: () => {},
       docManagerRef: createRef<DocumentManagerCapability | null>(null),
       exportRef: createRef<ExportCapability | null>(null),
       handleDocumentPageChange: () => {},
-      hydratedProjectRef: createRef<string | null>(null),
-      projectId: "project-1",
       restorePendingDocumentPage: () => false,
       scheduleAnnotationAutosave: () => {},
       scrollRef: createRef<ScrollCapability | null>(null),
       seedDocumentCurrentPage: () => {},
-      selectedDocumentIdsLengthRef: createRef(0),
       setIsReady: () => {},
-      setSelectedDocumentIds: () => {},
       syncPendingSelection: async () => {},
       removeClosedViewerDocument: (documentId) => {
         commitViewerState(applyViewerClosedDocument(viewerState, documentId));
@@ -318,11 +289,6 @@ test("viewer registry adapter close event owns observable cleanup", () => {
   open = false;
   notifyClosed("backend-doc");
 
-  assert.deepEqual(clearedHighlights, [
-    { type: "viewer", viewerDocumentId: "backend-doc" },
-  ]);
-  assert.deepEqual(clearedAutosave, ["backend-doc"]);
-  assert.deepEqual(clearedPageRuntime, ["backend-doc"]);
   assert.deepEqual(viewerState.openDocumentIds, []);
   assert.equal(viewerState.documents["backend-doc"], undefined);
 });
@@ -388,18 +354,7 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
         clearedTargets.push(target);
       },
       docManagerRef: createRef(docManager),
-      localUploadBackendDocumentIdsRef: createRef({
-        "viewer-temp": "backend-doc",
-      }),
-      openBackendDocument: async (document) => {
-        openedDocumentIds.push(document.id);
-        return {
-          ok: true,
-          status: "opened",
-          viewerDocumentId: document.id,
-        };
-      },
-      projectDocumentsRef: createRef([documentFixture("backend-doc")]),
+      ensureBackendDocumentOpen: async () => "viewer-temp",
       scrollRef: createRef(scroll),
       setAdapterActiveDocument: (documentId) => {
         setViewerState((current) =>
@@ -407,7 +362,6 @@ test("citation highlights map backend ids to open synced local viewer ids", asyn
         );
       },
       setDocumentHighlightRefs: () => {},
-      viewerDocumentsRef,
     });
     return null;
   }
@@ -476,29 +430,24 @@ test("closed backend document highlights open to a viewer id before highlight be
         );
       },
       docManagerRef: createRef(docManager),
-      openBackendDocument: async (document) => {
-        events.push(`open:${document.id}`);
-        documentOrder = [document.id];
+      ensureBackendDocumentOpen: async (backendDocumentId) => {
+        events.push(`open:${backendDocumentId}`);
+        documentOrder = [backendDocumentId];
         setViewerState((current) => ({
           ...current,
-          openDocumentIds: [document.id],
+          openDocumentIds: [backendDocumentId],
           documents: {
             ...current.documents,
-            [document.id]: createProjectViewerDocumentSnapshot({
-              id: document.id,
-              name: document.title,
+            [backendDocumentId]: createProjectViewerDocumentSnapshot({
+              id: backendDocumentId,
+              name: "Backend.pdf",
               status: "loaded",
               error: null,
             }),
           },
         }));
-        return {
-          ok: true,
-          status: "opened",
-          viewerDocumentId: document.id,
-        };
+        return backendDocumentId;
       },
-      projectDocumentsRef: createRef([documentFixture("backend-doc")]),
       scrollRef: createRef(scroll),
       setAdapterActiveDocument: (documentId) => {
         setViewerState((current) =>
@@ -506,7 +455,6 @@ test("closed backend document highlights open to a viewer id before highlight be
         );
       },
       setDocumentHighlightRefs: () => {},
-      viewerDocumentsRef,
     });
     return null;
   }

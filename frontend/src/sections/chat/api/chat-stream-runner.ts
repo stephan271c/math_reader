@@ -9,8 +9,8 @@ import {
 import {
   patchThreadMessages,
   setThreadMessages,
-} from "@/lib/chat-message-cache";
-import { applyStreamingAssistantSnapshot } from "@/lib/chat-stream-state";
+} from "@/sections/chat/cache/chat-message-cache";
+import { applyStreamingAssistantSnapshot } from "@/sections/chat/transforms/chat-message-transforms";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import { invalidateProjectThreads } from "@/lib/thread-list-cache";

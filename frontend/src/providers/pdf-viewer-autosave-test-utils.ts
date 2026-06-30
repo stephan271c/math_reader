@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createElement, type RefObject } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
@@ -17,7 +18,7 @@ import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
 } from "./pdf-viewer/types";
-import { useAnnotationAutosave } from "./pdf-viewer/use-annotation-autosave";
+import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
 
 export const exportCapability: ExportCapability = {
   saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
@@ -34,6 +35,28 @@ export function lastToast(): ToastT {
   assert.ok(toastEntry);
   assert.equal("dismiss" in toastEntry, false);
   return toastEntry;
+}
+
+export function installAnnotationSaveErrorLogger(t: {
+  mock: {
+    method: <T extends object, K extends keyof T>(
+      object: T,
+      methodName: K,
+      implementation: T[K],
+    ) => unknown;
+  };
+}): {
+  callCount: () => number;
+} {
+  let callCount = 0;
+  t.mock.method(console, "error", ((message: unknown) => {
+    if (message === "Failed to save document annotations") {
+      callCount += 1;
+    }
+  }) as typeof console.error);
+  return {
+    callCount: () => callCount,
+  };
 }
 
 export function createDeferred<T = void>(): {
@@ -65,6 +88,15 @@ function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
 
 function createRef<T>(current: T): RefObject<T> {
   return { current };
+}
+
+function createAutosaveQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false },
+    },
+  });
 }
 
 export function createAutosaveHarness({
@@ -116,13 +148,22 @@ export function createAutosaveHarness({
       annotation && exportApi ? { annotation, exportApi } : null,
     );
   const highlightRefsRef = createRef(highlightRefs);
+  const queryClient = createAutosaveQueryClient();
   let controls: AutosaveControls | null = null;
   let renderedHarness: ReturnType<typeof render> | null = null;
+
+  function harnessElement() {
+    return createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Harness),
+    );
+  }
 
   function rerender(nextState: ViewerState) {
     viewerState = nextState;
     viewerDocumentsRef.current = viewerState.documents;
-    renderedHarness?.rerender(createElement(Harness));
+    renderedHarness?.rerender(harnessElement());
   }
 
   function Harness() {
@@ -139,7 +180,7 @@ export function createAutosaveHarness({
     return null;
   }
 
-  renderedHarness = render(createElement(Harness));
+  renderedHarness = render(harnessElement());
   assert.ok(controls);
 
   return {
@@ -182,7 +223,7 @@ export function createAutosaveHarness({
     },
     setApiUrl: (nextApiUrl) => {
       currentApiUrl = nextApiUrl;
-      renderedHarness?.rerender(createElement(Harness));
+      renderedHarness?.rerender(harnessElement());
     },
     setUploadStatus: (status) => {
       if (status === "synced") {

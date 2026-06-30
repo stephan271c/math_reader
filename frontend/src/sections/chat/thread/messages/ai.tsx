@@ -1,7 +1,7 @@
 import { memo, useCallback, useState } from "react";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
-import { contentToString } from "@/lib/chat-stream-state";
+import { contentToString } from "@/sections/chat/transforms/chat-message-transforms";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { AssistantActionRow } from "./shared";

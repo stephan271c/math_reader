@@ -1,0 +1,223 @@
+import "@/test/dom-test-setup";
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createElement } from "react";
+import { act, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import type { ToastT } from "sonner";
+
+import { queryKeys } from "@/lib/query-keys";
+import type { ChatThread } from "@/lib/chat-types";
+import {
+  captureFetchRequest,
+  withMockFetch,
+  type RecordedFetchRequest,
+} from "@/lib/test-fetch";
+import { apiRoutes, buildApiPath } from "../../../../tests/fixtures/api-routes";
+import { useThreadDelete } from "./use-thread-delete";
+
+type ThreadDeleteControls = ReturnType<typeof useThreadDelete>;
+
+const now = "2026-06-22T12:00:00.000Z";
+const request = {
+  apiUrl: "http://api.test",
+  projectId: "project-1",
+  threadId: "thread-1",
+};
+
+function threadFixture(id: string): ChatThread {
+  return {
+    created_at: now,
+    id,
+    preview: id,
+    project_id: request.projectId,
+    title: id,
+    updated_at: now,
+  };
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+    },
+  });
+}
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry;
+}
+
+function renderThreadDeleteHarness(
+  options: {
+    apiUrl?: string;
+    clearActiveThreadId?: () => Promise<unknown> | unknown;
+    projectId?: string;
+    queryClient?: QueryClient;
+    threadId?: string | null;
+  } = {},
+) {
+  const controls: { current?: ThreadDeleteControls } = {};
+  const queryClient = options.queryClient ?? createQueryClient();
+  const clearActiveThreadId = options.clearActiveThreadId ?? (() => {});
+
+  function Harness(props: {
+    apiUrl: string;
+    projectId: string;
+    threadId: string | null;
+  }) {
+    controls.current = useThreadDelete({
+      apiUrl: props.apiUrl,
+      clearActiveThreadId,
+      projectId: props.projectId,
+      threadId: props.threadId,
+    });
+    return null;
+  }
+
+  const renderHarness = (props: {
+    apiUrl: string;
+    projectId: string;
+    threadId: string | null;
+  }) =>
+    createElement(QueryClientProvider, {
+      client: queryClient,
+      children: createElement(Harness, props),
+    });
+
+  const initialProps = {
+    apiUrl: options.apiUrl ?? request.apiUrl,
+    projectId: options.projectId ?? request.projectId,
+    threadId: options.threadId ?? request.threadId,
+  };
+  const view = render(renderHarness(initialProps));
+  assert.ok(controls.current);
+
+  return {
+    controls,
+    queryClient,
+    rerender: (props: Partial<typeof initialProps>) => {
+      view.rerender(renderHarness({ ...initialProps, ...props }));
+      assert.ok(controls.current);
+    },
+  };
+}
+
+test("useThreadDelete exposes pending id, patches cache, clears active thread, and shows success", async () => {
+  const queryClient = createQueryClient();
+  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const calls: RecordedFetchRequest[] = [];
+  const response = createDeferred<Response>();
+  let clearedActiveThread = false;
+  let deleteOutcome: Promise<string> | undefined;
+  queryClient.setQueryData(key, [
+    threadFixture("thread-1"),
+    threadFixture("thread-2"),
+  ]);
+  const { controls } = renderThreadDeleteHarness({
+    clearActiveThreadId: () => {
+      clearedActiveThread = true;
+    },
+    queryClient,
+  });
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return response.promise;
+    },
+    async () => {
+      act(() => {
+        deleteOutcome = controls.current!.deleteThread(request);
+      });
+      await waitFor(() => {
+        assert.equal(controls.current!.deletingThreadId, request.threadId);
+      });
+
+      await act(async () => {
+        response.resolve(new Response(null, { status: 204 }));
+        assert.equal(await deleteOutcome, "deleted");
+      });
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "DELETE");
+  assert.equal(
+    calls[0].url,
+    `http://api.test${buildApiPath(apiRoutes.deleteProjectChatThread, {
+      project_id: "project-1",
+      thread_id: "thread-1",
+    })}`,
+  );
+  assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
+  assert.equal(clearedActiveThread, true);
+  await waitFor(() => {
+    assert.equal(controls.current!.deletingThreadId, null);
+  });
+  assert.equal(lastToast().title, "Thread deleted");
+});
+
+test("useThreadDelete returns stale without calling the backend after route scope changes", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  let clearedActiveThread = false;
+  const { controls, rerender } = renderThreadDeleteHarness({
+    clearActiveThreadId: () => {
+      clearedActiveThread = true;
+    },
+  });
+  rerender({ apiUrl: "http://api-b.test", projectId: "project-b" });
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return new Response(null, { status: 204 });
+    },
+    async () => {
+      await act(async () => {
+        assert.equal(await controls.current!.deleteThread(request), "stale");
+      });
+    },
+  );
+
+  assert.deepEqual(calls, []);
+  assert.equal(clearedActiveThread, false);
+});
+
+test("useThreadDelete reports backend failures without closing through a success outcome", async (t) => {
+  const calls: RecordedFetchRequest[] = [];
+  const { controls } = renderThreadDeleteHarness();
+  t.mock.method(console, "error", () => undefined);
+
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return new Response("delete failed", { status: 500 });
+    },
+    async () => {
+      await act(async () => {
+        assert.equal(await controls.current!.deleteThread(request), "failed");
+      });
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(lastToast().title, "Could not delete thread");
+});

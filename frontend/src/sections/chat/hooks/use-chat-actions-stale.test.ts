@@ -24,7 +24,7 @@ import {
   type RouteControls,
   type RuntimeControls,
   type RuntimeSnapshot,
-} from "./chat-runtime-test-utils";
+} from "./use-chat-actions-test-utils";
 
 test("api url switch aborts active stream and aborted work does not patch visible state", async (t) => {
   const initialData = initialWorkspaceData("project-1", [

@@ -4,108 +4,105 @@ import {
   type ViewerDocumentBackendLookup,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import type { DocumentManagerCapability } from "./embedpdf-capabilities";
 import type { OpenDocumentOptions } from "./types";
 
-export type BackendDocumentOpenResult =
-  | { ok: true; status: "already-open"; viewerDocumentId: string }
-  | { ok: true; status: "opened"; viewerDocumentId: string }
-  | { ok: false; reason: "viewer-unavailable"; message: string }
-  | { ok: false; reason: "stale-project"; message: string }
-  | { ok: false; reason: "pdf-fetch-failed"; message: string }
-  | { ok: false; reason: "viewer-open-failed"; message: string };
+export class PdfAdapterUserVisibleError extends Error {
+  readonly title: string;
+  readonly description?: string;
+
+  constructor(title: string, description?: string) {
+    super(description ?? title);
+    this.name = "PdfAdapterUserVisibleError";
+    this.title = title;
+    this.description = description;
+  }
+}
+
+export function pdfViewerUnavailableError(): PdfAdapterUserVisibleError {
+  return new PdfAdapterUserVisibleError("PDF viewer is still initializing.");
+}
+
+export function pdfOpenFailedError(
+  message: string,
+): PdfAdapterUserVisibleError {
+  return new PdfAdapterUserVisibleError("Failed to open PDF", message);
+}
+
+export function isPdfAdapterUserVisibleError(
+  error: unknown,
+): error is PdfAdapterUserVisibleError {
+  return error instanceof PdfAdapterUserVisibleError;
+}
+
+export function toastablePdfAdapterError(error: unknown): {
+  title: string;
+  description?: string;
+} {
+  if (isPdfAdapterUserVisibleError(error)) {
+    return {
+      title: error.title,
+      description: error.description,
+    };
+  }
+  return {
+    title: "Failed to open PDF",
+    description:
+      error instanceof Error ? error.message : "Unable to open the PDF.",
+  };
+}
 
 export type BackendDocumentOpenOperation = (
   document: DocumentRead,
   options?: OpenDocumentOptions,
-) => Promise<BackendDocumentOpenResult>;
-
-type BackendDocumentOpenFailureResult = Extract<
-  BackendDocumentOpenResult,
-  { ok: false }
->;
-
-export type EnsureBackendDocumentOpenFailureResult =
-  | BackendDocumentOpenFailureResult
-  | {
-      ok: false;
-      reason: "project-document-missing" | "viewer-document-missing";
-      message: string;
-    };
-
-export type EnsureBackendDocumentOpenFailure =
-  EnsureBackendDocumentOpenFailureResult["reason"];
-
-export type EnsureBackendDocumentOpenResult =
-  | { ok: true; viewerDocumentId: string }
-  | EnsureBackendDocumentOpenFailureResult;
+) => Promise<string | null>;
 
 export async function ensureBackendDocumentOpen(options: {
   backendDocumentId: string;
-  docManager: DocumentManagerCapability | null;
-  getViewerDocuments: () => ViewerState["documents"];
+  getViewerState: () => ViewerState;
   lookup?: ViewerDocumentBackendLookup;
   openBackendDocument: BackendDocumentOpenOperation;
   projectDocuments: DocumentRead[];
-}): Promise<EnsureBackendDocumentOpenResult> {
+}): Promise<string | null> {
   const {
     backendDocumentId,
-    docManager,
-    getViewerDocuments,
+    getViewerState,
     lookup = {},
     openBackendDocument,
     projectDocuments,
   } = options;
-  if (!docManager) {
-    return {
-      ok: false,
-      reason: "viewer-unavailable",
-      message: "PDF viewer is still initializing.",
-    };
-  }
 
   const currentViewerDocumentId = openViewerDocumentIdForBackendId(
-    {
-      documents: getViewerDocuments(),
-      openDocumentIds: docManager.getDocumentOrder(),
-    },
+    getViewerState(),
     backendDocumentId,
     lookup,
   );
   if (currentViewerDocumentId) {
-    return { ok: true, viewerDocumentId: currentViewerDocumentId };
+    return currentViewerDocumentId;
   }
 
   const document = projectDocuments.find(
     (item) => item.id === backendDocumentId,
   );
   if (!document) {
-    return {
-      ok: false,
-      reason: "project-document-missing",
-      message: "Document is not available in the current project.",
-    };
+    throw new PdfAdapterUserVisibleError(
+      "Document is not available in the current project.",
+    );
   }
 
-  const openResult = await openBackendDocument(document);
-  if (!openResult.ok) {
-    return openResult;
+  const openedViewerDocumentId = await openBackendDocument(document);
+  if (openedViewerDocumentId === null) {
+    return null;
   }
 
-  const openedViewerDocumentId = openViewerDocumentIdForBackendId(
-    {
-      documents: getViewerDocuments(),
-      openDocumentIds: docManager.getDocumentOrder(),
-    },
+  const visibleViewerDocumentId = openViewerDocumentIdForBackendId(
+    getViewerState(),
     backendDocumentId,
     lookup,
   );
-  if (!openedViewerDocumentId) {
-    return {
-      ok: false,
-      reason: "viewer-document-missing",
-      message: "Document is not available in the PDF viewer.",
-    };
+  if (!visibleViewerDocumentId) {
+    throw new PdfAdapterUserVisibleError(
+      "Document is not available in the PDF viewer.",
+    );
   }
-  return { ok: true, viewerDocumentId: openedViewerDocumentId };
+  return visibleViewerDocumentId;
 }

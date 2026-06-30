@@ -19,7 +19,7 @@ import {
   threadFixture,
   type RuntimeControls,
   type RuntimeSnapshot,
-} from "./chat-runtime-test-utils";
+} from "./use-chat-actions-test-utils";
 
 test("empty assistant stream snapshots leave only the submitted human message", async (t) => {
   const initialData = initialWorkspaceData("project-1", [

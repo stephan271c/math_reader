@@ -12,7 +12,6 @@ import { toast } from "sonner";
 import {
   createViewerDocumentFromLoadSnapshot,
   createViewerState,
-  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
   upsertViewerDocument,
   type ViewerDocumentLoadSnapshot,
   type ViewerState,
@@ -34,43 +33,20 @@ import {
   type PluginRegistry,
 } from "./embedpdf-capabilities";
 import { syncFromManagerSafely } from "./document-open-action-helpers";
-import type { ClearDocumentHighlightsTarget } from "./types";
-import {
-  runViewerCloseCleanup,
-  normalizedDocumentClose,
-  type NormalizedDocumentClose,
-} from "./viewer-close-cleanup";
-
-const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
-  current: {},
-} satisfies RefObject<Record<string, string>>;
 
 interface UseViewerRegistryOptions {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   annotationRef: RefObject<AnnotationCapability | null>;
-  cancelPendingSelectionRequestForDocument: (
-    identity: NormalizedDocumentClose,
-  ) => void;
-  clearAnnotationAutosaveState: (documentId: string) => void;
-  clearDocumentPageRestoreRuntime: (documentId: string) => void;
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  clearLocalUploadForDocument: (identity: NormalizedDocumentClose) => void;
-  clearPendingSelectionForDocument: (identity: NormalizedDocumentClose) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
   exportRef: RefObject<ExportCapability | null>;
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
-  hydratedProjectRef: RefObject<string | null>;
-  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
-  projectId: string;
   removeClosedViewerDocument: (documentId: string) => void;
   commitAdapterViewerState: (next: ViewerState) => void;
   restorePendingDocumentPage: (documentId: string) => boolean;
   scheduleAnnotationAutosave: (documentId: string) => void;
   scrollRef: RefObject<ScrollCapability | null>;
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
-  selectedDocumentIdsLengthRef: RefObject<number>;
   setIsReady: Dispatch<SetStateAction<boolean>>;
-  setSelectedDocumentIds: (documentIds: string[]) => void;
   syncPendingSelection: (
     capability: EmbedPdfSelectionCapability,
     documentId: string,
@@ -122,27 +98,16 @@ function viewerStateFromManagerSnapshot({
 export function useViewerRegistry({
   annotationAutosaveRef,
   annotationRef,
-  cancelPendingSelectionRequestForDocument,
-  clearAnnotationAutosaveState,
-  clearDocumentPageRestoreRuntime,
-  clearDocumentHighlights,
-  clearLocalUploadForDocument,
-  clearPendingSelectionForDocument,
   docManagerRef,
   exportRef,
   handleDocumentPageChange,
-  hydratedProjectRef,
-  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
-  projectId,
   removeClosedViewerDocument,
   commitAdapterViewerState,
   restorePendingDocumentPage,
   scheduleAnnotationAutosave,
   scrollRef,
   seedDocumentCurrentPage,
-  selectedDocumentIdsLengthRef,
   setIsReady,
-  setSelectedDocumentIds,
   syncPendingSelection,
   upsertAdapterLoadSnapshot,
   viewerDocumentsRef,
@@ -167,33 +132,7 @@ export function useViewerRegistry({
       openDocuments,
     });
     commitAdapterViewerState(nextState);
-    if (
-      nextState.openDocumentIds.length > 0 ||
-      hydratedProjectRef.current === projectId ||
-      selectedDocumentIdsLengthRef.current === 0
-    ) {
-      const resolvedIds = nextState.openDocumentIds.map((id) =>
-        projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-          nextState,
-          id,
-          {
-            localUploadBackendDocumentIds:
-              localUploadBackendDocumentIdsRef.current,
-          },
-        ),
-      );
-      setSelectedDocumentIds(resolvedIds);
-    }
-  }, [
-    docManagerRef,
-    hydratedProjectRef,
-    projectId,
-    commitAdapterViewerState,
-    selectedDocumentIdsLengthRef,
-    setSelectedDocumentIds,
-    localUploadBackendDocumentIdsRef,
-    viewerDocumentsRef,
-  ]);
+  }, [docManagerRef, commitAdapterViewerState, viewerDocumentsRef]);
 
   const registerDocumentError = useCallback(
     (event: EmbedPdfDocumentErrorEvent) => {
@@ -210,36 +149,6 @@ export function useViewerRegistry({
     [upsertAdapterLoadSnapshot, viewerDocumentsRef],
   );
 
-  const cleanupVisibleClosedDocument = useCallback(
-    (identity: NormalizedDocumentClose): boolean => {
-      if (!viewerDocumentsRef.current[identity.viewerDocumentId]) {
-        return false;
-      }
-
-      runViewerCloseCleanup({
-        cancelPendingSelectionRequestForDocument,
-        clearAnnotationAutosaveState,
-        clearDocumentHighlights,
-        clearDocumentPageRestoreRuntime,
-        clearLocalUploadForDocument,
-        clearPendingSelectionForDocument,
-        identity,
-        removeClosedViewerDocument,
-      });
-      return true;
-    },
-    [
-      clearAnnotationAutosaveState,
-      cancelPendingSelectionRequestForDocument,
-      clearDocumentHighlights,
-      clearDocumentPageRestoreRuntime,
-      clearLocalUploadForDocument,
-      clearPendingSelectionForDocument,
-      removeClosedViewerDocument,
-      viewerDocumentsRef,
-    ],
-  );
-
   const handleAdapterClosedDocument = useCallback(
     (documentId: string): boolean => {
       if (
@@ -249,21 +158,10 @@ export function useViewerRegistry({
         return false;
       }
 
-      return cleanupVisibleClosedDocument(
-        normalizedDocumentClose({
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-          viewerDocumentId: documentId,
-          viewerDocuments: viewerDocumentsRef.current,
-        }),
-      );
+      removeClosedViewerDocument(documentId);
+      return true;
     },
-    [
-      docManagerRef,
-      cleanupVisibleClosedDocument,
-      localUploadBackendDocumentIdsRef,
-      viewerDocumentsRef,
-    ],
+    [docManagerRef, removeClosedViewerDocument, viewerDocumentsRef],
   );
 
   const closeViewerDocument = useCallback(
@@ -273,14 +171,9 @@ export function useViewerRegistry({
         return false;
       }
 
-      const identity = normalizedDocumentClose({
-        localUploadBackendDocumentIds: localUploadBackendDocumentIdsRef.current,
-        viewerDocumentId: documentId,
-        viewerDocuments: viewerDocumentsRef.current,
-      });
-
       await taskToPromise(docManager.closeDocument(documentId));
-      if (cleanupVisibleClosedDocument(identity)) {
+      if (viewerDocumentsRef.current[documentId]) {
+        removeClosedViewerDocument(documentId);
         syncFromManagerSafely(syncFromManager);
       }
 
@@ -288,8 +181,7 @@ export function useViewerRegistry({
     },
     [
       docManagerRef,
-      cleanupVisibleClosedDocument,
-      localUploadBackendDocumentIdsRef,
+      removeClosedViewerDocument,
       syncFromManager,
       viewerDocumentsRef,
     ],
@@ -385,19 +277,12 @@ export function useViewerRegistry({
     [
       annotationAutosaveRef,
       annotationRef,
-      clearAnnotationAutosaveState,
-      clearDocumentPageRestoreRuntime,
-      clearDocumentHighlights,
-      clearLocalUploadForDocument,
       clearSubscriptions,
       docManagerRef,
       exportRef,
       handleAdapterClosedDocument,
       handleDocumentPageChange,
-      projectId,
       registerDocumentError,
-      removeClosedViewerDocument,
-      commitAdapterViewerState,
       restorePendingDocumentPage,
       scheduleAnnotationAutosave,
       scrollRef,

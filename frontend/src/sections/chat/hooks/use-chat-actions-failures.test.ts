@@ -21,9 +21,9 @@ import {
   threadFixture,
   type RuntimeControls,
   type RuntimeSnapshot,
-} from "./chat-runtime-test-utils";
+} from "./use-chat-actions-test-utils";
 
-test("stream provider records non-abort failure without showing a provider-level toast", async (t) => {
+test("useChatActions records non-abort failure without showing a hook-level toast", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
   ]);

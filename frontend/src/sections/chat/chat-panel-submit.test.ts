@@ -26,7 +26,7 @@ import {
   installFetchMock,
   pdfViewerActions,
   threadFixture,
-} from "@/providers/chat-runtime-test-utils";
+} from "@/sections/chat/hooks/use-chat-actions-test-utils";
 import {
   documentFixture,
   installNextImageTestDouble,

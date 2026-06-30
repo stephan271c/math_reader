@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useRef,
   type Dispatch,
   type RefObject,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/pdf-highlights";
 import {
   backendDocumentIdForViewerId,
+  openViewerDocumentIdForBackendId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
@@ -49,6 +51,7 @@ interface UseSelectionResolutionOptions {
   ) => void;
   localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
+  viewerState: ViewerState;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
@@ -87,9 +90,11 @@ export function useSelectionResolution({
   highlightOpenDocumentRegions,
   localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   setPendingSelection,
+  viewerState,
   viewerDocumentsRef,
 }: UseSelectionResolutionOptions) {
   const selectionRequestRef = useRef(0);
+  const apiUrlRef = useRef(apiUrl);
   const activeSelectionRequestRef = useRef<
     (SelectionRequestIdentity & { requestId: number }) | null
   >(null);
@@ -155,6 +160,49 @@ export function useSelectionResolution({
       ) {
         cancelPendingSelectionRequests();
       }
+    },
+    [cancelPendingSelectionRequests],
+  );
+
+  useEffect(() => {
+    if (apiUrlRef.current === apiUrl) {
+      return;
+    }
+    apiUrlRef.current = apiUrl;
+    cancelPendingSelectionRequests();
+  }, [apiUrl, cancelPendingSelectionRequests]);
+
+  useEffect(() => {
+    const activeRequest = activeSelectionRequestRef.current;
+    if (!activeRequest) {
+      return;
+    }
+
+    const viewerDocumentOpen = viewerState.openDocumentIds.includes(
+      activeRequest.viewerDocumentId,
+    );
+    const backendDocumentOpen = activeRequest.backendDocumentId
+      ? openViewerDocumentIdForBackendId(
+          viewerState,
+          activeRequest.backendDocumentId,
+          {
+            localUploadBackendDocumentIds:
+              localUploadBackendDocumentIdsRef.current,
+          },
+        ) !== null
+      : false;
+    if (!viewerDocumentOpen && !backendDocumentOpen) {
+      cancelPendingSelectionRequests();
+    }
+  }, [
+    cancelPendingSelectionRequests,
+    localUploadBackendDocumentIdsRef,
+    viewerState,
+  ]);
+
+  useEffect(
+    () => () => {
+      cancelPendingSelectionRequests();
     },
     [cancelPendingSelectionRequests],
   );

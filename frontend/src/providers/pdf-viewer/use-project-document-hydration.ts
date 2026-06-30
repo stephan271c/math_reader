@@ -11,8 +11,6 @@ interface UseProjectDocumentHydrationOptions {
   activateDocument: (documentId: string) => void;
   hasDocumentIdsQuery: boolean;
   hydratedProjectRef: RefObject<string | null>;
-  getAdapterGeneration: () => number;
-  isAdapterGenerationCurrent: (generation: number) => boolean;
   isReady: boolean;
   openDocument: (
     document: DocumentRead,
@@ -30,8 +28,6 @@ export function useProjectDocumentHydration({
   activateDocument,
   hasDocumentIdsQuery,
   hydratedProjectRef,
-  getAdapterGeneration,
-  isAdapterGenerationCurrent,
   isReady,
   openDocument,
   persistedWorkspace,
@@ -53,7 +49,6 @@ export function useProjectDocumentHydration({
       return;
     }
 
-    const generation = getAdapterGeneration();
     let cancelled = false;
     const validWorkspace = filterProjectWorkspaceDocuments(
       persistedWorkspace,
@@ -83,7 +78,7 @@ export function useProjectDocumentHydration({
     void (async () => {
       try {
         for (const document of bootstrapDocuments) {
-          if (cancelled || !isAdapterGenerationCurrent(generation)) {
+          if (cancelled) {
             return;
           }
           const pageNumber = hasDocumentIdsQuery
@@ -103,14 +98,13 @@ export function useProjectDocumentHydration({
 
         if (
           !cancelled &&
-          isAdapterGenerationCurrent(generation) &&
           !hasDocumentIdsQuery &&
           validWorkspace.activeDocumentId
         ) {
           activateDocument(validWorkspace.activeDocumentId);
         }
       } finally {
-        if (!cancelled && isAdapterGenerationCurrent(generation)) {
+        if (!cancelled) {
           hydratedProjectRef.current = projectId;
           hydratingProjectRef.current = null;
         }
@@ -125,10 +119,8 @@ export function useProjectDocumentHydration({
     };
   }, [
     activateDocument,
-    getAdapterGeneration,
     hasDocumentIdsQuery,
     hydratedProjectRef,
-    isAdapterGenerationCurrent,
     isReady,
     openDocument,
     persistedWorkspace,

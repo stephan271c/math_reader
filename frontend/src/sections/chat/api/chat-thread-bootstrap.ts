@@ -2,8 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { createProjectChatThreadForApi } from "@/lib/chat-api";
 import type { ChatThread, Message } from "@/lib/chat-types";
-import { setThreadMessages } from "@/lib/chat-message-cache";
 import { upsertProjectThread } from "@/lib/thread-list-cache";
+import { setThreadMessages } from "@/sections/chat/cache/chat-message-cache";
 
 export async function createFirstChatThread({
   apiUrl,

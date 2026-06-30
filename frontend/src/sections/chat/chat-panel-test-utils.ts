@@ -15,12 +15,9 @@ import {
   initialWorkspaceData,
   pdfViewerActions,
   threadFixture,
-} from "@/providers/chat-runtime-test-utils";
+} from "@/sections/chat/hooks/use-chat-actions-test-utils";
 
-export {
-  RuntimeControlsProbe,
-  RuntimeTestFragment as TestFragment,
-} from "@/providers/chat-runtime-test-utils";
+export { RuntimeTestFragment as TestFragment } from "@/sections/chat/hooks/use-chat-actions-test-utils";
 
 export function ChatPanelHarness({
   children,

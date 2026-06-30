@@ -238,6 +238,12 @@ function createSelectionHarness({
   let seededPendingSelection = false;
   const highlightEvents: HighlightEvent[] = [];
   const viewerDocumentsRef = createRef(viewerDocuments);
+  const openDocumentIds = Object.keys(viewerDocuments);
+  const viewerState: ViewerState = {
+    activeDocumentId: openDocumentIds[0] ?? null,
+    openDocumentIds,
+    documents: viewerDocuments,
+  };
   let controls: SelectionControls | null = null;
 
   function Harness() {
@@ -278,6 +284,7 @@ function createSelectionHarness({
           setPendingSelection(action);
         });
       },
+      viewerState,
       viewerDocumentsRef,
     });
     return null;

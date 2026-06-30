@@ -11,10 +11,13 @@ import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import type { PdfViewerActionsContextValue } from "@/providers/pdf-viewer/types";
-import { PdfViewerActionsContext } from "./PdfViewer";
-import { useProject, useProjectWorkspaceSync } from "./Project";
-import { seedInitialWorkspaceQueryData } from "./query-client-provider";
-import { StreamProvider, useStreamContext } from "./Stream";
+import { PdfViewerActionsContext } from "@/providers/PdfViewer";
+import { useProject, useProjectWorkspaceSync } from "@/providers/Project";
+import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+import {
+  useChatActions,
+  type ChatActions,
+} from "@/sections/chat/hooks/use-chat-actions";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
@@ -34,10 +37,10 @@ export type RouteControls = {
 };
 
 export type RuntimeControls = {
-  edit: ReturnType<typeof useStreamContext>["edit"];
-  rerun: ReturnType<typeof useStreamContext>["rerun"];
-  stop: ReturnType<typeof useStreamContext>["stop"];
-  submit: ReturnType<typeof useStreamContext>["submit"];
+  edit: ChatActions["edit"];
+  rerun: ChatActions["rerun"];
+  stop: ChatActions["stop"];
+  submit: ChatActions["submit"];
 };
 
 export type RuntimeSnapshot = {
@@ -260,56 +263,44 @@ function RouteProbe({
   return null;
 }
 
-export function RuntimeControlsProbe({
-  onControls,
-}: {
-  onControls: (controls: RuntimeControls) => void;
-}) {
-  const stream = useStreamContext();
-
-  useEffect(() => {
-    onControls({
-      edit: stream.edit,
-      rerun: stream.rerun,
-      stop: stream.stop,
-      submit: stream.submit,
-    });
-  }, [onControls, stream.edit, stream.rerun, stream.stop, stream.submit]);
-
-  return null;
-}
-
-function StreamSnapshotProbe({
-  onSnapshot,
-}: {
-  onSnapshot: (snapshot: RuntimeSnapshot) => void;
-}) {
-  const stream = useStreamContext();
-
-  useEffect(() => {
-    onSnapshot({
-      error: stream.error,
-      isLoading: stream.isLoading,
-      messages: stream.messages,
-    });
-  }, [onSnapshot, stream.error, stream.isLoading, stream.messages]);
-
-  return null;
-}
-
-function StreamProbe({
+function ChatActionsProbe({
   onControls,
   onSnapshot = () => {},
 }: {
   onControls: (controls: RuntimeControls) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
-  return createElement(
-    RuntimeTestFragment,
-    null,
-    createElement(RuntimeControlsProbe, { onControls }),
-    createElement(StreamSnapshotProbe, { onSnapshot }),
-  );
+  const chatActions = useChatActions();
+
+  useEffect(() => {
+    onControls({
+      edit: chatActions.edit,
+      rerun: chatActions.rerun,
+      stop: chatActions.stop,
+      submit: chatActions.submit,
+    });
+  }, [
+    chatActions.edit,
+    chatActions.rerun,
+    chatActions.stop,
+    chatActions.submit,
+    onControls,
+  ]);
+
+  useEffect(() => {
+    onSnapshot({
+      error: chatActions.error,
+      isLoading: chatActions.isLoading,
+      messages: chatActions.messages,
+    });
+  }, [
+    chatActions.error,
+    chatActions.isLoading,
+    chatActions.messages,
+    onSnapshot,
+  ]);
+
+  return null;
 }
 
 export function ChatRuntimeTestHarness({
@@ -344,7 +335,7 @@ export function ChatRuntimeTestHarness({
           null,
           createElement(ProjectWorkspaceSyncProbe),
           createElement(PdfViewerActionsContext.Provider, {
-            children: createElement(StreamProvider, { children }),
+            children,
             value: pdfActions,
           }),
         ),
@@ -405,7 +396,7 @@ export function renderRuntime({
         null,
         createElement(ProjectProbe, { onControls: onProjectControls }),
         createElement(RouteProbe, { onControls: onRouteControls }),
-        createElement(StreamProbe, {
+        createElement(ChatActionsProbe, {
           onControls: onRuntimeControls,
           onSnapshot: onRuntimeSnapshot,
         }),

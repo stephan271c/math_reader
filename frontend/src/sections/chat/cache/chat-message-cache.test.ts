@@ -4,10 +4,9 @@ import { QueryClient } from "@tanstack/react-query";
 
 import type { Message } from "@/lib/chat-types";
 import {
-  appendOrReplaceHumanMessage,
   patchThreadMessages,
   setThreadMessages,
-} from "@/lib/chat-message-cache";
+} from "@/sections/chat/cache/chat-message-cache";
 import { queryKeys } from "@/lib/query-keys";
 
 const apiUrl = "http://api.test";
@@ -25,36 +24,6 @@ const assistant: Message = {
   role: "assistant",
   parts: [{ type: "text", text: "Answer" }],
 };
-
-test("appendOrReplaceHumanMessage appends new human messages immutably", () => {
-  const messages = [assistant];
-
-  const next = appendOrReplaceHumanMessage(messages, human);
-
-  assert.deepEqual(next, [assistant, human]);
-  assert.notEqual(next, messages);
-  assert.deepEqual(messages, [assistant]);
-});
-
-test("appendOrReplaceHumanMessage replaces an existing human message by id", () => {
-  const replacement: Message = {
-    ...human,
-    parts: [{ type: "text", text: "Updated question" }],
-  };
-  const messages = [human, assistant];
-
-  const next = appendOrReplaceHumanMessage(messages, replacement);
-
-  assert.deepEqual(next, [replacement, assistant]);
-  assert.notEqual(next, messages);
-});
-
-test("appendOrReplaceHumanMessage rejects non-human messages", () => {
-  assert.throws(
-    () => appendOrReplaceHumanMessage([], assistant),
-    /Cannot append chat message: user message is required\./,
-  );
-});
 
 test("patchThreadMessages targets exactly one thread messages key", () => {
   const queryClient = new QueryClient();

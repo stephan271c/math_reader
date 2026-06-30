@@ -2,7 +2,6 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
-export { appendOrReplaceHumanMessage } from "./chat-stream-state";
 
 export type MessagePatch = (messages: Message[]) => Message[];
 

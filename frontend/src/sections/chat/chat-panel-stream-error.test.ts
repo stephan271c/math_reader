@@ -3,31 +3,27 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 
+import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
   createQueryClient,
   defaultFetchResponse,
-  humanMessage,
   initialWorkspaceData,
   installFetchMock,
-  runContext,
   threadFixture,
-  type RuntimeControls,
-} from "@/providers/chat-runtime-test-utils";
+} from "@/sections/chat/hooks/use-chat-actions-test-utils";
 import {
   ChatPanelHarness,
-  RuntimeControlsProbe,
-  TestFragment,
   installNextImageTestDouble,
 } from "./chat-panel-test-utils";
 
 test("ChatPanel shows one stream failure toast at the UI boundary", async (t) => {
   installNextImageTestDouble();
   const { ChatPanel } = await import("@/sections/chat/chat-panel");
-  let runtimeControls: RuntimeControls | null = null;
   const toastCount = toast.getToasts().length;
   const originalConsoleError = console.error;
 
@@ -61,31 +57,18 @@ test("ChatPanel shows one stream failure toast at the UI boundary", async (t) =>
     threadFixture("thread-1", "project-1"),
   ]);
   const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), []);
   const view = render(
     createElement(ChatPanelHarness, {
-      children: createElement(
-        TestFragment,
-        null,
-        createElement(ChatPanel),
-        createElement(RuntimeControlsProbe, {
-          onControls: (controls) => {
-            runtimeControls = controls;
-          },
-        }),
-      ),
+      children: createElement(ChatPanel),
       initialSearchParams,
       queryClient,
     }),
   );
-
-  await waitFor(() => assert.ok(runtimeControls));
-
-  await act(async () => {
-    runtimeControls?.submit(
-      { messages: [humanMessage("human-new", "new prompt")] },
-      { context: runContext("project-1") },
-    );
-  });
+  const user = userEvent.setup();
+  const input = await view.findByPlaceholderText("Ask about the open PDFs...");
+  await user.type(input, "new prompt");
+  await user.click(view.getByRole("button", { name: "Send" }));
 
   await waitFor(() => {
     assert.equal(toast.getToasts().length, toastCount + 1);
@@ -93,16 +76,7 @@ test("ChatPanel shows one stream failure toast at the UI boundary", async (t) =>
 
   view.rerender(
     createElement(ChatPanelHarness, {
-      children: createElement(
-        TestFragment,
-        null,
-        createElement(ChatPanel),
-        createElement(RuntimeControlsProbe, {
-          onControls: (controls) => {
-            runtimeControls = controls;
-          },
-        }),
-      ),
+      children: createElement(ChatPanel),
       initialSearchParams,
       queryClient,
     }),

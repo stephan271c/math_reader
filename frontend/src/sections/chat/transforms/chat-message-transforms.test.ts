@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import type { Message } from "./chat-types";
+import type { Message } from "@/lib/chat-types";
 import {
   appendOrReplaceHumanMessage,
   applyStreamingAssistantSnapshot,
@@ -13,7 +13,7 @@ import {
   removeMessageAndFollowing,
   replaceHumanMessageAndRemoveFollowing,
   upsertStreamingAssistantMessage,
-} from "./chat-stream-state";
+} from "./chat-message-transforms";
 
 const human: Message = {
   id: "h1",

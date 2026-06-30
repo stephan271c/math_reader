@@ -23,7 +23,7 @@ import {
   threadFixture,
   type RuntimeControls,
   type RuntimeSnapshot,
-} from "./chat-runtime-test-utils";
+} from "./use-chat-actions-test-utils";
 
 test("submit without selection, edit, and rerun do not create chat anchors", async (t) => {
   const initialData = initialWorkspaceData("project-1", [

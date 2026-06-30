@@ -1,13 +1,6 @@
-import React, {
-  createContext,
-  use,
-  useCallback,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
 
@@ -19,61 +12,56 @@ import {
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
+import type { Message } from "@/lib/chat-types";
+import { logApiError } from "@/lib/frontend-logger";
+import { useProject } from "@/providers/Project";
 import {
-  patchThreadMessages,
-  setThreadMessages,
-} from "@/lib/chat-message-cache";
+  createAnchorForSubmit,
+  createSubmitAnchorPlan,
+  type SubmitAnchorPlan,
+} from "@/sections/chat/api/chat-submit-anchor";
 import {
   isAbortError,
   runChatStream,
   toError,
   type ChatStreamRequest,
-} from "@/lib/chat-stream-runner";
+} from "@/sections/chat/api/chat-stream-runner";
+import { createFirstChatThread } from "@/sections/chat/api/chat-thread-bootstrap";
+import {
+  patchThreadMessages,
+  setThreadMessages,
+} from "@/sections/chat/cache/chat-message-cache";
+import {
+  requireSubmitHumanMessage,
+  type SubmitOptions,
+  type SubmitPayload,
+} from "@/sections/chat/hooks/chat-action-contracts";
 import {
   appendOrReplaceHumanMessage,
   planEditMessages,
   planRerunMessages,
   prepareSubmittedHumanMessage,
-} from "@/lib/chat-stream-state";
-import {
-  createAnchorForSubmit,
-  createSubmitAnchorPlan,
-  type SubmitAnchorPlan,
-} from "@/lib/chat-submit-anchor";
-import { createFirstChatThread } from "@/lib/chat-thread-bootstrap";
-import type { Message } from "@/lib/chat-types";
-import { logApiError } from "@/lib/frontend-logger";
-import { useProject } from "./Project";
-import {
-  requireSubmitHumanMessage,
-  type StateType,
-  type SubmitOptions,
-  type SubmitPayload,
-} from "./stream-contracts";
+} from "@/sections/chat/transforms/chat-message-transforms";
 
 export type {
   StateType,
   SubmitOptions,
   SubmitPayload,
-} from "./stream-contracts";
+} from "@/sections/chat/hooks/chat-action-contracts";
 
-interface StreamContextType {
-  messages: Message[];
-  values: StateType;
-  isLoading: boolean;
-  error: Error | null;
-  interrupt: undefined;
-  submit: (payload: SubmitPayload, options: SubmitOptions) => void;
-  rerun: (assistantMessageId: string, context: ChatRunContext) => void;
+export type ChatActions = {
   edit: (
     humanMessageId: string,
     message: string,
     context: ChatRunContext,
   ) => void;
+  error: Error | null;
+  isLoading: boolean;
+  messages: Message[];
+  rerun: (assistantMessageId: string, context: ChatRunContext) => void;
   stop: () => void;
-  getMessagesMetadata: () => undefined;
-  setBranch: () => void;
-}
+  submit: (payload: SubmitPayload, options: SubmitOptions) => void;
+};
 
 type ChatRuntimeState = {
   error: Error | null;
@@ -91,19 +79,13 @@ type PendingMessagesState = {
   projectId: string;
 };
 
-const StreamContext = createContext<StreamContextType | undefined>(undefined);
-
 const EMPTY_MESSAGES: Message[] = [];
 const initialRuntimeState: ChatRuntimeState = {
   error: null,
   isLoading: false,
 };
-const getMessagesMetadata = () => undefined;
-const setBranch = () => undefined;
 
-export const StreamProvider: React.FC<{ children: ReactNode }> = ({
-  children,
-}) => {
+export function useChatActions(): ChatActions {
   const [threadId, setThreadId] = useQueryState("threadId");
   const { apiUrl, projectId } = useProject();
   const queryClient = useQueryClient();
@@ -466,36 +448,16 @@ export const StreamProvider: React.FC<{ children: ReactNode }> = ({
     ],
   );
 
-  const values = useMemo<StateType>(() => ({ messages }), [messages]);
-
-  const value = useMemo<StreamContextType>(
+  return useMemo(
     () => ({
-      messages,
-      values,
-      isLoading,
-      error,
-      interrupt: undefined,
-      submit,
-      rerun,
       edit,
+      error,
+      isLoading,
+      messages,
+      rerun,
       stop,
-      getMessagesMetadata,
-      setBranch,
+      submit,
     }),
-    [messages, values, isLoading, error, submit, rerun, edit, stop],
+    [edit, error, isLoading, messages, rerun, stop, submit],
   );
-
-  return (
-    <StreamContext.Provider value={value}>{children}</StreamContext.Provider>
-  );
-};
-
-export const useStreamContext = (): StreamContextType => {
-  const context = use(StreamContext);
-  if (context === undefined) {
-    throw new Error("useStreamContext must be used within a StreamProvider");
-  }
-  return context;
-};
-
-export default StreamContext;
+}

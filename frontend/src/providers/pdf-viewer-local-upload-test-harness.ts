@@ -26,7 +26,6 @@ import type { DocumentManagerCapability } from "./pdf-viewer/embedpdf-capabiliti
 import { useLocalUploadActions } from "./pdf-viewer/use-local-upload-actions";
 import {
   applyViewerActiveDocument,
-  applyViewerClosedDocument,
   applyViewerDocumentOrder,
 } from "./pdf-viewer/viewer-runtime-state";
 import { createRef } from "./pdf-viewer-test-utils";
@@ -292,37 +291,26 @@ export function renderOpenLocalDocumentHarness(options: {
   let renderCount = 0;
   const localUploadDraftStore = createLocalUploadDraftStore();
   const localUploadAdapter: LocalUploadAdapterPort = {
-    currentDocumentOrder: () =>
-      docManagerRef.current?.getDocumentOrder() ?? null,
-    hasPreview: (documentId) => Boolean(viewerState.documents[documentId]),
-    openPreview: async ({ fileName, openDocumentIds, tempId }) => {
+    hasPreview: (documentId) =>
+      viewerState.openDocumentIds.includes(documentId),
+    openPreview: async ({ fileName, tempId }) => {
       const docManager = docManagerRef.current;
       if (!docManager) {
         throw new Error("PDF viewer is still initializing.");
       }
+      const openDocumentIds = [...viewerState.openDocumentIds, tempId];
       openLocalPreviewDocument({
         fileName,
         openDocumentIds,
         viewerDocumentId: tempId,
       });
       syncFromManager();
-      return true;
-    },
-    removePreview: (documentId) => {
-      commitViewerState(applyViewerClosedDocument(viewerState, documentId));
-      syncFromManager();
     },
     resolveSelectedDocumentIds: ({
       backendDocumentIdOverrides = {},
-      documentOrder: explicitDocumentOrder,
       localUploadBackendDocumentIds,
     }) => {
-      const order =
-        explicitDocumentOrder ?? docManagerRef.current?.getDocumentOrder();
-      if (!order) {
-        return null;
-      }
-      return order.map(
+      return viewerState.openDocumentIds.map(
         (viewerDocumentId) =>
           backendDocumentIdOverrides[viewerDocumentId] ??
           projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
@@ -440,25 +428,21 @@ export function renderRetryUploadHarness(options: {
   };
   const selectedDocumentIds: string[][] = [];
   const localUploadAdapter: LocalUploadAdapterPort = {
-    currentDocumentOrder: () => viewerState.openDocumentIds,
-    hasPreview: (documentId) => Boolean(viewerState.documents[documentId]),
-    openPreview: async ({ fileName, openDocumentIds, tempId }) => {
+    hasPreview: (documentId) =>
+      viewerState.openDocumentIds.includes(documentId),
+    openPreview: async ({ fileName, tempId }) => {
+      const openDocumentIds = [...viewerState.openDocumentIds, tempId];
       openLocalPreviewDocument({
         fileName,
         openDocumentIds,
         viewerDocumentId: tempId,
       });
-      return true;
-    },
-    removePreview: (documentId) => {
-      commitViewerState(applyViewerClosedDocument(viewerState, documentId));
     },
     resolveSelectedDocumentIds: ({
       backendDocumentIdOverrides = {},
-      documentOrder,
       localUploadBackendDocumentIds,
     }) =>
-      (documentOrder ?? viewerState.openDocumentIds).map(
+      viewerState.openDocumentIds.map(
         (documentId) =>
           backendDocumentIdOverrides[documentId] ??
           localUploadBackendDocumentIds[documentId] ??

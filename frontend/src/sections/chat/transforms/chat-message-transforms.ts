@@ -1,4 +1,4 @@
-import type { PdfChatMessage } from "./chat-types";
+import type { PdfChatMessage } from "@/lib/chat-types";
 
 export type SubmittedHumanMessage = {
   humanMessage: PdfChatMessage;

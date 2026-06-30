@@ -1,4 +1,4 @@
-import { useCallback, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import {
@@ -23,12 +23,14 @@ const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
 interface UseTransientHighlightsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
+  viewerState: ViewerState;
   viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
 export function useTransientHighlights({
   annotationRef,
   localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
+  viewerState,
   viewerDocumentsRef,
 }: UseTransientHighlightsOptions) {
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
@@ -138,6 +140,20 @@ export function useTransientHighlights({
   const clearHighlightState = useCallback(() => {
     highlightRefs.current = {};
   }, []);
+
+  useEffect(() => {
+    const openDocumentIds = new Set(viewerState.openDocumentIds);
+    for (const viewerDocumentId of Object.keys(highlightRefs.current)) {
+      if (!openDocumentIds.has(viewerDocumentId)) {
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId,
+        });
+      }
+    }
+  }, [clearDocumentHighlights, viewerState.openDocumentIds]);
+
+  useEffect(() => () => clearHighlightState(), [clearHighlightState]);
 
   return {
     clearDocumentHighlights,

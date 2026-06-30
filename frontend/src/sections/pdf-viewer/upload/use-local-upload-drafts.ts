@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   LocalUploadDraft,
@@ -134,4 +134,46 @@ export function useLocalUploadDrafts() {
     rememberLocalUploadDraft,
     updateLocalUploadDraft,
   };
+}
+
+export function useLocalUploadDraftCleanup({
+  apiUrl,
+  clearAllLocalUploadDrafts,
+  forgetLocalUploadDraft,
+  localUploadDraftsByTempId,
+  openViewerDocumentIds,
+  projectId,
+}: {
+  apiUrl: string;
+  clearAllLocalUploadDrafts: () => void;
+  forgetLocalUploadDraft: (tempId: string) => void;
+  localUploadDraftsByTempId: Record<string, LocalUploadDraft>;
+  openViewerDocumentIds: string[];
+  projectId: string;
+}) {
+  const scopeRef = useRef({ apiUrl, projectId });
+
+  useEffect(() => {
+    const previousScope = scopeRef.current;
+    scopeRef.current = { apiUrl, projectId };
+    if (
+      previousScope.apiUrl !== apiUrl ||
+      previousScope.projectId !== projectId
+    ) {
+      clearAllLocalUploadDrafts();
+    }
+  }, [apiUrl, clearAllLocalUploadDrafts, projectId]);
+
+  useEffect(() => {
+    const openDocumentIds = new Set(openViewerDocumentIds);
+    for (const tempId of Object.keys(localUploadDraftsByTempId)) {
+      if (!openDocumentIds.has(tempId)) {
+        forgetLocalUploadDraft(tempId);
+      }
+    }
+  }, [
+    forgetLocalUploadDraft,
+    localUploadDraftsByTempId,
+    openViewerDocumentIds,
+  ]);
 }

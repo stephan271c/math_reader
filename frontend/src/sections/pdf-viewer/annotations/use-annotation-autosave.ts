@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { toast } from "sonner";
 
@@ -12,11 +13,11 @@ import {
   type AnnotationAutosaveCapabilities,
   type AnnotationCapability,
   type ExportCapability,
-} from "./embedpdf-capabilities";
+} from "@/providers/pdf-viewer/embedpdf-capabilities";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
-} from "./types";
+} from "@/providers/pdf-viewer/types";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
@@ -41,19 +42,25 @@ type AutosaveAttempt = {
   apiUrl: string;
   backendDocumentId: string;
   controller: AbortController;
-  revision: number;
 };
 
-type FailedAutosaveRevision = {
+type AutosaveScope = {
+  apiUrl: string;
   backendDocumentId: string;
-  revision: number;
 };
 
 type AutosaveEntry = {
   debounceTimer: number | null;
-  dirtyRevision: number;
-  failedRevision: FailedAutosaveRevision | null;
+  dirty: boolean;
+  failedScope: AutosaveScope | null;
   saving: AutosaveAttempt | null;
+};
+
+type SaveAnnotatedPdfMutationVariables = {
+  apiUrl: string;
+  backendDocumentId: string;
+  file: File;
+  signal: AbortSignal;
 };
 
 class StaleAutosaveError extends Error {
@@ -90,21 +97,17 @@ function isSameBackendDocument(
 
 async function saveAnnotatedPdfForViewerDocument({
   annotation,
-  apiUrl,
   backendDocumentId,
   exportApi,
   isCurrent,
-  signal,
   viewerDocumentId,
 }: {
   annotation: AnnotationCapability;
-  apiUrl: string;
   backendDocumentId: string;
   exportApi: ExportCapability;
   isCurrent: () => boolean;
-  signal: AbortSignal;
   viewerDocumentId: string;
-}): Promise<void> {
+}): Promise<File> {
   const throwIfStale = () => {
     if (!isCurrent()) {
       throw new StaleAutosaveError();
@@ -126,7 +129,7 @@ async function saveAnnotatedPdfForViewerDocument({
     `${backendDocumentId}-annotated.pdf`,
     { type: "application/pdf" },
   );
-  await saveAnnotatedDocumentPdf(apiUrl, backendDocumentId, file, { signal });
+  return file;
 }
 
 export function useAnnotationAutosave({
@@ -139,6 +142,18 @@ export function useAnnotationAutosave({
   viewerState,
   viewerDocumentsRef,
 }: UseAnnotationAutosaveOptions) {
+  const saveAnnotatedPdfMutation = useMutation({
+    mutationFn: ({
+      apiUrl: requestApiUrl,
+      backendDocumentId,
+      file,
+      signal,
+    }: SaveAnnotatedPdfMutationVariables) =>
+      saveAnnotatedDocumentPdf(requestApiUrl, backendDocumentId, file, {
+        signal,
+      }),
+    retry: false,
+  });
   const autosaveEntriesRef = useRef<Map<string, AutosaveEntry>>(new Map());
   const apiUrlRef = useRef(apiUrl);
   const runAutosaveRef = useRef<
@@ -162,8 +177,8 @@ export function useAnnotationAutosave({
     if (!entry) {
       entry = {
         debounceTimer: null,
-        dirtyRevision: 0,
-        failedRevision: null,
+        dirty: false,
+        failedScope: null,
         saving: null,
       };
       autosaveEntriesRef.current.set(viewerDocumentId, entry);
@@ -173,7 +188,7 @@ export function useAnnotationAutosave({
 
   const isBlockedForCurrentBackend = useCallback(
     (entry: AutosaveEntry, viewerDocumentId: string) => {
-      if (!entry.failedRevision) {
+      if (!entry.failedScope) {
         return false;
       }
       const currentBackendDocumentId = backendDocumentIdForViewerDocument(
@@ -184,8 +199,8 @@ export function useAnnotationAutosave({
         },
       );
       return (
-        currentBackendDocumentId === entry.failedRevision.backendDocumentId &&
-        entry.dirtyRevision === entry.failedRevision.revision
+        apiUrlRef.current === entry.failedScope.apiUrl &&
+        currentBackendDocumentId === entry.failedScope.backendDocumentId
       );
     },
     [localUploadBackendDocumentIdsRef, viewerDocumentsRef],
@@ -196,7 +211,7 @@ export function useAnnotationAutosave({
       const entry = autosaveEntriesRef.current.get(viewerDocumentId);
       if (
         !entry ||
-        entry.dirtyRevision === 0 ||
+        !entry.dirty ||
         entry.saving ||
         isBlockedForCurrentBackend(entry, viewerDocumentId) ||
         entry.debounceTimer !== null
@@ -216,7 +231,7 @@ export function useAnnotationAutosave({
     async (viewerDocumentId: string, entry: AutosaveEntry) => {
       if (
         entry.saving ||
-        entry.dirtyRevision === 0 ||
+        !entry.dirty ||
         isBlockedForCurrentBackend(entry, viewerDocumentId)
       ) {
         return;
@@ -241,7 +256,6 @@ export function useAnnotationAutosave({
         apiUrl: apiUrlRef.current,
         backendDocumentId,
         controller: new AbortController(),
-        revision: entry.dirtyRevision,
       };
       const isCurrent = () =>
         autosaveEntriesRef.current.get(viewerDocumentId) === entry &&
@@ -256,7 +270,8 @@ export function useAnnotationAutosave({
       clearEntryTimer(entry);
       abortEntrySave(entry);
       entry.saving = attempt;
-      entry.failedRevision = null;
+      entry.dirty = false;
+      entry.failedScope = null;
 
       const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
       const clearedTransientHighlights = transientRefs.length > 0;
@@ -273,14 +288,20 @@ export function useAnnotationAutosave({
           });
         }
 
-        await saveAnnotatedPdfForViewerDocument({
+        const file = await saveAnnotatedPdfForViewerDocument({
           annotation: capabilities.annotation,
-          apiUrl: attempt.apiUrl,
           backendDocumentId: attempt.backendDocumentId,
           exportApi: capabilities.exportApi,
           isCurrent,
-          signal: attempt.controller.signal,
           viewerDocumentId,
+        });
+        throwIfNotCurrent(isCurrent);
+
+        await saveAnnotatedPdfMutation.mutateAsync({
+          apiUrl: attempt.apiUrl,
+          backendDocumentId: attempt.backendDocumentId,
+          file,
+          signal: attempt.controller.signal,
         });
 
         if (!isCurrent()) {
@@ -298,11 +319,13 @@ export function useAnnotationAutosave({
           return;
         }
 
+        const hadLaterEdit = entry.dirty;
+        entry.dirty = true;
         const message = saveFailureMessage(error);
-        if (entry.dirtyRevision === attempt.revision) {
-          entry.failedRevision = {
+        if (!hadLaterEdit) {
+          entry.failedScope = {
+            apiUrl: attempt.apiUrl,
             backendDocumentId: attempt.backendDocumentId,
-            revision: attempt.revision,
           };
         }
         logApiError("Failed to save document annotations", error);
@@ -322,9 +345,10 @@ export function useAnnotationAutosave({
           entry.saving = null;
         }
 
-        if (savedCurrentAttempt && entry.dirtyRevision === attempt.revision) {
-          entry.dirtyRevision = 0;
-          entry.failedRevision = null;
+        if (!savedCurrentAttempt) {
+          entry.dirty = true;
+        } else if (!entry.dirty) {
+          entry.failedScope = null;
         }
 
         const hasCurrentBackendDocumentId = Boolean(
@@ -336,7 +360,7 @@ export function useAnnotationAutosave({
             },
           ),
         );
-        if (entry.dirtyRevision > 0 && hasCurrentBackendDocumentId) {
+        if (entry.dirty && hasCurrentBackendDocumentId) {
           scheduleAutosave(viewerDocumentId);
         }
       }
@@ -351,6 +375,7 @@ export function useAnnotationAutosave({
       localUploadBackendDocumentIdsRef,
       restoreDocumentHighlights,
       scheduleAutosave,
+      saveAnnotatedPdfMutation,
       viewerDocumentsRef,
     ],
   );
@@ -380,20 +405,23 @@ export function useAnnotationAutosave({
     [abortEntrySave, clearEntryTimer],
   );
 
-  const hasPendingAnnotationSave = useCallback(
-    (documentId: string): boolean => {
-      const entry = autosaveEntriesRef.current.get(documentId);
-      return entry ? entry.dirtyRevision > 0 || entry.saving !== null : false;
-    },
-    [],
-  );
+  useEffect(() => {
+    const openDocumentIds = new Set(viewerState.openDocumentIds);
+    for (const viewerDocumentId of autosaveEntriesRef.current.keys()) {
+      if (!openDocumentIds.has(viewerDocumentId)) {
+        clearAnnotationAutosaveState(viewerDocumentId);
+      }
+    }
+  }, [clearAnnotationAutosaveState, viewerState.openDocumentIds]);
+
+  useEffect(() => () => clearAutosaveTimers(), [clearAutosaveTimers]);
 
   const markDocumentAnnotationsDirty = useCallback(
     (viewerDocumentId: string) => {
       if (!annotationAutosaveRef.current) return;
       const entry = getOrCreateEntry(viewerDocumentId);
-      entry.dirtyRevision += 1;
-      entry.failedRevision = null;
+      entry.dirty = true;
+      entry.failedScope = null;
       clearEntryTimer(entry);
       if (entry.saving) {
         return;
@@ -425,24 +453,19 @@ export function useAnnotationAutosave({
         abortEntrySave(entry);
       }
 
-      if (
-        entry.dirtyRevision === 0 ||
-        entry.saving ||
-        entry.debounceTimer !== null
-      ) {
+      if (!entry.dirty || entry.saving || entry.debounceTimer !== null) {
         continue;
       }
 
-      if (entry.failedRevision) {
+      if (entry.failedScope) {
         if (
           !currentBackendDocumentId ||
-          (entry.failedRevision.backendDocumentId ===
-            currentBackendDocumentId &&
-            entry.failedRevision.revision === entry.dirtyRevision)
+          (entry.failedScope.apiUrl === apiUrlRef.current &&
+            entry.failedScope.backendDocumentId === currentBackendDocumentId)
         ) {
           continue;
         }
-        entry.failedRevision = null;
+        entry.failedScope = null;
       }
 
       if (currentBackendDocumentId) {
@@ -461,7 +484,12 @@ export function useAnnotationAutosave({
   return {
     clearAnnotationAutosaveState,
     clearAutosaveTimers,
-    hasPendingAnnotationSave,
     scheduleAnnotationAutosave: markDocumentAnnotationsDirty,
   };
+}
+
+function throwIfNotCurrent(isCurrent: () => boolean): void {
+  if (!isCurrent()) {
+    throw new StaleAutosaveError();
+  }
 }

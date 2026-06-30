@@ -9,20 +9,16 @@ import { useUploadDocument } from "./use-upload-document";
 import { uploadErrorMessage } from "./upload-document-messages";
 
 export interface LocalUploadAdapterPort {
-  currentDocumentOrder: () => string[] | null;
   hasPreview: (viewerDocumentId: string) => boolean;
   openPreview: (input: {
     file: File;
     fileName: string;
-    openDocumentIds: string[];
     tempId: string;
-  }) => Promise<boolean>;
-  removePreview: (viewerDocumentId: string) => void;
+  }) => Promise<void>;
   resolveSelectedDocumentIds: (input: {
     backendDocumentIdOverrides?: Record<string, string>;
-    documentOrder?: string[];
     localUploadBackendDocumentIds: Record<string, string>;
-  }) => string[] | null;
+  }) => string[];
 }
 
 interface UseLocalUploadActionsOptions {
@@ -53,6 +49,10 @@ function isPdfFile(file: File): boolean {
   return (
     file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")
   );
+}
+
+function isPreviewOpenAbort(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
 }
 
 export function useLocalUploadActions({
@@ -102,9 +102,7 @@ export function useLocalUploadActions({
         backendDocumentIdOverrides: { [variables.tempId]: doc.id },
         localUploadBackendDocumentIds,
       });
-      if (selectedDocumentIds) {
-        setSelectedDocumentIds(selectedDocumentIds);
-      }
+      setSelectedDocumentIds(selectedDocumentIds);
     },
   });
 
@@ -136,24 +134,13 @@ export function useLocalUploadActions({
         return;
       }
 
-      const documentOrder = adapter.currentDocumentOrder();
-      if (!documentOrder) {
-        toast.error("PDF viewer is still initializing.");
-        return;
-      }
-
       const tempId = crypto.randomUUID();
       try {
-        const nextOrder = [...documentOrder, tempId];
-        const previewOpened = await adapter.openPreview({
+        await adapter.openPreview({
           file,
           fileName: file.name,
-          openDocumentIds: nextOrder,
           tempId,
         });
-        if (!previewOpened) {
-          return;
-        }
 
         rememberLocalUploadDraft({
           tempId,
@@ -164,12 +151,9 @@ export function useLocalUploadActions({
         const localUploadBackendDocumentIds =
           localUploadBackendDocumentIdsByTempId(localUploadDraftsRef.current);
         const selectedDocumentIds = adapter.resolveSelectedDocumentIds({
-          documentOrder: nextOrder,
           localUploadBackendDocumentIds,
         });
-        if (selectedDocumentIds) {
-          setSelectedDocumentIds(selectedDocumentIds);
-        }
+        setSelectedDocumentIds(selectedDocumentIds);
 
         uploadLocalDocument({
           failureDescriptionPrefix:
@@ -179,16 +163,16 @@ export function useLocalUploadActions({
           viewerDocumentId: tempId,
         });
       } catch (error) {
+        if (isPreviewOpenAbort(error)) {
+          return;
+        }
         forgetLocalUploadDraft(tempId);
-        adapter.removePreview(tempId);
         const nextSelectedDocumentIds = adapter.resolveSelectedDocumentIds({
           localUploadBackendDocumentIds: localUploadBackendDocumentIdsByTempId(
             localUploadDraftsRef.current,
           ),
         });
-        if (nextSelectedDocumentIds) {
-          setSelectedDocumentIds(nextSelectedDocumentIds);
-        }
+        setSelectedDocumentIds(nextSelectedDocumentIds);
         toast.error("Failed to open PDF", {
           description:
             error instanceof Error ? error.message : "Unable to open the PDF.",

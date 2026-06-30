@@ -25,11 +25,11 @@ import {
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
-import { hasAssistantTextOutput } from "@/lib/chat-stream-state";
+import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-transforms";
 import { usePdfViewerActions } from "@/providers/PdfViewer";
 import { useProject } from "@/providers/Project";
 import { useSelection } from "@/providers/selection";
-import { useStreamContext } from "@/providers/Stream";
+import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
@@ -51,9 +51,9 @@ export function ChatPanel() {
   const { apiUrl, projectId, projectDocuments } = useProject();
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerActions();
-  const stream = useStreamContext();
-  const messages = stream.messages;
-  const isLoading = stream.isLoading;
+  const chatActions = useChatActions();
+  const messages = chatActions.messages;
+  const isLoading = chatActions.isLoading;
   const lastError = useRef<string | undefined>(undefined);
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
@@ -66,8 +66,8 @@ export function ChatPanel() {
     : null;
 
   useEffect(() => {
-    showStreamErrorToastOnce(stream.error, lastError);
-  }, [stream.error]);
+    showStreamErrorToastOnce(chatActions.error, lastError);
+  }, [chatActions.error]);
 
   useEffect(() => {
     setShowStalledStreamIndicator(false);
@@ -120,7 +120,7 @@ export function ChatPanel() {
     );
     const context = buildRunContextForSelection(pendingSelection);
 
-    stream.submit({ messages: [newHumanMessage] }, { context });
+    chatActions.submit({ messages: [newHumanMessage] }, { context });
 
     setInput("");
     if (pendingSelection) {
@@ -137,23 +137,23 @@ export function ChatPanel() {
     isLoading,
     pendingSelection,
     projectId,
-    stream.submit,
+    chatActions.submit,
   ]);
 
   const handleRegenerate = useCallback(() => {
     if (!latestAssistantMessageId || isLoading) return;
-    stream.rerun(latestAssistantMessageId, buildCurrentRunContext());
+    chatActions.rerun(latestAssistantMessageId, buildCurrentRunContext());
   }, [
     buildCurrentRunContext,
     isLoading,
     latestAssistantMessageId,
-    stream.rerun,
+    chatActions.rerun,
   ]);
 
   const handleSubmitEdit = useCallback((messageId: string, content: string) => {
     if (isLoading) return;
-    stream.edit(messageId, content, buildCurrentRunContext());
-  }, [buildCurrentRunContext, isLoading, stream.edit]);
+    chatActions.edit(messageId, content, buildCurrentRunContext());
+  }, [buildCurrentRunContext, chatActions.edit, isLoading]);
 
   const handleHideToolCallsChange = useCallback(
     (nextHideToolCalls: boolean) => {
@@ -206,7 +206,7 @@ export function ChatPanel() {
               input={input}
               isLoading={isLoading}
               showReasoning={showReasoning ?? false}
-              onCancel={() => stream.stop()}
+              onCancel={() => chatActions.stop()}
               onHideToolCallsChange={handleHideToolCallsChange}
               onInputChange={setInput}
               onShowReasoningChange={handleShowReasoningChange}

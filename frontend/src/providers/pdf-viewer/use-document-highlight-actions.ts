@@ -2,17 +2,11 @@ import { useCallback, type RefObject } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
 import { toast } from "sonner";
 
-import type { DocumentRead } from "@/lib/backend-api";
 import {
   highlightScrollTargetFromRegions,
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
-import type { ViewerState } from "@/lib/pdf-viewer-state";
-import {
-  ensureBackendDocumentOpen,
-  type BackendDocumentOpenOperation,
-  type EnsureBackendDocumentOpenFailureResult,
-} from "./backend-document-open";
+import { toastablePdfAdapterError } from "./backend-document-open";
 import type {
   AnnotationCapability,
   DocumentManagerCapability,
@@ -27,63 +21,30 @@ import type {
   ViewerHighlightAnnotationRef,
 } from "./types";
 
-const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
-  current: {},
-} satisfies RefObject<Record<string, string>>;
-
 interface UseDocumentHighlightActionsOptions {
   annotationRef: RefObject<AnnotationCapability | null>;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
-  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
-  openBackendDocument: BackendDocumentOpenOperation;
-  projectDocumentsRef: RefObject<DocumentRead[]>;
+  ensureBackendDocumentOpen: (
+    backendDocumentId: string,
+  ) => Promise<string | null>;
   scrollRef: RefObject<ScrollCapability | null>;
   setAdapterActiveDocument: (documentId: string | null) => void;
   setDocumentHighlightRefs: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
-  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
 }
 
 export function useDocumentHighlightActions({
   annotationRef,
   clearDocumentHighlights,
   docManagerRef,
-  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
-  openBackendDocument,
-  projectDocumentsRef,
+  ensureBackendDocumentOpen,
   scrollRef,
   setAdapterActiveDocument,
   setDocumentHighlightRefs,
-  viewerDocumentsRef,
 }: UseDocumentHighlightActionsOptions) {
-  const toastBackendOpenFailure = useCallback(
-    (failure: EnsureBackendDocumentOpenFailureResult) => {
-      switch (failure.reason) {
-        case "viewer-unavailable":
-          toast.error("PDF viewer is still initializing.");
-          return;
-        case "stale-project":
-          return;
-        case "project-document-missing":
-          toast.error("Document is not available in the current project.");
-          return;
-        case "viewer-document-missing":
-          toast.error("Document is not available in the PDF viewer.");
-          return;
-        case "pdf-fetch-failed":
-        case "viewer-open-failed":
-          toast.error("Failed to open PDF", {
-            description: failure.message,
-          });
-          return;
-      }
-    },
-    [],
-  );
-
   const scrollDocumentToPage = useCallback(
     (
       documentId: string,
@@ -130,30 +91,23 @@ export function useDocumentHighlightActions({
           }
         : undefined;
 
-      const openResult = await ensureBackendDocumentOpen({
-        backendDocumentId,
-        docManager,
-        getViewerDocuments: () => viewerDocumentsRef.current,
-        lookup: {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-        openBackendDocument,
-        projectDocuments: projectDocumentsRef.current,
-      });
-      if (!openResult.ok) {
-        toastBackendOpenFailure(openResult);
-        return;
-      }
-      if (!docManager) {
-        toastBackendOpenFailure({
-          ok: false,
-          reason: "viewer-unavailable",
-          message: "PDF viewer is still initializing.",
+      let viewerDocumentId: string | null;
+      try {
+        viewerDocumentId = await ensureBackendDocumentOpen(backendDocumentId);
+      } catch (error) {
+        const toastError = toastablePdfAdapterError(error);
+        toast.error(toastError.title, {
+          description: toastError.description,
         });
         return;
       }
-      const { viewerDocumentId } = openResult;
+      if (viewerDocumentId === null) {
+        return;
+      }
+      if (!docManager) {
+        toast.error("PDF viewer is still initializing.");
+        return;
+      }
       if (!docManager.isDocumentOpen(viewerDocumentId)) {
         toast.error("Document is not available in the PDF viewer.");
         return;
@@ -230,14 +184,10 @@ export function useDocumentHighlightActions({
       annotationRef,
       clearDocumentHighlights,
       docManagerRef,
-      localUploadBackendDocumentIdsRef,
-      openBackendDocument,
-      projectDocumentsRef,
+      ensureBackendDocumentOpen,
       scrollDocumentToPage,
       setAdapterActiveDocument,
       setDocumentHighlightRefs,
-      toastBackendOpenFailure,
-      viewerDocumentsRef,
     ],
   );
 

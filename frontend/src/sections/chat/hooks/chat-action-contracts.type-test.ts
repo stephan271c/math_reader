@@ -1,6 +1,6 @@
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
-import type { SubmitOptions, SubmitPayload } from "./stream-contracts";
+import type { SubmitOptions, SubmitPayload } from "./chat-action-contracts";
 
 declare const context: ChatRunContext;
 declare const optionalMessages: { messages?: Message[] };

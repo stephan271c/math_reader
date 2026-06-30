@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { act, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import type { ExtractionPipelineSettings } from "@/lib/backend-api";
+import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
   jsonResponse,
@@ -18,6 +20,7 @@ import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 import { useDocumentProcessingRetry } from "./use-document-processing-retry";
 
 type RetryControls = ReturnType<typeof useDocumentProcessingRetry>;
+type LiveRetryControls = { current: RetryControls };
 
 const extractionSettings: ExtractionPipelineSettings = {
   apiKey: "frontend-key",
@@ -28,24 +31,44 @@ const extractionSettings: ExtractionPipelineSettings = {
   reasoningEffort: "high",
 };
 
-function renderRetryHarness(options: {
-  refreshProjectDocuments?: (projectIdOverride?: string) => void;
-} = {}) {
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+    },
+  });
+}
+
+function renderRetryHarness(
+  options: {
+    configureQueryClient?: (queryClient: QueryClient) => void;
+  } = {},
+) {
   const controls: { current?: RetryControls } = {};
+  const queryClient = createQueryClient();
+  options.configureQueryClient?.(queryClient);
 
   function Harness() {
     controls.current = useDocumentProcessingRetry({
       apiUrl: "http://api.test",
       extractionSettings,
       projectId: "project-1",
-      refreshProjectDocuments: options.refreshProjectDocuments ?? (() => {}),
     });
     return null;
   }
 
-  render(createElement(Harness));
+  render(
+    createElement(QueryClientProvider, {
+      client: queryClient,
+      children: createElement(Harness),
+    }),
+  );
   assert.ok(controls.current);
-  return controls.current;
+  return {
+    controls: controls as LiveRetryControls,
+    queryClient,
+  };
 }
 
 function lastToast(): ToastT {
@@ -69,12 +92,19 @@ function createDeferred<T>(): {
   return { promise, resolve, reject };
 }
 
-test("useDocumentProcessingRetry resumes statement extraction without force refresh", async () => {
+function retryingDocumentIds(controls: LiveRetryControls): string[] {
+  return Array.from(controls.current.retryingDocumentIds).sort();
+}
+
+test("useDocumentProcessingRetry resumes statement extraction without force refresh", async (t) => {
   const calls: RecordedFetchRequest[] = [];
-  const refreshedProjectIds: Array<string | undefined> = [];
-  const controls = renderRetryHarness({
-    refreshProjectDocuments: (projectIdOverride) => {
-      refreshedProjectIds.push(projectIdOverride);
+  const invalidations: unknown[] = [];
+  const { controls } = renderRetryHarness({
+    configureQueryClient: (queryClient) => {
+      t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
+        invalidations.push(filters);
+        return Promise.resolve();
+      });
     },
   });
 
@@ -89,7 +119,7 @@ test("useDocumentProcessingRetry resumes statement extraction without force refr
     },
     async () => {
       await act(async () => {
-        await controls.retryProcessing({
+        await controls.current.retryProcessing({
           type: "resume-statements",
           documentId: "doc-1",
         });
@@ -112,13 +142,18 @@ test("useDocumentProcessingRetry resumes statement extraction without force refr
     chunk_limit: 30000,
     reasoning_effort: "high",
   });
-  assert.deepEqual(refreshedProjectIds, ["project-1"]);
+  assert.deepEqual(invalidations, [
+    {
+      exact: true,
+      queryKey: queryKeys.projectDocuments("http://api.test", "project-1"),
+    },
+  ]);
   assert.equal(lastToast().title, "Statement extraction queued");
 });
 
 test("useDocumentProcessingRetry restarts statement extraction with force refresh", async () => {
   const calls: RecordedFetchRequest[] = [];
-  const controls = renderRetryHarness();
+  const { controls } = renderRetryHarness();
 
   await withMockFetch(
     async (input) => {
@@ -131,7 +166,7 @@ test("useDocumentProcessingRetry restarts statement extraction with force refres
     },
     async () => {
       await act(async () => {
-        await controls.retryProcessing({
+        await controls.current.retryProcessing({
           type: "restart-statements",
           documentId: "doc-1",
         });
@@ -151,7 +186,7 @@ test("useDocumentProcessingRetry restarts statement extraction with force refres
 
 test("useDocumentProcessingRetry retries OCR from retry intent", async () => {
   const calls: RecordedFetchRequest[] = [];
-  const controls = renderRetryHarness();
+  const { controls } = renderRetryHarness();
 
   await withMockFetch(
     async (input) => {
@@ -160,7 +195,7 @@ test("useDocumentProcessingRetry retries OCR from retry intent", async () => {
     },
     async () => {
       await act(async () => {
-        await controls.retryProcessing({
+        await controls.current.retryProcessing({
           type: "retry-ocr",
           documentId: "doc-1",
         });
@@ -178,10 +213,91 @@ test("useDocumentProcessingRetry retries OCR from retry intent", async () => {
   assert.equal(lastToast().title, "OCR queued");
 });
 
+test("useDocumentProcessingRetry exposes concurrent pending document ids and clears them independently", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  const doc1Response = createDeferred<Response>();
+  const doc2Response = createDeferred<Response>();
+  const { controls } = renderRetryHarness();
+  let doc1Retry: Promise<void> | undefined;
+  let doc2Retry: Promise<void> | undefined;
+
+  await withMockFetch(
+    async (input) => {
+      const request = await captureFetchRequest(input);
+      calls.push(request);
+      if (request.url.includes("/doc-1/")) {
+        return doc1Response.promise;
+      }
+      if (request.url.includes("/doc-2/")) {
+        return doc2Response.promise;
+      }
+      throw new Error(`Unexpected retry URL: ${request.url}`);
+    },
+    async () => {
+      act(() => {
+        doc1Retry = controls.current.retryProcessing({
+          type: "resume-statements",
+          documentId: "doc-1",
+        });
+        doc2Retry = controls.current.retryProcessing({
+          type: "retry-ocr",
+          documentId: "doc-2",
+        });
+      });
+
+      await waitFor(() => {
+        assert.deepEqual(retryingDocumentIds(controls), ["doc-1", "doc-2"]);
+      });
+
+      await act(async () => {
+        doc1Response.resolve(
+          jsonResponse({
+            id: "doc-1",
+            title: "Doc 1",
+            status: "statements_pending",
+          }),
+        );
+        await doc1Retry;
+      });
+      await waitFor(() => {
+        assert.deepEqual(retryingDocumentIds(controls), ["doc-2"]);
+      });
+
+      await act(async () => {
+        doc2Response.resolve(
+          jsonResponse({
+            id: "doc-2",
+            title: "Doc 2",
+            status: "ocr_pending",
+          }),
+        );
+        await doc2Retry;
+      });
+      await waitFor(() => {
+        assert.deepEqual(retryingDocumentIds(controls), []);
+      });
+    },
+  );
+
+  assert.equal(calls.length, 2);
+  assert.equal(
+    calls[0].url,
+    `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
+      document_id: "doc-1",
+    })}`,
+  );
+  assert.equal(
+    calls[1].url,
+    `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
+      document_id: "doc-2",
+    })}`,
+  );
+});
+
 test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one document", async () => {
   const calls: RecordedFetchRequest[] = [];
   const deferredResponse = createDeferred<Response>();
-  const controls = renderRetryHarness();
+  const { controls } = renderRetryHarness();
   let firstRetry: Promise<void> | undefined;
   let duplicateRetry: Promise<void> | undefined;
 
@@ -192,16 +308,19 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
     },
     async () => {
       act(() => {
-        firstRetry = controls.retryProcessing({
+        firstRetry = controls.current.retryProcessing({
           type: "resume-statements",
           documentId: "doc-1",
         });
-        duplicateRetry = controls.retryProcessing({
+        duplicateRetry = controls.current.retryProcessing({
           type: "restart-statements",
           documentId: "doc-1",
         });
       });
-      await waitFor(() => assert.equal(calls.length, 1));
+      await waitFor(() => {
+        assert.equal(calls.length, 1);
+        assert.deepEqual(retryingDocumentIds(controls), ["doc-1"]);
+      });
 
       await act(async () => {
         deferredResponse.resolve(
@@ -213,6 +332,9 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
         );
         await Promise.all([firstRetry, duplicateRetry]);
       });
+      await waitFor(() => {
+        assert.deepEqual(retryingDocumentIds(controls), []);
+      });
     },
   );
 
@@ -223,4 +345,44 @@ test("useDocumentProcessingRetry suppresses duplicate concurrent retries for one
       document_id: "doc-1",
     })}`,
   );
+});
+
+test("useDocumentProcessingRetry shows a failure toast and clears the pending document", async (t) => {
+  const calls: RecordedFetchRequest[] = [];
+  const toastCount = toast.getToasts().length;
+  const { controls } = renderRetryHarness();
+  t.mock.method(console, "error", () => undefined);
+
+  await withMockFetch(
+    async (input) => {
+      calls.push(await captureFetchRequest(input));
+      return jsonResponse(
+        {
+          error: {
+            code: "ocr_retry_failed",
+            message: "OCR queue rejected by backend",
+            request_id: "request-1",
+          },
+        },
+        { status: 500 },
+      );
+    },
+    async () => {
+      await act(async () => {
+        await controls.current.retryProcessing({
+          type: "retry-ocr",
+          documentId: "doc-1",
+        });
+      });
+      await waitFor(() => {
+        assert.deepEqual(retryingDocumentIds(controls), []);
+      });
+    },
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  const toastEntry = lastToast();
+  assert.equal(toastEntry.title, "OCR retry failed");
+  assert.equal(toastEntry.description, "OCR queue rejected by backend");
 });

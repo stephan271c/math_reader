@@ -24,7 +24,7 @@ import {
   threadFixture,
   type RuntimeControls,
   type RuntimeSnapshot,
-} from "./chat-runtime-test-utils";
+} from "./use-chat-actions-test-utils";
 
 test("existing thread submit appends the human message and streams chunks into the exact cache key", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
