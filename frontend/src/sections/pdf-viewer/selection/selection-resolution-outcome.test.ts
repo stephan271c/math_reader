@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import type { ResolvedSelection } from "@/lib/backend-api";
 import { createPendingSelection, type PendingSelection } from "@/lib/chat-scope";
 import {
-  selectionResolutionFailureOutcome,
-  selectionResolutionSuccessOutcome,
+  fallbackSelectionData,
+  resolvedSelectionData,
 } from "./selection-resolution-outcome";
 
 const rawSelection = createPendingSelection({
@@ -36,8 +36,8 @@ function resolvedSelection(
   };
 }
 
-test("success outcome returns resolved pending selection and normalized highlight regions", () => {
-  const outcome = selectionResolutionSuccessOutcome(
+test("resolved selection data returns pending selection and normalized highlight regions", () => {
+  const data = resolvedSelectionData(
     rawSelection,
     "backend-doc",
     resolvedSelection({
@@ -54,17 +54,16 @@ test("success outcome returns resolved pending selection and normalized highligh
     }),
   );
 
-  assert.deepEqual(outcome.highlightRegions, [
+  assert.deepEqual(data.expansionHighlightRegions, [
     { bbox_2d: [11, 12, 13, 14], page_index: 1 },
   ]);
-  assert.equal(outcome.fallbackError, null);
-  assert.deepEqual(outcome.pendingSelection.identity, {
+  assert.deepEqual(data.pendingSelection.identity, {
     type: "backend",
     backendDocumentId: "backend-doc",
     viewerDocumentId: "viewer-doc",
   });
-  assert.equal(outcome.pendingSelection.text, "Resolved markdown");
-  assert.deepEqual(outcome.pendingSelection.selection_expansion, {
+  assert.equal(data.pendingSelection.text, "Resolved markdown");
+  assert.deepEqual(data.pendingSelection.selection_expansion, {
     expanded_offsets: { end: 60, start: 10 },
     expanded_statement_indices: [2],
     original_offsets: { end: 30, start: 10 },
@@ -72,8 +71,8 @@ test("success outcome returns resolved pending selection and normalized highligh
   });
 });
 
-test("success outcome preserves empty highlight regions when expansion has no drawable regions", () => {
-  const outcome = selectionResolutionSuccessOutcome(
+test("resolved selection data preserves empty highlight regions when expansion has no drawable regions", () => {
+  const data = resolvedSelectionData(
     rawSelection,
     "backend-doc",
     resolvedSelection({
@@ -87,46 +86,54 @@ test("success outcome preserves empty highlight regions when expansion has no dr
     }),
   );
 
-  assert.deepEqual(outcome.highlightRegions, []);
+  assert.deepEqual(data.expansionHighlightRegions, []);
 });
 
-test("success outcome without expansion clears transient highlight regions", () => {
-  const outcome = selectionResolutionSuccessOutcome(
+test("resolved selection data without expansion has no expansion highlight regions", () => {
+  const data = resolvedSelectionData(
     rawSelection,
     "backend-doc",
     resolvedSelection(),
   );
 
-  assert.equal(outcome.highlightRegions, null);
-  assert.equal(outcome.fallbackError, null);
-  assert.deepEqual(outcome.pendingSelection.identity, {
+  assert.equal(data.expansionHighlightRegions, null);
+  assert.deepEqual(data.pendingSelection.identity, {
     type: "backend",
     backendDocumentId: "backend-doc",
     viewerDocumentId: "viewer-doc",
   });
-  assert.equal(outcome.pendingSelection.text, "Resolved markdown");
+  assert.equal(data.pendingSelection.text, "Resolved markdown");
 });
 
-test("invalid resolved pending-selection payload falls back to raw selection", () => {
-  const outcome = selectionResolutionSuccessOutcome(
-    rawSelection,
-    "backend-doc",
-    resolvedSelection({
-      resolved_pages: [
-        { page_index: 1, rects: [{ x0: 4, x1: 4, y0: 5, y1: 7 }] },
-      ],
-      selection_expansion: {
-        expanded_offsets: { end: 60, start: 10 },
-        expanded_statement_indices: [2],
-        original_offsets: { end: 30, start: 10 },
-        threshold: 0.5,
-      },
-    }),
-  );
+test("invalid resolved pending-selection payload can be converted to fallback data", () => {
+  let validationError: unknown = null;
+  let threwValidationError = false;
+  try {
+    resolvedSelectionData(
+      rawSelection,
+      "backend-doc",
+      resolvedSelection({
+        resolved_pages: [
+          { page_index: 1, rects: [{ x0: 4, x1: 4, y0: 5, y1: 7 }] },
+        ],
+        selection_expansion: {
+          expanded_offsets: { end: 60, start: 10 },
+          expanded_statement_indices: [2],
+          original_offsets: { end: 30, start: 10 },
+          threshold: 0.5,
+        },
+      }),
+    );
+  } catch (error) {
+    threwValidationError = true;
+    validationError = error;
+  }
 
-  assert.equal(outcome.highlightRegions, null);
-  assert.ok(outcome.fallbackError instanceof Error);
-  assert.deepEqual(outcome.pendingSelection, {
+  assert.equal(threwValidationError, true);
+  assert.ok(validationError instanceof Error);
+  const data = fallbackSelectionData(rawSelection, "backend-doc");
+
+  assert.deepEqual(data, {
     identity: {
       type: "backend",
       backendDocumentId: "backend-doc",
@@ -138,17 +145,10 @@ test("invalid resolved pending-selection payload falls back to raw selection", (
   });
 });
 
-test("failure outcome returns raw backend-identified selection and preserves error", () => {
-  const error = new Error("Backend unavailable");
-  const outcome = selectionResolutionFailureOutcome(
-    rawSelection,
-    "backend-doc",
-    error,
-  );
+test("fallback selection data returns raw backend-identified selection", () => {
+  const data = fallbackSelectionData(rawSelection, "backend-doc");
 
-  assert.equal(outcome.highlightRegions, null);
-  assert.equal(outcome.fallbackError, error);
-  assert.deepEqual(outcome.pendingSelection, {
+  assert.deepEqual(data, {
     identity: {
       type: "backend",
       backendDocumentId: "backend-doc",
@@ -168,7 +168,7 @@ test("unexpected non-validation errors are not swallowed", () => {
 
   assert.throws(
     () =>
-      selectionResolutionSuccessOutcome(
+      resolvedSelectionData(
         malformedRawSelection,
         "backend-doc",
         resolvedSelection(),

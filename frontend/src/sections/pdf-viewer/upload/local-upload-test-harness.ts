@@ -16,12 +16,13 @@ import { createRef } from "@/sections/pdf-viewer/test-utils";
 import type {
   LocalUploadDraft,
   LocalUploadListStateByTempId,
-  UploadDocumentMutationSnapshot,
 } from "@/sections/pdf-viewer/upload/local-upload-types";
-import { isUploadDocumentMutationVariables } from "@/sections/pdf-viewer/upload/local-upload-types";
 import type { LocalUploadAdapterPort } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
-import { deriveLocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
+import {
+  deriveLocalUploadListStateByTempId,
+  localUploadMutationDisplayInputsFromMutationStates,
+} from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
 // Import after upload modules so use-upload-document keeps the short Node gcTime.
 import "@/test/dom-test-setup";
 
@@ -160,38 +161,13 @@ function previewStateToViewerState(
   };
 }
 
-function isDocumentRead(value: unknown): value is DocumentRead {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "id" in value &&
-    typeof value.id === "string"
+const uploadMutationDisplayInputs = (queryClient: QueryClient, apiUrl: string) =>
+  localUploadMutationDisplayInputsFromMutationStates(
+    queryClient
+      .getMutationCache()
+      .findAll({ mutationKey: mutationKeys.uploadDocument(apiUrl) })
+      .map((mutation) => mutation.state),
   );
-}
-
-function uploadMutationSnapshots(
-  queryClient: QueryClient,
-  apiUrl: string,
-): UploadDocumentMutationSnapshot[] {
-  return queryClient
-    .getMutationCache()
-    .findAll({ mutationKey: mutationKeys.uploadDocument(apiUrl) })
-    .map((mutation) => ({
-      data: isDocumentRead(mutation.state.data)
-        ? mutation.state.data
-        : undefined,
-      error:
-        mutation.state.error === null ||
-        mutation.state.error === undefined ||
-        mutation.state.error instanceof Error
-          ? mutation.state.error
-          : undefined,
-      status: mutation.state.status,
-      variables: isUploadDocumentMutationVariables(mutation.state.variables)
-        ? mutation.state.variables
-        : undefined,
-    }));
-}
 
 export function previewIdByFileName(
   previewState: LocalUploadPreviewState,
@@ -239,7 +215,7 @@ export function renderLocalUploadActionsHarness(options: {
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId:
         localUploadDraftStore.localUploadDraftsRef.current,
-      mutationSnapshots: uploadMutationSnapshots(queryClient, currentApiUrl),
+      ...uploadMutationDisplayInputs(queryClient, currentApiUrl),
       viewerState: previewStateToViewerState(previewState),
     });
   const localUploadAdapter: LocalUploadAdapterPort = {
@@ -396,7 +372,7 @@ export function renderRetryUploadHarness(options: {
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId:
         localUploadDraftStore.localUploadDraftsRef.current,
-      mutationSnapshots: uploadMutationSnapshots(queryClient, "http://api.test"),
+      ...uploadMutationDisplayInputs(queryClient, "http://api.test"),
       viewerState: previewStateToViewerState(previewState),
     });
 

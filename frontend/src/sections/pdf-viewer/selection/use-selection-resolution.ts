@@ -8,7 +8,10 @@ import {
 import { toast } from "sonner";
 
 import { resolveDocumentSelection } from "@/lib/backend-api";
-import type { PendingSelection } from "@/lib/chat-scope";
+import {
+  isPendingSelectionValidationError,
+  type PendingSelection,
+} from "@/lib/chat-scope";
 import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import { logApiError } from "@/lib/frontend-logger";
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
@@ -25,10 +28,12 @@ import type {
   PdfSelectionChange,
 } from "@/sections/pdf-viewer/adapter/types";
 import {
-  selectionResolutionFailureOutcome,
-  selectionResolutionSuccessOutcome,
-  type SelectionResolutionOutcome,
+  fallbackSelectionData,
+  resolvedSelectionData,
 } from "./selection-resolution-outcome";
+
+const FALLBACK_TOAST_DESCRIPTION =
+  "Using raw PDF text because OCR or alignment is unavailable.";
 
 type SelectionResolutionViewerIdentity = Pick<
   ViewerDocumentIdentityResolver,
@@ -150,41 +155,24 @@ export function useSelectionResolution({
     }
   }, []);
 
-  const applyResolutionOutcome = useCallback(
-    (request: ActiveSelectionRequest, outcome: SelectionResolutionOutcome) => {
-      if (!isCurrentRequest(request)) {
-        return;
-      }
-
-      if (outcome.highlightRegions !== null) {
-        highlightOpenDocumentRegions(
-          request.identity.viewerDocumentId,
-          outcome.highlightRegions,
-        );
-      } else {
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId: request.identity.viewerDocumentId,
-        });
-      }
-
-      setPendingSelection(outcome.pendingSelection);
-      if (outcome.fallbackError !== null) {
-        logApiError("Selection resolution failed", outcome.fallbackError);
-        toast.error("Selection resolution failed", {
-          description:
-            "Using raw PDF text because OCR or alignment is unavailable.",
-        });
-      }
+  const publishFallbackSelection = useCallback(
+    (
+      request: ActiveSelectionRequest,
+      pendingSelection: PendingSelection,
+      error: unknown,
+    ) => {
+      clearDocumentHighlights({
+        type: "viewer",
+        viewerDocumentId: request.identity.viewerDocumentId,
+      });
+      setPendingSelection(pendingSelection);
+      logApiError("Selection resolution failed", error);
+      toast.error("Selection resolution failed", {
+        description: FALLBACK_TOAST_DESCRIPTION,
+      });
       finishRequest(request);
     },
-    [
-      clearDocumentHighlights,
-      finishRequest,
-      highlightOpenDocumentRegions,
-      isCurrentRequest,
-      setPendingSelection,
-    ],
+    [clearDocumentHighlights, finishRequest, setPendingSelection],
   );
 
   useEffect(() => {
@@ -292,13 +280,10 @@ export function useSelectionResolution({
         );
       } catch (error) {
         if (isCurrentRequest(request)) {
-          applyResolutionOutcome(
+          publishFallbackSelection(
             request,
-            selectionResolutionFailureOutcome(
-              rawSelection,
-              backendDocumentId,
-              error,
-            ),
+            fallbackSelectionData(rawSelection, backendDocumentId),
+            error,
           );
         }
         return;
@@ -308,24 +293,50 @@ export function useSelectionResolution({
         return;
       }
 
-      applyResolutionOutcome(
-        request,
-        selectionResolutionSuccessOutcome(
+      let resolvedData: ReturnType<typeof resolvedSelectionData>;
+      try {
+        resolvedData = resolvedSelectionData(
           rawSelection,
           backendDocumentId,
           resolved,
-        ),
-      );
+        );
+      } catch (error) {
+        if (!isPendingSelectionValidationError(error)) {
+          throw error;
+        }
+        publishFallbackSelection(
+          request,
+          fallbackSelectionData(rawSelection, backendDocumentId),
+          error,
+        );
+        return;
+      }
+
+      if (resolvedData.expansionHighlightRegions !== null) {
+        highlightOpenDocumentRegions(
+          request.identity.viewerDocumentId,
+          resolvedData.expansionHighlightRegions,
+        );
+      } else {
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId: request.identity.viewerDocumentId,
+        });
+      }
+
+      setPendingSelection(resolvedData.pendingSelection);
+      finishRequest(request);
     },
     [
-      applyResolutionOutcome,
       apiUrl,
       clearDocumentHighlights,
       clearSelectionArtifacts,
       cancelActiveRequestForDocument,
       documentIdentityForViewerDocumentId,
       finishRequest,
+      highlightOpenDocumentRegions,
       isCurrentRequest,
+      publishFallbackSelection,
       setPendingSelection,
       startSelectionRequest,
       getViewerDocuments,

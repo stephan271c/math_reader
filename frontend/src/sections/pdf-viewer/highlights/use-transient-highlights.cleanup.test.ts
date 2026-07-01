@@ -1,7 +1,7 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createElement, useEffect } from "react";
 import { render, waitFor } from "@testing-library/react";
 
@@ -39,6 +39,18 @@ function viewerStateFixture(documentId: string): ViewerState {
       }),
     },
   };
+}
+
+function captureConsoleError(t: TestContext): unknown[][] {
+  const originalConsoleError = console.error;
+  const calls: unknown[][] = [];
+  console.error = (...args: unknown[]) => {
+    calls.push(args);
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  return calls;
 }
 
 test("closed viewer document clears transient highlight annotations", async () => {
@@ -243,31 +255,165 @@ test("transient highlight suspension restores after callback failure when curren
   assert.deepEqual(events, ["purge", "run", "restore"]);
 });
 
-test("transient highlight suspension restores after purge failure when current", async () => {
+test("transient highlight suspension restores only missing refs after partial purge failure", async () => {
   const documentId = "backend-doc";
   const events: string[] = [];
-  const purgeError = new Error("purge failed");
+  const purgeError = new Error("purge failed for B");
   const createdAnnotations: Array<{
+    annotation: {
+      contents?: string;
+      id?: string;
+    };
     documentId: string;
     pageIndex: number;
   }> = [];
+  let runCalled = false;
   let controls!: ReturnType<typeof useTransientHighlights>;
 
   function Harness() {
     const viewerState = viewerStateFixture(documentId);
     controls = useTransientHighlights({
       annotationPort: {
-        createAnnotation: (targetDocumentId, pageIndex) => {
+        createAnnotation: (targetDocumentId, pageIndex, annotation) => {
           events.push("restore");
           createdAnnotations.push({
+            annotation: annotation as (typeof createdAnnotations)[number]["annotation"],
             documentId: targetDocumentId,
             pageIndex,
           });
         },
-        purgeAnnotation: () => {
+        purgeAnnotation: (_targetDocumentId, _pageIndex, annotationId) => {
           events.push("purge");
-          throw purgeError;
+          if (annotationId === "highlight-b") {
+            throw purgeError;
+          }
         },
+      },
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
+      viewerState,
+    });
+    return null;
+  }
+
+  render(createElement(Harness));
+  const refA = {
+    ...highlightRefFixture("highlight-a"),
+    contents: "Selected text A",
+  };
+  const refB = {
+    ...highlightRefFixture("highlight-b"),
+    contents: "Selected text B",
+    pageIndex: 1,
+  };
+  controls.setDocumentHighlightRefs(documentId, [refA, refB]);
+
+  await assert.rejects(
+    () =>
+      controls.withTransientHighlightsSuspended({
+        assertCanSuspend: () => events.push("assert"),
+        run: async () => {
+          runCalled = true;
+          events.push("run");
+        },
+        shouldRestore: () => true,
+        viewerDocumentId: documentId,
+      }),
+    (error) => {
+      assert.equal(error, purgeError);
+      return true;
+    },
+  );
+
+  assert.equal(runCalled, false);
+  assert.deepEqual(events, ["assert", "purge", "purge", "restore"]);
+  assert.equal(createdAnnotations.length, 1);
+  assert.equal(createdAnnotations[0].documentId, documentId);
+  assert.equal(createdAnnotations[0].pageIndex, refA.pageIndex);
+  assert.equal(createdAnnotations[0].annotation.contents, refA.contents);
+  assert.notEqual(createdAnnotations[0].annotation.id, refA.id);
+  assert.notEqual(createdAnnotations[0].annotation.id, refB.id);
+
+  const trackedIds =
+    controls.highlightRefs.current[documentId]?.map((ref) => ref.id) ?? [];
+  assert.equal(trackedIds.length, 2);
+  assert.equal(trackedIds.includes(refA.id), false);
+  assert.equal(trackedIds.includes(refB.id), true);
+  assert.equal(
+    trackedIds.includes(createdAnnotations[0].annotation.id ?? ""),
+    true,
+  );
+});
+
+test("transient highlight suspension preserves purge failure when restore also fails", async (t) => {
+  const documentId = "backend-doc";
+  const purgeError = new Error("purge failed for B");
+  const restoreError = new Error("restore failed");
+  const consoleErrors = captureConsoleError(t);
+  let controls!: ReturnType<typeof useTransientHighlights>;
+
+  function Harness() {
+    const viewerState = viewerStateFixture(documentId);
+    controls = useTransientHighlights({
+      annotationPort: {
+        createAnnotation: () => {
+          throw restoreError;
+        },
+        purgeAnnotation: (_targetDocumentId, _pageIndex, annotationId) => {
+          if (annotationId === "highlight-b") {
+            throw purgeError;
+          }
+        },
+      },
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
+      viewerState,
+    });
+    return null;
+  }
+
+  render(createElement(Harness));
+  controls.setDocumentHighlightRefs(documentId, [
+    highlightRefFixture("highlight-a"),
+    highlightRefFixture("highlight-b"),
+  ]);
+
+  await assert.rejects(
+    () =>
+      controls.withTransientHighlightsSuspended({
+        run: async () => {
+          throw new Error("run should not be called after purge failure");
+        },
+        shouldRestore: () => true,
+        viewerDocumentId: documentId,
+      }),
+    (error) => {
+      assert.equal(error, purgeError);
+      return true;
+    },
+  );
+
+  assert.equal(consoleErrors.length, 1);
+  assert.equal(consoleErrors[0][0], "Failed to restore transient highlights");
+});
+
+test("transient highlight suspension preserves callback failure when restore also fails", async (t) => {
+  const documentId = "backend-doc";
+  const callbackError = new Error("save failed");
+  const restoreError = new Error("restore failed");
+  const consoleErrors = captureConsoleError(t);
+  let controls!: ReturnType<typeof useTransientHighlights>;
+
+  function Harness() {
+    const viewerState = viewerStateFixture(documentId);
+    controls = useTransientHighlights({
+      annotationPort: {
+        createAnnotation: () => {
+          throw restoreError;
+        },
+        purgeAnnotation: () => undefined,
       },
       viewerIdentity: createViewerIdentityTestResolver({
         getViewerState: () => viewerState,
@@ -285,21 +431,61 @@ test("transient highlight suspension restores after purge failure when current",
   await assert.rejects(
     () =>
       controls.withTransientHighlightsSuspended({
-        assertCanSuspend: () => events.push("assert"),
         run: async () => {
-          events.push("run");
+          throw callbackError;
         },
         shouldRestore: () => true,
         viewerDocumentId: documentId,
       }),
     (error) => {
-      assert.equal(error, purgeError);
+      assert.equal(error, callbackError);
       return true;
     },
   );
 
-  assert.deepEqual(events, ["assert", "purge", "restore"]);
-  assert.deepEqual(createdAnnotations, [{ documentId, pageIndex: 0 }]);
+  assert.equal(consoleErrors.length, 1);
+  assert.equal(consoleErrors[0][0], "Failed to restore transient highlights");
+});
+
+test("transient highlight suspension surfaces restore failure after successful callback", async () => {
+  const documentId = "backend-doc";
+  const restoreError = new Error("restore failed");
+  let controls!: ReturnType<typeof useTransientHighlights>;
+
+  function Harness() {
+    const viewerState = viewerStateFixture(documentId);
+    controls = useTransientHighlights({
+      annotationPort: {
+        createAnnotation: () => {
+          throw restoreError;
+        },
+        purgeAnnotation: () => undefined,
+      },
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
+      viewerState,
+    });
+    return null;
+  }
+
+  render(createElement(Harness));
+  controls.setDocumentHighlightRefs(documentId, [
+    highlightRefFixture("highlight-1"),
+  ]);
+
+  await assert.rejects(
+    () =>
+      controls.withTransientHighlightsSuspended({
+        run: async () => "saved",
+        shouldRestore: () => true,
+        viewerDocumentId: documentId,
+      }),
+    (error) => {
+      assert.equal(error, restoreError);
+      return true;
+    },
+  );
 });
 
 test("transient highlight suspension skips restore when save is stale", async () => {

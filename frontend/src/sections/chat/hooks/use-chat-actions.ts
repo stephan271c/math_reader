@@ -1,15 +1,9 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useThreadMessages } from "@/hooks/use-server-state";
 import {
   editChatMessage,
@@ -28,6 +22,13 @@ import {
   type ChatStreamRequest,
 } from "@/sections/chat/api/chat-stream-runner";
 import { createFirstChatThread } from "@/sections/chat/api/chat-thread-bootstrap";
+import {
+  sameChatRunScope,
+  useActiveChatRun,
+  type ActiveThreadChatRun,
+  type ChatRunScope,
+  type ThreadChatRunScope,
+} from "@/sections/chat/hooks/use-active-chat-run";
 import { useChatAnchorActions } from "@/sections/chat/hooks/use-chat-anchor-actions";
 import {
   patchThreadMessages,
@@ -61,36 +62,30 @@ export type UseChatActionsOptions = {
   setThreadId: (threadId: string | null) => Promise<unknown>;
 };
 
-type ChatRunScope = {
-  apiUrl: string;
-  projectId: string;
-  threadId: string | null;
-};
-
-type ThreadChatRunScope = ChatRunScope & { threadId: string };
-
-type ActiveChatRun = {
-  scope: ChatRunScope;
-  controller: AbortController;
-  error: Error | null;
-};
-
-type ActiveThreadChatRun = ActiveChatRun & {
-  scope: ThreadChatRunScope;
-};
-
 type PendingMessagesState = {
   messages: Message[];
-  scope: ChatRunScope;
+  scope: NoThreadChatRunScope;
+};
+
+type NoThreadChatRunScope = ChatRunScope & { threadId: null };
+
+type FirstThreadBootstrap = {
+  controller: AbortController;
+  error: Error | null;
+  handoffThreadScope: ThreadChatRunScope | null;
+  noThreadScope: NoThreadChatRunScope;
 };
 
 const EMPTY_MESSAGES: Message[] = [];
 
-function sameChatRunScope(left: ChatRunScope, right: ChatRunScope): boolean {
+function isFirstThreadBootstrapInScope(
+  bootstrap: FirstThreadBootstrap,
+  scope: ChatRunScope,
+): boolean {
   return (
-    left.apiUrl === right.apiUrl &&
-    left.projectId === right.projectId &&
-    left.threadId === right.threadId
+    sameChatRunScope(bootstrap.noThreadScope, scope) ||
+    (bootstrap.handoffThreadScope !== null &&
+      sameChatRunScope(bootstrap.handoffThreadScope, scope))
   );
 }
 
@@ -104,6 +99,7 @@ export function useChatActions({
     () => ({ apiUrl, projectId, threadId: threadId ?? null }),
     [apiUrl, projectId, threadId],
   );
+  const visibleScopeRef = useLatestRef(visibleScope);
   const queryClient = useQueryClient();
   const messagesQuery = useThreadMessages(apiUrl, threadId ?? "", {
     enabled: Boolean(threadId),
@@ -111,19 +107,92 @@ export function useChatActions({
   const { createAnchorForSubmittedMessage } = useChatAnchorActions({
     visibleScope,
   });
-  const [activeRun, setActiveRun] = useState<ActiveChatRun | null>(null);
   const [pendingMessages, setPendingMessages] =
     useState<PendingMessagesState | null>(null);
-  const activeRunRef = useRef<ActiveChatRun | null>(null);
-  const currentScopeRef = useRef<ChatRunScope>(visibleScope);
+  const [firstThreadBootstrap, setFirstThreadBootstrap] =
+    useState<FirstThreadBootstrap | null>(null);
+  const firstThreadBootstrapRef = useRef<FirstThreadBootstrap | null>(null);
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
-  const visibleRun = activeRun
-    ? sameChatRunScope(activeRun.scope, visibleScope)
-      ? activeRun
-      : null
-    : null;
+  const {
+    abortRunForScope,
+    failRun,
+    finishRun,
+    isRunCurrent,
+    startRun,
+    visibleRun,
+  } = useActiveChatRun({ visibleScope });
+
+  const writeFirstThreadBootstrap = useCallback(
+    (nextBootstrap: FirstThreadBootstrap | null) => {
+      firstThreadBootstrapRef.current = nextBootstrap;
+      setFirstThreadBootstrap(nextBootstrap);
+    },
+    [],
+  );
+
+  const isFirstThreadBootstrapCurrent = useCallback(
+    (bootstrap: FirstThreadBootstrap) => {
+      const currentBootstrap = firstThreadBootstrapRef.current;
+      return currentBootstrap?.controller === bootstrap.controller;
+    },
+    [],
+  );
+
+  const isFirstThreadBootstrapVisible = useCallback(
+    (bootstrap: FirstThreadBootstrap) => {
+      const currentBootstrap = firstThreadBootstrapRef.current;
+      return (
+        currentBootstrap?.controller === bootstrap.controller &&
+        isFirstThreadBootstrapInScope(
+          currentBootstrap,
+          visibleScopeRef.current,
+        )
+      );
+    },
+    [visibleScopeRef],
+  );
+
+  const abortFirstThreadBootstrapForScope = useCallback(
+    (scope: ChatRunScope) => {
+      const currentBootstrap = firstThreadBootstrapRef.current;
+      if (
+        !currentBootstrap ||
+        !isFirstThreadBootstrapInScope(currentBootstrap, scope)
+      ) {
+        return;
+      }
+      currentBootstrap.controller.abort();
+      writeFirstThreadBootstrap(null);
+    },
+    [writeFirstThreadBootstrap],
+  );
+
+  const abortStaleFirstThreadBootstrapForScope = useCallback(
+    (scope: ChatRunScope, currentVisibleScope: ChatRunScope) => {
+      const currentBootstrap = firstThreadBootstrapRef.current;
+      if (!currentBootstrap) {
+        return;
+      }
+      const isNoThreadToHandoffThreadCleanup =
+        sameChatRunScope(currentBootstrap.noThreadScope, scope) &&
+        currentBootstrap.handoffThreadScope !== null &&
+        sameChatRunScope(
+          currentBootstrap.handoffThreadScope,
+          currentVisibleScope,
+        );
+      if (isNoThreadToHandoffThreadCleanup) {
+        return;
+      }
+      if (!isFirstThreadBootstrapInScope(currentBootstrap, scope)) {
+        return;
+      }
+      currentBootstrap.controller.abort();
+      writeFirstThreadBootstrap(null);
+    },
+    [writeFirstThreadBootstrap],
+  );
 
   const messages = useMemo(() => {
     if (threadId) {
@@ -138,86 +207,23 @@ export function useChatActions({
     return EMPTY_MESSAGES;
   }, [messagesQuery.data, pendingMessages, threadId, visibleScope]);
 
+  const visibleFirstThreadBootstrap = useMemo(
+    () =>
+      firstThreadBootstrap &&
+      isFirstThreadBootstrapInScope(firstThreadBootstrap, visibleScope)
+        ? firstThreadBootstrap
+        : null,
+    [firstThreadBootstrap, visibleScope],
+  );
+
   const error =
-    visibleRun?.error ?? (threadId ? (messagesQuery.error ?? null) : null);
-  const isLoading = visibleRun !== null && visibleRun.error === null;
-
-  useLayoutEffect(() => {
-    currentScopeRef.current = visibleScope;
-  }, [visibleScope]);
-
-  const writeActiveRun = useCallback((nextRun: ActiveChatRun | null) => {
-    activeRunRef.current = nextRun;
-    setActiveRun(nextRun);
-  }, []);
-
-  const isRunCurrent = useCallback((run: ActiveChatRun) => {
-    const currentRun = activeRunRef.current;
-    if (!currentRun) {
-      return false;
-    }
-    return (
-      currentRun.controller === run.controller &&
-      sameChatRunScope(currentRun.scope, run.scope)
-    );
-  }, []);
-
-  const abortRunForScope = useCallback(
-    (scope: ChatRunScope) => {
-      const currentRun = activeRunRef.current;
-      if (!currentRun || !sameChatRunScope(currentRun.scope, scope)) {
-        return;
-      }
-      currentRun.controller.abort();
-      writeActiveRun(null);
-    },
-    [writeActiveRun],
-  );
-
-  const startRun = useCallback(
-    <Scope extends ChatRunScope>(scope: Scope): ActiveChatRun & {
-      scope: Scope;
-    } => {
-      const currentRun = activeRunRef.current;
-      if (currentRun) {
-        currentRun.controller.abort();
-      }
-
-      const controller = new AbortController();
-      const run: ActiveChatRun & { scope: Scope } = {
-        controller,
-        error: null,
-        scope,
-      };
-      writeActiveRun(run);
-      return run;
-    },
-    [writeActiveRun],
-  );
-
-  const finishRun = useCallback(
-    (run: ActiveChatRun) => {
-      if (!isRunCurrent(run)) {
-        return;
-      }
-      writeActiveRun(null);
-    },
-    [isRunCurrent, writeActiveRun],
-  );
-
-  const failRun = useCallback(
-    (run: ActiveChatRun, error: Error) => {
-      if (!isRunCurrent(run)) {
-        return;
-      }
-      writeActiveRun({ ...run, error });
-    },
-    [isRunCurrent, writeActiveRun],
-  );
-
-  const isScopeCurrent = useCallback((scope: ChatRunScope) => {
-    return sameChatRunScope(currentScopeRef.current, scope);
-  }, []);
+    visibleRun?.error ??
+    visibleFirstThreadBootstrap?.error ??
+    (threadId ? (messagesQuery.error ?? null) : null);
+  const isLoading =
+    (visibleRun !== null && visibleRun.error === null) ||
+    (visibleFirstThreadBootstrap !== null &&
+      visibleFirstThreadBootstrap.error === null);
 
   const runStream = useCallback(
     async (options: {
@@ -261,14 +267,14 @@ export function useChatActions({
   useEffect(() => {
     const cleanupScope = visibleScope;
     return () => {
-      const currentScope = currentScopeRef.current;
+      const currentScope = visibleScopeRef.current;
       if (sameChatRunScope(cleanupScope, currentScope)) {
         return;
       }
       abortRunForScope(cleanupScope);
+      abortStaleFirstThreadBootstrapForScope(cleanupScope, currentScope);
       setPendingMessages((currentMessages) =>
-        currentMessages &&
-        sameChatRunScope(currentMessages.scope, cleanupScope)
+        currentMessages && sameChatRunScope(currentMessages.scope, cleanupScope)
           ? null
           : currentMessages,
       );
@@ -279,11 +285,17 @@ export function useChatActions({
         lastSentPdfContextByThread.current.clear();
       }
     };
-  }, [abortRunForScope, visibleScope]);
+  }, [
+    abortStaleFirstThreadBootstrapForScope,
+    abortRunForScope,
+    visibleScope,
+    visibleScopeRef,
+  ]);
 
   const stop = useCallback(() => {
     abortRunForScope(visibleScope);
-  }, [abortRunForScope, visibleScope]);
+    abortFirstThreadBootstrapForScope(visibleScope);
+  }, [abortFirstThreadBootstrapForScope, abortRunForScope, visibleScope]);
 
   const submit = useCallback(
     (humanMessage: Message, context: ChatRunContext) => {
@@ -309,7 +321,7 @@ export function useChatActions({
         if (
           submitAnchor &&
           isRunCurrent(run) &&
-          isScopeCurrent(run.scope) &&
+          sameChatRunScope(visibleScopeRef.current, run.scope) &&
           !run.controller.signal.aborted
         ) {
           createAnchorForSubmittedMessage({
@@ -333,32 +345,45 @@ export function useChatActions({
         return;
       }
 
-      const runScope: ChatRunScope = { apiUrl, projectId, threadId: null };
-      const run = startRun(runScope);
+      const runScope: NoThreadChatRunScope = {
+        apiUrl,
+        projectId,
+        threadId: null,
+      };
+      const currentBootstrap = firstThreadBootstrapRef.current;
+      if (currentBootstrap) {
+        currentBootstrap.controller.abort();
+      }
+      const bootstrap: FirstThreadBootstrap = {
+        controller: new AbortController(),
+        error: null,
+        handoffThreadScope: null,
+        noThreadScope: runScope,
+      };
+      writeFirstThreadBootstrap(bootstrap);
       setPendingMessages({
         messages: submitPlan.pendingMessages,
         scope: runScope,
       });
 
       void (async () => {
-        if (!isRunCurrent(run)) {
+        if (!isFirstThreadBootstrapVisible(bootstrap)) {
           return;
         }
         try {
           const thread = await createFirstChatThread({
             apiUrl,
-            isCurrentScope: () =>
-              isRunCurrent(run) && isScopeCurrent(runScope),
+            isCurrentScope: () => isFirstThreadBootstrapVisible(bootstrap),
             pendingMessages: submitPlan.pendingMessages,
             projectId,
             queryClient,
-            signal: run.controller.signal,
+            signal: bootstrap.controller.signal,
             title: submitPlan.trimmedMessage,
           });
           if (!thread) {
             return;
           }
-          if (!isRunCurrent(run) || !isScopeCurrent(runScope)) {
+          if (!isFirstThreadBootstrapVisible(bootstrap)) {
             return;
           }
           const threadScope: ThreadChatRunScope = {
@@ -366,18 +391,25 @@ export function useChatActions({
             projectId,
             threadId: thread.id,
           };
-          const threadRun: ActiveThreadChatRun = {
-            ...run,
-            error: null,
-            scope: threadScope,
+          const handoffBootstrap: FirstThreadBootstrap = {
+            ...bootstrap,
+            handoffThreadScope: threadScope,
           };
-          writeActiveRun(threadRun);
-          setPendingMessages(null);
+          writeFirstThreadBootstrap(handoffBootstrap);
           await setThreadId(thread.id);
+          if (
+            !isFirstThreadBootstrapCurrent(bootstrap) ||
+            bootstrap.controller.signal.aborted ||
+            !sameChatRunScope(visibleScopeRef.current, threadScope)
+          ) {
+            return;
+          }
+          const threadRun = startRun(threadScope);
+          writeFirstThreadBootstrap(null);
+          setPendingMessages(null);
           if (
             submitAnchor &&
             isRunCurrent(threadRun) &&
-            isScopeCurrent(threadScope) &&
             !threadRun.controller.signal.aborted
           ) {
             createAnchorForSubmittedMessage({
@@ -400,32 +432,40 @@ export function useChatActions({
           });
         } catch (error) {
           if (isAbortError(error)) {
-            finishRun(run);
+            if (isFirstThreadBootstrapCurrent(bootstrap)) {
+              writeFirstThreadBootstrap(null);
+            }
             return;
           }
-          if (!isRunCurrent(run) || !isScopeCurrent(runScope)) {
+          if (!isFirstThreadBootstrapVisible(bootstrap)) {
             return;
           }
           const nextError = toError(error);
           logApiError("Chat request failed", error);
-          failRun(run, nextError);
+          const currentBootstrap = firstThreadBootstrapRef.current;
+          if (currentBootstrap?.controller === bootstrap.controller) {
+            writeFirstThreadBootstrap({
+              ...currentBootstrap,
+              error: nextError,
+            });
+          }
         }
       })();
     },
     [
       apiUrl,
       createAnchorForSubmittedMessage,
-      failRun,
-      finishRun,
+      isFirstThreadBootstrapCurrent,
+      isFirstThreadBootstrapVisible,
       isRunCurrent,
-      isScopeCurrent,
       projectId,
       queryClient,
       runStream,
       setThreadId,
       startRun,
       threadId,
-      writeActiveRun,
+      visibleScopeRef,
+      writeFirstThreadBootstrap,
     ],
   );
 

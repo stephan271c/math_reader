@@ -1,8 +1,5 @@
 import type { ResolvedSelection } from "@/lib/backend-api";
-import {
-  isPendingSelectionValidationError,
-  type PendingSelection,
-} from "@/lib/chat-scope";
+import type { PendingSelection } from "@/lib/chat-scope";
 import {
   pendingSelectionFromResolutionFailure,
   pendingSelectionFromResolvedSelection,
@@ -12,52 +9,31 @@ import {
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
 
-export interface SelectionResolutionOutcome {
+export interface ResolvedSelectionData {
   pendingSelection: PendingSelection;
-  highlightRegions: DrawableHighlightRegion[] | null;
-  fallbackError: unknown | null;
+  expansionHighlightRegions: DrawableHighlightRegion[] | null;
 }
 
-export function selectionResolutionFailureOutcome(
+export function fallbackSelectionData(
   rawSelection: PendingSelection,
   backendDocumentId: string,
-  fallbackError: unknown,
-): SelectionResolutionOutcome {
-  return {
-    pendingSelection: pendingSelectionFromResolutionFailure(
-      rawSelection,
-      backendDocumentId,
-    ),
-    highlightRegions: null,
-    fallbackError,
-  };
+): PendingSelection {
+  return pendingSelectionFromResolutionFailure(rawSelection, backendDocumentId);
 }
 
-export function selectionResolutionSuccessOutcome(
+export function resolvedSelectionData(
   rawSelection: PendingSelection,
   backendDocumentId: string,
   resolved: ResolvedSelection,
-): SelectionResolutionOutcome {
-  try {
-    return {
-      pendingSelection: pendingSelectionFromResolvedSelection(
-        rawSelection,
-        backendDocumentId,
-        resolved,
-      ),
-      highlightRegions: resolved.selection_expansion
-        ? normalizeRegions(resolved.line_regions)
-        : null,
-      fallbackError: null,
-    };
-  } catch (error) {
-    if (!isPendingSelectionValidationError(error)) {
-      throw error;
-    }
-    return selectionResolutionFailureOutcome(
+): ResolvedSelectionData {
+  return {
+    pendingSelection: pendingSelectionFromResolvedSelection(
       rawSelection,
       backendDocumentId,
-      error,
-    );
-  }
+      resolved,
+    ),
+    expansionHighlightRegions: resolved.selection_expansion
+      ? normalizeRegions(resolved.line_regions)
+      : null,
+  };
 }

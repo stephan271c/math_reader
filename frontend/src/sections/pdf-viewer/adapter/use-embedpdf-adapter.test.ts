@@ -18,6 +18,7 @@ import {
   documentFixture,
   waitFor,
 } from "@/sections/pdf-viewer/test-utils";
+import { PAGE_RESTORE_STALE_EVENT_WINDOW_MS } from "./page-restore-state";
 import { useEmbedPdfAdapter } from "./use-embedpdf-adapter";
 
 function createDocumentManager(
@@ -290,6 +291,50 @@ test("PDF adapter restored backend page ignores immediate stale page-one reports
     assert.equal(
       harness.adapter.state.pageByViewerDocumentId["backend-doc"],
       2,
+    );
+  });
+});
+
+test("PDF adapter accepts page one reports after the stale restore guard expires", async (t) => {
+  installPdfFetch(t);
+  let nowMs = 10_000;
+  t.mock.method(Date, "now", () => nowMs);
+  const scroll = createScrollHarness();
+  const harness = renderLiveAdapterHarness({
+    docManager: createPageRestoreDocumentManager(),
+    scroll: scroll.scroll,
+  });
+
+  await act(async () => {
+    await harness.adapter.actions.openBackendDocument(
+      documentFixture("backend-doc"),
+      { initialPageNumber: 4 },
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      4,
+    );
+  });
+
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      4,
+    );
+  });
+
+  nowMs += PAGE_RESTORE_STALE_EVENT_WINDOW_MS + 1;
+  scroll.triggerPageChange({ documentId: "backend-doc", pageNumber: 1 });
+
+  await waitFor(() => {
+    assert.equal(
+      harness.adapter.state.pageByViewerDocumentId["backend-doc"],
+      1,
     );
   });
 });

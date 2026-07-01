@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
+import { logApiError } from "@/lib/frontend-logger";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
@@ -32,6 +33,43 @@ export type WithTransientHighlightsSuspended = <T>({
   viewerDocumentId: string;
 }) => Promise<T>;
 
+function isTrackedHighlightRef(
+  refsByDocument: Record<string, ViewerHighlightAnnotationRef[]>,
+  documentId: string,
+  annotationId: string,
+): boolean {
+  return Boolean(
+    refsByDocument[documentId]?.some((ref) => ref.id === annotationId),
+  );
+}
+
+function removeTrackedHighlightRef(
+  refsByDocument: Record<string, ViewerHighlightAnnotationRef[]>,
+  documentId: string,
+  annotationId: string,
+): void {
+  const refs = refsByDocument[documentId];
+  if (!refs?.length) {
+    delete refsByDocument[documentId];
+    return;
+  }
+
+  const remainingRefs = refs.filter((ref) => ref.id !== annotationId);
+  if (remainingRefs.length) {
+    refsByDocument[documentId] = remainingRefs;
+  } else {
+    delete refsByDocument[documentId];
+  }
+}
+
+function addTrackedHighlightRef(
+  refsByDocument: Record<string, ViewerHighlightAnnotationRef[]>,
+  documentId: string,
+  ref: ViewerHighlightAnnotationRef,
+): void {
+  refsByDocument[documentId] = [...(refsByDocument[documentId] ?? []), ref];
+}
+
 export function useTransientHighlights({
   annotationPort,
   viewerIdentity,
@@ -58,18 +96,18 @@ export function useTransientHighlights({
             : viewerIdentity.viewerDocumentIdsForBackendId(
                 target.backendDocumentId,
               );
-      documentIds.forEach((id) => {
-        const refs = highlightRefs.current[id] ?? [];
+      for (const id of documentIds) {
+        const refs = [...(highlightRefs.current[id] ?? [])];
         if (!refs.length) {
           delete highlightRefs.current[id];
-          return;
+          continue;
         }
 
-        refs.forEach((ref) => {
+        for (const ref of refs) {
           annotationPort.purgeAnnotation(id, ref.pageIndex, ref.id);
-        });
-        delete highlightRefs.current[id];
-      });
+          removeTrackedHighlightRef(highlightRefs.current, id, ref.id);
+        }
+      }
     },
     [annotationPort, viewerIdentity],
   );
@@ -77,19 +115,24 @@ export function useTransientHighlights({
   const restoreDocumentHighlights = useCallback(
     (documentId: string, refs: ViewerHighlightAnnotationRef[]) => {
       if (!refs.length) return;
-      const restored: ViewerHighlightAnnotationRef[] = [];
 
-      refs.forEach((ref) => {
+      for (const ref of refs) {
+        if (isTrackedHighlightRef(highlightRefs.current, documentId, ref.id)) {
+          continue;
+        }
+
         const highlight = buildRestoredTransientHighlight(ref);
         annotationPort.createAnnotation(
           documentId,
           highlight.pageIndex,
           highlight.annotation,
         );
-        restored.push(highlight.ref);
-      });
-
-      highlightRefs.current[documentId] = restored;
+        addTrackedHighlightRef(
+          highlightRefs.current,
+          documentId,
+          highlight.ref,
+        );
+      }
     },
     [annotationPort],
   );
@@ -97,11 +140,14 @@ export function useTransientHighlights({
   const withTransientHighlightsSuspended =
     useCallback<WithTransientHighlightsSuspended>(
       async ({ assertCanSuspend, run, shouldRestore, viewerDocumentId }) => {
-        const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
+        const transientRefs = [
+          ...(highlightRefs.current[viewerDocumentId] ?? []),
+        ];
         if (!transientRefs.length) {
           return await run();
         }
 
+        let hasPrimaryError = false;
         assertCanSuspend?.();
         try {
           clearDocumentHighlights({
@@ -109,9 +155,19 @@ export function useTransientHighlights({
             viewerDocumentId,
           });
           return await run();
+        } catch (error) {
+          hasPrimaryError = true;
+          throw error;
         } finally {
           if (shouldRestore()) {
-            restoreDocumentHighlights(viewerDocumentId, transientRefs);
+            try {
+              restoreDocumentHighlights(viewerDocumentId, transientRefs);
+            } catch (error) {
+              if (!hasPrimaryError) {
+                throw error;
+              }
+              logApiError("Failed to restore transient highlights", error);
+            }
           }
         }
       },

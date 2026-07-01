@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
-import type { DocumentRead } from "@/lib/backend-api";
 import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
@@ -18,11 +17,12 @@ import {
 import { mutationKeys } from "@/lib/query-keys";
 import type {
   LocalUploadDraft,
-  UploadDocumentMutationSnapshot,
   UploadDocumentMutationVariables,
 } from "./local-upload-types";
 import {
   deriveLocalUploadListStateByTempId,
+  type LocalUploadMutationDisplayInputs,
+  useLocalUploadMutationDisplayInputs,
   usePendingLocalUploadTempIds,
 } from "./use-local-upload-list-state";
 
@@ -37,27 +37,16 @@ function createTestQueryClient(): QueryClient {
 
 function createDeferred<T>(): {
   promise: Promise<T>;
+  reject: (reason?: unknown) => void;
   resolve: (value: T | PromiseLike<T>) => void;
 } {
+  let reject!: (reason?: unknown) => void;
   let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((resolvePromise) => {
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
     resolve = resolvePromise;
   });
-  return { promise, resolve };
-}
-
-function documentFixture(id: string): DocumentRead {
-  return {
-    checksum_sha256: `${id}-checksum`,
-    created_at: "2026-01-01T00:00:00.000Z",
-    file_size: 1,
-    id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
-    status: "indexed",
-    title: `${id}.pdf`,
-    updated_at: "2026-01-01T00:00:00.000Z",
-  };
+  return { promise, reject, resolve };
 }
 
 function draftFixture(
@@ -74,18 +63,6 @@ function draftFixture(
   };
 }
 
-function mutationVariables(
-  tempId: string,
-  file: File,
-): UploadDocumentMutationVariables {
-  return {
-    tempId,
-    projectId: "project-1",
-    file,
-    fileName: `${tempId}.pdf`,
-  };
-}
-
 test("deriveLocalUploadListStateByTempId returns display-only row state", () => {
   const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
   const viewerState: ViewerState = {
@@ -94,8 +71,9 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
       "opening",
       "pending",
       "error",
+      "generic-error",
       "synced-draft",
-      "synced-mutation",
+      "success-without-draft-association",
     ],
     documents: {
       opening: createLocalUploadViewerDocumentSnapshot({
@@ -116,37 +94,27 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
         status: "loaded",
         error: null,
       }),
+      "generic-error": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "generic-error",
+        name: "Generic Error.pdf",
+        status: "loaded",
+        error: null,
+      }),
       "synced-draft": createLocalUploadViewerDocumentSnapshot({
         viewerId: "synced-draft",
         name: "Synced Draft.pdf",
         status: "loaded",
         error: null,
       }),
-      "synced-mutation": createLocalUploadViewerDocumentSnapshot({
-        viewerId: "synced-mutation",
-        name: "Synced Mutation.pdf",
-        status: "loaded",
-        error: null,
-      }),
+      "success-without-draft-association":
+        createLocalUploadViewerDocumentSnapshot({
+          viewerId: "success-without-draft-association",
+          name: "Successful Upload Without Draft Association.pdf",
+          status: "loaded",
+          error: null,
+        }),
     },
   };
-  const mutationSnapshots: UploadDocumentMutationSnapshot[] = [
-    {
-      status: "pending",
-      variables: mutationVariables("pending", file),
-    },
-    {
-      error: new Error("Upload failed."),
-      status: "error",
-      variables: mutationVariables("error", file),
-    },
-    {
-      data: documentFixture("backend-from-mutation"),
-      status: "success",
-      variables: mutationVariables("synced-mutation", file),
-    },
-  ];
-
   assert.deepEqual(
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId: {
@@ -155,11 +123,16 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
         }),
         pending: draftFixture("pending", file),
         error: draftFixture("error", file),
+        "generic-error": draftFixture("generic-error", file),
         "synced-draft": draftFixture("synced-draft", file, {
           backendDocumentId: "backend-from-draft",
         }),
       },
-      mutationSnapshots,
+      pendingUploadTempIds: new Set(["pending"]),
+      uploadErrorByTempId: new Map([
+        ["error", new Error("Upload failed.")],
+        ["generic-error", undefined],
+      ]),
       viewerState,
     }),
     {
@@ -172,6 +145,11 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
         status: "uploading",
       },
       error: {
+        canRetry: true,
+        errorMessage: "Upload failed.",
+        status: "error",
+      },
+      "generic-error": {
         canRetry: true,
         errorMessage: "Upload failed.",
         status: "error",
@@ -246,6 +224,98 @@ test("usePendingLocalUploadTempIds exposes pending upload mutation temp IDs", as
     uploads["viewer-temp-2"].resolve();
   });
   await waitFor(() => assert.equal(pendingTempIds.size, 0));
+  rendered.unmount();
+  queryClient.clear();
+});
+
+test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after newer attempts", async () => {
+  const apiUrl = "http://api.test";
+  const queryClient = createTestQueryClient();
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const attempts = [
+    createDeferred<void>(),
+    createDeferred<void>(),
+    createDeferred<void>(),
+  ];
+  let displayInputs: LocalUploadMutationDisplayInputs = {
+    pendingUploadTempIds: new Set<string>(),
+    uploadErrorByTempId: new Map<string, Error | null | undefined>(),
+  };
+  let startUpload!: () => void;
+  let attemptIndex = 0;
+
+  function Harness() {
+    displayInputs = useLocalUploadMutationDisplayInputs(apiUrl);
+    const mutation = useMutation<void, Error, UploadDocumentMutationVariables>({
+      gcTime: Infinity,
+      mutationKey: mutationKeys.uploadDocument(apiUrl),
+      mutationFn: () => attempts[attemptIndex++].promise,
+    });
+    startUpload = () => {
+      mutation.mutate({
+        file,
+        fileName: file.name,
+        projectId: "project-1",
+        tempId: "viewer-temp",
+      });
+    };
+    return null;
+  }
+
+  const rendered = render(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Harness),
+    ),
+  );
+
+  act(() => {
+    startUpload();
+  });
+  await act(async () => {
+    attempts[0].reject(new Error("First upload failed."));
+  });
+  await waitFor(() => {
+    assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), false);
+    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), true);
+    assert.equal(
+      displayInputs.uploadErrorByTempId.get("viewer-temp")?.message,
+      "First upload failed.",
+    );
+  });
+
+  act(() => {
+    startUpload();
+  });
+  await waitFor(() => {
+    assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), true);
+    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), false);
+  });
+
+  await act(async () => {
+    attempts[1].resolve();
+  });
+  await waitFor(() => {
+    assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), false);
+    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), false);
+  });
+
+  act(() => {
+    startUpload();
+  });
+  await act(async () => {
+    attempts[2].reject("Upload failed without Error.");
+  });
+  await waitFor(() => {
+    assert.equal(displayInputs.pendingUploadTempIds.has("viewer-temp"), false);
+    assert.equal(displayInputs.uploadErrorByTempId.has("viewer-temp"), true);
+    assert.equal(
+      displayInputs.uploadErrorByTempId.get("viewer-temp"),
+      undefined,
+    );
+  });
+
   rendered.unmount();
   queryClient.clear();
 });

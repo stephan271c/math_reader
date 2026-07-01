@@ -8,10 +8,9 @@ import {
   type StalePageOneReportGuard,
 } from "./page-restore-state";
 
-type PageRestoreRuntime = {
-  pendingPageNumber: number | null;
+type PageRestoreRecord = {
+  targetPageNumber: number | null;
   stalePageOneGuard: StalePageOneReportGuard | null;
-  clearGuardTimeoutId: number | null;
 };
 
 interface UsePageRestoreWorkaroundOptions {
@@ -20,11 +19,10 @@ interface UsePageRestoreWorkaroundOptions {
   setDocumentCurrentPage: (documentId: string, pageNumber: number) => void;
 }
 
-function createPageRestoreRuntime(): PageRestoreRuntime {
+function createPageRestoreRecord(): PageRestoreRecord {
   return {
-    pendingPageNumber: null,
+    targetPageNumber: null,
     stalePageOneGuard: null,
-    clearGuardTimeoutId: null,
   };
 }
 
@@ -37,87 +35,48 @@ export function usePageRestoreWorkaround({
   scrollRef,
   setDocumentCurrentPage,
 }: UsePageRestoreWorkaroundOptions) {
-  const pageRestoreByDocumentRef = useRef<Record<string, PageRestoreRuntime>>(
+  const pageRestoreByDocumentRef = useRef<Record<string, PageRestoreRecord>>(
     {},
   );
 
-  const getPageRestoreRuntime = useCallback((documentId: string) => {
-    let runtime = pageRestoreByDocumentRef.current[documentId];
-    if (!runtime) {
-      runtime = createPageRestoreRuntime();
-      pageRestoreByDocumentRef.current[documentId] = runtime;
+  const getPageRestoreRecord = useCallback((documentId: string) => {
+    let record = pageRestoreByDocumentRef.current[documentId];
+    if (!record) {
+      record = createPageRestoreRecord();
+      pageRestoreByDocumentRef.current[documentId] = record;
     }
-    return runtime;
+    return record;
   }, []);
 
-  const clearPageOneGuardTimeout = useCallback(
-    (runtime: PageRestoreRuntime) => {
-      const timeoutId = runtime.clearGuardTimeoutId;
-      if (timeoutId !== null) {
-        if (typeof window !== "undefined") {
-          window.clearTimeout(timeoutId);
-        }
-        runtime.clearGuardTimeoutId = null;
-      }
+  const setStalePageOneGuard = useCallback(
+    (record: PageRestoreRecord, nextGuard: StalePageOneReportGuard | null) => {
+      record.stalePageOneGuard = nextGuard;
     },
     [],
   );
 
-  const setStalePageOneGuard = useCallback(
+  const readActiveStalePageOneGuard = useCallback(
     (
-      documentId: string,
-      runtime: PageRestoreRuntime,
-      nextGuard: StalePageOneReportGuard | null,
-    ) => {
-      const previousGuard = runtime.stalePageOneGuard;
-      runtime.stalePageOneGuard = nextGuard;
-      if (!nextGuard || typeof window === "undefined") {
-        clearPageOneGuardTimeout(runtime);
-        return;
+      record: PageRestoreRecord,
+      nowMs: number,
+    ): StalePageOneReportGuard | null => {
+      const guard = record.stalePageOneGuard;
+      if (!guard) {
+        return null;
       }
-
-      const timeoutAlreadyCoversGuard =
-        runtime.clearGuardTimeoutId !== null &&
-        previousGuard !== null &&
-        previousGuard.restoredPageNumber === nextGuard.restoredPageNumber &&
-        previousGuard.expiresAtMs === nextGuard.expiresAtMs;
-      if (timeoutAlreadyCoversGuard) {
-        return;
+      if (nowMs < guard.expiresAtMs) {
+        return guard;
       }
-
-      clearPageOneGuardTimeout(runtime);
-      const timeoutId = window.setTimeout(
-        () => {
-          const currentRuntime = pageRestoreByDocumentRef.current[documentId];
-          if (
-            !currentRuntime ||
-            currentRuntime.clearGuardTimeoutId !== timeoutId
-          ) {
-            return;
-          }
-          const currentGuard = currentRuntime.stalePageOneGuard;
-          if (
-            !currentGuard ||
-            currentGuard.restoredPageNumber !== nextGuard.restoredPageNumber ||
-            currentGuard.expiresAtMs !== nextGuard.expiresAtMs
-          ) {
-            return;
-          }
-          currentRuntime.stalePageOneGuard = null;
-          currentRuntime.clearGuardTimeoutId = null;
-        },
-        Math.max(0, nextGuard.expiresAtMs - Date.now()),
-      );
-      runtime.clearGuardTimeoutId = timeoutId;
+      setStalePageOneGuard(record, null);
+      return null;
     },
-    [clearPageOneGuardTimeout],
+    [setStalePageOneGuard],
   );
 
   const rememberRestoredPageGuard = useCallback(
-    (documentId: string, runtime: PageRestoreRuntime, pageNumber: number) => {
+    (record: PageRestoreRecord, pageNumber: number) => {
       setStalePageOneGuard(
-        documentId,
-        runtime,
+        record,
         stalePageOneReportGuardForRestoredPage({
           armGuard: canArmPageOneGuard(),
           nowMs: Date.now(),
@@ -144,9 +103,9 @@ export function usePageRestoreWorkaround({
           alignX: 50,
           alignY: 0,
         });
-        const runtime = getPageRestoreRuntime(documentId);
-        runtime.pendingPageNumber = null;
-        rememberRestoredPageGuard(documentId, runtime, pageNumber);
+        const record = getPageRestoreRecord(documentId);
+        record.targetPageNumber = null;
+        rememberRestoredPageGuard(record, pageNumber);
         setDocumentCurrentPage(documentId, pageNumber);
         return true;
       } catch {
@@ -154,7 +113,7 @@ export function usePageRestoreWorkaround({
       }
     },
     [
-      getPageRestoreRuntime,
+      getPageRestoreRecord,
       rememberRestoredPageGuard,
       scrollRef,
       setDocumentCurrentPage,
@@ -163,8 +122,8 @@ export function usePageRestoreWorkaround({
 
   const restorePendingDocumentPage = useCallback(
     (documentId: string): boolean => {
-      const runtime = pageRestoreByDocumentRef.current[documentId];
-      const pageNumber = runtime ? runtime.pendingPageNumber : null;
+      const record = pageRestoreByDocumentRef.current[documentId];
+      const pageNumber = record ? record.targetPageNumber : null;
       if (!isValidWorkspacePageNumber(pageNumber)) {
         return false;
       }
@@ -181,9 +140,9 @@ export function usePageRestoreWorkaround({
       if (!isValidWorkspacePageNumber(pageNumber)) {
         return;
       }
-      const runtime = getPageRestoreRuntime(documentId);
-      runtime.pendingPageNumber = pageNumber;
-      setStalePageOneGuard(documentId, runtime, null);
+      const record = getPageRestoreRecord(documentId);
+      record.targetPageNumber = pageNumber;
+      setStalePageOneGuard(record, null);
       setDocumentCurrentPage(documentId, pageNumber);
 
       const attemptRestore = () => {
@@ -196,7 +155,7 @@ export function usePageRestoreWorkaround({
       window.requestAnimationFrame(attemptRestore);
     },
     [
-      getPageRestoreRuntime,
+      getPageRestoreRecord,
       restorePendingDocumentPage,
       setDocumentCurrentPage,
       setStalePageOneGuard,
@@ -205,30 +164,30 @@ export function usePageRestoreWorkaround({
 
   const handleDocumentPageChange = useCallback(
     (documentId: string, pageNumber: number) => {
-      const existingRuntime = pageRestoreByDocumentRef.current[documentId];
-      if (!existingRuntime && !isDocumentOpen(documentId)) {
+      const existingRecord = pageRestoreByDocumentRef.current[documentId];
+      if (!existingRecord && !isDocumentOpen(documentId)) {
         return;
       }
-      const runtime = existingRuntime ?? getPageRestoreRuntime(documentId);
+      const record = existingRecord ?? getPageRestoreRecord(documentId);
       const nowMs = Date.now();
-      const pendingPageNumber = runtime.pendingPageNumber;
-      if (pendingPageNumber !== null) {
-        if (pendingPageNumber > 1 && pageNumber === 1) {
+      const targetPageNumber = record.targetPageNumber;
+      if (targetPageNumber !== null) {
+        if (targetPageNumber > 1 && pageNumber === 1) {
           restorePendingDocumentPage(documentId);
           return;
         }
-        if (pendingPageNumber !== pageNumber) {
+        if (targetPageNumber !== pageNumber) {
           return;
         }
-        runtime.pendingPageNumber = null;
-        rememberRestoredPageGuard(documentId, runtime, pageNumber);
+        record.targetPageNumber = null;
+        rememberRestoredPageGuard(record, pageNumber);
         setDocumentCurrentPage(documentId, pageNumber);
         return;
       }
 
       if (
         isStalePageOneReport({
-          guard: runtime.stalePageOneGuard,
+          guard: readActiveStalePageOneGuard(record, nowMs),
           nowMs,
           pageNumber,
         })
@@ -236,12 +195,13 @@ export function usePageRestoreWorkaround({
         return;
       }
 
-      setStalePageOneGuard(documentId, runtime, null);
+      setStalePageOneGuard(record, null);
       setDocumentCurrentPage(documentId, pageNumber);
     },
     [
-      getPageRestoreRuntime,
+      getPageRestoreRecord,
       isDocumentOpen,
+      readActiveStalePageOneGuard,
       rememberRestoredPageGuard,
       restorePendingDocumentPage,
       setDocumentCurrentPage,
@@ -254,22 +214,19 @@ export function usePageRestoreWorkaround({
       if (!documentId) {
         return;
       }
-      const runtime = pageRestoreByDocumentRef.current[documentId];
-      if (runtime) {
-        const pendingTarget = runtime.pendingPageNumber;
+      const record = pageRestoreByDocumentRef.current[documentId];
+      if (record) {
+        const pendingTarget = record.targetPageNumber;
         if (pendingTarget !== null) {
           restorePendingDocumentPage(documentId);
           setDocumentCurrentPage(documentId, pendingTarget);
           return;
         }
 
-        const guard = runtime.stalePageOneGuard;
+        const guard = readActiveStalePageOneGuard(record, Date.now());
         if (guard) {
-          if (Date.now() < guard.expiresAtMs) {
-            setDocumentCurrentPage(documentId, guard.restoredPageNumber);
-            return;
-          }
-          setStalePageOneGuard(documentId, runtime, null);
+          setDocumentCurrentPage(documentId, guard.restoredPageNumber);
+          return;
         }
       }
       const scroll = scrollRef.current;
@@ -284,30 +241,20 @@ export function usePageRestoreWorkaround({
       }
     },
     [
+      readActiveStalePageOneGuard,
       restorePendingDocumentPage,
       scrollRef,
       setDocumentCurrentPage,
-      setStalePageOneGuard,
     ],
   );
 
-  const clearDocument = useCallback(
-    (documentId: string) => {
-      const runtime = pageRestoreByDocumentRef.current[documentId];
-      if (runtime) {
-        clearPageOneGuardTimeout(runtime);
-        delete pageRestoreByDocumentRef.current[documentId];
-      }
-    },
-    [clearPageOneGuardTimeout],
-  );
+  const clearDocument = useCallback((documentId: string) => {
+    delete pageRestoreByDocumentRef.current[documentId];
+  }, []);
 
   const clearAll = useCallback(() => {
-    for (const runtime of Object.values(pageRestoreByDocumentRef.current)) {
-      clearPageOneGuardTimeout(runtime);
-    }
     pageRestoreByDocumentRef.current = {};
-  }, [clearPageOneGuardTimeout]);
+  }, []);
 
   return {
     clearAll,

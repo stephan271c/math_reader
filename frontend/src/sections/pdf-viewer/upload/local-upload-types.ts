@@ -1,5 +1,3 @@
-import type { DocumentRead } from "@/lib/backend-api";
-
 export interface LocalUploadDraft {
   tempId: string;
   projectId: string;
@@ -18,13 +16,6 @@ export interface UploadDocumentMutationVariables {
   file: File;
   fileName: string;
   failureDescriptionPrefix?: string;
-}
-
-export interface UploadDocumentMutationSnapshot {
-  data?: DocumentRead;
-  error?: Error | null;
-  status: "idle" | "pending" | "success" | "error";
-  variables?: UploadDocumentMutationVariables;
 }
 
 export interface LocalUploadListState {
