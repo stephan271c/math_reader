@@ -1,22 +1,23 @@
 import { useEffect } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import {
-  backendDocumentIdForViewerId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import {
   isValidWorkspacePageNumber,
   useWorkspaceStateStore,
   type ProjectWorkspacePreferences,
 } from "@/lib/workspace-state-store";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
 interface UseWorkspacePersistenceOptions {
   currentPageByDocument: Record<string, number>;
   isWorkspaceHydrated: boolean;
-  localUploadBackendDocumentIds?: Record<string, string>;
   projectDocuments: DocumentRead[];
   projectId: string;
+  viewerIdentity: Pick<
+    ViewerDocumentIdentityResolver,
+    "backendDocumentIdForViewerId"
+  >;
   viewerState: ViewerState;
 }
 
@@ -33,8 +34,8 @@ function appendUniqueValidDocumentId(
 
 export function createWorkspacePreferencesFromViewerState({
   currentPageByDocument,
-  localUploadBackendDocumentIds = {},
   projectDocuments,
+  viewerIdentity,
   viewerState,
 }: Omit<
   UseWorkspacePersistenceOptions,
@@ -46,20 +47,15 @@ export function createWorkspacePreferencesFromViewerState({
   const openDocumentIds: string[] = [];
 
   for (const viewerDocumentId of viewerState.openDocumentIds) {
-    const documentId = backendDocumentIdForViewerId(
-      viewerState,
-      viewerDocumentId,
-      { localUploadBackendDocumentIds },
-    );
+    const documentId =
+      viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
     if (!documentId) continue;
     appendUniqueValidDocumentId(openDocumentIds, documentId, validDocumentIds);
   }
 
   const openDocumentIdSet = new Set(openDocumentIds);
   const resolvedActiveDocumentId = viewerState.activeDocumentId
-    ? backendDocumentIdForViewerId(viewerState, viewerState.activeDocumentId, {
-        localUploadBackendDocumentIds,
-      })
+    ? viewerIdentity.backendDocumentIdForViewerId(viewerState.activeDocumentId)
     : null;
   const activeDocumentId =
     resolvedActiveDocumentId && openDocumentIdSet.has(resolvedActiveDocumentId)
@@ -70,11 +66,8 @@ export function createWorkspacePreferencesFromViewerState({
   for (const [viewerDocumentId, pageNumber] of Object.entries(
     currentPageByDocument,
   )) {
-    const documentId = backendDocumentIdForViewerId(
-      viewerState,
-      viewerDocumentId,
-      { localUploadBackendDocumentIds },
-    );
+    const documentId =
+      viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
     if (
       documentId &&
       openDocumentIdSet.has(documentId) &&
@@ -94,9 +87,9 @@ export function createWorkspacePreferencesFromViewerState({
 export function useWorkspacePersistence({
   currentPageByDocument,
   isWorkspaceHydrated,
-  localUploadBackendDocumentIds,
   projectDocuments,
   projectId,
+  viewerIdentity,
   viewerState,
 }: UseWorkspacePersistenceOptions) {
   const syncProjectWorkspacePreferences = useWorkspaceStateStore(
@@ -112,18 +105,18 @@ export function useWorkspacePersistence({
       projectId,
       createWorkspacePreferencesFromViewerState({
         currentPageByDocument,
-        localUploadBackendDocumentIds,
         projectDocuments,
+        viewerIdentity,
         viewerState,
       }),
     );
   }, [
     currentPageByDocument,
     isWorkspaceHydrated,
-    localUploadBackendDocumentIds,
     projectDocuments,
     projectId,
     syncProjectWorkspacePreferences,
+    viewerIdentity,
     viewerState,
   ]);
 }

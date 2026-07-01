@@ -15,6 +15,7 @@ import {
 import { PdfAdapterUserVisibleError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
 import type { CitationHighlightAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
 
 function lastToast(): ToastT {
@@ -59,10 +60,12 @@ test("citation highlighting stops after explicit backend open failure", async ()
           "PDF unavailable",
         );
       },
-      getViewerState: () => ({
-        activeDocumentId: null,
-        openDocumentIds: [],
-        documents: {},
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => ({
+          activeDocumentId: null,
+          openDocumentIds: [],
+          documents: {},
+        }),
       }),
       setDocumentHighlightRefs: (documentId) => {
         highlightedDocumentIds.push(documentId);
@@ -125,12 +128,12 @@ test("citation highlights use an open synced local viewer document for a backend
         clearedTargets.push(target);
       },
       ensureBackendDocumentOpen: async () => undefined,
-      getViewerBackendLookup: () => ({
-        localUploadBackendDocumentIds: {
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => ({
           "viewer-temp": "backend-doc",
-        },
+        }),
+        getViewerState: () => viewerState,
       }),
-      getViewerState: () => viewerState,
       setDocumentHighlightRefs: () => {},
     });
     return null;
@@ -196,7 +199,9 @@ test("citation highlights open closed backend documents before applying visible 
           },
         };
       },
-      getViewerState: () => viewerState,
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
       setDocumentHighlightRefs: () => {},
     });
     return null;

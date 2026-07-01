@@ -1,23 +1,20 @@
 import { useCallback, useMemo } from "react";
-import type { RefObject } from "react";
 
 import {
   activeViewerDocumentSnapshot,
-  backendDocumentIdForViewerId,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 import type { PdfCurrentContextValue } from "./pdf-current-context";
 
 export function usePdfCurrentContextController({
   getCurrentPageByDocument,
-  getViewerDocuments,
   getViewerState,
-  localUploadBackendDocumentIdsRef,
+  viewerIdentity,
 }: {
   getCurrentPageByDocument: () => Record<string, number>;
-  getViewerDocuments: () => ViewerState["documents"];
   getViewerState: () => ViewerState;
-  localUploadBackendDocumentIdsRef: RefObject<Record<string, string>>;
+  viewerIdentity: ViewerDocumentIdentityResolver;
 }): PdfCurrentContextValue {
   const getCurrentPdfContext = useCallback(() => {
     const currentViewerState = getViewerState();
@@ -25,14 +22,7 @@ export function usePdfCurrentContextController({
     const activeDocumentId = currentViewerState.activeDocumentId;
     const currentPdfDocumentId =
       activeDocumentId !== null && activeDocument
-        ? backendDocumentIdForViewerId(
-            { documents: getViewerDocuments() },
-            activeDocumentId,
-            {
-              localUploadBackendDocumentIds:
-                localUploadBackendDocumentIdsRef.current,
-            },
-          )
+        ? viewerIdentity.backendDocumentIdForViewerId(activeDocumentId)
         : null;
     const currentPdfPageNumber =
       activeDocumentId !== null
@@ -53,9 +43,8 @@ export function usePdfCurrentContextController({
     };
   }, [
     getCurrentPageByDocument,
-    getViewerDocuments,
     getViewerState,
-    localUploadBackendDocumentIdsRef,
+    viewerIdentity,
   ]);
 
   return useMemo(

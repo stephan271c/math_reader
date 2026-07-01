@@ -2,13 +2,12 @@ import { useCallback, useMemo } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import type {
-  ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type {
   CitationHighlightAdapterPort,
   TransientAnnotationAdapterPort,
 } from "@/sections/pdf-viewer/adapter/types";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import { ensureBackendDocumentOpen as ensureBackendDocumentOpenById } from "./ensure-backend-document-open";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
 import { useTransientHighlights } from "./use-transient-highlights";
@@ -16,28 +15,23 @@ import type { PdfViewerHighlightContextValue } from "../pdf-viewer-highlight-con
 
 export function usePdfViewerHighlightController({
   citationHighlightPort,
-  getViewerDocuments,
-  getViewerState,
-  localUploadBackendDocumentIdsRef,
   openBackendDocument,
   projectDocuments,
   transientAnnotationPort,
+  viewerIdentity,
   viewerState,
 }: {
   citationHighlightPort: CitationHighlightAdapterPort;
-  getViewerDocuments: () => ViewerState["documents"];
-  getViewerState: () => ViewerState;
-  localUploadBackendDocumentIdsRef: React.RefObject<Record<string, string>>;
   openBackendDocument: (document: DocumentRead) => Promise<void>;
   projectDocuments: DocumentRead[];
   transientAnnotationPort: TransientAnnotationAdapterPort;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
   const projectDocumentsRef = useLatestRef(projectDocuments);
   const transientHighlights = useTransientHighlights({
     annotationPort: transientAnnotationPort,
-    getViewerDocuments,
-    localUploadBackendDocumentIdsRef,
+    viewerIdentity,
     viewerState,
   });
 
@@ -45,36 +39,23 @@ export function usePdfViewerHighlightController({
     (backendDocumentId: string) =>
       ensureBackendDocumentOpenById({
         backendDocumentId,
-        getViewerState,
-        lookup: {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
+        isBackendDocumentOpen: viewerIdentity.isBackendDocumentOpen,
         openBackendDocument,
         projectDocuments: projectDocumentsRef.current,
       }),
     [
-      getViewerState,
-      localUploadBackendDocumentIdsRef,
       openBackendDocument,
       projectDocumentsRef,
+      viewerIdentity,
     ],
-  );
-
-  const getViewerBackendLookup = useCallback(
-    () => ({
-      localUploadBackendDocumentIds: localUploadBackendDocumentIdsRef.current,
-    }),
-    [localUploadBackendDocumentIdsRef],
   );
 
   const { highlightBackendDocumentRegions } = useDocumentHighlightActions({
     adapter: citationHighlightPort,
     clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
     ensureBackendDocumentOpen,
-    getViewerBackendLookup,
-    getViewerState,
     setDocumentHighlightRefs: transientHighlights.setDocumentHighlightRefs,
+    viewerIdentity,
   });
 
   const facade = useMemo<PdfViewerHighlightContextValue>(

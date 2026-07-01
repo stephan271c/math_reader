@@ -10,6 +10,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { useTransientHighlights } from "./use-transient-highlights";
 
 function highlightRefFixture(id: string): ViewerHighlightAnnotationRef {
@@ -47,7 +48,9 @@ test("closed viewer document clears transient highlight annotations", async () =
           });
         },
       },
-      getViewerDocuments: () => viewerState.documents,
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
       viewerState,
     });
     highlightRefs = transientHighlights.highlightRefs.current;

@@ -1,45 +1,26 @@
-import { useCallback, useMemo } from "react";
-import type { RefObject } from "react";
+import { useMemo } from "react";
 
-import {
-  backendDocumentIdForViewerId as selectBackendDocumentIdForViewerId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 import type { PdfViewerGeometryContextValue } from "./pdf-viewer-geometry-context";
 
 export function usePdfViewerGeometryController({
   activeViewerDocumentId,
-  getViewerDocuments,
   geometry,
-  localUploadBackendDocumentIdsRef,
+  viewerIdentity,
 }: {
   activeViewerDocumentId: string | null;
-  getViewerDocuments: () => ViewerState["documents"];
   geometry: Omit<
     PdfViewerGeometryContextValue,
     "activeViewerDocumentId" | "backendDocumentIdForViewerId"
   >;
-  localUploadBackendDocumentIdsRef: RefObject<Record<string, string>>;
+  viewerIdentity: ViewerDocumentIdentityResolver;
 }): PdfViewerGeometryContextValue {
-  const backendDocumentIdForViewerId = useCallback(
-    (viewerDocumentId: string) =>
-      selectBackendDocumentIdForViewerId(
-        { documents: getViewerDocuments() },
-        viewerDocumentId,
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      ),
-    [getViewerDocuments, localUploadBackendDocumentIdsRef],
-  );
-
   return useMemo(
     () => ({
       ...geometry,
       activeViewerDocumentId,
-      backendDocumentIdForViewerId,
+      backendDocumentIdForViewerId: viewerIdentity.backendDocumentIdForViewerId,
     }),
-    [activeViewerDocumentId, backendDocumentIdForViewerId, geometry],
+    [activeViewerDocumentId, geometry, viewerIdentity],
   );
 }

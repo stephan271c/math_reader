@@ -7,8 +7,8 @@ import { PdfViewerProvider } from "@/providers/PdfViewer";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";
 import {
+  PendingSelectionE2EBridge,
   SelectionProvider,
-  usePendingSelectionTestHelper,
 } from "@/providers/selection";
 
 export function WorkspacePage({
@@ -35,11 +35,11 @@ function WorkspacePageRuntime() {
 }
 
 function WorkspacePageSelectionRuntime() {
-  usePendingSelectionTestHelper();
   useProjectWorkspaceSync();
 
   return (
     <PdfViewerProvider>
+      {process.env.NEXT_PUBLIC_E2E === "1" && <PendingSelectionE2EBridge />}
       <ReaderWorkspace />
     </PdfViewerProvider>
   );

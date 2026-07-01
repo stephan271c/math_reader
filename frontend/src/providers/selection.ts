@@ -106,12 +106,10 @@ export function useSelection(): SelectionState {
   return context;
 }
 
-export function usePendingSelectionTestHelper() {
+export function PendingSelectionE2EBridge() {
   const { setPendingSelection } = useSelection();
 
   useEffect(() => {
-    if (process.env.NODE_ENV === "production") return;
-
     const testWindow = window as typeof window & {
       __mathReaderSetPendingSelection?: (
         selection: PendingSelectionInput | null,
@@ -125,4 +123,6 @@ export function usePendingSelectionTestHelper() {
       delete testWindow.__mathReaderSetPendingSelection;
     };
   }, [setPendingSelection]);
+
+  return null;
 }

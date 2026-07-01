@@ -1,12 +1,9 @@
 export type {
   ClearDocumentHighlightsTarget,
   OpenDocumentOptions,
-  PdfViewerActionsContextValue,
-  PdfViewerContextType,
   PdfViewerCurrentContextSnapshot,
   PdfViewerLayoutElementOptions,
   PdfViewerLayoutElements,
-  PdfViewerStateContextValue,
   PdfViewportRect,
   ScrollPageTargetOptions,
   ViewerHighlightAnnotationRef,

@@ -6,7 +6,10 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { documentFixture } from "@/sections/pdf-viewer/test-utils";
+import {
+  createViewerIdentityTestResolver,
+  documentFixture,
+} from "@/sections/pdf-viewer/test-utils";
 import { createWorkspacePreferencesFromViewerState } from "./use-workspace-persistence";
 
 test("closed synced local preview removes backend workspace preferences", () => {
@@ -35,6 +38,9 @@ test("closed synced local preview removes backend workspace preferences", () => 
       }),
     },
   };
+  const localUploadBackendDocumentIds = {
+    [viewerDocumentId]: backendDocumentId,
+  };
 
   assert.deepEqual(
     createWorkspacePreferencesFromViewerState({
@@ -42,10 +48,11 @@ test("closed synced local preview removes backend workspace preferences", () => 
         [viewerDocumentId]: 8,
         [remainingDocumentId]: 3,
       },
-      localUploadBackendDocumentIds: {
-        [viewerDocumentId]: backendDocumentId,
-      },
       projectDocuments,
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+        getViewerState: () => openViewerState,
+      }),
       viewerState: openViewerState,
     }),
     {
@@ -63,10 +70,17 @@ test("closed synced local preview removes backend workspace preferences", () => 
       currentPageByDocument: {
         [remainingDocumentId]: 3,
       },
-      localUploadBackendDocumentIds: {
-        [viewerDocumentId]: backendDocumentId,
-      },
       projectDocuments,
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+        getViewerState: () => ({
+          activeDocumentId: remainingDocumentId,
+          openDocumentIds: [remainingDocumentId],
+          documents: {
+            [remainingDocumentId]: openViewerState.documents[remainingDocumentId],
+          },
+        }),
+      }),
       viewerState: {
         activeDocumentId: remainingDocumentId,
         openDocumentIds: [remainingDocumentId],

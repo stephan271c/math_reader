@@ -95,12 +95,12 @@ export function useLocalUploadDrafts() {
     [commitLocalUploadDrafts],
   );
 
-  const clearLocalUploadDraftsForProject = useCallback(
+  const retainLocalUploadDraftsForProject = useCallback(
     (projectId: string) => {
       const trimmedProjectId = requireLocalUploadProjectId(projectId);
       const next = Object.fromEntries(
         Object.entries(localUploadDraftsRef.current).filter(
-          ([, draft]) => draft.projectId !== trimmedProjectId,
+          ([, draft]) => draft.projectId === trimmedProjectId,
         ),
       );
       if (
@@ -126,12 +126,12 @@ export function useLocalUploadDrafts() {
 
   return {
     clearAllLocalUploadDrafts,
-    clearLocalUploadDraftsForProject,
     forgetLocalUploadDraft,
     localUploadBackendDocumentIds,
     localUploadDraftsByTempId,
     localUploadDraftsRef,
     rememberLocalUploadDraft,
+    retainLocalUploadDraftsForProject,
     updateLocalUploadDraft,
   };
 }
@@ -143,6 +143,7 @@ export function useLocalUploadDraftCleanup({
   localUploadDraftsByTempId,
   openViewerDocumentIds,
   projectId,
+  retainLocalUploadDraftsForProject,
 }: {
   apiUrl: string;
   clearAllLocalUploadDrafts: () => void;
@@ -150,19 +151,30 @@ export function useLocalUploadDraftCleanup({
   localUploadDraftsByTempId: Record<string, LocalUploadDraft>;
   openViewerDocumentIds: string[];
   projectId: string;
+  retainLocalUploadDraftsForProject: (projectId: string) => void;
 }) {
   const scopeRef = useRef({ apiUrl, projectId });
 
   useEffect(() => {
     const previousScope = scopeRef.current;
     scopeRef.current = { apiUrl, projectId };
-    if (
-      previousScope.apiUrl !== apiUrl ||
-      previousScope.projectId !== projectId
-    ) {
+    if (previousScope.apiUrl !== apiUrl) {
+      clearAllLocalUploadDrafts();
+      return;
+    }
+    if (previousScope.projectId !== projectId) {
+      if (hasText(projectId)) {
+        retainLocalUploadDraftsForProject(projectId);
+        return;
+      }
       clearAllLocalUploadDrafts();
     }
-  }, [apiUrl, clearAllLocalUploadDrafts, projectId]);
+  }, [
+    apiUrl,
+    clearAllLocalUploadDrafts,
+    projectId,
+    retainLocalUploadDraftsForProject,
+  ]);
 
   useEffect(() => {
     const openDocumentIds = new Set(openViewerDocumentIds);

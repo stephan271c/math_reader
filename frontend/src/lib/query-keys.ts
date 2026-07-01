@@ -14,17 +14,15 @@ export const queryKeys = {
     ["backend", apiUrl, "document-statement-catalog"] as const,
   documentStatementCatalog: (apiUrl: string, documentId: string) =>
     [...queryKeys.documentStatementCatalogRoot(apiUrl), documentId] as const,
+  documentStatementDetailsRoot: (apiUrl: string, documentId: string) =>
+    ["backend", apiUrl, "documents", documentId, "statements"] as const,
   documentStatementDetail: (
     apiUrl: string,
     documentId: string,
     statementIndex: number,
   ) =>
     [
-      "backend",
-      apiUrl,
-      "documents",
-      documentId,
-      "statements",
+      ...queryKeys.documentStatementDetailsRoot(apiUrl, documentId),
       statementIndex,
     ] as const,
 };

@@ -12,8 +12,9 @@ import {
   backendDocumentIdForViewerDocument,
   openViewerDocumentIdForBackendId,
 } from "@/lib/pdf-viewer-state";
-import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
-import { localUploadBackendDocumentIdsFromListState } from "@/sections/pdf-viewer/upload/use-local-upload-list-state";
+import type {
+  LocalDocumentUploadListStateByViewerId,
+} from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 
 export type DocumentListItemActionIcon = "open" | "refresh";
 
@@ -59,8 +60,22 @@ export interface LocalDocumentListItem {
   title?: string;
 }
 
+function localUploadBackendDocumentIdsFromRowState(
+  localUploadRowStateByViewerId: LocalDocumentUploadListStateByViewerId = {},
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [viewerDocumentId, state] of Object.entries(
+    localUploadRowStateByViewerId,
+  )) {
+    if (state.backendDocumentId) {
+      result[viewerDocumentId] = state.backendDocumentId;
+    }
+  }
+  return result;
+}
+
 export function getLocalViewerDocuments(options: {
-  localUploadListStateByTempId?: LocalUploadListStateByTempId;
+  localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   projectDocuments: DocumentRead[];
   viewerState: ViewerState;
 }): ViewerDocumentSnapshot[] {
@@ -68,8 +83,8 @@ export function getLocalViewerDocuments(options: {
     options.projectDocuments.map((document) => document.id),
   );
   const localUploadBackendDocumentIds =
-    localUploadBackendDocumentIdsFromListState(
-      options.localUploadListStateByTempId ?? {},
+    localUploadBackendDocumentIdsFromRowState(
+      options.localUploadRowStateByViewerId,
     );
 
   return options.viewerState.openDocumentIds
@@ -167,7 +182,7 @@ export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
   isReady: boolean;
-  localUploadListStateByTempId?: LocalUploadListStateByTempId;
+  localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: DocumentRead) => void;
   projectDocuments: DocumentRead[];
@@ -175,8 +190,8 @@ export function buildProjectDocumentListItems(options: {
   viewerState: ViewerState;
 }): ProjectDocumentListItem[] {
   const localUploadBackendDocumentIds =
-    localUploadBackendDocumentIdsFromListState(
-      options.localUploadListStateByTempId ?? {},
+    localUploadBackendDocumentIdsFromRowState(
+      options.localUploadRowStateByViewerId,
     );
   return options.projectDocuments.map((document) => {
     const openDocumentViewerId = openViewerDocumentIdForBackendId(
@@ -241,13 +256,13 @@ export function buildProjectDocumentListItems(options: {
 export function buildLocalDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
-  localUploadListStateByTempId?: LocalUploadListStateByTempId;
+  localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   projectDocuments: DocumentRead[];
   retryUpload: (viewerDocumentId: string) => void;
   viewerState: ViewerState;
 }): LocalDocumentListItem[] {
   return getLocalViewerDocuments(options).map((document) => {
-    const uploadState = options.localUploadListStateByTempId?.[document.id];
+    const uploadState = options.localUploadRowStateByViewerId?.[document.id];
     const active = options.viewerState.activeDocumentId === document.id;
 
     return {

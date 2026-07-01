@@ -1,6 +1,7 @@
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { PendingSelection } from "@/lib/chat-scope";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import { usePendingSelectionDocumentCleanup } from "../selection/use-pending-selection-document-cleanup";
 import type { OpenDocumentOptions } from "../pdf-viewer-facade-types";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
@@ -11,7 +12,6 @@ export function usePdfViewerWorkspaceController({
   currentPageByDocument,
   hydrationScopeKey,
   isReady,
-  localUploadBackendDocumentIds,
   openDocument,
   pendingSelection,
   projectDocuments,
@@ -19,6 +19,7 @@ export function usePdfViewerWorkspaceController({
   projectId,
   selectedDocumentIds,
   setSelectedDocumentIds,
+  viewerIdentity,
   viewerState,
 }: {
   activateDocument: (documentId: string) => void;
@@ -26,7 +27,6 @@ export function usePdfViewerWorkspaceController({
   currentPageByDocument: Record<string, number>;
   hydrationScopeKey: string;
   isReady: boolean;
-  localUploadBackendDocumentIds: Record<string, string>;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -37,6 +37,7 @@ export function usePdfViewerWorkspaceController({
   projectId: string;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
   usePdfWorkspaceSync({
@@ -44,20 +45,20 @@ export function usePdfViewerWorkspaceController({
     currentPageByDocument,
     hydrationScopeKey,
     isReady,
-    localUploadBackendDocumentIds,
     openDocument,
     projectDocuments,
     projectDocumentsLoaded,
     projectId,
     selectedDocumentIds,
     setSelectedDocumentIds,
+    viewerIdentity,
     viewerState,
   });
 
   usePendingSelectionDocumentCleanup({
     clearPendingSelection,
-    localUploadBackendDocumentIds,
     pendingSelection,
+    viewerIdentity,
     viewerState,
   });
 }

@@ -14,9 +14,9 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type {
-  LocalUploadListState,
-  LocalUploadListStateByTempId,
-} from "@/sections/pdf-viewer/upload/local-upload-types";
+  LocalDocumentUploadListState,
+  LocalDocumentUploadListStateByViewerId,
+} from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { ProjectDocumentList } from "./project-document-list";
 import {
   buildLocalDocumentListItems,
@@ -41,10 +41,10 @@ function documentFixture(id: string): DocumentRead {
 }
 
 function localUploadListState(
-  tempId: string,
-  state: LocalUploadListState,
-): LocalUploadListStateByTempId {
-  return { [tempId]: state };
+  viewerDocumentId: string,
+  state: LocalDocumentUploadListState,
+): LocalDocumentUploadListStateByViewerId {
+  return { [viewerDocumentId]: state };
 }
 
 function projectDocumentListProps(
@@ -166,7 +166,7 @@ test("getLocalViewerDocuments excludes synced local uploads linked to project do
 
   assert.deepEqual(
     getLocalViewerDocuments({
-      localUploadListStateByTempId: localUploadListState("temp-1", {
+      localUploadRowStateByViewerId: localUploadListState("temp-1", {
         backendDocumentId: "doc-1",
         canRetry: false,
         status: "synced",
@@ -202,7 +202,7 @@ test("ProjectDocumentList renders valid local document cards", () => {
     createElement(
       ProjectDocumentList,
       projectDocumentListProps({
-        localUploadListStateByTempId: localUploadListState("temp-1", {
+        localUploadRowStateByViewerId: localUploadListState("temp-1", {
           canRetry: false,
           status: "uploading",
         }),
@@ -248,7 +248,7 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
     activateDocument: (documentId) => activatedDocumentIds.push(documentId),
     closeDocument: (documentId) => closedDocumentIds.push(documentId),
     isReady: true,
-    localUploadListStateByTempId: localUploadListState("temp-1", {
+    localUploadRowStateByViewerId: localUploadListState("temp-1", {
       backendDocumentId: "doc-1",
       canRetry: false,
       status: "synced",
@@ -437,7 +437,7 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
   const [item] = buildLocalDocumentListItems({
     activateDocument: () => {},
     closeDocument: () => {},
-    localUploadListStateByTempId: localUploadListState("temp-1", {
+    localUploadRowStateByViewerId: localUploadListState("temp-1", {
       canRetry: true,
       errorMessage: "Upload failed",
       status: "error",

@@ -5,11 +5,7 @@ import {
   highlightScrollTargetFromRegions,
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
-import {
-  openViewerDocumentIdForBackendId,
-  type ViewerDocumentBackendLookup,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type {
   CitationHighlightAdapterPort,
 } from "@/sections/pdf-viewer/adapter/types";
@@ -27,21 +23,19 @@ interface UseDocumentHighlightActionsOptions {
   adapter: CitationHighlightAdapterPort;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   ensureBackendDocumentOpen: (backendDocumentId: string) => Promise<void>;
-  getViewerBackendLookup?: () => ViewerDocumentBackendLookup;
-  getViewerState: () => ViewerState;
   setDocumentHighlightRefs: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
+  viewerIdentity: ViewerDocumentIdentityResolver;
 }
 
 export function useDocumentHighlightActions({
   adapter,
   clearDocumentHighlights,
   ensureBackendDocumentOpen,
-  getViewerBackendLookup = () => ({}),
-  getViewerState,
   setDocumentHighlightRefs,
+  viewerIdentity,
 }: UseDocumentHighlightActionsOptions) {
   const highlightBackendDocumentRegions = useCallback(
     async (
@@ -70,11 +64,8 @@ export function useDocumentHighlightActions({
         });
         return;
       }
-      const viewerDocumentId = openViewerDocumentIdForBackendId(
-        getViewerState(),
-        backendDocumentId,
-        getViewerBackendLookup(),
-      );
+      const viewerDocumentId =
+        viewerIdentity.openViewerDocumentIdForBackendId(backendDocumentId);
       if (!viewerDocumentId) {
         return;
       }
@@ -155,9 +146,8 @@ export function useDocumentHighlightActions({
       adapter,
       clearDocumentHighlights,
       ensureBackendDocumentOpen,
-      getViewerBackendLookup,
-      getViewerState,
       setDocumentHighlightRefs,
+      viewerIdentity,
     ],
   );
 

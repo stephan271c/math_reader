@@ -6,24 +6,31 @@ import { createElement, memo } from "react";
 import { render } from "@testing-library/react";
 
 import { createViewerState } from "@/lib/pdf-viewer-state";
-import { PdfViewerDocumentContext } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import {
+  PdfViewerDocumentContext,
+  type PdfViewerDocumentContextValue,
+} from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import {
   PdfViewerHighlightContext,
   usePdfViewerHighlights,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import type { PdfViewerStateContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 const stableHighlightActions = {
   clearDocumentHighlights: () => {},
   highlightBackendDocumentRegions: async () => {},
 };
 
-function stateValueFixture(stateVersion: number): PdfViewerStateContextValue {
+function documentContextValueFixture(
+  stateVersion: number,
+): PdfViewerDocumentContextValue {
   return {
+    activateDocument: () => {},
+    closeDocument: async () => {},
     currentPageByDocument:
       stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
     isReady: stateVersion > 0,
-    localUploadListStateByTempId: {},
+    isDocumentOpen: () => false,
+    openDocument: async () => {},
     viewerState:
       stateVersion === 0
         ? createViewerState()
@@ -47,13 +54,7 @@ test("highlight-only PDF viewer consumers do not rerender on document context ch
     return createElement(
       PdfViewerDocumentContext.Provider,
       {
-        value: {
-          ...stateValueFixture(stateVersion),
-          activateDocument: () => {},
-          closeDocument: async () => {},
-          isDocumentOpen: () => false,
-          openDocument: async () => {},
-        },
+        value: documentContextValueFixture(stateVersion),
       },
       createElement(
         PdfViewerHighlightContext.Provider,

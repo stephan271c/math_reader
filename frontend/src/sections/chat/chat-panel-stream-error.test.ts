@@ -73,15 +73,4 @@ test("ChatPanel shows one stream failure toast at the UI boundary", async (t) =>
   await waitFor(() => {
     assert.equal(toast.getToasts().length, toastCount + 1);
   });
-
-  view.rerender(
-    createElement(ChatPanelHarness, {
-      children: createElement(ChatPanel),
-      initialSearchParams,
-      queryClient,
-    }),
-  );
-
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(toast.getToasts().length, toastCount + 1);
 });

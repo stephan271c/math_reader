@@ -13,6 +13,17 @@ import {
 const RETRY_UPLOAD_FAILURE_MESSAGE =
   'Upload failed: {"error":{"message":"Backend upload rejected the PDF."}}';
 
+function assertSyncedRetryUpload(
+  harness: ReturnType<typeof renderRetryUploadHarness>,
+  backendDocumentId: string,
+): void {
+  assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
+    backendDocumentId,
+    canRetry: false,
+    status: "synced",
+  });
+}
+
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
   assert.ok(toastEntry);
@@ -48,15 +59,13 @@ test("retry upload uses the draft project when the active project is unavailable
   await act(async () => {
     harness.controls.retryUpload("viewer-temp");
   });
-  await waitFor(() =>
-    assert.equal(
-      harness.getLocalUploadDrafts()["viewer-temp"]?.backendDocumentId,
-      "backend-new",
-    ),
-  );
+  await waitFor(() => assertSyncedRetryUpload(harness, "backend-new"));
 
   assert.deepEqual(uploadPaths, [
     "/api/v1/projects/project-draft/documents/upload",
+  ]);
+  assert.deepEqual(harness.projectDocumentIds("project-draft"), [
+    "backend-new",
   ]);
   assert.equal(harness.projectDocumentsInvalidated("project-draft"), true);
   assert.equal(toast.getToasts().length, toastCount + 1);
@@ -82,10 +91,9 @@ test("retry upload requires an available draft file", async (t) => {
   await act(async () => {
     harness.controls.retryUpload("viewer-temp");
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(fetchCalls, 0);
-  assert.deepEqual(harness.getLocalUploadDrafts(), {});
+  assert.deepEqual(harness.getLocalUploadListState(), {});
   assert.deepEqual(harness.getPreviewState().previewIds, []);
   assert.equal(harness.projectDocumentsInvalidated(), false);
   assert.equal(toast.getToasts().length, toastCount);
@@ -113,23 +121,23 @@ test("local upload retry ignores later clicks while an upload is active", async 
   });
   await waitFor(() => assert.equal(uploadResponses.length, 1));
   await waitFor(() =>
-    assert.equal(harness.getPendingUploadTempIds().has("viewer-temp"), true),
+    assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
+      backendDocumentId: undefined,
+      canRetry: false,
+      status: "uploading",
+    }),
   );
 
   await act(async () => {
     harness.controls.retryUpload("viewer-temp");
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(uploadResponses.length, 1);
 
   await act(async () => {
     uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
   });
   await waitFor(() =>
-    assert.equal(
-      harness.getLocalUploadDrafts()["viewer-temp"]?.backendDocumentId,
-      "backend-new",
-    ),
+    assertSyncedRetryUpload(harness, "backend-new"),
   );
 
   assert.equal(harness.projectDocumentsInvalidated(), true);
@@ -162,9 +170,17 @@ test("local upload retry failure leaves the draft retryable", async (t) => {
   });
   await waitFor(() => assert.equal(toast.getToasts().length, toastCount + 1));
 
-  const draft = harness.getLocalUploadDrafts()["viewer-temp"];
-  assert.equal(draft?.file, file);
-  assert.equal(draft?.backendDocumentId, undefined);
+  assert.equal(
+    harness.getRetainedRetryFile("viewer-temp"),
+    file,
+    "Retry intentionally retains the browser File outside Query cache.",
+  );
+  assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
+    backendDocumentId: undefined,
+    canRetry: true,
+    errorMessage: RETRY_UPLOAD_FAILURE_MESSAGE,
+    status: "error",
+  });
   assert.equal(harness.projectDocumentsInvalidated(), false);
   assert.equal(toast.getToasts().length, toastCount + 1);
   assert.equal(lastToast().title, "Upload failed");

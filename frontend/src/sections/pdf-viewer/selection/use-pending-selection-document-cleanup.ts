@@ -1,20 +1,18 @@
 import { useEffect } from "react";
 
 import type { PendingSelection } from "@/lib/chat-scope";
-import {
-  openViewerDocumentIdForBackendId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
 export function usePendingSelectionDocumentCleanup({
   clearPendingSelection,
-  localUploadBackendDocumentIds,
   pendingSelection,
+  viewerIdentity,
   viewerState,
 }: {
   clearPendingSelection: () => void;
-  localUploadBackendDocumentIds: Record<string, string>;
   pendingSelection: PendingSelection | null;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
   useEffect(() => {
@@ -25,19 +23,15 @@ export function usePendingSelectionDocumentCleanup({
     const identity = pendingSelection.identity;
     const isSelectionDocumentOpen =
       identity.type === "backend"
-        ? !!openViewerDocumentIdForBackendId(
-            viewerState,
-            identity.backendDocumentId,
-            { localUploadBackendDocumentIds },
-          )
+        ? viewerIdentity.isBackendDocumentOpen(identity.backendDocumentId)
         : viewerState.openDocumentIds.includes(identity.viewerDocumentId);
     if (!isSelectionDocumentOpen) {
       clearPendingSelection();
     }
   }, [
     clearPendingSelection,
-    localUploadBackendDocumentIds,
     pendingSelection,
+    viewerIdentity,
     viewerState,
   ]);
 }

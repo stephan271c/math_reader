@@ -11,8 +11,8 @@ import {
   type PendingSelectionInput,
 } from "@/lib/chat-scope";
 import {
+  PendingSelectionE2EBridge,
   SelectionProvider,
-  usePendingSelectionTestHelper,
   useSelection,
 } from "./selection";
 
@@ -118,11 +118,10 @@ test("useSelection reads and writes pending selection through the provider", asy
   });
 });
 
-test("pending selection test helper registers window setter outside production", async () => {
+test("pending selection E2E bridge registers window setter", async () => {
   const snapshots: Array<PendingSelection | null> = [];
 
   function Probe() {
-    usePendingSelectionTestHelper();
     const { pendingSelection } = useSelection();
 
     useEffect(() => {
@@ -133,7 +132,12 @@ test("pending selection test helper registers window setter outside production",
   }
 
   const { unmount } = render(
-    createElement(SelectionProvider, null, createElement(Probe)),
+    createElement(
+      SelectionProvider,
+      null,
+      createElement(PendingSelectionE2EBridge),
+      createElement(Probe),
+    ),
   );
   const testWindow = window as typeof window & {
     __mathReaderSetPendingSelection?: (

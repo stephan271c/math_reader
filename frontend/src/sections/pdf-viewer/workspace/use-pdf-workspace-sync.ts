@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useProjectDocumentHydration } from "./use-project-document-hydration";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
@@ -14,7 +15,6 @@ interface UsePdfWorkspaceSyncOptions {
   currentPageByDocument: Record<string, number>;
   hydrationScopeKey: string;
   isReady: boolean;
-  localUploadBackendDocumentIds: Record<string, string>;
   openDocument: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
@@ -24,6 +24,7 @@ interface UsePdfWorkspaceSyncOptions {
   projectId: string;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }
 
@@ -32,13 +33,13 @@ export function usePdfWorkspaceSync({
   currentPageByDocument,
   hydrationScopeKey,
   isReady,
-  localUploadBackendDocumentIds,
   openDocument,
   projectDocuments,
   projectDocumentsLoaded,
   projectId,
   selectedDocumentIds,
   setSelectedDocumentIds,
+  viewerIdentity,
   viewerState,
 }: UsePdfWorkspaceSyncOptions) {
   const searchParams = useSearchParams();
@@ -67,17 +68,17 @@ export function usePdfWorkspaceSync({
   useWorkspacePersistence({
     currentPageByDocument,
     isWorkspaceHydrated,
-    localUploadBackendDocumentIds,
     projectDocuments,
     projectId,
+    viewerIdentity,
     viewerState,
   });
 
   useSelectedDocumentIdsSync({
     isWorkspaceHydrated,
-    localUploadBackendDocumentIds,
     selectedDocumentIds,
     setSelectedDocumentIds,
+    viewerIdentity,
     viewerState,
   });
 }

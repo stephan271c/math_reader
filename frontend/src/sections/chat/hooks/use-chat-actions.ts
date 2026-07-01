@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useQueryState } from "nuqs";
 
 import { useThreadMessages } from "@/hooks/use-server-state";
 import {
@@ -21,7 +20,6 @@ import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
-import { useProject } from "@/providers/Project";
 import {
   createAnchorForSubmit,
   createSubmitAnchorPlan,
@@ -59,6 +57,13 @@ export type ChatActions = {
   submit: (humanMessage: Message, context: ChatRunContext) => void;
 };
 
+export type UseChatActionsOptions = {
+  apiUrl: string;
+  projectId: string;
+  threadId: string | null;
+  setThreadId: (threadId: string | null) => Promise<unknown>;
+};
+
 type ChatRunScope = {
   apiUrl: string;
   projectId: string;
@@ -92,9 +97,12 @@ function sameChatRunScope(left: ChatRunScope, right: ChatRunScope): boolean {
   );
 }
 
-export function useChatActions(): ChatActions {
-  const [threadId, setThreadId] = useQueryState("threadId");
-  const { apiUrl, projectId } = useProject();
+export function useChatActions({
+  apiUrl,
+  projectId,
+  setThreadId,
+  threadId,
+}: UseChatActionsOptions): ChatActions {
   const visibleScope = useMemo<ChatRunScope>(
     () => ({ apiUrl, projectId, threadId: threadId ?? null }),
     [apiUrl, projectId, threadId],

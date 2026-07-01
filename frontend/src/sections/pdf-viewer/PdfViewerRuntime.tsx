@@ -1,8 +1,11 @@
 "use client";
 
-import { useCallback, useRef, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, type ReactNode } from "react";
 
-import { useProject } from "@/providers/Project";
+import { useActiveProject } from "@/hooks/use-active-project";
+import { useProjectActions } from "@/hooks/use-project-actions";
+import { useProjectDocuments } from "@/hooks/use-server-state";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useSelection } from "@/providers/selection";
 import { EmbedPdfViewerMountProvider } from "@/sections/pdf-viewer/adapter/embedpdf-viewer-mount";
 import { useEmbedPdfAdapter } from "@/sections/pdf-viewer/adapter/use-embedpdf-adapter";
@@ -13,9 +16,9 @@ import type {
 import { usePdfViewerAnnotationController } from "@/sections/pdf-viewer/annotations/use-pdf-viewer-annotation-controller";
 import { PdfCurrentProvider } from "@/sections/pdf-viewer/pdf-current-context";
 import { usePdfCurrentContextController } from "@/sections/pdf-viewer/pdf-current-context-controller";
-import { PdfViewerCompatibilityProvider } from "@/sections/pdf-viewer/PdfViewerContext";
 import { usePdfViewerDocumentController } from "@/sections/pdf-viewer/pdf-viewer-document-controller";
 import { PdfViewerDocumentProvider } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import { useViewerDocumentIdentityController } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import { usePdfViewerGeometryController } from "@/sections/pdf-viewer/pdf-viewer-geometry-controller";
 import { PdfViewerGeometryProvider } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import { PdfViewerHighlightProvider } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
@@ -28,13 +31,33 @@ import { usePdfViewerWorkspaceController } from "@/sections/pdf-viewer/workspace
 export function PdfViewerProvider({ children }: { children: ReactNode }) {
   const {
     apiUrl,
-    projectId,
-    projectDocuments,
-    projectDocumentsLoaded,
-    selectedDocumentIds,
-    setSelectedDocumentIds,
-    ensureProjectByName,
-  } = useProject();
+    activeProjectId: projectId,
+    requestedProjectId,
+    setProjectScopedRouteState,
+  } = useActiveProject();
+  const { documentIds: selectedDocumentIds, setDocumentIds } =
+    useWorkspaceRouteState();
+  const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
+  const projectDocuments = useMemo(
+    () => projectDocumentsQuery.data ?? [],
+    [projectDocumentsQuery.data],
+  );
+  const projectDocumentsLoaded =
+    !projectId ||
+    projectDocumentsQuery.isSuccess ||
+    projectDocumentsQuery.isError;
+  const { ensureProjectByName } = useProjectActions({
+    activeProjectId: projectId,
+    apiUrl,
+    projectId: requestedProjectId,
+    setProjectScopedRouteState,
+  });
+  const setSelectedDocumentIds = useCallback(
+    (nextDocumentIds: string[]) => {
+      void setDocumentIds(nextDocumentIds);
+    },
+    [setDocumentIds],
+  );
   const {
     clearPendingSelection,
     clearPendingSelectionForDocument,
@@ -78,15 +101,17 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectId,
     viewerState: documentFacade.viewerState,
   });
+  const viewerIdentity = useViewerDocumentIdentityController({
+    getViewerState: pdfAdapter.selectors.getViewerState,
+    localUploadBackendDocumentIds:
+      uploadController.localUploadBackendDocumentIds,
+  });
   const highlightController = usePdfViewerHighlightController({
     citationHighlightPort: pdfAdapter.citationHighlightPort,
-    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
-    getViewerState: pdfAdapter.selectors.getViewerState,
-    localUploadBackendDocumentIdsRef:
-      uploadController.localUploadBackendDocumentIdsRef,
     openBackendDocument: pdfAdapter.actions.openBackendDocument,
     projectDocuments,
     transientAnnotationPort: pdfAdapter.transientAnnotationPort,
+    viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
 
@@ -94,12 +119,10 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     annotationAutosavePort: pdfAdapter.annotationAutosavePort,
     apiUrl,
     clearDocumentHighlights: highlightController.clearDocumentHighlights,
-    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
     handleAnnotationEventRef,
     highlightRefs: highlightController.highlightRefs,
-    localUploadBackendDocumentIdsRef:
-      uploadController.localUploadBackendDocumentIdsRef,
     restoreDocumentHighlights: highlightController.restoreDocumentHighlights,
+    viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
   usePdfViewerSelectionController({
@@ -109,10 +132,9 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
     highlightOpenDocumentRegions:
       highlightController.highlightOpenDocumentRegions,
-    localUploadBackendDocumentIdsRef:
-      uploadController.localUploadBackendDocumentIdsRef,
     setPendingSelection,
     syncPendingSelectionRef,
+    viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
   usePdfViewerWorkspaceController({
@@ -121,8 +143,6 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     currentPageByDocument: documentFacade.currentPageByDocument,
     hydrationScopeKey: `${apiUrl}:${projectId}`,
     isReady: documentFacade.isReady,
-    localUploadBackendDocumentIds:
-      uploadController.localUploadBackendDocumentIds,
     openDocument: documentFacade.openDocument,
     pendingSelection,
     projectDocuments,
@@ -130,22 +150,19 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
     projectId,
     selectedDocumentIds,
     setSelectedDocumentIds,
+    viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
 
   const currentPdfFacade = usePdfCurrentContextController({
     getCurrentPageByDocument: pdfAdapter.selectors.getCurrentPageByDocument,
-    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
     getViewerState: pdfAdapter.selectors.getViewerState,
-    localUploadBackendDocumentIdsRef:
-      uploadController.localUploadBackendDocumentIdsRef,
+    viewerIdentity,
   });
   const geometryFacade = usePdfViewerGeometryController({
     activeViewerDocumentId: documentFacade.viewerState.activeDocumentId,
-    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
     geometry: pdfAdapter.geometry,
-    localUploadBackendDocumentIdsRef:
-      uploadController.localUploadBackendDocumentIdsRef,
+    viewerIdentity,
   });
 
   return (
@@ -158,9 +175,7 @@ export function PdfViewerProvider({ children }: { children: ReactNode }) {
           <PdfViewerHighlightProvider value={highlightController.facade}>
             <PdfViewerGeometryProvider value={geometryFacade}>
               <PdfCurrentProvider value={currentPdfFacade}>
-                <PdfViewerCompatibilityProvider>
-                  {children}
-                </PdfViewerCompatibilityProvider>
+                {children}
               </PdfCurrentProvider>
             </PdfViewerGeometryProvider>
           </PdfViewerHighlightProvider>

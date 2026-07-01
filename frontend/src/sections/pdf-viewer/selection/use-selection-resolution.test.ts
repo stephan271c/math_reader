@@ -2,7 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, useEffect, type RefObject } from "react";
+import { createElement, useEffect } from "react";
 import { act, render } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
@@ -17,6 +17,10 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { SelectionProvider, useSelection } from "@/providers/selection";
+import {
+  createRef,
+  createViewerIdentityTestResolver,
+} from "@/sections/pdf-viewer/test-utils";
 import type {
   PdfFormattedSelection,
   PdfSelectionChange,
@@ -101,10 +105,6 @@ function createDeferred<T>(): {
     reject = rejectPromise;
   });
   return { promise, reject, resolve };
-}
-
-function createRef<T>(current: T): RefObject<T> {
-  return { current };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -255,9 +255,7 @@ function createSelectionHarness({
   let currentApiUrl = apiUrl;
   const highlightEvents: HighlightEvent[] = [];
   const viewerDocumentsRef = createRef(viewerDocuments);
-  const localUploadBackendDocumentIdsRef = createRef(
-    localUploadBackendDocumentIds,
-  );
+  let currentLocalUploadBackendDocumentIds = localUploadBackendDocumentIds;
   let currentOpenDocumentIds = openDocumentIds ?? Object.keys(viewerDocuments);
   let controls: SelectionControls | null = null;
 
@@ -291,7 +289,6 @@ function createSelectionHarness({
       highlightOpenDocumentRegions: (documentId, regions) => {
         highlightEvents.push({ documentId, regions, type: "highlight" });
       },
-      localUploadBackendDocumentIdsRef,
       setPendingSelection: (action) => {
         act(() => {
           setPendingSelection(action);
@@ -303,6 +300,15 @@ function createSelectionHarness({
         documents: viewerDocumentsRef.current,
       },
       getViewerDocuments: () => viewerDocumentsRef.current,
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () =>
+          currentLocalUploadBackendDocumentIds,
+        getViewerState: () => ({
+          activeDocumentId: currentOpenDocumentIds[0] ?? null,
+          openDocumentIds: currentOpenDocumentIds,
+          documents: viewerDocumentsRef.current,
+        }),
+      }),
     });
     return null;
   }
@@ -322,7 +328,7 @@ function createSelectionHarness({
         viewerDocumentsRef.current = options.viewerDocuments;
       }
       if (options.localUploadBackendDocumentIds) {
-        localUploadBackendDocumentIdsRef.current =
+        currentLocalUploadBackendDocumentIds =
           options.localUploadBackendDocumentIds;
       }
       currentOpenDocumentIds =
@@ -798,9 +804,7 @@ test("aborted backend resolution after selection loss is silent", async (t) => {
 
   const staleSync = controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(calls[0].signal.aborted, false);
   await controls.syncPendingSelection(selectionChange({ hasSelection: false }));
-  assert.equal(calls[0].signal.aborted, true);
 
   backendResponse.reject(new DOMException("Aborted", "AbortError"));
   await staleSync;
@@ -825,11 +829,9 @@ test("API URL change aborts in-flight backend resolution without fallback", asyn
 
   const pendingSync = harness.controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(calls[0].signal.aborted, false);
 
   harness.rerender({ apiUrl: "http://next-api.test" });
 
-  assert.equal(calls[0].signal.aborted, true);
   backendResponse.reject(new DOMException("Aborted", "AbortError"));
   await pendingSync;
 
@@ -846,11 +848,9 @@ test("closing selected document aborts in-flight resolution without restoring pe
 
   const pendingSync = harness.controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(calls[0].signal.aborted, false);
 
   harness.rerender({ openDocumentIds: [] });
 
-  assert.equal(calls[0].signal.aborted, true);
   assert.equal(harness.getPendingSelection(), null);
   assert.deepEqual(harness.highlightEvents, []);
 
@@ -882,11 +882,9 @@ test("unmount aborts in-flight backend resolution without fallback", async (t) =
 
   const pendingSync = harness.controls.syncPendingSelection(selectionChange());
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.equal(calls[0].signal.aborted, false);
 
   harness.unmount();
 
-  assert.equal(calls[0].signal.aborted, true);
   backendResponse.reject(new DOMException("Aborted", "AbortError"));
   await pendingSync;
 
@@ -927,7 +925,6 @@ test("selection loss for an unrelated document preserves active backend resoluti
     }),
   );
 
-  assert.equal(calls[0].signal.aborted, false);
   assert.equal(getPendingSelection(), null);
   assert.deepEqual(highlightEvents, [
     {

@@ -1,45 +1,48 @@
 import { useEffect } from "react";
 
-import {
-  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
+
+function documentIdsEqual(left: readonly string[], right: readonly string[]) {
+  return (
+    left.length === right.length &&
+    left.every((documentId, index) => documentId === right[index])
+  );
+}
 
 export function useSelectedDocumentIdsSync({
   isWorkspaceHydrated,
-  localUploadBackendDocumentIds,
   selectedDocumentIds,
   setSelectedDocumentIds,
+  viewerIdentity,
   viewerState,
 }: {
   isWorkspaceHydrated: boolean;
-  localUploadBackendDocumentIds: Record<string, string>;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
+  viewerIdentity: Pick<
+    ViewerDocumentIdentityResolver,
+    "projectSelectionDocumentIdForViewerId"
+  >;
   viewerState: ViewerState;
 }) {
   useEffect(() => {
-    if (
-      viewerState.openDocumentIds.length === 0 &&
-      !isWorkspaceHydrated &&
-      selectedDocumentIds.length > 0
-    ) {
+    if (!isWorkspaceHydrated) {
       return;
     }
 
     const resolvedIds = viewerState.openDocumentIds.map((viewerDocumentId) =>
-      projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-        viewerState,
-        viewerDocumentId,
-        { localUploadBackendDocumentIds },
-      ),
+      viewerIdentity.projectSelectionDocumentIdForViewerId(viewerDocumentId),
     );
+    if (documentIdsEqual(selectedDocumentIds, resolvedIds)) {
+      return;
+    }
     setSelectedDocumentIds(resolvedIds);
   }, [
     isWorkspaceHydrated,
-    localUploadBackendDocumentIds,
-    selectedDocumentIds.length,
+    selectedDocumentIds,
     setSelectedDocumentIds,
+    viewerIdentity,
     viewerState,
   ]);
 }

@@ -43,6 +43,18 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
   const otherKey = queryKeys.projectThreads(request.apiUrl, "project-2");
   const anchorsKey = queryKeys.documentChatAnchors(request.apiUrl, "doc-1");
+  const messagesKey = queryKeys.threadMessages(
+    request.apiUrl,
+    request.threadId,
+  );
+  const otherThreadMessagesKey = queryKeys.threadMessages(
+    request.apiUrl,
+    "thread-2",
+  );
+  const otherApiMessagesKey = queryKeys.threadMessages(
+    "http://other-api.test",
+    request.threadId,
+  );
   const otherThread = threadFixture("thread-other", "project-2");
   const deleteCalls: Array<[string, string, string]> = [];
   let clearedThreadId = false;
@@ -55,6 +67,11 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   queryClient.setQueryData(anchorsKey, [
     anchorFixture("anchor-remove", request.threadId),
     anchorFixture("anchor-keep", "thread-2"),
+  ]);
+  queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
+  queryClient.setQueryData(otherThreadMessagesKey, [{ id: "message-keep" }]);
+  queryClient.setQueryData(otherApiMessagesKey, [
+    { id: "message-other-api" },
   ]);
 
   await deleteThreadWithCache({
@@ -76,6 +93,13 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   assert.deepEqual(queryClient.getQueryData(otherKey), [otherThread]);
   assert.deepEqual(queryClient.getQueryData(anchorsKey), [
     anchorFixture("anchor-keep", "thread-2"),
+  ]);
+  assert.equal(queryClient.getQueryData(messagesKey), undefined);
+  assert.deepEqual(queryClient.getQueryData(otherThreadMessagesKey), [
+    { id: "message-keep" },
+  ]);
+  assert.deepEqual(queryClient.getQueryData(otherApiMessagesKey), [
+    { id: "message-other-api" },
   ]);
   assert.equal(clearedThreadId, true);
 });

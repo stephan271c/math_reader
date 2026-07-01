@@ -10,15 +10,15 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
-import { useProject } from "@/providers/Project";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
 
 const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 
 export function ChatAnchorOverlay() {
   const [, setThreadId] = useQueryState("threadId");
-  const { apiUrl } = useProject();
+  const { apiUrl } = useWorkspaceRouteState();
   const {
     activeViewerDocumentId,
     backendDocumentIdForViewerId,

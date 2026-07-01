@@ -10,6 +10,7 @@ import {
   updateProjectName,
   type ProjectRead,
 } from "@/lib/backend-api";
+import { removeDeletedProjectFromCache } from "@/lib/destructive-query-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectsQueryOptions } from "@/hooks/use-server-state";
 
@@ -245,14 +246,14 @@ export function useProjectMutations({
         exact: true,
         queryKey: projectsKey,
       });
-      queryClient.removeQueries({
-        exact: true,
-        queryKey: queryKeys.projectDocuments(requestApiUrl, targetProjectId),
-      });
-      queryClient.removeQueries({
-        exact: true,
-        queryKey: queryKeys.projectThreads(requestApiUrl, targetProjectId),
-      });
+      try {
+        removeDeletedProjectFromCache(queryClient, {
+          apiUrl: requestApiUrl,
+          projectId: targetProjectId,
+        });
+      } catch {
+        // Backend delete succeeded; dependent cache cleanup is best-effort.
+      }
       return remainingProjects;
     },
     [apiUrl, deleteProjectMutation, queryClient],

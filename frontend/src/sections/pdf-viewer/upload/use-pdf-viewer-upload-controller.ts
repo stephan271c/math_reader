@@ -43,7 +43,7 @@ export function usePdfViewerUploadController({
 
   const facade = useMemo<PdfViewerUploadContextValue>(
     () => ({
-      localUploadListStateByTempId:
+      localUploadRowStateByViewerId:
         uploadDrafts.localUploadListStateByTempId,
       openLocalDocument: uploadActions.openLocalDocument,
       retryUpload: uploadActions.retryUpload,
@@ -58,7 +58,5 @@ export function usePdfViewerUploadController({
   return {
     facade,
     localUploadBackendDocumentIds: uploadDrafts.localUploadBackendDocumentIds,
-    localUploadBackendDocumentIdsRef:
-      uploadDrafts.localUploadBackendDocumentIdsRef,
   };
 }

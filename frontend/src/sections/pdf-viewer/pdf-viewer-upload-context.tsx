@@ -2,12 +2,22 @@
 
 import { createContext, use, type ReactNode } from "react";
 
-import type { LocalUploadListStateByTempId } from "./upload/local-upload-types";
+export interface LocalDocumentUploadListState {
+  backendDocumentId?: string;
+  canRetry: boolean;
+  errorMessage?: string;
+  status: "opening" | "uploading" | "error" | "synced";
+}
+
+export type LocalDocumentUploadListStateByViewerId = Record<
+  string,
+  LocalDocumentUploadListState
+>;
 
 export interface PdfViewerUploadContextValue {
   openLocalDocument: (file: File) => Promise<void>;
   retryUpload: (viewerDocumentId: string) => void;
-  localUploadListStateByTempId: LocalUploadListStateByTempId;
+  localUploadRowStateByViewerId: LocalDocumentUploadListStateByViewerId;
 }
 
 export const PdfViewerUploadContext = createContext<

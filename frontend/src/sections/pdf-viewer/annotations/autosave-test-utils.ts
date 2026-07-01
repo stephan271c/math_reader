@@ -20,6 +20,7 @@ import type {
   ViewerHighlightAnnotationRef,
 } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 
 export const exportCapability: ExportCapability = {
   saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
@@ -141,12 +142,8 @@ export function createAutosaveHarness({
       "doc-1": createAutosaveHarnessDocument(uploadState),
     },
   };
-  const viewerDocumentsRef = createRef(viewerState.documents);
   let localUploadBackendDocumentIds: Record<string, string> =
     uploadState === "synced" ? { "doc-1": "backend-doc-1" } : {};
-  const localUploadBackendDocumentIdsRef = createRef(
-    localUploadBackendDocumentIds,
-  );
   const annotationAutosaveRef =
     createRef<AnnotationAutosaveCapabilities | null>(
       annotation && exportApi ? { annotation, exportApi } : null,
@@ -166,11 +163,14 @@ export function createAutosaveHarness({
 
   function rerender(nextState: ViewerState) {
     viewerState = nextState;
-    viewerDocumentsRef.current = viewerState.documents;
     renderedHarness?.rerender(harnessElement());
   }
 
   function Harness() {
+    const viewerIdentity = createViewerIdentityTestResolver({
+      getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+      getViewerState: () => viewerState,
+    });
     controls = useAnnotationAutosave({
       annotationAutosavePort: {
         getAutosaveHandle: () => {
@@ -196,10 +196,9 @@ export function createAutosaveHarness({
       },
       apiUrl: currentApiUrl,
       clearDocumentHighlights,
-      getViewerDocuments: () => viewerDocumentsRef.current,
       highlightRefs: highlightRefsRef,
       restoreDocumentHighlights,
-      localUploadBackendDocumentIdsRef,
+      viewerIdentity,
       viewerState,
     });
     return null;
@@ -223,7 +222,6 @@ export function createAutosaveHarness({
       };
       delete nextLocalUploadBackendDocumentIds[viewerDocumentId];
       localUploadBackendDocumentIds = nextLocalUploadBackendDocumentIds;
-      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
       rerender({
         ...viewerState,
         activeDocumentId:
@@ -257,11 +255,9 @@ export function createAutosaveHarness({
         },
       };
       localUploadBackendDocumentIds = { "doc-1": backendDocumentId };
-      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
     },
     replaceCurrentDocument: (backendDocumentId) => {
       localUploadBackendDocumentIds = { "doc-1": backendDocumentId };
-      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
       rerender({
         ...viewerState,
         documents: {
@@ -285,7 +281,6 @@ export function createAutosaveHarness({
       } else {
         localUploadBackendDocumentIds = {};
       }
-      localUploadBackendDocumentIdsRef.current = localUploadBackendDocumentIds;
       rerender({
         ...viewerState,
         documents: { ...viewerState.documents },
@@ -298,7 +293,8 @@ export function createAutosaveHarness({
 }
 
 export function installWindowTimers(t: { after: (fn: () => void) => void }): {
-  flushAutosaveTimer: () => void;
+  flushNextAutosaveTimer: () => boolean;
+  hasAutosaveTimer: () => boolean;
 } {
   const originalClearTimeout = window.clearTimeout;
   const originalSetTimeout = window.setTimeout;
@@ -318,13 +314,17 @@ export function installWindowTimers(t: { after: (fn: () => void) => void }): {
     window.setTimeout = originalSetTimeout;
   });
   return {
-    flushAutosaveTimer: () => {
+    flushNextAutosaveTimer: () => {
       const activeTimer = Array.from(timers).at(-1);
-      assert.ok(activeTimer, "Expected a pending autosave timer");
+      if (!activeTimer) {
+        return false;
+      }
       const [timerId, handler] = activeTimer;
       timers.delete(timerId);
       handler();
+      return true;
     },
+    hasAutosaveTimer: () => timers.size > 0,
   };
 }
 

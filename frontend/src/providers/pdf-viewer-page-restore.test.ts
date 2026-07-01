@@ -4,52 +4,61 @@ import { test } from "node:test";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
+  type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { documentFixture } from "@/sections/pdf-viewer/test-utils";
+import {
+  createViewerIdentityTestResolver,
+  documentFixture,
+} from "@/sections/pdf-viewer/test-utils";
 import { createWorkspacePreferencesFromViewerState } from "@/sections/pdf-viewer/workspace/use-workspace-persistence";
 
 test("workspace preferences record pages only for backend project documents", () => {
+  const viewerState: ViewerState = {
+    activeDocumentId: "failed-local-preview",
+    openDocumentIds: [
+      "failed-local-preview",
+      "backend-doc",
+      "local-viewer-doc",
+    ],
+    documents: {
+      "backend-doc": createProjectViewerDocumentSnapshot({
+        id: "backend-doc",
+        name: "Backend.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      "failed-local-preview": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "failed-local-preview",
+        name: "Failed Local.pdf",
+        status: "error",
+        error: "Upload failed",
+      }),
+      "local-viewer-doc": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "local-viewer-doc",
+        name: "Uploaded Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  const localUploadBackendDocumentIds = {
+    "local-viewer-doc": "uploaded-backend-doc",
+  };
   const preferences = createWorkspacePreferencesFromViewerState({
     currentPageByDocument: {
       "backend-doc": 3,
       "failed-local-preview": 7,
       "local-viewer-doc": 6,
     },
-    localUploadBackendDocumentIds: {
-      "local-viewer-doc": "uploaded-backend-doc",
-    },
     projectDocuments: [
       documentFixture("backend-doc"),
       documentFixture("uploaded-backend-doc"),
     ],
-    viewerState: {
-      activeDocumentId: "failed-local-preview",
-      openDocumentIds: [
-        "failed-local-preview",
-        "backend-doc",
-        "local-viewer-doc",
-      ],
-      documents: {
-        "backend-doc": createProjectViewerDocumentSnapshot({
-          id: "backend-doc",
-          name: "Backend.pdf",
-          status: "loaded",
-          error: null,
-        }),
-        "failed-local-preview": createLocalUploadViewerDocumentSnapshot({
-          viewerId: "failed-local-preview",
-          name: "Failed Local.pdf",
-          status: "error",
-          error: "Upload failed",
-        }),
-        "local-viewer-doc": createLocalUploadViewerDocumentSnapshot({
-          viewerId: "local-viewer-doc",
-          name: "Uploaded Local.pdf",
-          status: "loaded",
-          error: null,
-        }),
-      },
-    },
+    viewerIdentity: createViewerIdentityTestResolver({
+      getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+      getViewerState: () => viewerState,
+    }),
+    viewerState,
   });
 
   assert.deepEqual(preferences.openDocumentIds, [

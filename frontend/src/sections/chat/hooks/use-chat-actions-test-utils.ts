@@ -10,11 +10,18 @@ import type { ProjectRead } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
-import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { PdfViewerActionsContext } from "@/providers/PdfViewer";
-import { useProject, useProjectWorkspaceSync } from "@/providers/Project";
+import {
+  PdfCurrentContext,
+  type PdfCurrentContextValue,
+} from "@/sections/pdf-viewer/pdf-current-context";
+import {
+  PdfViewerHighlightContext,
+  type PdfViewerHighlightContextValue,
+} from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { useActiveProject } from "@/hooks/use-active-project";
+import { useProjectActions } from "@/hooks/use-project-actions";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { useProjectWorkspaceSync } from "@/providers/Project";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import {
   useChatActions,
@@ -175,26 +182,17 @@ export function initialWorkspaceData(
   };
 }
 
-export const pdfViewerActions: PdfViewerActionsContextValue = {
-  activateDocument: () => {},
-  backendDocumentIdForViewerId: () => null,
-  clearDocumentHighlights: () => {},
-  closeDocument: async () => {},
+export const currentPdfContextValue: PdfCurrentContextValue = {
   getCurrentPdfContext: () => ({
     currentPdfDocumentId: null,
     currentPdfName: null,
     currentPdfPage: null,
   }),
-  getPageContentBounds: () => null,
-  getPageRectContentPosition: () => null,
-  getViewerLayoutElements: () => null,
-  getViewerLayoutMutationTarget: () => null,
+};
+
+export const pdfHighlightContextValue: PdfViewerHighlightContextValue = {
+  clearDocumentHighlights: () => {},
   highlightBackendDocumentRegions: async () => {},
-  isDocumentOpen: () => false,
-  openDocument: async () => {},
-  openLocalDocument: async () => {},
-  retryUpload: () => {},
-  subscribeToPdfViewportChanges: () => () => {},
 };
 
 export function defaultFetchResponse(request: Request): Response | null {
@@ -239,11 +237,26 @@ function ProjectProbe({
 }: {
   onControls: (controls: ProjectControls) => void;
 }) {
-  const project = useProject();
+  const {
+    activeProjectId,
+    apiUrl,
+    requestedProjectId,
+    setProjectScopedRouteState,
+  } = useActiveProject();
+  const projectActions = useProjectActions({
+    activeProjectId,
+    apiUrl,
+    projectId: requestedProjectId,
+    setProjectScopedRouteState,
+  });
 
   useEffect(() => {
-    onControls({ setProjectId: project.setProjectId });
-  }, [onControls, project.setProjectId]);
+    onControls({
+      setProjectId: (projectId) => {
+        void projectActions.selectProject(projectId);
+      },
+    });
+  }, [onControls, projectActions.selectProject]);
 
   return null;
 }
@@ -277,7 +290,14 @@ function ChatActionsProbe({
   onControls: (controls: RuntimeControls) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
-  const chatActions = useChatActions();
+  const { activeProjectId, apiUrl } = useActiveProject();
+  const { setThreadId, threadId } = useWorkspaceRouteState();
+  const chatActions = useChatActions({
+    apiUrl,
+    projectId: activeProjectId,
+    setThreadId,
+    threadId,
+  });
 
   useEffect(() => {
     onControls({
@@ -312,15 +332,17 @@ function ChatActionsProbe({
 
 export function ChatRuntimeTestHarness({
   children,
+  currentPdfContext = currentPdfContextValue,
   initialSearchParams,
   onUrlUpdate = () => {},
-  pdfActions = pdfViewerActions,
+  pdfHighlights = pdfHighlightContextValue,
   queryClient,
 }: {
   children?: ReactNode;
+  currentPdfContext?: PdfCurrentContextValue;
   initialSearchParams: string;
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
-  pdfActions?: PdfViewerActionsContextValue;
+  pdfHighlights?: PdfViewerHighlightContextValue;
   queryClient: QueryClient;
 }) {
   const [searchParams, setSearchParams] = useState(
@@ -353,27 +375,14 @@ export function ChatRuntimeTestHarness({
           createElement(
             PdfCurrentContext.Provider,
             {
-              value: {
-                getCurrentPdfContext: pdfActions.getCurrentPdfContext,
-              },
+              value: currentPdfContext,
             },
             createElement(
               PdfViewerHighlightContext.Provider,
               {
-                value: {
-                  clearDocumentHighlights:
-                    pdfActions.clearDocumentHighlights,
-                  highlightBackendDocumentRegions:
-                    pdfActions.highlightBackendDocumentRegions,
-                },
+                value: pdfHighlights,
               },
-              createElement(
-                PdfViewerActionsContext.Provider,
-                {
-                  value: pdfActions,
-                },
-                children,
-              ),
+              children,
             ),
           ),
         ),
@@ -407,6 +416,7 @@ export function createQueryClient(
 }
 
 export function renderRuntime({
+  currentPdfContext = currentPdfContextValue,
   initialData,
   initialSearchParams,
   onRuntimeControls,
@@ -414,9 +424,10 @@ export function renderRuntime({
   onProjectControls = () => {},
   onRouteControls = () => {},
   onUrlUpdate = () => {},
-  pdfActions = pdfViewerActions,
+  pdfHighlights = pdfHighlightContextValue,
   queryClient,
 }: {
+  currentPdfContext?: PdfCurrentContextValue;
   initialData: InitialWorkspaceData;
   initialSearchParams: string;
   onRuntimeControls: (controls: RuntimeControls) => void;
@@ -424,16 +435,17 @@ export function renderRuntime({
   onProjectControls?: (controls: ProjectControls) => void;
   onRouteControls?: (controls: RouteControls) => void;
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
-  pdfActions?: PdfViewerActionsContextValue;
+  pdfHighlights?: PdfViewerHighlightContextValue;
   queryClient: QueryClient;
 }) {
   return render(
     createElement(
       ChatRuntimeTestHarness,
       {
+        currentPdfContext,
         initialSearchParams,
         onUrlUpdate,
-        pdfActions,
+        pdfHighlights,
         queryClient,
       },
       createElement(

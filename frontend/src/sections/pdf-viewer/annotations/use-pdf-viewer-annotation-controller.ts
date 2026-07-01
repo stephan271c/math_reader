@@ -5,6 +5,7 @@ import type {
   AnnotationAutosaveAdapterPort,
   PdfAnnotationEvent,
 } from "@/sections/pdf-viewer/adapter/types";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
@@ -15,36 +16,33 @@ export function usePdfViewerAnnotationController({
   annotationAutosavePort,
   apiUrl,
   clearDocumentHighlights,
-  getViewerDocuments,
   handleAnnotationEventRef,
   highlightRefs,
-  localUploadBackendDocumentIdsRef,
   restoreDocumentHighlights,
+  viewerIdentity,
   viewerState,
 }: {
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
   apiUrl: string;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  getViewerDocuments: () => ViewerState["documents"];
   handleAnnotationEventRef: RefObject<
     (event: PdfAnnotationEvent, fallbackDocumentId?: string | null) => void
   >;
   highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
-  localUploadBackendDocumentIdsRef: RefObject<Record<string, string>>;
   restoreDocumentHighlights: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
   const { handleAnnotationEvent } = useAnnotationAutosave({
     annotationAutosavePort,
     apiUrl,
     clearDocumentHighlights,
-    getViewerDocuments,
     highlightRefs,
-    localUploadBackendDocumentIdsRef,
     restoreDocumentHighlights,
+    viewerIdentity,
     viewerState,
   });
 

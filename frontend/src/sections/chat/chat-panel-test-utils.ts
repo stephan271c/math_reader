@@ -6,14 +6,16 @@ import NextImage from "next/image";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { PendingSelection } from "@/lib/chat-scope";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { PdfCurrentContextValue } from "@/sections/pdf-viewer/pdf-current-context";
+import type { PdfViewerHighlightContextValue } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { SelectionProvider, useSelection } from "@/providers/selection";
 import {
   apiUrl,
   ChatRuntimeTestHarness,
   createQueryClient,
+  currentPdfContextValue,
   initialWorkspaceData,
-  pdfViewerActions,
+  pdfHighlightContextValue,
   threadFixture,
 } from "@/sections/chat/hooks/use-chat-actions-test-utils";
 
@@ -21,14 +23,16 @@ export { RuntimeTestFragment as TestFragment } from "@/sections/chat/hooks/use-c
 
 export function ChatPanelHarness({
   children,
+  currentPdfContext = currentPdfContextValue,
   initialSearchParams,
-  pdfActions = pdfViewerActions,
+  pdfHighlights = pdfHighlightContextValue,
   pendingSelection = null,
   queryClient,
 }: {
   children: ReactNode;
+  currentPdfContext?: PdfCurrentContextValue;
   initialSearchParams: string;
-  pdfActions?: PdfViewerActionsContextValue;
+  pdfHighlights?: PdfViewerHighlightContextValue;
   pendingSelection?: PendingSelection | null;
   queryClient: QueryClient;
 }) {
@@ -39,8 +43,9 @@ export function ChatPanelHarness({
       createElement(PendingSelectionSeed, { pendingSelection }),
       children,
     ),
+    currentPdfContext,
     initialSearchParams,
-    pdfActions,
+    pdfHighlights,
     queryClient,
   });
 }
@@ -86,6 +91,7 @@ export function documentFixture(id: string): DocumentRead {
 }
 
 export function renderChatPanel({
+  currentPdfContext = currentPdfContextValue,
   initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
   ]),
@@ -95,13 +101,14 @@ export function renderChatPanel({
     projectId: "project-1",
     threadId: "thread-1",
   }).toString(),
-  pdfActions = pdfViewerActions,
+  pdfHighlights = pdfHighlightContextValue,
   pendingSelection = null,
   queryClient = createQueryClient(initialData),
 }: {
+  currentPdfContext?: PdfCurrentContextValue;
   initialData?: InitialWorkspaceData;
   initialSearchParams?: string;
-  pdfActions?: PdfViewerActionsContextValue;
+  pdfHighlights?: PdfViewerHighlightContextValue;
   pendingSelection?: PendingSelection | null;
   queryClient?: QueryClient;
 } = {}) {
@@ -110,8 +117,9 @@ export function renderChatPanel({
     view: render(
       createElement(ChatPanelHarness, {
         children: createElement(LazyChatPanel),
+        currentPdfContext,
         initialSearchParams,
-        pdfActions,
+        pdfHighlights,
         pendingSelection,
         queryClient,
       }),

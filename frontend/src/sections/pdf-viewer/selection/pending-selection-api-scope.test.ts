@@ -25,10 +25,11 @@ import {
 } from "@/lib/pdf-viewer-state";
 import {
   PdfViewerDocumentContext,
+  type PdfViewerDocumentContextValue,
   usePdfViewerDocument,
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { SelectionProvider, useSelection } from "@/providers/selection";
-import type { PdfViewerStateContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
 
 const API_URL_A = "http://api-a.test";
@@ -97,11 +98,14 @@ function RouteBackedPdfViewerStateProvider({
   const searchParams = useSearchParams();
   const apiUrl = searchParams.get("apiUrl") ?? "";
   const viewerState = useMemo(() => viewerStateForApiScope(apiUrl), [apiUrl]);
-  const stateValue = useMemo<PdfViewerStateContextValue>(
+  const documentContextValue = useMemo<PdfViewerDocumentContextValue>(
     () => ({
+      activateDocument: () => {},
+      closeDocument: async () => {},
       currentPageByDocument: {},
       isReady: true,
-      localUploadListStateByTempId: {},
+      isDocumentOpen: () => false,
+      openDocument: async () => {},
       viewerState,
     }),
     [viewerState],
@@ -109,13 +113,7 @@ function RouteBackedPdfViewerStateProvider({
 
   return createElement(PdfViewerDocumentContext.Provider, {
     children,
-    value: {
-      ...stateValue,
-      activateDocument: () => {},
-      closeDocument: async () => {},
-      isDocumentOpen: () => false,
-      openDocument: async () => {},
-    },
+    value: documentContextValue,
   });
 }
 
@@ -125,8 +123,10 @@ function PendingSelectionCleanupBridge() {
 
   usePendingSelectionDocumentCleanup({
     clearPendingSelection,
-    localUploadBackendDocumentIds: {},
     pendingSelection,
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
     viewerState,
   });
 

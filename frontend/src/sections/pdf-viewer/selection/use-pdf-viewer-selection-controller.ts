@@ -6,6 +6,7 @@ import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
 import type { PdfSelectionChange } from "@/sections/pdf-viewer/adapter/types";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import { useSelectionResolution } from "./use-selection-resolution";
 
@@ -15,9 +16,9 @@ export function usePdfViewerSelectionController({
   clearPendingSelectionForDocument,
   getViewerDocuments,
   highlightOpenDocumentRegions,
-  localUploadBackendDocumentIdsRef,
   setPendingSelection,
   syncPendingSelectionRef,
+  viewerIdentity,
   viewerState,
 }: {
   apiUrl: string;
@@ -30,11 +31,11 @@ export function usePdfViewerSelectionController({
     documentId: string,
     regions: DrawableHighlightRegion[],
   ) => void;
-  localUploadBackendDocumentIdsRef: RefObject<Record<string, string>>;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   syncPendingSelectionRef: RefObject<
     (change: PdfSelectionChange) => Promise<void>
   >;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
   const { syncPendingSelection } = useSelectionResolution({
@@ -43,8 +44,8 @@ export function usePdfViewerSelectionController({
     clearPendingSelectionForDocument,
     getViewerDocuments,
     highlightOpenDocumentRegions,
-    localUploadBackendDocumentIdsRef,
     setPendingSelection,
+    viewerIdentity,
     viewerState,
   });
 

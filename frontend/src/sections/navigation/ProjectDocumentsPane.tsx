@@ -48,9 +48,9 @@ export function ProjectDocumentsPane({
     viewerState,
   } = usePdfViewerDocument();
   const {
+    localUploadRowStateByViewerId,
     openLocalDocument,
     retryUpload,
-    localUploadListStateByTempId,
   } = usePdfViewerUpload();
   const extractionSettings = useExtractionSettings();
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
@@ -98,7 +98,7 @@ export function ProjectDocumentsPane({
           activateDocument={activateDocument}
           closeDocument={closeDocument}
           isReady={isReady}
-          localUploadListStateByTempId={localUploadListStateByTempId}
+          localUploadRowStateByViewerId={localUploadRowStateByViewerId}
           openDocument={openDocument}
           projectDocuments={projectDocuments}
           retryingDocumentIds={retryingDocumentIds}

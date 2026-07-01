@@ -27,7 +27,8 @@ import {
 } from "@/lib/chat-scope";
 import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-transforms";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { useProject } from "@/providers/Project";
+import { useActiveProject } from "@/hooks/use-active-project";
+import { useProjectDocuments } from "@/hooks/use-server-state";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
 
@@ -48,10 +49,17 @@ export function ChatPanel() {
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
 
-  const { apiUrl, projectId, projectDocuments } = useProject();
+  const { activeProjectId: projectId, apiUrl } = useActiveProject();
+  const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
+  const projectDocuments = projectDocumentsQuery.data ?? [];
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerHighlights();
-  const chatActions = useChatActions();
+  const chatActions = useChatActions({
+    apiUrl,
+    projectId,
+    setThreadId,
+    threadId: threadId ?? null,
+  });
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
   const lastError = useRef<string | undefined>(undefined);

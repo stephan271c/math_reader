@@ -1,10 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 
 import { deleteProjectChatThreadForApi } from "@/lib/chat-api";
-import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat-anchor-cache";
+import { removeDeletedThreadFromCache } from "@/lib/destructive-query-cache";
 import {
   invalidateProjectThreads,
-  removeProjectThread,
   type ProjectThreadScope,
 } from "@/lib/thread-list-cache";
 
@@ -47,12 +46,7 @@ export async function deleteThreadWithCache({
   }
 
   try {
-    removeProjectThread(queryClient, scope, request.threadId);
-    removeChatAnchorsForThreadFromCachedDocuments(
-      queryClient,
-      request.apiUrl,
-      request.threadId,
-    );
+    removeDeletedThreadFromCache(queryClient, request);
     if (getCurrentThreadId() === request.threadId) {
       await clearThreadId();
     }

@@ -1,7 +1,16 @@
 import type { RefObject } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import {
+  backendDocumentIdForViewerId,
+  isBackendDocumentOpen,
+  openViewerDocumentIdForBackendId,
+  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
+  viewerDocumentIdsForBackendId,
+  viewerDocumentMatchesBackendDocumentId,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
+import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 
 export function createRef<T>(current: T): RefObject<T> {
   return { current };
@@ -21,30 +30,54 @@ export function documentFixture(id: string): DocumentRead {
   };
 }
 
-export function createPdfViewerActionsTestValue(
-  overrides: Partial<PdfViewerActionsContextValue> = {},
-): PdfViewerActionsContextValue {
+export function createViewerIdentityTestResolver({
+  getLocalUploadBackendDocumentIds = () => ({}),
+  getViewerState,
+}: {
+  getLocalUploadBackendDocumentIds?: () => Record<string, string>;
+  getViewerState: () => ViewerState;
+}): ViewerDocumentIdentityResolver {
+  const lookup = () => ({
+    localUploadBackendDocumentIds: getLocalUploadBackendDocumentIds(),
+  });
+
   return {
-    activateDocument: () => {},
-    backendDocumentIdForViewerId: () => null,
-    clearDocumentHighlights: () => {},
-    closeDocument: async () => {},
-    getCurrentPdfContext: () => ({
-      currentPdfDocumentId: null,
-      currentPdfName: null,
-      currentPdfPage: null,
-    }),
-    getPageContentBounds: () => null,
-    getPageRectContentPosition: () => null,
-    getViewerLayoutElements: () => null,
-    getViewerLayoutMutationTarget: () => null,
-    highlightBackendDocumentRegions: async () => {},
-    isDocumentOpen: () => false,
-    openDocument: async () => {},
-    openLocalDocument: async () => {},
-    retryUpload: () => {},
-    subscribeToPdfViewportChanges: () => () => {},
-    ...overrides,
+    backendDocumentIdForViewerId: (viewerDocumentId) =>
+      backendDocumentIdForViewerId(
+        getViewerState(),
+        viewerDocumentId,
+        lookup(),
+      ),
+    projectSelectionDocumentIdForViewerId: (viewerDocumentId) =>
+      projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
+        getViewerState(),
+        viewerDocumentId,
+        lookup(),
+      ),
+    viewerDocumentIdsForBackendId: (backendDocumentId) =>
+      viewerDocumentIdsForBackendId(
+        getViewerState(),
+        backendDocumentId,
+        lookup(),
+      ),
+    openViewerDocumentIdForBackendId: (backendDocumentId) =>
+      openViewerDocumentIdForBackendId(
+        getViewerState(),
+        backendDocumentId,
+        lookup(),
+      ),
+    isBackendDocumentOpen: (backendDocumentId) =>
+      isBackendDocumentOpen(getViewerState(), backendDocumentId, lookup()),
+    viewerDocumentMatchesBackendDocumentId: (
+      viewerDocumentId,
+      backendDocumentId,
+    ) =>
+      viewerDocumentMatchesBackendDocumentId(
+        getViewerState(),
+        viewerDocumentId,
+        backendDocumentId,
+        lookup(),
+      ),
   };
 }
 

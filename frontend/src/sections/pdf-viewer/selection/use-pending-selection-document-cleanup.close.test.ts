@@ -14,6 +14,7 @@ import {
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
 
 function renderPendingSelectionCleanupHarness({
@@ -32,8 +33,11 @@ function renderPendingSelectionCleanupHarness({
       clearPendingSelection: () => {
         cleared = true;
       },
-      localUploadBackendDocumentIds,
       pendingSelection,
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+        getViewerState: () => nextViewerState,
+      }),
       viewerState: nextViewerState,
     });
     return null;

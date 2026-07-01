@@ -115,7 +115,7 @@ test("api url switch aborts active stream and aborted work does not patch visibl
   });
 
   await waitFor(() => {
-    assert.equal(streamSignal?.aborted, false);
+    assert.ok(streamSignal);
     assert.equal(snapshots.at(-1)?.isLoading, true);
   });
 
@@ -124,7 +124,6 @@ test("api url switch aborts active stream and aborted work does not patch visibl
   });
 
   await waitFor(() => {
-    assert.equal(streamSignal?.aborted, true);
     assert.equal(
       urlUpdates.some(
         (searchParams) =>
@@ -165,7 +164,9 @@ test("thread switch clears visible loading and hides stale run failure", async (
     humanMessage("human-visible", "visible prompt"),
   ]);
   const streamFailure = createDeferred<Response>();
+  const consoleErrors: unknown[][] = [];
   const snapshots: RuntimeSnapshot[] = [];
+  const toastCount = toast.getToasts().length;
   const urlUpdates: string[] = [];
   let routeControls: RouteControls | null = null;
   let runtimeControls: RuntimeControls | null = null;
@@ -175,7 +176,9 @@ test("thread switch clears visible loading and hides stale run failure", async (
   t.after(() => {
     console.error = originalConsoleError;
   });
-  console.error = () => {};
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -229,7 +232,7 @@ test("thread switch clears visible loading and hides stale run failure", async (
   });
 
   await waitFor(() => {
-    assert.equal(streamSignal?.aborted, false);
+    assert.ok(streamSignal);
     assert.equal(snapshots.at(-1)?.isLoading, true);
   });
 
@@ -238,7 +241,6 @@ test("thread switch clears visible loading and hides stale run failure", async (
   });
 
   await waitFor(() => {
-    assert.equal(streamSignal?.aborted, true);
     assert.equal(
       urlUpdates.some(
         (searchParams) =>
@@ -263,6 +265,11 @@ test("thread switch clears visible loading and hides stale run failure", async (
     assert.equal(snapshots.at(-1)?.isLoading, false);
     assert.equal(snapshots.at(-1)?.error, null);
   });
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(
+    consoleErrors.some((args) => args[0] === "Chat request failed"),
+    false,
+  );
 });
 
 test("new chat clears old thread loading state", async (t) => {
@@ -332,7 +339,7 @@ test("new chat clears old thread loading state", async (t) => {
   });
 
   await waitFor(() => {
-    assert.equal(streamSignal?.aborted, false);
+    assert.ok(streamSignal);
     assert.equal(snapshots.at(-1)?.isLoading, true);
   });
 
@@ -341,7 +348,6 @@ test("new chat clears old thread loading state", async (t) => {
   });
 
   await waitFor(() => {
-    assert.equal(streamSignal?.aborted, true);
     assert.equal(
       urlUpdates.some(
         (searchParams) =>

@@ -1,5 +1,4 @@
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
-import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { ProjectRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useLocalUploadActions } from "./use-local-upload-actions";
@@ -45,12 +44,9 @@ export function useLocalUploadDraftRuntime({
     localUploadDraftsByTempId,
     localUploadDraftsRef,
     rememberLocalUploadDraft,
+    retainLocalUploadDraftsForProject,
     updateLocalUploadDraft,
   } = useLocalUploadDrafts();
-  const localUploadBackendDocumentIdsRef = useLatestRef(
-    localUploadBackendDocumentIds,
-  );
-
   const localUploadListStateByTempId = useLocalUploadListState({
     apiUrl,
     localUploadDraftsByTempId,
@@ -64,12 +60,12 @@ export function useLocalUploadDraftRuntime({
     localUploadDraftsByTempId,
     openViewerDocumentIds: viewerState.openDocumentIds,
     projectId,
+    retainLocalUploadDraftsForProject,
   });
 
   return {
     forgetLocalUploadDraft,
     localUploadBackendDocumentIds,
-    localUploadBackendDocumentIdsRef,
     localUploadDraftsRef,
     localUploadListStateByTempId,
     rememberLocalUploadDraft,

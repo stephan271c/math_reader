@@ -54,6 +54,13 @@ test("query keys include backend api url and scoped ids", () => {
     ],
   );
   assert.deepEqual(
+    queryKeys.documentStatementDetailsRoot(
+      "http://api-a.test",
+      "document-1",
+    ),
+    ["backend", "http://api-a.test", "documents", "document-1", "statements"],
+  );
+  assert.deepEqual(
     queryKeys.documentStatementDetail("http://api-a.test", "document-1", 3),
     [
       "backend",

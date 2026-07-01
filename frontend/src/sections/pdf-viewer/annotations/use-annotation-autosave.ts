@@ -4,37 +4,31 @@ import { toast } from "sonner";
 
 import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
-import {
-  backendDocumentIdForViewerDocument,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type {
   AnnotationAutosaveAdapterPort,
   AnnotationAutosaveHandle,
   PdfAnnotationEvent,
 } from "@/sections/pdf-viewer/adapter/types";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type {
   ClearDocumentHighlightsTarget,
   ViewerHighlightAnnotationRef,
 } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
-const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
-  current: {},
-} satisfies RefObject<Record<string, string>>;
 
 interface UseAnnotationAutosaveOptions {
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
   apiUrl: string;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
-  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   restoreDocumentHighlights: (
     documentId: string,
     refs: ViewerHighlightAnnotationRef[],
   ) => void;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
-  getViewerDocuments: () => ViewerState["documents"];
 }
 
 type AutosaveAttempt = {
@@ -67,19 +61,6 @@ function isAbortError(error: unknown): boolean {
 
 function isStaleAutosaveError(error: unknown): boolean {
   return error instanceof StaleAutosaveError;
-}
-
-function isSameBackendDocument(
-  documents: ViewerState["documents"],
-  localUploadBackendDocumentIds: Record<string, string>,
-  viewerDocumentId: string,
-  expectedBackendDocumentId: string,
-): boolean {
-  return (
-    backendDocumentIdForViewerDocument(documents[viewerDocumentId], {
-      localUploadBackendDocumentIds,
-    }) === expectedBackendDocumentId
-  );
 }
 
 async function saveAnnotatedPdfForViewerDocument({
@@ -117,9 +98,8 @@ export function useAnnotationAutosave({
   apiUrl,
   clearDocumentHighlights,
   highlightRefs,
-  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   restoreDocumentHighlights,
-  getViewerDocuments,
+  viewerIdentity,
   viewerState,
 }: UseAnnotationAutosaveOptions) {
   const saveAnnotatedPdfMutation = useMutation({
@@ -184,13 +164,8 @@ export function useAnnotationAutosave({
         return;
       }
 
-      const backendDocumentId = backendDocumentIdForViewerDocument(
-        getViewerDocuments()[viewerDocumentId],
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      );
+      const backendDocumentId =
+        viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
       if (!backendDocumentId) {
         return;
       }
@@ -203,9 +178,7 @@ export function useAnnotationAutosave({
       const isCurrent = () =>
         inFlightAttemptsRef.current.get(viewerDocumentId) === attempt &&
         apiUrlRef.current === attempt.apiUrl &&
-        isSameBackendDocument(
-          getViewerDocuments(),
-          localUploadBackendDocumentIdsRef.current,
+        viewerIdentity.viewerDocumentMatchesBackendDocumentId(
           viewerDocumentId,
           attempt.backendDocumentId,
         );
@@ -282,13 +255,7 @@ export function useAnnotationAutosave({
         }
 
         const hasCurrentBackendDocumentId = Boolean(
-          backendDocumentIdForViewerDocument(
-            getViewerDocuments()[viewerDocumentId],
-            {
-              localUploadBackendDocumentIds:
-                localUploadBackendDocumentIdsRef.current,
-            },
-          ),
+          viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId),
         );
         if (
           dirtyDocumentIdsRef.current.has(viewerDocumentId) &&
@@ -304,11 +271,10 @@ export function useAnnotationAutosave({
       clearDocumentHighlights,
       clearDebounceTimer,
       highlightRefs,
-      localUploadBackendDocumentIdsRef,
       restoreDocumentHighlights,
       scheduleAutosave,
       saveAnnotatedPdfMutation,
-      getViewerDocuments,
+      viewerIdentity,
     ],
   );
 
@@ -381,13 +347,7 @@ export function useAnnotationAutosave({
 
   useEffect(() => {
     const currentBackendDocumentIdFor = (viewerDocumentId: string) =>
-      backendDocumentIdForViewerDocument(
-        getViewerDocuments()[viewerDocumentId],
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      );
+      viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
 
     for (const [viewerDocumentId, attempt] of inFlightAttemptsRef.current) {
       const currentBackendDocumentId =
@@ -401,13 +361,8 @@ export function useAnnotationAutosave({
     }
 
     for (const viewerDocumentId of dirtyDocumentIdsRef.current) {
-      const currentBackendDocumentId = backendDocumentIdForViewerDocument(
-        getViewerDocuments()[viewerDocumentId],
-        {
-          localUploadBackendDocumentIds:
-            localUploadBackendDocumentIdsRef.current,
-        },
-      );
+      const currentBackendDocumentId =
+        viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
 
       if (
         !currentBackendDocumentId ||
@@ -422,9 +377,8 @@ export function useAnnotationAutosave({
   }, [
     abortInFlightSave,
     apiUrl,
-    localUploadBackendDocumentIdsRef,
     scheduleAutosave,
-    getViewerDocuments,
+    viewerIdentity,
     viewerState.documents,
   ]);
 

@@ -381,7 +381,7 @@ test("project rename updates cached projects and invalidates the exact projects 
   }
 });
 
-test("project delete removes scoped caches without coordinating route fallback", async () => {
+test("project delete removes scoped caches without coordinating route fallback", async (t) => {
   const apiUrl = "http://api.test";
   const projectOne = projectFixture("project-1");
   const projectTwo = projectFixture("project-2");
@@ -395,6 +395,63 @@ test("project delete removes scoped caches without coordinating route fallback",
     apiUrl,
     "project-2",
   );
+  const projectTwoThreadsKey = queryKeys.projectThreads(apiUrl, "project-2");
+  const otherApi = "http://other-api.test";
+  const otherApiProjectOneDocumentsKey = queryKeys.projectDocuments(
+    otherApi,
+    "project-1",
+  );
+  const otherApiProjectOneThreadsKey = queryKeys.projectThreads(
+    otherApi,
+    "project-1",
+  );
+  const removedThreadMessagesKey = queryKeys.threadMessages(
+    apiUrl,
+    "thread-1",
+  );
+  const otherThreadMessagesKey = queryKeys.threadMessages(apiUrl, "thread-2");
+  const otherApiThreadMessagesKey = queryKeys.threadMessages(
+    otherApi,
+    "thread-1",
+  );
+  const removedDocumentAnchorsKey = queryKeys.documentChatAnchors(
+    apiUrl,
+    "document-1",
+  );
+  const removedDocumentCatalogKey = queryKeys.documentStatementCatalog(
+    apiUrl,
+    "document-1",
+  );
+  const removedDocumentStatementDetailZeroKey =
+    queryKeys.documentStatementDetail(apiUrl, "document-1", 0);
+  const removedDocumentStatementDetailOneKey =
+    queryKeys.documentStatementDetail(apiUrl, "document-1", 1);
+  const otherDocumentAnchorsKey = queryKeys.documentChatAnchors(
+    apiUrl,
+    "document-2",
+  );
+  const otherDocumentCatalogKey = queryKeys.documentStatementCatalog(
+    apiUrl,
+    "document-2",
+  );
+  const otherDocumentStatementDetailKey = queryKeys.documentStatementDetail(
+    apiUrl,
+    "document-2",
+    0,
+  );
+  const otherApiDocumentAnchorsKey = queryKeys.documentChatAnchors(
+    otherApi,
+    "document-1",
+  );
+  const otherApiDocumentCatalogKey = queryKeys.documentStatementCatalog(
+    otherApi,
+    "document-1",
+  );
+  const otherApiDocumentStatementDetailKey = queryKeys.documentStatementDetail(
+    otherApi,
+    "document-1",
+    0,
+  );
   const harness = renderProjectMutationsHarness({
     activeProjectId: "project-1",
     apiUrl,
@@ -407,6 +464,61 @@ test("project delete removes scoped caches without coordinating route fallback",
   harness.queryClient.setQueryData(projectTwoDocumentsKey, [
     { id: "document-2" },
   ]);
+  harness.queryClient.setQueryData(projectTwoThreadsKey, [{ id: "thread-2" }]);
+  harness.queryClient.setQueryData(otherApiProjectOneDocumentsKey, [
+    { id: "document-1" },
+  ]);
+  harness.queryClient.setQueryData(otherApiProjectOneThreadsKey, [
+    { id: "thread-1" },
+  ]);
+  harness.queryClient.setQueryData(removedThreadMessagesKey, [
+    { id: "message-remove" },
+  ]);
+  harness.queryClient.setQueryData(otherThreadMessagesKey, [
+    { id: "message-keep" },
+  ]);
+  harness.queryClient.setQueryData(otherApiThreadMessagesKey, [
+    { id: "message-other-api" },
+  ]);
+  harness.queryClient.setQueryData(removedDocumentAnchorsKey, [
+    { id: "anchor-remove" },
+  ]);
+  harness.queryClient.setQueryData(removedDocumentCatalogKey, [
+    { id: "catalog-remove" },
+  ]);
+  harness.queryClient.setQueryData(removedDocumentStatementDetailZeroKey, {
+    id: "statement-detail-remove-0",
+  });
+  harness.queryClient.setQueryData(removedDocumentStatementDetailOneKey, {
+    id: "statement-detail-remove-1",
+  });
+  harness.queryClient.setQueryData(otherDocumentAnchorsKey, [
+    { id: "anchor-keep" },
+  ]);
+  harness.queryClient.setQueryData(otherDocumentCatalogKey, [
+    { id: "catalog-keep" },
+  ]);
+  harness.queryClient.setQueryData(otherDocumentStatementDetailKey, {
+    id: "statement-detail-keep",
+  });
+  harness.queryClient.setQueryData(otherApiDocumentAnchorsKey, [
+    { id: "anchor-other-api" },
+  ]);
+  harness.queryClient.setQueryData(otherApiDocumentCatalogKey, [
+    { id: "catalog-other-api" },
+  ]);
+  harness.queryClient.setQueryData(otherApiDocumentStatementDetailKey, {
+    id: "statement-detail-other-api",
+  });
+  const invalidations: unknown[] = [];
+  t.mock.method(
+    harness.queryClient,
+    "invalidateQueries",
+    (filters: unknown) => {
+      invalidations.push(filters);
+      return Promise.resolve();
+    },
+  );
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (input, init) => {
@@ -435,6 +547,12 @@ test("project delete removes scoped caches without coordinating route fallback",
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
       projectTwo,
     ]);
+    assert.deepEqual(invalidations, [
+      {
+        exact: true,
+        queryKey: projectsKey,
+      },
+    ]);
     assert.equal(
       harness.queryClient.getQueryData(projectOneDocumentsKey),
       undefined,
@@ -443,9 +561,69 @@ test("project delete removes scoped caches without coordinating route fallback",
       harness.queryClient.getQueryData(projectOneThreadsKey),
       undefined,
     );
+    assert.equal(
+      harness.queryClient.getQueryData(removedThreadMessagesKey),
+      undefined,
+    );
+    assert.equal(
+      harness.queryClient.getQueryData(removedDocumentAnchorsKey),
+      undefined,
+    );
+    assert.equal(
+      harness.queryClient.getQueryData(removedDocumentCatalogKey),
+      undefined,
+    );
+    assert.equal(
+      harness.queryClient.getQueryData(removedDocumentStatementDetailZeroKey),
+      undefined,
+    );
+    assert.equal(
+      harness.queryClient.getQueryData(removedDocumentStatementDetailOneKey),
+      undefined,
+    );
     assert.deepEqual(harness.queryClient.getQueryData(projectTwoDocumentsKey), [
       { id: "document-2" },
     ]);
+    assert.deepEqual(harness.queryClient.getQueryData(projectTwoThreadsKey), [
+      { id: "thread-2" },
+    ]);
+    assert.deepEqual(harness.queryClient.getQueryData(otherThreadMessagesKey), [
+      { id: "message-keep" },
+    ]);
+    assert.deepEqual(harness.queryClient.getQueryData(otherDocumentAnchorsKey), [
+      { id: "anchor-keep" },
+    ]);
+    assert.deepEqual(harness.queryClient.getQueryData(otherDocumentCatalogKey), [
+      { id: "catalog-keep" },
+    ]);
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherDocumentStatementDetailKey),
+      { id: "statement-detail-keep" },
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherApiProjectOneDocumentsKey),
+      [{ id: "document-1" }],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherApiProjectOneThreadsKey),
+      [{ id: "thread-1" }],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherApiThreadMessagesKey),
+      [{ id: "message-other-api" }],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherApiDocumentAnchorsKey),
+      [{ id: "anchor-other-api" }],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherApiDocumentCatalogKey),
+      [{ id: "catalog-other-api" }],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(otherApiDocumentStatementDetailKey),
+      { id: "statement-detail-other-api" },
+    );
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

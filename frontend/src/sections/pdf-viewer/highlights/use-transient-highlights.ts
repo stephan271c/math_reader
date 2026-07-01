@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
-import {
-  viewerDocumentIdsForBackendId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
   buildRestoredTransientHighlight,
   buildTransientHighlightsFromRegions,
@@ -16,21 +14,15 @@ import type {
   ViewerHighlightAnnotationRef,
 } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 
-const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
-  current: {},
-} satisfies RefObject<Record<string, string>>;
-
 interface UseTransientHighlightsOptions {
   annotationPort: TransientAnnotationAdapterPort;
-  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
+  viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
-  getViewerDocuments: () => ViewerState["documents"];
 }
 
 export function useTransientHighlights({
   annotationPort,
-  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
-  getViewerDocuments,
+  viewerIdentity,
   viewerState,
 }: UseTransientHighlightsOptions) {
   const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
@@ -51,13 +43,8 @@ export function useTransientHighlights({
           ? Object.keys(highlightRefs.current)
           : target.type === "viewer"
             ? [target.viewerDocumentId]
-            : viewerDocumentIdsForBackendId(
-                { documents: getViewerDocuments() },
+            : viewerIdentity.viewerDocumentIdsForBackendId(
                 target.backendDocumentId,
-                {
-                  localUploadBackendDocumentIds:
-                    localUploadBackendDocumentIdsRef.current,
-                },
               );
       documentIds.forEach((id) => {
         const refs = highlightRefs.current[id] ?? [];
@@ -72,7 +59,7 @@ export function useTransientHighlights({
         delete highlightRefs.current[id];
       });
     },
-    [annotationPort, localUploadBackendDocumentIdsRef, getViewerDocuments],
+    [annotationPort, viewerIdentity],
   );
 
   const restoreDocumentHighlights = useCallback(

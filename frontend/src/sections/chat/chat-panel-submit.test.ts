@@ -15,7 +15,7 @@ import {
 import type { Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { queryKeys } from "@/lib/query-keys";
-import type { PdfViewerActionsContextValue } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { PdfViewerHighlightContextValue } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import {
   apiUrl,
   createDeferred,
@@ -24,7 +24,7 @@ import {
   finishedUiStream,
   initialWorkspaceData,
   installFetchMock,
-  pdfViewerActions,
+  pdfHighlightContextValue,
   threadFixture,
 } from "@/sections/chat/hooks/use-chat-actions-test-utils";
 import {
@@ -116,7 +116,6 @@ test("ChatPanel does not submit a whitespace-only draft", async (t) => {
   assert.equal(sendButton.hasAttribute("disabled"), true);
 
   await user.keyboard("[Enter]");
-  await new Promise((resolve) => setTimeout(resolve, 20));
 
   assert.equal(streamPostCount, 0);
 });
@@ -156,8 +155,8 @@ test("ChatPanel blocks a second submit while the stream is loading", async (t) =
 
   await user.type(input, "Second prompt");
   await user.keyboard("[Enter]");
-  await new Promise((resolve) => setTimeout(resolve, 20));
 
+  assert.ok(view.getByRole("button", { name: "Cancel" }));
   assert.equal(postedBodies.length, 1);
 
   await act(async () => {
@@ -277,8 +276,8 @@ test("ChatPanel submits pending selection context and clears local selection sta
   ]);
   initialData.projectDocuments = [documentFixture("doc-1")];
   const queryClient = createQueryClient(initialData);
-  const pdfActions: PdfViewerActionsContextValue = {
-    ...pdfViewerActions,
+  const pdfHighlights: PdfViewerHighlightContextValue = {
+    ...pdfHighlightContextValue,
     clearDocumentHighlights: (target) => {
       clearHighlightTargets.push(target);
     },
@@ -319,7 +318,7 @@ test("ChatPanel submits pending selection context and clears local selection sta
   });
 
   const { view } = renderChatPanel({
-    pdfActions,
+    pdfHighlights,
     pendingSelection: selection,
     queryClient,
   });

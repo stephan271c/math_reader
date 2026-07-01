@@ -3,7 +3,6 @@ import {
   useEffect,
   useRef,
   type Dispatch,
-  type RefObject,
   type SetStateAction,
 } from "react";
 import { toast } from "sonner";
@@ -23,21 +22,14 @@ import {
   normalizeRegions,
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
-import {
-  backendDocumentIdForViewerId,
-  openViewerDocumentIdForBackendId,
-  type ViewerState,
-} from "@/lib/pdf-viewer-state";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type {
   PdfFormattedSelection,
   PdfSelectionChange,
 } from "@/sections/pdf-viewer/adapter/types";
-
-const EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF = {
-  current: {},
-} satisfies RefObject<Record<string, string>>;
 
 interface UseSelectionResolutionOptions {
   apiUrl: string;
@@ -49,10 +41,10 @@ interface UseSelectionResolutionOptions {
     documentId: string,
     regions: DrawableHighlightRegion[],
   ) => void;
-  localUploadBackendDocumentIdsRef?: RefObject<Record<string, string>>;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   viewerState: ViewerState;
   getViewerDocuments: () => ViewerState["documents"];
+  viewerIdentity: ViewerDocumentIdentityResolver;
 }
 
 interface SelectionRequestIdentity {
@@ -94,9 +86,9 @@ export function useSelectionResolution({
   clearPendingSelectionForDocument,
   clearDocumentHighlights,
   highlightOpenDocumentRegions,
-  localUploadBackendDocumentIdsRef = EMPTY_LOCAL_UPLOAD_BACKEND_DOCUMENT_IDS_REF,
   setPendingSelection,
   getViewerDocuments,
+  viewerIdentity,
   viewerState,
 }: UseSelectionResolutionOptions) {
   const apiUrlRef = useRef(apiUrl);
@@ -109,19 +101,12 @@ export function useSelectionResolution({
 
       return {
         backendDocumentId: viewerDocumentId
-          ? backendDocumentIdForViewerId(
-              { documents: getViewerDocuments() },
-              viewerDocumentId,
-              {
-                localUploadBackendDocumentIds:
-                  localUploadBackendDocumentIdsRef.current,
-              },
-            )
+          ? viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId)
           : null,
         viewerDocumentId: viewerDocumentId ?? documentId,
       };
     },
-    [localUploadBackendDocumentIdsRef, getViewerDocuments],
+    [viewerIdentity],
   );
 
   const isSelectionDocumentOpen = useCallback(
@@ -130,19 +115,14 @@ export function useSelectionResolution({
         identity.viewerDocumentId,
       );
       const backendDocumentOpen = identity.backendDocumentId
-        ? openViewerDocumentIdForBackendId(
-            viewerState,
+        ? viewerIdentity.openViewerDocumentIdForBackendId(
             identity.backendDocumentId,
-            {
-              localUploadBackendDocumentIds:
-                localUploadBackendDocumentIdsRef.current,
-            },
           ) !== null
         : false;
 
       return viewerDocumentOpen || backendDocumentOpen;
     },
-    [localUploadBackendDocumentIdsRef, viewerState],
+    [viewerIdentity, viewerState],
   );
 
   const cancelActiveSelectionResolution = useCallback(() => {
