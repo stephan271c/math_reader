@@ -2,7 +2,7 @@
 
 import { ReaderWorkspace } from "@/sections/workspace/reader-workspace";
 import { Toaster } from "@/components/ui/sonner";
-import { useProjectWorkspaceSync } from "@/providers/Project";
+import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";

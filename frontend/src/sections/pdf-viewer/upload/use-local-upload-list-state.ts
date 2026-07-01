@@ -38,7 +38,7 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     const draft = options.localUploadDraftsByTempId[viewerDocumentId];
     const mutation = mutationsByTempId[viewerDocumentId];
-    const backendDocumentId = draft?.backendDocumentId ?? mutation?.data?.id;
+    const backendDocumentId = draft?.backendDocumentId;
 
     if (document.status === "loading") {
       result[viewerDocumentId] = {

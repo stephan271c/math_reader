@@ -169,7 +169,7 @@ test("upload target resolver derives a project name and selects ensured project"
   }
 });
 
-test("upload target resolver abandons stale api selection without a failure toast", async () => {
+test("upload target resolver returns the ensured project after an api rerender", async () => {
   const toastCount = toast.getToasts().length;
   const ensureCalls: Array<{
     name: string;
@@ -208,7 +208,7 @@ test("upload target resolver abandons stale api selection without a failure toas
       projectId = await projectRequest;
     });
 
-    assert.equal(projectId, null);
+    assert.equal(projectId, "project-stale");
     assert.deepEqual(ensureCalls, [
       {
         name: "Stale Api",
@@ -221,7 +221,7 @@ test("upload target resolver abandons stale api selection without a failure toas
   }
 });
 
-test("upload target resolver abandons same-api project switch without a failure toast", async () => {
+test("upload target resolver returns the ensured project after a project rerender", async () => {
   const toastCount = toast.getToasts().length;
   const ensureCalls: Array<{
     name: string;
@@ -262,7 +262,7 @@ test("upload target resolver abandons same-api project switch without a failure 
       projectId = await projectRequest;
     });
 
-    assert.equal(projectId, null);
+    assert.equal(projectId, "project-created");
     assert.deepEqual(ensureCalls, [
       {
         name: "Stale Project Upload",

@@ -10,6 +10,12 @@ function documentIdsEqual(left: readonly string[], right: readonly string[]) {
   );
 }
 
+function appendUniqueDocumentId(documentIds: string[], documentId: string) {
+  if (!documentIds.includes(documentId)) {
+    documentIds.push(documentId);
+  }
+}
+
 export function useSelectedDocumentIdsSync({
   isWorkspaceHydrated,
   selectedDocumentIds,
@@ -22,7 +28,7 @@ export function useSelectedDocumentIdsSync({
   setSelectedDocumentIds: (documentIds: string[]) => void;
   viewerIdentity: Pick<
     ViewerDocumentIdentityResolver,
-    "projectSelectionDocumentIdForViewerId"
+    "backendDocumentIdForViewerId"
   >;
   viewerState: ViewerState;
 }) {
@@ -31,9 +37,14 @@ export function useSelectedDocumentIdsSync({
       return;
     }
 
-    const resolvedIds = viewerState.openDocumentIds.map((viewerDocumentId) =>
-      viewerIdentity.projectSelectionDocumentIdForViewerId(viewerDocumentId),
-    );
+    const resolvedIds: string[] = [];
+    for (const viewerDocumentId of viewerState.openDocumentIds) {
+      const backendDocumentId =
+        viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+      if (backendDocumentId) {
+        appendUniqueDocumentId(resolvedIds, backendDocumentId);
+      }
+    }
     if (documentIdsEqual(selectedDocumentIds, resolvedIds)) {
       return;
     }

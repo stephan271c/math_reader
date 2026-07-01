@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 
 import {
+  createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
@@ -35,8 +36,10 @@ function SyncHarness({
   selectedDocumentIds,
   setSelectedDocumentIds,
   viewerState,
+  localUploadBackendDocumentIds = {},
 }: {
   isWorkspaceHydrated: boolean;
+  localUploadBackendDocumentIds?: Record<string, string>;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
   viewerState: ViewerState;
@@ -46,6 +49,7 @@ function SyncHarness({
     selectedDocumentIds,
     setSelectedDocumentIds,
     viewerIdentity: createViewerIdentityTestResolver({
+      getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
       getViewerState: () => viewerState,
     }),
     viewerState,
@@ -99,4 +103,83 @@ test("selected document ID sync skips equivalent route state writes", async () =
 
   await act(async () => undefined);
   assert.equal(updates.length, 0);
+});
+
+test("selected document ID sync skips unresolved local preview IDs", async () => {
+  const viewerState: ViewerState = {
+    activeDocumentId: "document-a",
+    openDocumentIds: ["document-a", "viewer-temp"],
+    documents: {
+      "document-a": createProjectViewerDocumentSnapshot({
+        id: "document-a",
+        name: "document-a.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  const updates: string[][] = [];
+
+  render(
+    createElement(SyncHarness, {
+      isWorkspaceHydrated: true,
+      selectedDocumentIds: [],
+      setSelectedDocumentIds: (documentIds) => updates.push(documentIds),
+      viewerState,
+    }),
+  );
+
+  await waitFor(() => {
+    assert.deepEqual(updates, [["document-a"]]);
+  });
+});
+
+test("selected document ID sync uses backend IDs for synced local previews and dedupes", async () => {
+  const viewerState: ViewerState = {
+    activeDocumentId: "viewer-temp",
+    openDocumentIds: ["viewer-temp", "document-b", "viewer-unresolved"],
+    documents: {
+      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-temp",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      "document-b": createProjectViewerDocumentSnapshot({
+        id: "document-b",
+        name: "document-b.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      "viewer-unresolved": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "viewer-unresolved",
+        name: "Unresolved.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  const updates: string[][] = [];
+
+  render(
+    createElement(SyncHarness, {
+      isWorkspaceHydrated: true,
+      localUploadBackendDocumentIds: {
+        "viewer-temp": "document-b",
+      },
+      selectedDocumentIds: [],
+      setSelectedDocumentIds: (documentIds) => updates.push(documentIds),
+      viewerState,
+    }),
+  );
+
+  await waitFor(() => {
+    assert.deepEqual(updates, [["document-b"]]);
+  });
 });

@@ -3,6 +3,13 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { DocumentChatAnchorRead } from "@/lib/backend-api";
 import { queryKeys } from "@/lib/query-keys";
 
+export function upsertChatAnchorInDocument(
+  anchors: DocumentChatAnchorRead[] | undefined,
+  anchor: DocumentChatAnchorRead,
+): DocumentChatAnchorRead[] {
+  return [anchor, ...(anchors ?? []).filter((item) => item.id !== anchor.id)];
+}
+
 export function removeChatAnchorsForThreadFromDocument(
   anchors: DocumentChatAnchorRead[] | undefined,
   threadId: string,

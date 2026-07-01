@@ -70,7 +70,11 @@ export function usePdfViewerHighlightController({
   );
 
   return {
-    ...transientHighlights,
+    clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
     facade,
+    highlightOpenDocumentRegions:
+      transientHighlights.highlightOpenDocumentRegions,
+    withTransientHighlightsSuspended:
+      transientHighlights.withTransientHighlightsSuspended,
   };
 }

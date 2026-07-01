@@ -5,7 +5,6 @@ import {
   backendDocumentIdForViewerId,
   isBackendDocumentOpen,
   openViewerDocumentIdForBackendId,
-  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
   viewerDocumentIdsForBackendId,
   viewerDocumentMatchesBackendDocumentId,
   type ViewerState,
@@ -44,12 +43,6 @@ export function createViewerIdentityTestResolver({
   return {
     backendDocumentIdForViewerId: (viewerDocumentId) =>
       backendDocumentIdForViewerId(
-        getViewerState(),
-        viewerDocumentId,
-        lookup(),
-      ),
-    projectSelectionDocumentIdForViewerId: (viewerDocumentId) =>
-      projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
         getViewerState(),
         viewerDocumentId,
         lookup(),

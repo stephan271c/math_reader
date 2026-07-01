@@ -17,6 +17,16 @@ function projectFixture(id: string, name = id): ProjectRead {
   return { id, name };
 }
 
+function createDeferred<T>() {
+  let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
+  let reject: (reason?: unknown) => void = () => undefined;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
+}
+
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
@@ -26,14 +36,23 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
+type ProjectMutationSnapshot = Pick<
+  ProjectMutations,
+  "isCreatingProject" | "isDeletingProject" | "isRenamingProject"
+> & {
+  apiUrl: string;
+};
+
 function ProjectMutationsProbe({
   activeProjectId,
   apiUrl,
   onControls,
+  onSnapshot,
 }: {
   activeProjectId: string;
   apiUrl: string;
   onControls: (controls: ProjectMutations) => void;
+  onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
 }) {
   const mutations = useProjectMutations({ activeProjectId, apiUrl });
 
@@ -41,36 +60,59 @@ function ProjectMutationsProbe({
     onControls(mutations);
   }, [mutations, onControls]);
 
+  useEffect(() => {
+    onSnapshot?.({
+      apiUrl,
+      isCreatingProject: mutations.isCreatingProject,
+      isDeletingProject: mutations.isDeletingProject,
+      isRenamingProject: mutations.isRenamingProject,
+    });
+  }, [
+    apiUrl,
+    mutations.isCreatingProject,
+    mutations.isDeletingProject,
+    mutations.isRenamingProject,
+    onSnapshot,
+  ]);
+
   return null;
+}
+
+interface RenderProjectMutationsHarnessOptions {
+  activeProjectId: string;
+  apiUrl: string;
+  onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
 }
 
 function renderProjectMutationsHarness({
   activeProjectId,
   apiUrl,
-}: {
-  activeProjectId: string;
-  apiUrl: string;
-}) {
+  onSnapshot,
+}: RenderProjectMutationsHarnessOptions) {
   const queryClient = createTestQueryClient();
   let controls: ProjectMutations | null = null;
-  const view = render(
+  const renderElement = (options: RenderProjectMutationsHarnessOptions) =>
     createElement(QueryClientProvider, {
       client: queryClient,
       children: createElement(ProjectMutationsProbe, {
-        activeProjectId,
-        apiUrl,
+        activeProjectId: options.activeProjectId,
+        apiUrl: options.apiUrl,
         onControls: (nextControls) => {
           controls = nextControls;
         },
+        onSnapshot: options.onSnapshot,
       }),
-    }),
-  );
+    });
+  const view = render(renderElement({ activeProjectId, apiUrl, onSnapshot }));
 
   return {
     queryClient,
     get controls() {
       assert.ok(controls);
       return controls;
+    },
+    rerenderMutations: (options: RenderProjectMutationsHarnessOptions) => {
+      view.rerender(renderElement(options));
     },
     unmount: view.unmount,
   };
@@ -629,6 +671,122 @@ test("project delete removes scoped caches without coordinating route fallback",
     harness.unmount();
   }
 });
+
+const pendingScopeCases = [
+  {
+    name: "create",
+    pendingKey: "isCreatingProject",
+    resolveWith: projectFixture("project-created", "Created Project"),
+    startMutation: (controls: ProjectMutations) =>
+      controls.createProject("Created Project"),
+  },
+  {
+    name: "rename",
+    pendingKey: "isRenamingProject",
+    resolveWith: projectFixture("project-1", "Renamed Project"),
+    startMutation: (controls: ProjectMutations) =>
+      controls.renameProject("project-1", "Renamed Project"),
+  },
+  {
+    name: "delete",
+    pendingKey: "isDeletingProject",
+    resolveWith: undefined,
+    startMutation: (controls: ProjectMutations) =>
+      controls.deleteProject("project-1"),
+  },
+] as const;
+
+for (const pendingScopeCase of pendingScopeCases) {
+  test(`project mutations hide stale ${pendingScopeCase.name} pending state after api url switch`, async () => {
+    const apiUrlA = "http://api-a.test";
+    const apiUrlB = "http://api-b.test";
+    const projectOne = projectFixture("project-1");
+    const projectB = projectFixture("project-b");
+    const mutationSnapshots: ProjectMutationSnapshot[] = [];
+    const pendingMutation = createDeferred<ProjectRead | void>();
+    const harness = renderProjectMutationsHarness({
+      activeProjectId: projectOne.id,
+      apiUrl: apiUrlA,
+      onSnapshot: (snapshot) => {
+        mutationSnapshots.push(snapshot);
+      },
+    });
+    harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), [
+      projectOne,
+    ]);
+    harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), [projectB]);
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+
+      if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+        return Response.json(await pendingMutation.promise);
+      }
+      if (
+        request.method === "PATCH" &&
+        url.pathname === "/api/v1/projects/project-1"
+      ) {
+        return Response.json(await pendingMutation.promise);
+      }
+      if (
+        request.method === "DELETE" &&
+        url.pathname === "/api/v1/projects/project-1"
+      ) {
+        await pendingMutation.promise;
+        return new Response(null, { status: 204 });
+      }
+
+      return new Response("Unexpected request", { status: 500 });
+    };
+
+    try {
+      await waitFor(() => {
+        assert.ok(harness.controls);
+        assert.equal(mutationSnapshots.at(-1)?.apiUrl, apiUrlA);
+      });
+
+      let request: Promise<unknown> | undefined;
+      await act(async () => {
+        request = pendingScopeCase.startMutation(harness.controls);
+      });
+      await waitFor(() => {
+        assert.equal(mutationSnapshots.at(-1)?.apiUrl, apiUrlA);
+        assert.equal(
+          mutationSnapshots.at(-1)?.[pendingScopeCase.pendingKey],
+          true,
+        );
+      });
+
+      harness.rerenderMutations({
+        activeProjectId: projectB.id,
+        apiUrl: apiUrlB,
+        onSnapshot: (snapshot) => {
+          mutationSnapshots.push(snapshot);
+        },
+      });
+
+      await waitFor(() => {
+        assert.equal(mutationSnapshots.at(-1)?.apiUrl, apiUrlB);
+        assert.equal(
+          mutationSnapshots.at(-1)?.[pendingScopeCase.pendingKey],
+          false,
+        );
+      });
+
+      await act(async () => {
+        pendingMutation.resolve(pendingScopeCase.resolveWith);
+        assert.ok(request);
+        await request;
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+      harness.unmount();
+    }
+  });
+}
 
 test("refreshProjectDocuments invalidates exact project document queries", async (t) => {
   const apiUrl = "http://api.test";

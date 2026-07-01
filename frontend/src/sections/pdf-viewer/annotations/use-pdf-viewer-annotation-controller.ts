@@ -1,50 +1,43 @@
-import type { RefObject } from "react";
-
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type {
   AnnotationAutosaveAdapterPort,
   PdfAnnotationEvent,
 } from "@/sections/pdf-viewer/adapter/types";
+import { usePdfAdapterAnnotationHandlerRegistration } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-handler-registration";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
-import type {
-  ClearDocumentHighlightsTarget,
-  ViewerHighlightAnnotationRef,
-} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
 import { useAnnotationAutosave } from "./use-annotation-autosave";
 
 export function usePdfViewerAnnotationController({
   annotationAutosavePort,
   apiUrl,
-  clearDocumentHighlights,
-  handleAnnotationEventRef,
-  highlightRefs,
-  restoreDocumentHighlights,
+  registerAnnotationHandler,
   viewerIdentity,
   viewerState,
+  withTransientHighlightsSuspended,
 }: {
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
   apiUrl: string;
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  handleAnnotationEventRef: RefObject<
-    (event: PdfAnnotationEvent, fallbackDocumentId?: string | null) => void
-  >;
-  highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
-  restoreDocumentHighlights: (
-    documentId: string,
-    refs: ViewerHighlightAnnotationRef[],
-  ) => void;
+  registerAnnotationHandler: (
+    handler: (
+      event: PdfAnnotationEvent,
+      fallbackDocumentId?: string | null,
+    ) => void,
+  ) => () => void;
   viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
+  withTransientHighlightsSuspended: WithTransientHighlightsSuspended;
 }) {
   const { handleAnnotationEvent } = useAnnotationAutosave({
     annotationAutosavePort,
     apiUrl,
-    clearDocumentHighlights,
-    highlightRefs,
-    restoreDocumentHighlights,
     viewerIdentity,
     viewerState,
+    withTransientHighlightsSuspended,
   });
 
-  handleAnnotationEventRef.current = handleAnnotationEvent;
+  usePdfAdapterAnnotationHandlerRegistration(
+    registerAnnotationHandler,
+    handleAnnotationEvent,
+  );
 }

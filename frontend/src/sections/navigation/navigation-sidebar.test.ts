@@ -19,7 +19,7 @@ import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
-import { useProjectWorkspaceSync } from "@/providers/Project";
+import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { SelectionProvider } from "@/providers/selection";
 

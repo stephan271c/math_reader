@@ -180,10 +180,6 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
         canRetry: false,
         status: "synced",
       },
-      "synced-mutation": {
-        canRetry: false,
-        status: "synced",
-      },
     },
   );
 });

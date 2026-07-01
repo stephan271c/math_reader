@@ -71,8 +71,8 @@ export function ProjectDocumentsPane({
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <ProjectSwitcher
-          key={apiUrl}
           activeProject={activeProject}
+          apiUrl={apiUrl}
           createAndSelectProject={createAndSelectProject}
           deleteProject={projectActions.deleteProject}
           isCreatingProject={projectActions.isCreatingProject}

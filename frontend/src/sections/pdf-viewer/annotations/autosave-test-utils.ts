@@ -15,10 +15,7 @@ import type {
   ExportCapability,
 } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
 import { taskToPromise } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
-import type {
-  ClearDocumentHighlightsTarget,
-  ViewerHighlightAnnotationRef,
-} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
 import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 
@@ -104,22 +101,15 @@ function createAutosaveQueryClient(): QueryClient {
 export function createAutosaveHarness({
   annotation = annotationCapability,
   apiUrl = "http://api.test",
-  clearDocumentHighlights = () => {},
   exportApi = exportCapability,
-  highlightRefs = {},
-  restoreDocumentHighlights = () => {},
   uploadState = "synced",
+  withTransientHighlightsSuspended = async ({ run }) => await run(),
 }: {
   annotation?: AnnotationCapability | null;
   apiUrl?: string;
-  clearDocumentHighlights?: (target: ClearDocumentHighlightsTarget) => void;
   exportApi?: ExportCapability | null;
-  highlightRefs?: Record<string, ViewerHighlightAnnotationRef[]>;
-  restoreDocumentHighlights?: (
-    documentId: string,
-    refs: ViewerHighlightAnnotationRef[],
-  ) => void;
   uploadState?: AutosaveUploadStatus;
+  withTransientHighlightsSuspended?: WithTransientHighlightsSuspended;
 } = {}): {
   annotationAutosaveRef: RefObject<AnnotationAutosaveCapabilities | null>;
   closeViewerDocument: (viewerDocumentId?: string) => void;
@@ -148,7 +138,6 @@ export function createAutosaveHarness({
     createRef<AnnotationAutosaveCapabilities | null>(
       annotation && exportApi ? { annotation, exportApi } : null,
     );
-  const highlightRefsRef = createRef(highlightRefs);
   const queryClient = createAutosaveQueryClient();
   let controls: AutosaveControls | null = null;
   let renderedHarness: ReturnType<typeof render> | null = null;
@@ -195,11 +184,9 @@ export function createAutosaveHarness({
         },
       },
       apiUrl: currentApiUrl,
-      clearDocumentHighlights,
-      highlightRefs: highlightRefsRef,
-      restoreDocumentHighlights,
       viewerIdentity,
       viewerState,
+      withTransientHighlightsSuspended,
     });
     return null;
   }
@@ -293,6 +280,7 @@ export function createAutosaveHarness({
 }
 
 export function installWindowTimers(t: { after: (fn: () => void) => void }): {
+  flushAutosaveTimer: () => boolean;
   flushNextAutosaveTimer: () => boolean;
   hasAutosaveTimer: () => boolean;
 } {
@@ -313,17 +301,20 @@ export function installWindowTimers(t: { after: (fn: () => void) => void }): {
     window.clearTimeout = originalClearTimeout;
     window.setTimeout = originalSetTimeout;
   });
+  const flushNextAutosaveTimer = () => {
+    const activeTimer = Array.from(timers).at(-1);
+    if (!activeTimer) {
+      return false;
+    }
+    const [timerId, handler] = activeTimer;
+    timers.delete(timerId);
+    handler();
+    return true;
+  };
+
   return {
-    flushNextAutosaveTimer: () => {
-      const activeTimer = Array.from(timers).at(-1);
-      if (!activeTimer) {
-        return false;
-      }
-      const [timerId, handler] = activeTimer;
-      timers.delete(timerId);
-      handler();
-      return true;
-    },
+    flushAutosaveTimer: flushNextAutosaveTimer,
+    flushNextAutosaveTimer,
     hasAutosaveTimer: () => timers.size > 0,
   };
 }

@@ -3,9 +3,8 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement, Fragment, useEffect, useRef, useState } from "react";
-import { act, render, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
 
 import { ProjectSwitcher } from "./project-switcher";
 import type { ProjectRead } from "@/lib/backend-api";
@@ -32,16 +31,6 @@ function projectFixture(id: string, name: string): ProjectRead {
 function projectNameInput(element: HTMLElement): HTMLInputElement {
   assert.ok(element instanceof HTMLInputElement);
   return element;
-}
-
-function createDeferred<T>() {
-  let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
-  let reject: (reason?: unknown) => void = () => undefined;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, reject, resolve };
 }
 
 function renderProjectSwitcherHarness({
@@ -77,6 +66,7 @@ function renderProjectSwitcherHarness({
       null,
       createElement(ProjectSwitcher, {
         activeProject,
+        apiUrl: "http://api.test",
         createAndSelectProject: async (name) => {
           const createdProject = projectFixture(
             `project-created-${log.createdNames.length + 1}`,
@@ -135,6 +125,7 @@ function renderProjectSwitcherHarness({
 test("workspace snapshot enters required create when loading resolves empty", async () => {
   const props = {
     activeProject: null,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -166,6 +157,7 @@ test("workspace snapshot enters required create when loading resolves empty", as
 test("required create exits when the workspace receives a project", async () => {
   const props = {
     activeProject: null,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -296,6 +288,7 @@ test("whitespace-only create submit does not call createAndSelectProject", async
 test("create pending UI follows provider mutation state", async () => {
   const props = {
     activeProject: alpha,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -333,6 +326,7 @@ test("create pending UI follows provider mutation state", async () => {
 test("rename pending UI follows provider mutation state", async () => {
   const props = {
     activeProject: alpha,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -366,6 +360,7 @@ test("delete pending UI follows provider mutation state", () => {
   const view = render(
     createElement(ProjectSwitcher, {
       activeProject: alpha,
+      apiUrl: "http://api.test",
       createAndSelectProject: async (name: string) =>
         projectFixture("created", name),
       deleteProject: async () => {},
@@ -468,6 +463,7 @@ test("rename failure followed by blur is not swallowed", async (t) => {
   console.error = () => {};
   const props = {
     activeProject: alpha,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -583,6 +579,7 @@ test("rename draft is preserved when the active project name changes", async () 
   let activeProject = alpha;
   const props = {
     activeProject,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -623,6 +620,7 @@ test("rename draft is preserved when the active project name changes", async () 
 test("rename exits when the active project id changes", async () => {
   const props = {
     activeProject: alpha,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -658,6 +656,7 @@ test("rename exits when the active project id changes", async () => {
 test("rename exits when the active project disappears", async () => {
   const props = {
     activeProject: alpha as ProjectRead | null,
+    apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -739,15 +738,12 @@ test("deleting the only project enforces required create after delete exits", as
   assert.equal(view.queryByRole("button", { name: "Cancel" }), null);
 });
 
-test("backend scope remount suppresses stale create failure UI", async () => {
-  const createDeferredProject = createDeferred<ProjectRead>();
-  const createdNames: string[] = [];
+test("api url change resets create draft without remounting", async () => {
   const props = {
     activeProject: alpha,
-    createAndSelectProject: async (name: string) => {
-      createdNames.push(name);
-      return createDeferredProject.promise;
-    },
+    apiUrl: "http://api-a.test",
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
     deleteProject: async () => {},
     ...idleProjectMutationState,
     loading: false,
@@ -757,45 +753,32 @@ test("backend scope remount suppresses stale create failure UI", async () => {
       projectFixture(projectId, name),
     setProjectId: () => {},
   };
-  const toastCount = toast.getToasts().length;
-  const view = render(
-    createElement(ProjectSwitcher, { ...props, key: "api-a" }),
-  );
+  const view = render(createElement(ProjectSwitcher, props));
   const user = userEvent.setup();
 
   await user.click(view.getByRole("button", { name: "New project" }));
   await user.type(
     projectNameInput(view.getByLabelText("Current Project")),
-    "Stale Create",
+    "Temporary Project",
   );
-  await user.click(view.getByRole("button", { name: "Create project" }));
-  assert.deepEqual(createdNames, ["Stale Create"]);
 
   view.rerender(
     createElement(ProjectSwitcher, {
       ...props,
-      key: "api-b",
+      apiUrl: "http://api-b.test",
     }),
   );
 
   await waitFor(() => {
     assert.equal(view.queryByPlaceholderText("Project name"), null);
   });
-
-  await act(async () => {
-    createDeferredProject.reject(new Error("Create failed"));
-    await createDeferredProject.promise.catch(() => {});
-  });
-
-  assert.equal(toast.getToasts().length, toastCount);
   assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
 });
 
-test("backend scope remount suppresses stale rename failure UI", async () => {
-  const renameDeferredProject = createDeferred<ProjectRead>();
-  const renameCalls: Array<{ id: string; name: string }> = [];
+test("api url change resets rename draft without remounting", async () => {
   const props = {
     activeProject: alpha,
+    apiUrl: "http://api-a.test",
     createAndSelectProject: async (name: string) =>
       projectFixture("created", name),
     deleteProject: async () => {},
@@ -803,105 +786,60 @@ test("backend scope remount suppresses stale rename failure UI", async () => {
     loading: false,
     projectId: alpha.id,
     projects: [alpha],
-    renameProject: async (projectId: string, name: string) => {
-      renameCalls.push({ id: projectId, name });
-      return renameDeferredProject.promise;
-    },
+    renameProject: async (projectId: string, name: string) =>
+      projectFixture(projectId, name),
     setProjectId: () => {},
   };
-  const toastCount = toast.getToasts().length;
-  const view = render(
-    createElement(ProjectSwitcher, { ...props, key: "api-a" }),
-  );
+  const view = render(createElement(ProjectSwitcher, props));
   const user = userEvent.setup();
 
   await user.click(view.getByRole("button", { name: "Rename project Alpha" }));
   const input = projectNameInput(view.getByLabelText("Current Project"));
   await user.clear(input);
-  await user.type(input, "Stale Rename");
-  await user.keyboard("[Enter]");
-  assert.deepEqual(renameCalls, [{ id: alpha.id, name: "Stale Rename" }]);
+  await user.type(input, "Temporary Rename");
 
   view.rerender(
     createElement(ProjectSwitcher, {
       ...props,
-      key: "api-b",
+      apiUrl: "http://api-b.test",
     }),
   );
 
   await waitFor(() => {
     assert.equal(view.queryByPlaceholderText("Project name"), null);
   });
-
-  await act(async () => {
-    renameDeferredProject.reject(new Error("Rename failed"));
-    await renameDeferredProject.promise.catch(() => {});
-  });
-
-  assert.equal(toast.getToasts().length, toastCount);
   assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
 });
 
-test("backend scope remount suppresses stale pending delete UI", async () => {
-  for (const outcome of ["resolve", "reject"] as const) {
-    let settleDelete: () => void = () => undefined;
-    const deletePromise = new Promise<void>((resolve, reject) => {
-      settleDelete = () => {
-        if (outcome === "resolve") {
-          resolve();
-          return;
-        }
-        reject(new Error("Delete failed"));
-      };
-    });
-    const deleteCalls: string[] = [];
-    const props = {
-      activeProject: alpha,
-      createAndSelectProject: async (name: string) =>
-        projectFixture("created", name),
-      deleteProject: async (projectId: string) => {
-        deleteCalls.push(projectId);
-        await deletePromise;
-      },
-      ...idleProjectMutationState,
-      loading: false,
-      projectId: alpha.id,
-      projects: [alpha],
-      renameProject: async (projectId: string, name: string) =>
-        projectFixture(projectId, name),
-      setProjectId: () => {},
-    };
-    const toastCount = toast.getToasts().length;
-    const view = render(
-      createElement(ProjectSwitcher, { ...props, key: "api-a" }),
-    );
-    const user = userEvent.setup();
+test("api url change closes pending delete dialog without remounting", async () => {
+  const props = {
+    activeProject: alpha,
+    apiUrl: "http://api-a.test",
+    createAndSelectProject: async (name: string) =>
+      projectFixture("created", name),
+    deleteProject: async () => {},
+    ...idleProjectMutationState,
+    loading: false,
+    projectId: alpha.id,
+    projects: [alpha],
+    renameProject: async (projectId: string, name: string) =>
+      projectFixture(projectId, name),
+    setProjectId: () => {},
+  };
+  const view = render(createElement(ProjectSwitcher, props));
+  const user = userEvent.setup();
 
-    await user.click(view.getByRole("button", { name: "Delete project" }));
-    await user.click(view.getByRole("button", { name: "Delete" }));
-    assert.deepEqual(deleteCalls, [alpha.id]);
+  await user.click(view.getByRole("button", { name: "Delete project" }));
+  assert.ok(view.getByRole("dialog"));
 
-    view.rerender(
-      createElement(ProjectSwitcher, {
-        ...props,
-        key: "api-b",
-      }),
-    );
+  view.rerender(
+    createElement(ProjectSwitcher, {
+      ...props,
+      apiUrl: "http://api-b.test",
+    }),
+  );
 
-    await waitFor(() => {
-      assert.equal(view.queryByRole("dialog"), null);
-    });
-
-    await act(async () => {
-      settleDelete();
-      await deletePromise.catch(() => {});
-    });
-
-    assert.equal(toast.getToasts().length, toastCount);
-    await waitFor(() => {
-      assert.equal(view.queryByPlaceholderText("Project name"), null);
-    });
-    assert.ok(view.getByRole("button", { name: "Rename project Alpha" }));
-    view.unmount();
-  }
+  await waitFor(() => {
+    assert.equal(view.queryByRole("dialog"), null);
+  });
 });

@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
 
 import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
@@ -11,24 +11,16 @@ import type {
   PdfAnnotationEvent,
 } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
-import type {
-  ClearDocumentHighlightsTarget,
-  ViewerHighlightAnnotationRef,
-} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 
 interface UseAnnotationAutosaveOptions {
   annotationAutosavePort: AnnotationAutosaveAdapterPort;
   apiUrl: string;
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
-  highlightRefs: RefObject<Record<string, ViewerHighlightAnnotationRef[]>>;
-  restoreDocumentHighlights: (
-    documentId: string,
-    refs: ViewerHighlightAnnotationRef[],
-  ) => void;
   viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
+  withTransientHighlightsSuspended: WithTransientHighlightsSuspended;
 }
 
 type AutosaveAttempt = {
@@ -96,11 +88,9 @@ async function saveAnnotatedPdfForViewerDocument({
 export function useAnnotationAutosave({
   annotationAutosavePort,
   apiUrl,
-  clearDocumentHighlights,
-  highlightRefs,
-  restoreDocumentHighlights,
   viewerIdentity,
   viewerState,
+  withTransientHighlightsSuspended,
 }: UseAnnotationAutosaveOptions) {
   const saveAnnotatedPdfMutation = useMutation({
     mutationFn: ({
@@ -188,42 +178,37 @@ export function useAnnotationAutosave({
       inFlightAttemptsRef.current.set(viewerDocumentId, attempt);
       dirtyDocumentIdsRef.current.delete(viewerDocumentId);
 
-      const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
-      const clearedTransientHighlights = transientRefs.length > 0;
       let savedCurrentAttempt = false;
       let canceledOrStale = false;
 
       try {
-        if (clearedTransientHighlights) {
-          if (!isCurrent()) {
-            throw new StaleAutosaveError();
-          }
-          clearDocumentHighlights({
-            type: "viewer",
-            viewerDocumentId,
-          });
-        }
+        await withTransientHighlightsSuspended({
+          assertCanSuspend: () => throwIfNotCurrent(isCurrent),
+          run: async () => {
+            const file = await saveAnnotatedPdfForViewerDocument({
+              autosaveHandle,
+              backendDocumentId: attempt.backendDocumentId,
+              isCurrent,
+              viewerDocumentId,
+            });
+            throwIfNotCurrent(isCurrent);
 
-        const file = await saveAnnotatedPdfForViewerDocument({
-          autosaveHandle,
-          backendDocumentId: attempt.backendDocumentId,
-          isCurrent,
+            await saveAnnotatedPdfMutation.mutateAsync({
+              apiUrl: attempt.apiUrl,
+              backendDocumentId: attempt.backendDocumentId,
+              file,
+              signal: attempt.controller.signal,
+            });
+
+            if (!isCurrent()) {
+              return;
+            }
+
+            savedCurrentAttempt = true;
+          },
+          shouldRestore: isCurrent,
           viewerDocumentId,
         });
-        throwIfNotCurrent(isCurrent);
-
-        await saveAnnotatedPdfMutation.mutateAsync({
-          apiUrl: attempt.apiUrl,
-          backendDocumentId: attempt.backendDocumentId,
-          file,
-          signal: attempt.controller.signal,
-        });
-
-        if (!isCurrent()) {
-          return;
-        }
-
-        savedCurrentAttempt = true;
       } catch (error) {
         if (
           isStaleAutosaveError(error) ||
@@ -241,10 +226,6 @@ export function useAnnotationAutosave({
       } finally {
         const sameAttempt =
           inFlightAttemptsRef.current.get(viewerDocumentId) === attempt;
-        const stillCurrent = isCurrent();
-        if (clearedTransientHighlights && stillCurrent) {
-          restoreDocumentHighlights(viewerDocumentId, transientRefs);
-        }
         if (!sameAttempt) {
           return;
         }
@@ -268,13 +249,11 @@ export function useAnnotationAutosave({
     [
       abortInFlightSave,
       annotationAutosavePort,
-      clearDocumentHighlights,
       clearDebounceTimer,
-      highlightRefs,
-      restoreDocumentHighlights,
       scheduleAutosave,
       saveAnnotatedPdfMutation,
       viewerIdentity,
+      withTransientHighlightsSuspended,
     ],
   );
 

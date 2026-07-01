@@ -21,7 +21,7 @@ import {
 import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useProjectWorkspaceSync } from "@/providers/Project";
+import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import {
   useChatActions,

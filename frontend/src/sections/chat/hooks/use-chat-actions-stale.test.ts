@@ -14,6 +14,7 @@ import {
   createDeferred,
   createQueryClient,
   defaultFetchResponse,
+  emptyUiStream,
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
@@ -270,6 +271,211 @@ test("thread switch clears visible loading and hides stale run failure", async (
     consoleErrors.some((args) => args[0] === "Chat request failed"),
     false,
   );
+});
+
+test("stale anchor success after thread switch does not patch anchor cache", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+    threadFixture("thread-2", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-2"), [
+    humanMessage("human-visible", "visible prompt"),
+  ]);
+  const anchorResponse = createDeferred<Response>();
+  const anchorBodies: unknown[] = [];
+  let routeControls: RouteControls | null = null;
+  let runtimeControls: RuntimeControls | null = null;
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorBodies.push(await request.clone().json());
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRouteControls: (controls) => {
+      routeControls = controls;
+    },
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => {
+    assert.ok(routeControls);
+    assert.ok(runtimeControls);
+  });
+
+  await act(async () => {
+    runtimeControls?.submit(humanMessage("human-anchor", "prompt"), {
+      ...runContext("project-1"),
+      selection: {
+        document_id: "doc-1",
+        pages: [{ page_index: 0, rects: [] }],
+        sentence_indices: null,
+        source_offsets: null,
+        text: "selected text",
+      },
+    });
+  });
+
+  await waitFor(() => assert.equal(anchorBodies.length, 1));
+
+  await act(async () => {
+    routeControls?.setThreadId("thread-2");
+  });
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: "2026-01-01T00:00:00.000Z",
+        document_id: "doc-1",
+        id: "anchor-stale",
+        message_id: "human-anchor",
+        pages: [],
+        selected_text: "selected text",
+        sentence_indices: null,
+        source_offsets: null,
+        thread_id: "thread-1",
+        updated_at: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  await waitFor(() =>
+    assert.equal(
+      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+      undefined,
+    ),
+  );
+});
+
+test("stale anchor failure after thread switch does not log or toast", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+    threadFixture("thread-2", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-2"), [
+    humanMessage("human-visible", "visible prompt"),
+  ]);
+  const anchorResponse = createDeferred<Response>();
+  let anchorRequests = 0;
+  const consoleErrors: unknown[][] = [];
+  const toastCount = toast.getToasts().length;
+  let routeControls: RouteControls | null = null;
+  let runtimeControls: RuntimeControls | null = null;
+  const originalConsoleError = console.error;
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      await request.clone().json();
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRouteControls: (controls) => {
+      routeControls = controls;
+    },
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => {
+    assert.ok(routeControls);
+    assert.ok(runtimeControls);
+  });
+
+  await act(async () => {
+    runtimeControls?.submit(humanMessage("human-anchor", "prompt"), {
+      ...runContext("project-1"),
+      selection: {
+        document_id: "doc-1",
+        pages: [{ page_index: 0, rects: [] }],
+        sentence_indices: null,
+        source_offsets: null,
+        text: "selected text",
+      },
+    });
+  });
+
+  await waitFor(() => assert.equal(anchorRequests, 1));
+
+  await act(async () => {
+    routeControls?.setThreadId("thread-2");
+  });
+
+  await act(async () => {
+    anchorResponse.reject(new Error("stale anchor failed"));
+    await anchorResponse.promise.catch(() => {});
+  });
+
+  await waitFor(() => {
+    assert.equal(toast.getToasts().length, toastCount);
+    assert.equal(
+      consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+      false,
+    );
+  });
 });
 
 test("new chat clears old thread loading state", async (t) => {

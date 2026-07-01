@@ -6,6 +6,7 @@ import type { DocumentChatAnchorRead } from "./backend-api";
 import {
   removeChatAnchorsForThreadFromCachedDocuments,
   removeChatAnchorsForThreadFromDocument,
+  upsertChatAnchorInDocument,
 } from "./chat-anchor-cache";
 import { queryKeys } from "./query-keys";
 
@@ -25,6 +26,27 @@ function anchor(
     updated_at: "2026-01-01T00:00:00Z",
   };
 }
+
+test("upsertChatAnchorInDocument prepends new anchors", () => {
+  const existing = anchor("anchor-existing", "thread-1");
+  const next = anchor("anchor-next", "thread-1");
+
+  assert.deepEqual(upsertChatAnchorInDocument([existing], next), [
+    next,
+    existing,
+  ]);
+});
+
+test("upsertChatAnchorInDocument replaces anchors with the same id", () => {
+  const oldAnchor = anchor("anchor-1", "thread-old");
+  const keep = anchor("anchor-keep", "thread-keep");
+  const nextAnchor = anchor("anchor-1", "thread-next");
+
+  assert.deepEqual(upsertChatAnchorInDocument([oldAnchor, keep], nextAnchor), [
+    nextAnchor,
+    keep,
+  ]);
+});
 
 test("removeChatAnchorsForThreadFromDocument removes deleted thread anchors from one document", () => {
   const keep = anchor("anchor-keep", "thread-keep");

@@ -3,6 +3,7 @@
 import {
   type FormEvent,
   type KeyboardEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -22,6 +23,7 @@ import { RenameProjectInlineForm } from "./RenameProjectInlineForm";
 
 interface ProjectSwitcherProps {
   activeProject: ProjectRead | null;
+  apiUrl: string;
   createAndSelectProject: (name: string) => Promise<ProjectRead>;
   deleteProject: (projectId: string) => Promise<void>;
   isCreatingProject: boolean;
@@ -34,6 +36,11 @@ interface ProjectSwitcherProps {
   setProjectId: (projectId: string) => void;
 }
 
+type SubmittedProjectAction =
+  | { kind: "create"; apiUrl: string }
+  | { kind: "delete"; apiUrl: string; projectId: string }
+  | { kind: "rename"; apiUrl: string; projectId: string };
+
 function projectIdentity(project: ProjectRead): ProjectSwitcherProject {
   return { id: project.id, name: project.name };
 }
@@ -44,10 +51,10 @@ function normalizeProjectNameDraft(value: string): string | null {
 }
 
 export function ProjectSwitcher(props: ProjectSwitcherProps) {
-  const mountedRef = useRef(true);
   const createInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const ignoreProjectRenameBlurRef = useRef(false);
+  const submittedActionRef = useRef<SubmittedProjectAction | null>(null);
   const [createDraftOpen, setCreateDraftOpen] = useState(false);
   const [createName, setCreateName] = useState("");
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(
@@ -56,6 +63,8 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const [renameName, setRenameName] = useState("");
   const [pendingDeleteProject, setPendingDeleteProject] =
     useState<ProjectSwitcherProject | null>(null);
+  const [submittedAction, setSubmittedAction] =
+    useState<SubmittedProjectAction | null>(null);
 
   const activeProject = props.activeProject
     ? projectIdentity(props.activeProject)
@@ -77,11 +86,43 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
     showingCreate || renamingProjectId ? "projectName" : "projectTitle";
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
+    submittedActionRef.current = submittedAction;
+  }, [submittedAction]);
+
+  const setSubmittedProjectAction = useCallback((
+    action: SubmittedProjectAction | null,
+  ) => {
+    submittedActionRef.current = action;
+    setSubmittedAction(action);
   }, []);
+
+  const submittedActionMatches = useCallback(
+    (expected: SubmittedProjectAction) => {
+      const action = submittedActionRef.current;
+      if (
+        !action ||
+        action.kind !== expected.kind ||
+        action.apiUrl !== expected.apiUrl
+      ) {
+        return false;
+      }
+      if (action.kind === "create" || expected.kind === "create") {
+        return action.kind === expected.kind;
+      }
+      return action.projectId === expected.projectId;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    ignoreProjectRenameBlurRef.current = true;
+    setCreateDraftOpen(false);
+    setCreateName("");
+    setRenamingProjectId(null);
+    setRenameName("");
+    setPendingDeleteProject(null);
+    setSubmittedProjectAction(null);
+  }, [props.apiUrl, setSubmittedProjectAction]);
 
   useEffect(() => {
     if (!showingCreate) return;
@@ -101,10 +142,31 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
     if (!renamingProjectId) return;
     if (!renamingProjectExists || activeProjectId !== renamingProjectId) {
       ignoreProjectRenameBlurRef.current = true;
+      if (
+        submittedActionRef.current?.kind === "rename" &&
+        submittedActionRef.current.projectId === renamingProjectId
+      ) {
+        setSubmittedProjectAction(null);
+      }
       setRenamingProjectId(null);
       setRenameName("");
     }
-  }, [activeProjectId, renamingProjectExists, renamingProjectId]);
+  }, [
+    activeProjectId,
+    renamingProjectExists,
+    renamingProjectId,
+    setSubmittedProjectAction,
+  ]);
+
+  useEffect(() => {
+    if (!pendingDeleteProject) return;
+    if (
+      props.projects.some((project) => project.id === pendingDeleteProject.id)
+    ) {
+      return;
+    }
+    setPendingDeleteProject(null);
+  }, [pendingDeleteProject, props.projects]);
 
   useEffect(() => {
     if (requiresProject || createDraftOpen) return;
@@ -114,10 +176,19 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const closeCreateDraft = () => {
     setCreateDraftOpen(false);
     setCreateName("");
+    if (submittedActionRef.current?.kind === "create") {
+      setSubmittedProjectAction(null);
+    }
   };
 
   const cancelRenameDraft = () => {
     ignoreProjectRenameBlurRef.current = true;
+    if (
+      submittedActionRef.current?.kind === "rename" &&
+      submittedActionRef.current.projectId === renamingProjectId
+    ) {
+      setSubmittedProjectAction(null);
+    }
     setRenamingProjectId(null);
     setRenameName("");
   };
@@ -127,12 +198,16 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
     const name = normalizeProjectNameDraft(createName);
     if (!name || createPending) return;
 
+    const action = { kind: "create", apiUrl: props.apiUrl } as const;
+    setSubmittedProjectAction(action);
     try {
       await props.createAndSelectProject(name);
-      if (!mountedRef.current) return;
+      if (!submittedActionMatches(action)) return;
+      setSubmittedProjectAction(null);
       closeCreateDraft();
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!submittedActionMatches(action)) return;
+      setSubmittedProjectAction(null);
       logApiError("Failed to create project", error);
       const message =
         error instanceof Error ? error.message : "Project creation failed.";
@@ -173,12 +248,20 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
       return;
     }
 
+    const action = {
+      kind: "rename",
+      apiUrl: props.apiUrl,
+      projectId: renamingProjectId,
+    } as const;
+    setSubmittedProjectAction(action);
     try {
       await props.renameProject(renamingProjectId, name);
-      if (!mountedRef.current) return;
+      if (!submittedActionMatches(action)) return;
+      setSubmittedProjectAction(null);
       cancelRenameDraft();
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!submittedActionMatches(action)) return;
+      setSubmittedProjectAction(null);
       logApiError("Failed to rename project", error);
       const message =
         error instanceof Error ? error.message : "Project rename failed.";
@@ -216,15 +299,23 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const confirmDelete = async () => {
     if (!pendingDeleteProject || deletePending) return;
     const targetProject = pendingDeleteProject;
+    const action = {
+      kind: "delete",
+      apiUrl: props.apiUrl,
+      projectId: targetProject.id,
+    } as const;
+    setSubmittedProjectAction(action);
     try {
       await props.deleteProject(targetProject.id);
-      if (!mountedRef.current) return;
+      if (!submittedActionMatches(action)) return;
+      setSubmittedProjectAction(null);
       setPendingDeleteProject(null);
       toast.success("Project deleted", {
         description: "The project and its project threads were removed.",
       });
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!submittedActionMatches(action)) return;
+      setSubmittedProjectAction(null);
       logApiError("Failed to delete project", error);
       const message =
         error instanceof Error ? error.message : "Project deletion failed.";
@@ -237,6 +328,12 @@ export function ProjectSwitcher(props: ProjectSwitcherProps) {
   const handleDeleteOpenChange = (open: boolean) => {
     if (!open && pendingDeleteProject && !deletePending) {
       setPendingDeleteProject(null);
+      if (
+        submittedActionRef.current?.kind === "delete" &&
+        submittedActionRef.current.projectId === pendingDeleteProject.id
+      ) {
+        setSubmittedProjectAction(null);
+      }
     }
   };
 

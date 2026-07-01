@@ -7,7 +7,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -32,7 +31,6 @@ import {
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { SelectionProvider, useSelection } from "@/providers/selection";
-import type { PdfSelectionChange } from "../adapter/types";
 import { usePdfViewerSelectionController } from "./use-pdf-viewer-selection-controller";
 
 const API_URL_A = "http://api-a.test";
@@ -127,9 +125,6 @@ function PdfViewerSelectionControllerBridge() {
   const searchParams = useSearchParams();
   const apiUrl = searchParams.get("apiUrl") ?? "";
   const { viewerState } = usePdfViewerDocument();
-  const syncPendingSelectionRef = useRef<
-    (change: PdfSelectionChange) => Promise<void>
-  >(async () => undefined);
   const viewerIdentity = useMemo(
     () =>
       createViewerIdentityTestResolver({
@@ -147,7 +142,7 @@ function PdfViewerSelectionControllerBridge() {
     clearDocumentHighlights: () => undefined,
     getViewerDocuments,
     highlightOpenDocumentRegions: () => undefined,
-    syncPendingSelectionRef,
+    registerSelectionHandler: () => () => undefined,
     viewerIdentity,
     viewerState,
   });

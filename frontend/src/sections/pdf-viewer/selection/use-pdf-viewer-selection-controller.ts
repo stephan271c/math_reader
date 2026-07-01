@@ -1,7 +1,6 @@
-import type { RefObject } from "react";
-
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useSelection } from "@/providers/selection";
+import { usePdfAdapterSelectionHandlerRegistration } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-handler-registration";
 import type { PdfSelectionChange } from "@/sections/pdf-viewer/adapter/types";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
@@ -14,7 +13,7 @@ export function usePdfViewerSelectionController({
   clearDocumentHighlights,
   getViewerDocuments,
   highlightOpenDocumentRegions,
-  syncPendingSelectionRef,
+  registerSelectionHandler,
   viewerIdentity,
   viewerState,
 }: {
@@ -25,9 +24,9 @@ export function usePdfViewerSelectionController({
     documentId: string,
     regions: DrawableHighlightRegion[],
   ) => void;
-  syncPendingSelectionRef: RefObject<
-    (change: PdfSelectionChange) => Promise<void>
-  >;
+  registerSelectionHandler: (
+    handler: (change: PdfSelectionChange) => Promise<void>,
+  ) => () => void;
   viewerIdentity: ViewerDocumentIdentityResolver;
   viewerState: ViewerState;
 }) {
@@ -56,5 +55,8 @@ export function usePdfViewerSelectionController({
     viewerState,
   });
 
-  syncPendingSelectionRef.current = syncPendingSelection;
+  usePdfAdapterSelectionHandlerRegistration(
+    registerSelectionHandler,
+    syncPendingSelection,
+  );
 }

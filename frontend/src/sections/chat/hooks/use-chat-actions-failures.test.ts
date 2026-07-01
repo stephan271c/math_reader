@@ -13,6 +13,7 @@ import {
   createDeferred,
   createQueryClient,
   defaultFetchResponse,
+  emptyUiStream,
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
@@ -88,6 +89,83 @@ test("useChatActions records non-abort failure without showing a hook-level toas
     );
   });
   assert.equal(toast.getToasts().length, toastCount);
+});
+
+test("current-scope anchor failure logs and shows a warning toast", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  const consoleErrors: unknown[][] = [];
+  const toastCount = toast.getToasts().length;
+  let runtimeControls: RuntimeControls | null = null;
+  const originalConsoleError = console.error;
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      return new Response("anchor failed", { status: 500 });
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(humanMessage("human-anchor", "new prompt"), {
+      ...runContext("project-1"),
+      selection: {
+        document_id: "doc-1",
+        pages: [{ page_index: 0, rects: [] }],
+        sentence_indices: null,
+        source_offsets: null,
+        text: "selected text",
+      },
+    });
+  });
+
+  await waitFor(() => {
+    assert.equal(toast.getToasts().length, toastCount + 1);
+    assert.equal(
+      consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+      true,
+    );
+  });
+  assert.equal(toast.getToasts().at(-1)?.title, "Chat anchor was not saved");
 });
 
 test("rerun failure before streaming rolls back the cache", async (t) => {

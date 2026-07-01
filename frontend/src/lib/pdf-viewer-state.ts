@@ -194,31 +194,6 @@ export function backendDocumentIdForViewerId(
   return backendDocumentIdForViewerDocument(state.documents[viewerId], lookup);
 }
 
-export function projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-  state: Pick<ViewerState, "documents">,
-  viewerId: string,
-  lookup: ViewerDocumentBackendLookup = {},
-): string {
-  return backendDocumentIdForViewerId(state, viewerId, lookup) ?? viewerId;
-}
-
-export function resolvedViewerDocumentOrder(
-  documentOrder: string[],
-  viewerDocuments: ViewerState["documents"],
-  overrides: Record<string, string> = {},
-  lookup: ViewerDocumentBackendLookup = {},
-): string[] {
-  return documentOrder.map(
-    (viewerId) =>
-      overrides[viewerId] ??
-      projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-        { documents: viewerDocuments },
-        viewerId,
-        lookup,
-      ),
-  );
-}
-
 export function isPersistableViewerDocument(
   document: ViewerDocumentSession | null | undefined,
   lookup: ViewerDocumentBackendLookup = {},

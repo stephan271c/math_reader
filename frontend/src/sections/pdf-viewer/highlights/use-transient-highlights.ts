@@ -20,6 +20,18 @@ interface UseTransientHighlightsOptions {
   viewerState: ViewerState;
 }
 
+export type WithTransientHighlightsSuspended = <T>({
+  assertCanSuspend,
+  run,
+  shouldRestore,
+  viewerDocumentId,
+}: {
+  assertCanSuspend?: () => void;
+  run: () => Promise<T>;
+  shouldRestore: () => boolean;
+  viewerDocumentId: string;
+}) => Promise<T>;
+
 export function useTransientHighlights({
   annotationPort,
   viewerIdentity,
@@ -82,6 +94,30 @@ export function useTransientHighlights({
     [annotationPort],
   );
 
+  const withTransientHighlightsSuspended =
+    useCallback<WithTransientHighlightsSuspended>(
+      async ({ assertCanSuspend, run, shouldRestore, viewerDocumentId }) => {
+        const transientRefs = highlightRefs.current[viewerDocumentId] ?? [];
+        if (!transientRefs.length) {
+          return await run();
+        }
+
+        assertCanSuspend?.();
+        try {
+          clearDocumentHighlights({
+            type: "viewer",
+            viewerDocumentId,
+          });
+          return await run();
+        } finally {
+          if (shouldRestore()) {
+            restoreDocumentHighlights(viewerDocumentId, transientRefs);
+          }
+        }
+      },
+      [clearDocumentHighlights, restoreDocumentHighlights],
+    );
+
   const highlightOpenDocumentRegions = useCallback(
     (documentId: string, regions: DrawableHighlightRegion[]) => {
       clearDocumentHighlights({
@@ -136,5 +172,6 @@ export function useTransientHighlights({
     highlightRefs,
     restoreDocumentHighlights,
     setDocumentHighlightRefs,
+    withTransientHighlightsSuspended,
   };
 }

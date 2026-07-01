@@ -5,7 +5,6 @@ import {
   backendDocumentIdForViewerId as selectBackendDocumentIdForViewerId,
   isBackendDocumentOpen as selectIsBackendDocumentOpen,
   openViewerDocumentIdForBackendId as selectOpenViewerDocumentIdForBackendId,
-  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
   viewerDocumentIdsForBackendId as selectViewerDocumentIdsForBackendId,
   viewerDocumentMatchesBackendDocumentId as selectViewerDocumentMatchesBackendDocumentId,
   type ViewerState,
@@ -13,7 +12,6 @@ import {
 
 export interface ViewerDocumentIdentityResolver {
   backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
-  projectSelectionDocumentIdForViewerId: (viewerDocumentId: string) => string;
   viewerDocumentIdsForBackendId: (backendDocumentId: string) => string[];
   openViewerDocumentIdForBackendId: (backendDocumentId: string) => string | null;
   isBackendDocumentOpen: (backendDocumentId: string) => boolean;
@@ -44,16 +42,6 @@ export function useViewerDocumentIdentityController({
   const backendDocumentIdForViewerId = useCallback(
     (viewerDocumentId: string) =>
       selectBackendDocumentIdForViewerId(
-        getViewerState(),
-        viewerDocumentId,
-        currentLookup(),
-      ),
-    [currentLookup, getViewerState],
-  );
-
-  const projectSelectionDocumentIdForViewerId = useCallback(
-    (viewerDocumentId: string) =>
-      projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
         getViewerState(),
         viewerDocumentId,
         currentLookup(),
@@ -105,7 +93,6 @@ export function useViewerDocumentIdentityController({
   return useMemo(
     () => ({
       backendDocumentIdForViewerId,
-      projectSelectionDocumentIdForViewerId,
       viewerDocumentIdsForBackendId,
       openViewerDocumentIdForBackendId,
       isBackendDocumentOpen,
@@ -116,7 +103,6 @@ export function useViewerDocumentIdentityController({
       isBackendDocumentOpen,
       localUploadBackendDocumentIds,
       openViewerDocumentIdForBackendId,
-      projectSelectionDocumentIdForViewerId,
       viewerDocumentIdsForBackendId,
       viewerDocumentMatchesBackendDocumentId,
     ],

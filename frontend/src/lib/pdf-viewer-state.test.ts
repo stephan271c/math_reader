@@ -13,7 +13,6 @@ import {
   isPersistableViewerDocument,
   openViewerDocumentIdForBackendId,
   openViewerDocumentIdsForBackendId,
-  projectSelectionBackendOrLocalViewerDocumentIdForViewerId,
   type ViewerState,
   viewerDocumentMatchesBackendDocumentId,
 } from "@/lib/pdf-viewer-state";
@@ -121,14 +120,6 @@ test("local viewer documents resolve through external backend associations", () 
     true,
   );
   assert.equal(
-    projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-      state,
-      "viewer-temp",
-      lookup,
-    ),
-    "backend-doc",
-  );
-  assert.equal(
     isPersistableViewerDocument(state.documents["viewer-temp"]),
     false,
   );
@@ -138,7 +129,7 @@ test("local viewer documents resolve through external backend associations", () 
   );
 });
 
-test("local viewer documents fall back to viewer ids without backend associations", () => {
+test("local viewer documents without backend associations are not backend documents", () => {
   const state: ViewerState = {
     activeDocumentId: null,
     documents: {
@@ -152,14 +143,12 @@ test("local viewer documents fall back to viewer ids without backend association
     openDocumentIds: ["viewer-temp"],
   };
 
-  assert.equal(
-    projectSelectionBackendOrLocalViewerDocumentIdForViewerId(
-      state,
-      "viewer-temp",
-    ),
-    "viewer-temp",
-  );
+  assert.equal(backendDocumentIdForViewerId(state, "viewer-temp"), null);
   assert.equal(openViewerDocumentIdForBackendId(state, "backend-doc"), null);
+  assert.equal(
+    isPersistableViewerDocument(state.documents["viewer-temp"]),
+    false,
+  );
 });
 
 test("manager load snapshots preserve viewer session identity", () => {
