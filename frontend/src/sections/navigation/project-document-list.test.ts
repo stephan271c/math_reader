@@ -22,6 +22,7 @@ import {
   buildLocalDocumentListItems,
   buildProjectDocumentListItems,
   getLocalViewerDocuments,
+  type NavigationViewerIdentity,
 } from "./project-document-list-contracts";
 
 type ProjectDocumentListProps = ComponentProps<typeof ProjectDocumentList>;
@@ -47,9 +48,37 @@ function localUploadListState(
   return { [viewerDocumentId]: state };
 }
 
+function navigationViewerIdentity(
+  viewerState: ViewerState,
+  backendDocumentIdsByViewerId: Record<string, string> = {},
+): NavigationViewerIdentity {
+  const backendDocumentIdForViewerId = (viewerDocumentId: string) => {
+    const document = viewerState.documents[viewerDocumentId];
+    if (document?.source === "project") {
+      return document.backendDocumentId;
+    }
+    return backendDocumentIdsByViewerId[viewerDocumentId] ?? null;
+  };
+
+  return {
+    backendDocumentIdForViewerId,
+    openViewerDocumentIdForBackendId: (backendDocumentId) =>
+      viewerState.openDocumentIds.find(
+        (viewerDocumentId) =>
+          backendDocumentIdForViewerId(viewerDocumentId) === backendDocumentId,
+      ) ?? null,
+  };
+}
+
 function projectDocumentListProps(
   overrides: Partial<ProjectDocumentListProps> = {},
 ): ProjectDocumentListProps {
+  const viewerState = overrides.viewerState ?? {
+    activeDocumentId: null,
+    documents: {},
+    openDocumentIds: [],
+  };
+
   return {
     activateDocument: () => {},
     closeDocument: async () => {},
@@ -59,11 +88,8 @@ function projectDocumentListProps(
     projectDocuments: [],
     retryingDocumentIds: new Set(),
     retryUpload: () => {},
-    viewerState: {
-      activeDocumentId: null,
-      documents: {},
-      openDocumentIds: [],
-    },
+    viewerIdentity: navigationViewerIdentity(viewerState),
+    viewerState,
     ...overrides,
   };
 }
@@ -85,6 +111,7 @@ test("getLocalViewerDocuments returns open local documents with snapshots", () =
   assert.deepEqual(
     getLocalViewerDocuments({
       projectDocuments: [],
+      viewerIdentity: navigationViewerIdentity(viewerState),
       viewerState,
     }),
     [viewerState.documents["temp-1"]],
@@ -96,6 +123,11 @@ test("getLocalViewerDocuments surfaces missing local document snapshots", () => 
     () =>
       getLocalViewerDocuments({
         projectDocuments: [],
+        viewerIdentity: navigationViewerIdentity({
+          openDocumentIds: ["temp-1"],
+          activeDocumentId: "temp-1",
+          documents: {},
+        }),
         viewerState: {
           openDocumentIds: ["temp-1"],
           activeDocumentId: "temp-1",
@@ -111,6 +143,11 @@ test("getLocalViewerDocuments surfaces missing project document snapshots", () =
     () =>
       getLocalViewerDocuments({
         projectDocuments: [documentFixture("doc-1")],
+        viewerIdentity: navigationViewerIdentity({
+          openDocumentIds: ["doc-1"],
+          activeDocumentId: "doc-1",
+          documents: {},
+        }),
         viewerState: {
           openDocumentIds: ["doc-1"],
           activeDocumentId: "doc-1",
@@ -144,6 +181,7 @@ test("getLocalViewerDocuments excludes project documents from local cards", () =
   assert.deepEqual(
     getLocalViewerDocuments({
       projectDocuments: [documentFixture("doc-1")],
+      viewerIdentity: navigationViewerIdentity(viewerState),
       viewerState,
     }),
     [viewerState.documents["temp-1"]],
@@ -166,12 +204,10 @@ test("getLocalViewerDocuments excludes synced local uploads linked to project do
 
   assert.deepEqual(
     getLocalViewerDocuments({
-      localUploadRowStateByViewerId: localUploadListState("temp-1", {
-        backendDocumentId: "doc-1",
-        canRetry: false,
-        status: "synced",
-      }),
       projectDocuments: [documentFixture("doc-1")],
+      viewerIdentity: navigationViewerIdentity(viewerState, {
+        "temp-1": "doc-1",
+      }),
       viewerState,
     }),
     [],
@@ -248,15 +284,13 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
     activateDocument: (documentId) => activatedDocumentIds.push(documentId),
     closeDocument: (documentId) => closedDocumentIds.push(documentId),
     isReady: true,
-    localUploadRowStateByViewerId: localUploadListState("temp-1", {
-      backendDocumentId: "doc-1",
-      canRetry: false,
-      status: "synced",
-    }),
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity(viewerState, {
+      "temp-1": "doc-1",
+    }),
     viewerState,
   });
 
@@ -273,6 +307,24 @@ test("buildProjectDocumentListItems maps backend documents to open viewer ids", 
 test("buildProjectDocumentListItems keeps viewer-local status labels separate from backend labels", () => {
   const loadingDocument = documentFixture("doc-loading");
   const errorDocument = documentFixture("doc-error");
+  const viewerState: ViewerState = {
+    activeDocumentId: null,
+    documents: {
+      [loadingDocument.id]: createProjectViewerDocumentSnapshot({
+        id: loadingDocument.id,
+        name: loadingDocument.title,
+        status: "loading",
+        error: null,
+      }),
+      [errorDocument.id]: createProjectViewerDocumentSnapshot({
+        id: errorDocument.id,
+        name: errorDocument.title,
+        status: "error",
+        error: "Failed to load document.",
+      }),
+    },
+    openDocumentIds: [],
+  };
 
   const items = buildProjectDocumentListItems({
     activateDocument: () => {},
@@ -282,24 +334,8 @@ test("buildProjectDocumentListItems keeps viewer-local status labels separate fr
     openDocument: () => {},
     projectDocuments: [loadingDocument, errorDocument],
     retryingDocumentIds: new Set(),
-    viewerState: {
-      activeDocumentId: null,
-      documents: {
-        [loadingDocument.id]: createProjectViewerDocumentSnapshot({
-          id: loadingDocument.id,
-          name: loadingDocument.title,
-          status: "loading",
-          error: null,
-        }),
-        [errorDocument.id]: createProjectViewerDocumentSnapshot({
-          id: errorDocument.id,
-          name: errorDocument.title,
-          status: "error",
-          error: "Failed to load document.",
-        }),
-      },
-      openDocumentIds: [],
-    },
+    viewerIdentity: navigationViewerIdentity(viewerState),
+    viewerState,
   });
 
   assert.equal(items[0]?.statusLabel, "loading");
@@ -321,6 +357,11 @@ test("buildProjectDocumentListItems exposes statement extraction retry actions",
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(["doc-1"]),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
     viewerState: {
       activeDocumentId: null,
       documents: {},
@@ -364,6 +405,11 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
     openDocument: () => {},
     projectDocuments: [document],
     retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
     viewerState: {
       activeDocumentId: null,
       documents: {},
@@ -444,6 +490,7 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
     }),
     projectDocuments: [],
     retryUpload: (documentId) => retriedDocumentIds.push(documentId),
+    viewerIdentity: navigationViewerIdentity(viewerState),
     viewerState,
   });
 

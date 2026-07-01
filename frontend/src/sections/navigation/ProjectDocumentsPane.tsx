@@ -45,6 +45,7 @@ export function ProjectDocumentsPane({
     closeDocument,
     isReady,
     openDocument,
+    viewerIdentity,
     viewerState,
   } = usePdfViewerDocument();
   const {
@@ -103,6 +104,7 @@ export function ProjectDocumentsPane({
           projectDocuments={projectDocuments}
           retryingDocumentIds={retryingDocumentIds}
           retryUpload={retryUpload}
+          viewerIdentity={viewerIdentity}
           viewerState={viewerState}
           onNavigate={onNavigate}
           onRetryProcessing={retryProcessing}

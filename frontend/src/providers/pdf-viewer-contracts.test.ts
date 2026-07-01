@@ -14,6 +14,7 @@ import {
   PdfViewerHighlightContext,
   usePdfViewerHighlights,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 
 const stableHighlightActions = {
   clearDocumentHighlights: () => {},
@@ -23,6 +24,15 @@ const stableHighlightActions = {
 function documentContextValueFixture(
   stateVersion: number,
 ): PdfViewerDocumentContextValue {
+  const viewerState =
+    stateVersion === 0
+      ? createViewerState()
+      : {
+          activeDocumentId: null,
+          openDocumentIds: [`viewer-doc-${stateVersion}`],
+          documents: {},
+        };
+
   return {
     activateDocument: () => {},
     closeDocument: async () => {},
@@ -31,14 +41,10 @@ function documentContextValueFixture(
     isReady: stateVersion > 0,
     isDocumentOpen: () => false,
     openDocument: async () => {},
-    viewerState:
-      stateVersion === 0
-        ? createViewerState()
-        : {
-            activeDocumentId: null,
-            openDocumentIds: [`viewer-doc-${stateVersion}`],
-            documents: {},
-          },
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+    viewerState,
   };
 }
 

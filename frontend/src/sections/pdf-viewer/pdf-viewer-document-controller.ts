@@ -4,7 +4,7 @@ import type {
   PdfAdapterActions,
   PdfAdapterState,
 } from "./adapter/types";
-import type { PdfViewerDocumentContextValue } from "./pdf-viewer-document-context";
+import type { PdfViewerDocumentFacadeValue } from "./pdf-viewer-document-context";
 
 export function usePdfViewerDocumentController({
   actions,
@@ -12,7 +12,7 @@ export function usePdfViewerDocumentController({
 }: {
   actions: PdfAdapterActions;
   state: PdfAdapterState;
-}): PdfViewerDocumentContextValue {
+}): PdfViewerDocumentFacadeValue {
   const viewerState = useMemo(
     () => ({
       activeDocumentId: state.activeViewerDocumentId,

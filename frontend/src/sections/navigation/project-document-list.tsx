@@ -11,6 +11,7 @@ import { LocalDocumentCard } from "./local-document-card";
 import {
   buildLocalDocumentListItems,
   buildProjectDocumentListItems,
+  type NavigationViewerIdentity,
 } from "./project-document-list-contracts";
 import { ProjectDocumentCard } from "./project-document-card";
 
@@ -19,6 +20,7 @@ interface ProjectDocumentListProps {
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   projectDocuments: DocumentRead[];
   retryingDocumentIds: Set<string>;
+  viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
@@ -38,7 +40,6 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
       void props.closeDocument(documentId);
     },
     isReady: props.isReady,
-    localUploadRowStateByViewerId: props.localUploadRowStateByViewerId,
     onRetryProcessing: (intent) => {
       void props.onRetryProcessing(intent);
     },
@@ -48,6 +49,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
     },
     projectDocuments: props.projectDocuments,
     retryingDocumentIds: props.retryingDocumentIds,
+    viewerIdentity: props.viewerIdentity,
     viewerState: props.viewerState,
   });
   const localItems = buildLocalDocumentListItems({
@@ -61,6 +63,7 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
     localUploadRowStateByViewerId: props.localUploadRowStateByViewerId,
     projectDocuments: props.projectDocuments,
     retryUpload: props.retryUpload,
+    viewerIdentity: props.viewerIdentity,
     viewerState: props.viewerState,
   });
 

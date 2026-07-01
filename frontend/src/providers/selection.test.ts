@@ -10,11 +10,7 @@ import {
   type PendingSelection,
   type PendingSelectionInput,
 } from "@/lib/chat-scope";
-import {
-  PendingSelectionE2EBridge,
-  SelectionProvider,
-  useSelection,
-} from "./selection";
+import { SelectionProvider, useSelection } from "./selection";
 
 type SelectionControls = ReturnType<typeof useSelection>;
 
@@ -118,54 +114,14 @@ test("useSelection reads and writes pending selection through the provider", asy
   });
 });
 
-test("pending selection E2E bridge registers window setter", async () => {
-  const snapshots: Array<PendingSelection | null> = [];
-
-  function Probe() {
-    const { pendingSelection } = useSelection();
-
-    useEffect(() => {
-      snapshots.push(pendingSelection);
-    }, [pendingSelection]);
-
-    return null;
-  }
-
-  const { unmount } = render(
-    createElement(
-      SelectionProvider,
-      null,
-      createElement(PendingSelectionE2EBridge),
-      createElement(Probe),
-    ),
-  );
+test("SelectionProvider does not install pending selection E2E setter", () => {
   const testWindow = window as typeof window & {
     __mathReaderSetPendingSelection?: (
       selection: PendingSelectionInput | null,
     ) => void;
   };
 
-  await waitFor(() => {
-    assert.equal(typeof testWindow.__mathReaderSetPendingSelection, "function");
-  });
-
-  act(() => {
-    testWindow.__mathReaderSetPendingSelection?.(pendingSelectionInput());
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.identity.type, "backend");
-  });
-
-  act(() => {
-    testWindow.__mathReaderSetPendingSelection?.(null);
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1), null);
-  });
-
-  unmount();
+  render(createElement(SelectionProvider, null, createElement("div")));
   assert.equal(testWindow.__mathReaderSetPendingSelection, undefined);
 });
 

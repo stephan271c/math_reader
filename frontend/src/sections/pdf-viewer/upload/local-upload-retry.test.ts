@@ -15,10 +15,8 @@ const RETRY_UPLOAD_FAILURE_MESSAGE =
 
 function assertSyncedRetryUpload(
   harness: ReturnType<typeof renderRetryUploadHarness>,
-  backendDocumentId: string,
 ): void {
   assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-    backendDocumentId,
     canRetry: false,
     status: "synced",
   });
@@ -59,7 +57,7 @@ test("retry upload uses the draft project when the active project is unavailable
   await act(async () => {
     harness.controls.retryUpload("viewer-temp");
   });
-  await waitFor(() => assertSyncedRetryUpload(harness, "backend-new"));
+  await waitFor(() => assertSyncedRetryUpload(harness));
 
   assert.deepEqual(uploadPaths, [
     "/api/v1/projects/project-draft/documents/upload",
@@ -122,7 +120,6 @@ test("local upload retry ignores later clicks while an upload is active", async 
   await waitFor(() => assert.equal(uploadResponses.length, 1));
   await waitFor(() =>
     assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-      backendDocumentId: undefined,
       canRetry: false,
       status: "uploading",
     }),
@@ -137,7 +134,7 @@ test("local upload retry ignores later clicks while an upload is active", async 
     uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
   });
   await waitFor(() =>
-    assertSyncedRetryUpload(harness, "backend-new"),
+    assertSyncedRetryUpload(harness),
   );
 
   assert.equal(harness.projectDocumentsInvalidated(), true);
@@ -176,7 +173,6 @@ test("local upload retry failure leaves the draft retryable", async (t) => {
     "Retry intentionally retains the browser File outside Query cache.",
   );
   assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
-    backendDocumentId: undefined,
     canRetry: true,
     errorMessage: RETRY_UPLOAD_FAILURE_MESSAGE,
     status: "error",

@@ -5,8 +5,14 @@ import { createContext, use, type ReactNode } from "react";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { OpenDocumentOptions } from "./pdf-viewer-facade-types";
+import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 
-export interface PdfViewerDocumentContextValue {
+export type PdfViewerPublicIdentity = Pick<
+  ViewerDocumentIdentityResolver,
+  "backendDocumentIdForViewerId" | "openViewerDocumentIdForBackendId"
+>;
+
+export interface PdfViewerDocumentFacadeValue {
   viewerState: ViewerState;
   currentPageByDocument: Record<string, number>;
   isReady: boolean;
@@ -17,6 +23,11 @@ export interface PdfViewerDocumentContextValue {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => Promise<void>;
   isDocumentOpen: (documentId: string) => boolean;
+}
+
+export interface PdfViewerDocumentContextValue
+  extends PdfViewerDocumentFacadeValue {
+  viewerIdentity: PdfViewerPublicIdentity;
 }
 
 export const PdfViewerDocumentContext = createContext<

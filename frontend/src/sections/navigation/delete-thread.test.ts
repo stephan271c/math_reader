@@ -203,10 +203,53 @@ test("deleteThreadWithCache rejects missing project scope before backend call", 
   assert.deepEqual(deleteCalls, []);
 });
 
-test("deleteThreadWithCache keeps successful backend delete distinct from cleanup failure", async () => {
+test("deleteThreadWithCache clears current route after successful delete even when query cleanup fails", async (t) => {
+  const queryClient = new QueryClient();
+  const deleteCalls: Array<[string, string, string]> = [];
+  const invalidations: unknown[] = [];
+  let clearedThreadId = false;
+
+  t.mock.method(queryClient, "removeQueries", () => {
+    throw new Error("query cleanup failed");
+  });
+  t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
+    invalidations.push(filters);
+    return Promise.resolve();
+  });
+
+  await deleteThreadWithCache({
+    clearThreadId: () => {
+      clearedThreadId = true;
+    },
+    deleteThread: async (apiUrl, projectId, threadId) => {
+      deleteCalls.push([apiUrl, projectId, threadId]);
+    },
+    getCurrentThreadId: () => request.threadId,
+    queryClient,
+    request,
+  });
+
+  assert.deepEqual(deleteCalls, [
+    [request.apiUrl, request.projectId, request.threadId],
+  ]);
+  assert.equal(clearedThreadId, true);
+  assert.deepEqual(invalidations, [
+    {
+      exact: true,
+      queryKey: queryKeys.projectThreads(request.apiUrl, request.projectId),
+    },
+  ]);
+});
+
+test("deleteThreadWithCache swallows route clear failure without query fallback invalidation", async (t) => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const invalidations: unknown[] = [];
   queryClient.setQueryData(key, [threadFixture("thread-1")]);
+  t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
+    invalidations.push(filters);
+    return Promise.resolve();
+  });
 
   await deleteThreadWithCache({
     clearThreadId: () => {
@@ -219,6 +262,7 @@ test("deleteThreadWithCache keeps successful backend delete distinct from cleanu
   });
 
   assert.deepEqual(queryClient.getQueryData(key), []);
+  assert.deepEqual(invalidations, []);
 });
 
 test("deleteThreadWithCache patches captured cache without clearing route after scope changes", async () => {

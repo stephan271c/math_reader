@@ -6,10 +6,8 @@ import { useProjectWorkspaceSync } from "@/providers/Project";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";
-import {
-  PendingSelectionE2EBridge,
-  SelectionProvider,
-} from "@/providers/selection";
+import { SelectionProvider } from "@/providers/selection";
+import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 export function WorkspacePage({
   initialData,
@@ -39,7 +37,7 @@ function WorkspacePageSelectionRuntime() {
 
   return (
     <PdfViewerProvider>
-      {process.env.NEXT_PUBLIC_E2E === "1" && <PendingSelectionE2EBridge />}
+      {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
       <ReaderWorkspace />
     </PdfViewerProvider>
   );

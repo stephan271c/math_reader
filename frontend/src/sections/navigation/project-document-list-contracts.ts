@@ -8,10 +8,6 @@ import type {
   ViewerDocumentSnapshot,
   ViewerState,
 } from "@/lib/pdf-viewer-state";
-import {
-  backendDocumentIdForViewerDocument,
-  openViewerDocumentIdForBackendId,
-} from "@/lib/pdf-viewer-state";
 import type {
   LocalDocumentUploadListStateByViewerId,
 } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
@@ -60,32 +56,19 @@ export interface LocalDocumentListItem {
   title?: string;
 }
 
-function localUploadBackendDocumentIdsFromRowState(
-  localUploadRowStateByViewerId: LocalDocumentUploadListStateByViewerId = {},
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const [viewerDocumentId, state] of Object.entries(
-    localUploadRowStateByViewerId,
-  )) {
-    if (state.backendDocumentId) {
-      result[viewerDocumentId] = state.backendDocumentId;
-    }
-  }
-  return result;
+export interface NavigationViewerIdentity {
+  backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
+  openViewerDocumentIdForBackendId: (backendId: string) => string | null;
 }
 
 export function getLocalViewerDocuments(options: {
-  localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   projectDocuments: DocumentRead[];
+  viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
 }): ViewerDocumentSnapshot[] {
   const projectDocumentIds = new Set(
     options.projectDocuments.map((document) => document.id),
   );
-  const localUploadBackendDocumentIds =
-    localUploadBackendDocumentIdsFromRowState(
-      options.localUploadRowStateByViewerId,
-    );
 
   return options.viewerState.openDocumentIds
     .map((documentId) => {
@@ -95,18 +78,13 @@ export function getLocalViewerDocuments(options: {
           `Viewer state invariant violated: open document "${documentId}" has no document snapshot.`,
         );
       }
-      return {
-        document,
-        backendDocumentId: backendDocumentIdForViewerDocument(document, {
-          localUploadBackendDocumentIds,
-        }),
-      };
+      return document;
     })
-    .filter(
-      ({ backendDocumentId }) =>
-        !backendDocumentId || !projectDocumentIds.has(backendDocumentId),
-    )
-    .map(({ document }) => document);
+    .filter((document) => {
+      const backendDocumentId =
+        options.viewerIdentity.backendDocumentIdForViewerId(document.id);
+      return !backendDocumentId || !projectDocumentIds.has(backendDocumentId);
+    });
 }
 
 function projectDocumentStatusLabel(
@@ -182,23 +160,16 @@ export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
   closeDocument: (documentId: string) => void;
   isReady: boolean;
-  localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: DocumentRead) => void;
   projectDocuments: DocumentRead[];
   retryingDocumentIds: Set<string>;
+  viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
 }): ProjectDocumentListItem[] {
-  const localUploadBackendDocumentIds =
-    localUploadBackendDocumentIdsFromRowState(
-      options.localUploadRowStateByViewerId,
-    );
   return options.projectDocuments.map((document) => {
-    const openDocumentViewerId = openViewerDocumentIdForBackendId(
-      options.viewerState,
-      document.id,
-      { localUploadBackendDocumentIds },
-    );
+    const openDocumentViewerId =
+      options.viewerIdentity.openViewerDocumentIdForBackendId(document.id);
     const open = !!openDocumentViewerId;
     const active =
       options.viewerState.activeDocumentId === openDocumentViewerId;
@@ -259,6 +230,7 @@ export function buildLocalDocumentListItems(options: {
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   projectDocuments: DocumentRead[];
   retryUpload: (viewerDocumentId: string) => void;
+  viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
 }): LocalDocumentListItem[] {
   return getLocalViewerDocuments(options).map((document) => {

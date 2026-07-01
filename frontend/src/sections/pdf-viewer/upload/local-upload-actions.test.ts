@@ -43,10 +43,8 @@ function requirePreviewId(
 function assertSyncedLocalUpload(
   harness: ReturnType<typeof renderLocalUploadActionsHarness>,
   previewId: string,
-  backendDocumentId: string,
 ): void {
   assert.deepEqual(harness.getLocalUploadListState()[previewId], {
-    backendDocumentId,
     canRetry: false,
     status: "synced",
   });
@@ -121,7 +119,7 @@ test("openLocalDocument uses the upload target project for preview and upload st
       assert.equal(result, undefined);
       await waitFor(() => {
         const previewId = requirePreviewId(harness, "Resolved Upload.pdf");
-        assertSyncedLocalUpload(harness, previewId, "backend-resolved");
+        assertSyncedLocalUpload(harness, previewId);
       });
     },
   );
@@ -129,7 +127,7 @@ test("openLocalDocument uses the upload target project for preview and upload st
   const previewId = requirePreviewId(harness, "Resolved Upload.pdf");
   assert.equal(harness.getPreviewState().activePreviewId, previewId);
   assert.equal(harness.getPreviewState().previewsById[previewId]?.file, file);
-  assertSyncedLocalUpload(harness, previewId, "backend-resolved");
+  assertSyncedLocalUpload(harness, previewId);
   assert.equal(uploadRequests.length, 1);
   assert.equal(
     new URL(uploadRequests[0].url).pathname,
@@ -251,14 +249,14 @@ test("openLocalDocument with an active project opens locally and syncs through l
       await harness.controls.openLocalDocument(file);
       await waitFor(() => {
         const previewId = requirePreviewId(harness, "Active Upload.pdf");
-        assertSyncedLocalUpload(harness, previewId, "backend-active");
+        assertSyncedLocalUpload(harness, previewId);
       });
     },
   );
 
   const previewId = requirePreviewId(harness, "Active Upload.pdf");
   assert.equal(harness.getPreviewState().activePreviewId, previewId);
-  assertSyncedLocalUpload(harness, previewId, "backend-active");
+  assertSyncedLocalUpload(harness, previewId);
   assert.deepEqual(
     requests.map((request) => new URL(request.url).pathname),
     ["/api/v1/projects/project-active/documents/upload"],
@@ -326,14 +324,14 @@ test("overlapping local uploads from one hook resolve out of order independently
         jsonResponse(documentFixture("backend-second")),
       );
       await waitFor(() =>
-        assertSyncedLocalUpload(harness, secondPreviewId, "backend-second"),
+        assertSyncedLocalUpload(harness, secondPreviewId),
       );
 
       uploadResponses[0].response.resolve(
         jsonResponse(documentFixture("backend-first")),
       );
       await waitFor(() =>
-        assertSyncedLocalUpload(harness, firstPreviewId, "backend-first"),
+        assertSyncedLocalUpload(harness, firstPreviewId),
       );
     },
   );
@@ -401,7 +399,7 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
         jsonResponse(documentFixture("backend-second")),
       );
       await waitFor(() =>
-        assertSyncedLocalUpload(harness, secondPreviewId, "backend-second"),
+        assertSyncedLocalUpload(harness, secondPreviewId),
       );
 
       uploadResponses[0].resolve(
@@ -475,7 +473,6 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
 
   const previewId = requirePreviewId(harness, "Failed Upload.pdf");
   assert.deepEqual(harness.getLocalUploadListState()[previewId], {
-    backendDocumentId: undefined,
     canRetry: true,
     errorMessage: RETRY_UPLOAD_FAILURE_MESSAGE,
     status: "error",

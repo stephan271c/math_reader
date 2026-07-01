@@ -3,7 +3,6 @@
 import { createContext, use, type ReactNode } from "react";
 
 export interface LocalDocumentUploadListState {
-  backendDocumentId?: string;
   canRetry: boolean;
   errorMessage?: string;
   status: "opening" | "uploading" | "error" | "synced";

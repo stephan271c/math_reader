@@ -24,18 +24,6 @@ function mutationByTempId(
   return result;
 }
 
-export function localUploadBackendDocumentIdsFromListState(
-  localUploadListStateByTempId: LocalUploadListStateByTempId,
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const [tempId, state] of Object.entries(localUploadListStateByTempId)) {
-    if (state.backendDocumentId) {
-      result[tempId] = state.backendDocumentId;
-    }
-  }
-  return result;
-}
-
 export function deriveLocalUploadListStateByTempId(options: {
   localUploadDraftsByTempId: Record<string, LocalUploadDraft>;
   mutationSnapshots: UploadDocumentMutationSnapshot[];
@@ -54,7 +42,6 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (document.status === "loading") {
       result[viewerDocumentId] = {
-        backendDocumentId,
         canRetry: false,
         status: "opening",
       };
@@ -63,7 +50,6 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (mutation?.status === "pending") {
       result[viewerDocumentId] = {
-        backendDocumentId,
         canRetry: false,
         status: "uploading",
       };
@@ -72,7 +58,6 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (mutation?.status === "error" && draft?.file) {
       result[viewerDocumentId] = {
-        backendDocumentId,
         canRetry: true,
         errorMessage: mutation.error
           ? uploadErrorMessage(mutation.error)
@@ -84,7 +69,6 @@ export function deriveLocalUploadListStateByTempId(options: {
 
     if (backendDocumentId) {
       result[viewerDocumentId] = {
-        backendDocumentId,
         canRetry: false,
         status: "synced",
       };

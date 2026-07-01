@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   createElement,
+  useCallback,
   useEffect,
   useMemo,
+  useRef,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -30,7 +32,8 @@ import {
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { SelectionProvider, useSelection } from "@/providers/selection";
-import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
+import type { PdfSelectionChange } from "../adapter/types";
+import { usePdfViewerSelectionController } from "./use-pdf-viewer-selection-controller";
 
 const API_URL_A = "http://api-a.test";
 const API_URL_B = "http://api-b.test";
@@ -106,6 +109,9 @@ function RouteBackedPdfViewerStateProvider({
       isReady: true,
       isDocumentOpen: () => false,
       openDocument: async () => {},
+      viewerIdentity: createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
       viewerState,
     }),
     [viewerState],
@@ -117,16 +123,32 @@ function RouteBackedPdfViewerStateProvider({
   });
 }
 
-function PendingSelectionCleanupBridge() {
-  const { clearPendingSelection, pendingSelection } = useSelection();
+function PdfViewerSelectionControllerBridge() {
+  const searchParams = useSearchParams();
+  const apiUrl = searchParams.get("apiUrl") ?? "";
   const { viewerState } = usePdfViewerDocument();
+  const syncPendingSelectionRef = useRef<
+    (change: PdfSelectionChange) => Promise<void>
+  >(async () => undefined);
+  const viewerIdentity = useMemo(
+    () =>
+      createViewerIdentityTestResolver({
+        getViewerState: () => viewerState,
+      }),
+    [viewerState],
+  );
+  const getViewerDocuments = useCallback(
+    () => viewerState.documents,
+    [viewerState.documents],
+  );
 
-  usePendingSelectionDocumentCleanup({
-    clearPendingSelection,
-    pendingSelection,
-    viewerIdentity: createViewerIdentityTestResolver({
-      getViewerState: () => viewerState,
-    }),
+  usePdfViewerSelectionController({
+    apiUrl,
+    clearDocumentHighlights: () => undefined,
+    getViewerDocuments,
+    highlightOpenDocumentRegions: () => undefined,
+    syncPendingSelectionRef,
+    viewerIdentity,
     viewerState,
   });
 
@@ -178,7 +200,7 @@ function ApiScopeProbe({
   return createElement(
     "div",
     { hidden: true },
-    createElement(PendingSelectionCleanupBridge),
+    createElement(PdfViewerSelectionControllerBridge),
     createElement(SelectionProbe, { onPendingSelection, onSetter }),
     createElement(ViewerStateProbe, { onViewerState }),
   );

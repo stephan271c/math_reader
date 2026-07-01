@@ -5,7 +5,6 @@ import {
   createElement,
   use,
   useCallback,
-  useEffect,
   useMemo,
   useState,
   type Dispatch,
@@ -13,16 +12,13 @@ import {
   type SetStateAction,
 } from "react";
 
+import type { PendingSelection } from "@/lib/chat-scope";
 import {
-  createPendingSelection,
-  type PendingSelection,
-  type PendingSelectionInput,
-} from "@/lib/chat-scope";
+  pendingSelectionMatchesDocument,
+  type SelectionDocumentIdentity,
+} from "@/lib/selection-document-identity";
 
-export interface ClearPendingSelectionDocumentIdentity {
-  viewerDocumentId: string;
-  backendDocumentId: string | null;
-}
+export type ClearPendingSelectionDocumentIdentity = SelectionDocumentIdentity;
 
 interface SelectionState {
   pendingSelection: PendingSelection | null;
@@ -34,39 +30,6 @@ interface SelectionState {
 }
 
 const SelectionContext = createContext<SelectionState | undefined>(undefined);
-
-function hasText(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function pendingSelectionMatchesDocument(
-  pendingSelection: PendingSelection | null,
-  identity: ClearPendingSelectionDocumentIdentity,
-): boolean {
-  if (!pendingSelection) {
-    return false;
-  }
-
-  const viewerDocumentId = hasText(identity.viewerDocumentId)
-    ? identity.viewerDocumentId.trim()
-    : null;
-  const backendDocumentId = hasText(identity.backendDocumentId)
-    ? identity.backendDocumentId.trim()
-    : null;
-
-  if (
-    viewerDocumentId &&
-    pendingSelection.identity.viewerDocumentId === viewerDocumentId
-  ) {
-    return true;
-  }
-
-  return (
-    Boolean(backendDocumentId) &&
-    pendingSelection.identity.type === "backend" &&
-    pendingSelection.identity.backendDocumentId === backendDocumentId
-  );
-}
 
 export function SelectionProvider({ children }: { children: ReactNode }) {
   const [pendingSelection, setPendingSelection] =
@@ -104,25 +67,4 @@ export function useSelection(): SelectionState {
     throw new Error("useSelection must be used within a SelectionProvider");
   }
   return context;
-}
-
-export function PendingSelectionE2EBridge() {
-  const { setPendingSelection } = useSelection();
-
-  useEffect(() => {
-    const testWindow = window as typeof window & {
-      __mathReaderSetPendingSelection?: (
-        selection: PendingSelectionInput | null,
-      ) => void;
-    };
-    testWindow.__mathReaderSetPendingSelection = (selection) => {
-      setPendingSelection(selection ? createPendingSelection(selection) : null);
-    };
-
-    return () => {
-      delete testWindow.__mathReaderSetPendingSelection;
-    };
-  }, [setPendingSelection]);
-
-  return null;
 }

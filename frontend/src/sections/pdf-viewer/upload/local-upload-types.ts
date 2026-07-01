@@ -28,7 +28,6 @@ export interface UploadDocumentMutationSnapshot {
 }
 
 export interface LocalUploadListState {
-  backendDocumentId?: string;
   canRetry: boolean;
   errorMessage?: string;
   status: "opening" | "uploading" | "error" | "synced";

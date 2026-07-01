@@ -8,33 +8,37 @@ import {
 import { toast } from "sonner";
 
 import { resolveDocumentSelection } from "@/lib/backend-api";
-import {
-  isPendingSelectionValidationError,
-  type PendingSelection,
-} from "@/lib/chat-scope";
-import {
-  buildPendingSelectionFromEmbedPdf,
-  pendingSelectionFromResolutionFailure,
-  pendingSelectionFromResolvedSelection,
-} from "@/lib/embedpdf-selection";
+import type { PendingSelection } from "@/lib/chat-scope";
+import { buildPendingSelectionFromEmbedPdf } from "@/lib/embedpdf-selection";
 import { logApiError } from "@/lib/frontend-logger";
-import {
-  normalizeRegions,
-  type DrawableHighlightRegion,
-} from "@/lib/pdf-highlights";
+import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
-import type { ClearPendingSelectionDocumentIdentity } from "@/providers/selection";
+import {
+  selectionDocumentIdentitiesMatch,
+  selectionDocumentIdentityForViewerId,
+  type SelectionDocumentIdentity,
+} from "@/lib/selection-document-identity";
 import type { ClearDocumentHighlightsTarget } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type {
   PdfFormattedSelection,
   PdfSelectionChange,
 } from "@/sections/pdf-viewer/adapter/types";
+import {
+  selectionResolutionFailureOutcome,
+  selectionResolutionSuccessOutcome,
+  type SelectionResolutionOutcome,
+} from "./selection-resolution-outcome";
+
+type SelectionResolutionViewerIdentity = Pick<
+  ViewerDocumentIdentityResolver,
+  "backendDocumentIdForViewerId" | "openViewerDocumentIdForBackendId"
+>;
 
 interface UseSelectionResolutionOptions {
   apiUrl: string;
   clearPendingSelectionForDocument: (
-    identity: ClearPendingSelectionDocumentIdentity,
+    identity: SelectionDocumentIdentity,
   ) => void;
   clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   highlightOpenDocumentRegions: (
@@ -44,41 +48,12 @@ interface UseSelectionResolutionOptions {
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   viewerState: ViewerState;
   getViewerDocuments: () => ViewerState["documents"];
-  viewerIdentity: ViewerDocumentIdentityResolver;
+  viewerIdentity: SelectionResolutionViewerIdentity;
 }
 
-interface SelectionRequestIdentity {
-  backendDocumentId: string | null;
-  viewerDocumentId: string;
-}
-
-interface ActiveSelectionResolution {
-  apiUrl: string;
+interface ActiveSelectionRequest {
   controller: AbortController;
-  identity: SelectionRequestIdentity;
-}
-
-function normalizedText(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0
-    ? value.trim()
-    : null;
-}
-
-function selectionRequestMatchesDocument(
-  request: SelectionRequestIdentity,
-  target: SelectionRequestIdentity,
-): boolean {
-  if (
-    target.viewerDocumentId &&
-    request.viewerDocumentId === target.viewerDocumentId
-  ) {
-    return true;
-  }
-
-  return Boolean(
-    target.backendDocumentId &&
-    request.backendDocumentId === target.backendDocumentId,
-  );
+  identity: SelectionDocumentIdentity;
 }
 
 export function useSelectionResolution({
@@ -91,26 +66,17 @@ export function useSelectionResolution({
   viewerIdentity,
   viewerState,
 }: UseSelectionResolutionOptions) {
-  const apiUrlRef = useRef(apiUrl);
-  const activeSelectionResolutionRef =
-    useRef<ActiveSelectionResolution | null>(null);
+  const activeSelectionRequestRef =
+    useRef<ActiveSelectionRequest | null>(null);
 
   const documentIdentityForViewerDocumentId = useCallback(
-    (documentId: string): SelectionRequestIdentity => {
-      const viewerDocumentId = normalizedText(documentId);
-
-      return {
-        backendDocumentId: viewerDocumentId
-          ? viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId)
-          : null,
-        viewerDocumentId: viewerDocumentId ?? documentId,
-      };
-    },
+    (documentId: string): SelectionDocumentIdentity =>
+      selectionDocumentIdentityForViewerId(documentId, viewerIdentity),
     [viewerIdentity],
   );
 
   const isSelectionDocumentOpen = useCallback(
-    (identity: SelectionRequestIdentity) => {
+    (identity: SelectionDocumentIdentity) => {
       const viewerDocumentOpen = viewerState.openDocumentIds.includes(
         identity.viewerDocumentId,
       );
@@ -125,78 +91,126 @@ export function useSelectionResolution({
     [viewerIdentity, viewerState],
   );
 
-  const cancelActiveSelectionResolution = useCallback(() => {
-    const activeResolution = activeSelectionResolutionRef.current;
-    if (!activeResolution) {
-      return;
-    }
-    activeResolution.controller.abort();
-    activeSelectionResolutionRef.current = null;
-  }, []);
-
-  const cancelActiveSelectionResolutionForDocument = useCallback(
-    (identity: SelectionRequestIdentity) => {
-      const activeResolution = activeSelectionResolutionRef.current;
-      if (
-        activeResolution &&
-        selectionRequestMatchesDocument(activeResolution.identity, identity)
-      ) {
-        cancelActiveSelectionResolution();
-      }
+  const clearSelectionArtifacts = useCallback(
+    (identity: SelectionDocumentIdentity) => {
+      clearDocumentHighlights({
+        type: "viewer",
+        viewerDocumentId: identity.viewerDocumentId,
+      });
+      clearPendingSelectionForDocument(identity);
     },
-    [cancelActiveSelectionResolution],
+    [clearDocumentHighlights, clearPendingSelectionForDocument],
   );
 
-  const beginSelectionResolution = useCallback(
-    (identity: SelectionRequestIdentity): ActiveSelectionResolution => {
-      cancelActiveSelectionResolution();
-      const operation = {
-        apiUrl,
+  const cancelActiveRequest = useCallback(() => {
+    const activeRequest = activeSelectionRequestRef.current;
+    if (!activeRequest) {
+      return;
+    }
+    activeRequest.controller.abort();
+    activeSelectionRequestRef.current = null;
+  }, []);
+
+  const cancelActiveRequestForDocument = useCallback(
+    (identity: SelectionDocumentIdentity) => {
+      const activeRequest = activeSelectionRequestRef.current;
+      if (
+        activeRequest &&
+        selectionDocumentIdentitiesMatch(activeRequest.identity, identity)
+      ) {
+        cancelActiveRequest();
+      }
+    },
+    [cancelActiveRequest],
+  );
+
+  const startSelectionRequest = useCallback(
+    (identity: SelectionDocumentIdentity): ActiveSelectionRequest => {
+      cancelActiveRequest();
+      const request = {
         controller: new AbortController(),
         identity,
       };
-      activeSelectionResolutionRef.current = operation;
-      return operation;
+      activeSelectionRequestRef.current = request;
+      return request;
     },
-    [apiUrl, cancelActiveSelectionResolution],
+    [cancelActiveRequest],
   );
 
-  const isCurrentResolution = useCallback(
-    (operation: ActiveSelectionResolution) =>
-      activeSelectionResolutionRef.current === operation &&
-      !operation.controller.signal.aborted &&
-      isSelectionDocumentOpen(operation.identity),
+  const isCurrentRequest = useCallback(
+    (request: ActiveSelectionRequest) =>
+      activeSelectionRequestRef.current === request &&
+      isSelectionDocumentOpen(request.identity),
     [isSelectionDocumentOpen],
   );
 
-  useEffect(() => {
-    if (apiUrlRef.current === apiUrl) {
-      return;
+  const finishRequest = useCallback((request: ActiveSelectionRequest) => {
+    if (activeSelectionRequestRef.current === request) {
+      activeSelectionRequestRef.current = null;
     }
-    apiUrlRef.current = apiUrl;
-    cancelActiveSelectionResolution();
-  }, [apiUrl, cancelActiveSelectionResolution]);
+  }, []);
+
+  const applyResolutionOutcome = useCallback(
+    (request: ActiveSelectionRequest, outcome: SelectionResolutionOutcome) => {
+      if (!isCurrentRequest(request)) {
+        return;
+      }
+
+      if (outcome.highlightRegions !== null) {
+        highlightOpenDocumentRegions(
+          request.identity.viewerDocumentId,
+          outcome.highlightRegions,
+        );
+      } else {
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId: request.identity.viewerDocumentId,
+        });
+      }
+
+      setPendingSelection(outcome.pendingSelection);
+      if (outcome.fallbackError !== null) {
+        logApiError("Selection resolution failed", outcome.fallbackError);
+        toast.error("Selection resolution failed", {
+          description:
+            "Using raw PDF text because OCR or alignment is unavailable.",
+        });
+      }
+      finishRequest(request);
+    },
+    [
+      clearDocumentHighlights,
+      finishRequest,
+      highlightOpenDocumentRegions,
+      isCurrentRequest,
+      setPendingSelection,
+    ],
+  );
 
   useEffect(() => {
-    const activeResolution = activeSelectionResolutionRef.current;
-    if (!activeResolution) {
+    cancelActiveRequest();
+  }, [apiUrl, cancelActiveRequest]);
+
+  useEffect(() => {
+    const activeRequest = activeSelectionRequestRef.current;
+    if (!activeRequest) {
       return;
     }
 
-    if (!isSelectionDocumentOpen(activeResolution.identity)) {
-      cancelActiveSelectionResolution();
+    if (!isSelectionDocumentOpen(activeRequest.identity)) {
+      cancelActiveRequest();
     }
   }, [
-    cancelActiveSelectionResolution,
+    cancelActiveRequest,
     isSelectionDocumentOpen,
     viewerState,
   ]);
 
   useEffect(
     () => () => {
-      cancelActiveSelectionResolution();
+      cancelActiveRequest();
     },
-    [cancelActiveSelectionResolution],
+    [cancelActiveRequest],
   );
 
   const syncPendingSelection = useCallback(
@@ -204,24 +218,16 @@ export function useSelectionResolution({
       const identity = documentIdentityForViewerDocumentId(documentId);
 
       if (!hasSelection) {
-        cancelActiveSelectionResolutionForDocument(identity);
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId: identity.viewerDocumentId,
-        });
-        clearPendingSelectionForDocument(identity);
+        cancelActiveRequestForDocument(identity);
+        clearSelectionArtifacts(identity);
         return;
       }
 
-      const operation = beginSelectionResolution(identity);
+      const request = startSelectionRequest(identity);
 
       if (!reader) {
-        cancelActiveSelectionResolution();
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId: identity.viewerDocumentId,
-        });
-        clearPendingSelectionForDocument(identity);
+        clearSelectionArtifacts(identity);
+        finishRequest(request);
         return;
       }
 
@@ -231,170 +237,97 @@ export function useSelectionResolution({
         formattedSelections = reader.getFormattedSelection();
         textSegments = await reader.getSelectedText();
       } catch {
-        if (isCurrentResolution(operation)) {
-          cancelActiveSelectionResolution();
-          clearDocumentHighlights({
-            type: "viewer",
-            viewerDocumentId: operation.identity.viewerDocumentId,
-          });
-          clearPendingSelectionForDocument(operation.identity);
+        if (isCurrentRequest(request)) {
+          clearSelectionArtifacts(request.identity);
+          finishRequest(request);
         }
         return;
       }
 
-      if (!isCurrentResolution(operation)) {
+      if (!isCurrentRequest(request)) {
         return;
       }
 
       let rawSelection: PendingSelection | null;
       try {
         rawSelection = buildPendingSelectionFromEmbedPdf(
-          operation.identity.viewerDocumentId,
+          request.identity.viewerDocumentId,
           formattedSelections,
           textSegments,
-          getViewerDocuments()[operation.identity.viewerDocumentId]?.name,
+          getViewerDocuments()[request.identity.viewerDocumentId]?.name,
         );
       } catch {
-        if (isCurrentResolution(operation)) {
-          cancelActiveSelectionResolution();
-          clearDocumentHighlights({
-            type: "viewer",
-            viewerDocumentId: operation.identity.viewerDocumentId,
-          });
-          clearPendingSelectionForDocument(operation.identity);
-        }
+        clearSelectionArtifacts(request.identity);
+        finishRequest(request);
         return;
       }
 
       if (!rawSelection) {
-        if (!isCurrentResolution(operation)) {
-          return;
-        }
-        cancelActiveSelectionResolution();
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId: operation.identity.viewerDocumentId,
-        });
-        clearPendingSelectionForDocument(operation.identity);
+        clearSelectionArtifacts(request.identity);
+        finishRequest(request);
         return;
       }
 
-      if (!isCurrentResolution(operation)) {
-        return;
-      }
-
-      const backendDocumentId = operation.identity.backendDocumentId;
+      const backendDocumentId = request.identity.backendDocumentId;
       if (!backendDocumentId) {
         clearDocumentHighlights({
           type: "viewer",
-          viewerDocumentId: operation.identity.viewerDocumentId,
+          viewerDocumentId: request.identity.viewerDocumentId,
         });
-        setPendingSelection((current) => {
-          if (!isCurrentResolution(operation)) {
-            return current;
-          }
-          return rawSelection;
-        });
+        setPendingSelection(rawSelection);
+        finishRequest(request);
         return;
       }
-
-      const applyResolutionFailureFallback = (error: unknown) => {
-        if (!isCurrentResolution(operation)) {
-          return;
-        }
-
-        logApiError("Selection resolution failed", error);
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId: operation.identity.viewerDocumentId,
-        });
-        setPendingSelection((current) => {
-          if (!isCurrentResolution(operation)) {
-            return current;
-          }
-          return pendingSelectionFromResolutionFailure(
-            rawSelection,
-            backendDocumentId,
-          );
-        });
-        toast.error("Selection resolution failed", {
-          description:
-            "Using raw PDF text because OCR or alignment is unavailable.",
-        });
-      };
 
       let resolved: Awaited<ReturnType<typeof resolveDocumentSelection>>;
       try {
         resolved = await resolveDocumentSelection(
-          operation.apiUrl,
+          apiUrl,
           backendDocumentId,
           {
             pages: rawSelection.pages,
             text: rawSelection.text,
           },
-          { signal: operation.controller.signal },
+          { signal: request.controller.signal },
         );
       } catch (error) {
-        if (!isCurrentResolution(operation)) {
-          return;
+        if (isCurrentRequest(request)) {
+          applyResolutionOutcome(
+            request,
+            selectionResolutionFailureOutcome(
+              rawSelection,
+              backendDocumentId,
+              error,
+            ),
+          );
         }
-        applyResolutionFailureFallback(error);
         return;
       }
 
-      if (!isCurrentResolution(operation)) {
+      if (!isCurrentRequest(request)) {
         return;
       }
 
-      let resolvedSelection: PendingSelection;
-      try {
-        resolvedSelection = pendingSelectionFromResolvedSelection(
+      applyResolutionOutcome(
+        request,
+        selectionResolutionSuccessOutcome(
           rawSelection,
           backendDocumentId,
           resolved,
-        );
-      } catch (error) {
-        if (!isPendingSelectionValidationError(error)) {
-          throw error;
-        }
-        applyResolutionFailureFallback(error);
-        return;
-      }
-
-      if (!isCurrentResolution(operation)) {
-        return;
-      }
-
-      if (resolved.selection_expansion) {
-        highlightOpenDocumentRegions(
-          operation.identity.viewerDocumentId,
-          normalizeRegions(resolved.line_regions),
-        );
-      } else {
-        clearDocumentHighlights({
-          type: "viewer",
-          viewerDocumentId: operation.identity.viewerDocumentId,
-        });
-      }
-
-      setPendingSelection((current) => {
-        if (!isCurrentResolution(operation)) {
-          return current;
-        }
-        return resolvedSelection;
-      });
+        ),
+      );
     },
     [
+      applyResolutionOutcome,
       apiUrl,
-      beginSelectionResolution,
-      cancelActiveSelectionResolution,
-      cancelActiveSelectionResolutionForDocument,
       clearDocumentHighlights,
-      clearPendingSelectionForDocument,
+      clearSelectionArtifacts,
+      cancelActiveRequestForDocument,
       documentIdentityForViewerDocumentId,
-      highlightOpenDocumentRegions,
-      isCurrentResolution,
+      finishRequest,
+      isCurrentRequest,
       setPendingSelection,
+      startSelectionRequest,
       getViewerDocuments,
     ],
   );
