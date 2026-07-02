@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createElement, useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
@@ -236,8 +237,18 @@ function cloneHighlightRegions(
   return regions.map(cloneHighlightRegion);
 }
 
+function createSelectionTestQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false },
+    },
+  });
+}
+
 export function createSelectionHarness({
   apiUrl = "http://api.test",
+  highlightOpenDocumentRegionsError = null,
   highlightOpenDocumentRegionsResult = true,
   initialPendingSelection = null,
   localUploadBackendDocumentIds = { "viewer-doc": "backend-doc" },
@@ -251,6 +262,7 @@ export function createSelectionHarness({
   },
 }: {
   apiUrl?: string;
+  highlightOpenDocumentRegionsError?: unknown;
   highlightOpenDocumentRegionsResult?: boolean;
   initialPendingSelection?: PendingSelection | null;
   localUploadBackendDocumentIds?: Record<string, string>;
@@ -281,6 +293,7 @@ export function createSelectionHarness({
   let currentLocalUploadBackendDocumentIds = localUploadBackendDocumentIds;
   let currentOpenDocumentIds = openDocumentIds ?? Object.keys(viewerDocuments);
   let controls: SelectionControls | null = null;
+  const queryClient = createSelectionTestQueryClient();
 
   function Harness() {
     const {
@@ -311,7 +324,24 @@ export function createSelectionHarness({
         return true;
       },
       highlightOpenDocumentRegions: (documentId, regions) => {
+        if (highlightOpenDocumentRegionsError) {
+          highlightEvents.push({
+            documentId,
+            regions: cloneHighlightRegions(regions),
+            type: "highlight",
+          });
+          throw highlightOpenDocumentRegionsError;
+        }
         if (!highlightOpenDocumentRegionsResult) {
+          highlightEvents.push({
+            documentId,
+            regions: cloneHighlightRegions(regions),
+            type: "highlight",
+          });
+          highlightEvents.push({
+            target: { type: "viewer", viewerDocumentId: documentId },
+            type: "clear",
+          });
           return false;
         }
         highlightEvents.push({
@@ -346,7 +376,11 @@ export function createSelectionHarness({
   }
 
   const renderResult = render(
-    createElement(SelectionProvider, null, createElement(Harness)),
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(SelectionProvider, null, createElement(Harness)),
+    ),
   );
   assert.ok(controls);
 
@@ -409,7 +443,11 @@ export function createSelectionHarness({
         options.openDocumentIds ?? currentOpenDocumentIds;
       act(() => {
         renderResult.rerender(
-          createElement(SelectionProvider, null, createElement(Harness)),
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(SelectionProvider, null, createElement(Harness)),
+          ),
         );
       });
       assert.ok(controls);
@@ -428,6 +466,7 @@ export function createSelectionHarness({
       act(() => {
         renderResult.unmount();
       });
+      queryClient.clear();
     },
   };
 }

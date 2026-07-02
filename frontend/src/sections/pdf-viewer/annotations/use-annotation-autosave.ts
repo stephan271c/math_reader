@@ -182,8 +182,9 @@ export function useAnnotationAutosave({
       let canceledOrStale = false;
 
       try {
+        throwIfNotCurrent(isCurrent);
         await withTransientHighlightsSuspended({
-          assertCanSuspend: () => throwIfNotCurrent(isCurrent),
+          isCurrent,
           run: async () => {
             const file = await saveAnnotatedPdfForViewerDocument({
               autosaveHandle,
@@ -206,7 +207,6 @@ export function useAnnotationAutosave({
 
             savedCurrentAttempt = true;
           },
-          shouldRestore: isCurrent,
           viewerDocumentId,
         });
       } catch (error) {

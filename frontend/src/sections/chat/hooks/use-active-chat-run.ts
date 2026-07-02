@@ -14,10 +14,12 @@ export type ActiveThreadChatRun = {
   scope: ThreadChatRunScope;
   controller: AbortController;
   error: Error | null;
+  stopNavigatesToNoThread?: boolean;
   stopRestoreText?: string;
 };
 
 type StartChatRunOptions = {
+  stopNavigatesToNoThread?: boolean;
   stopRestoreText?: string;
 };
 
@@ -76,6 +78,18 @@ export function useActiveChatRun({
     [writeActiveRun],
   );
 
+  const abortCurrentRunUnlessScope = useCallback(
+    (scope: ChatRunScope) => {
+      const currentRun = activeRunRef.current;
+      if (!currentRun || sameChatRunScope(currentRun.scope, scope)) {
+        return;
+      }
+      currentRun.controller.abort();
+      writeActiveRun(null);
+    },
+    [writeActiveRun],
+  );
+
   const startRun = useCallback(
     (
       scope: ThreadChatRunScope,
@@ -90,6 +104,9 @@ export function useActiveChatRun({
         controller: new AbortController(),
         error: null,
         scope,
+        ...(options.stopNavigatesToNoThread !== undefined
+          ? { stopNavigatesToNoThread: options.stopNavigatesToNoThread }
+          : {}),
         ...(options.stopRestoreText !== undefined
           ? { stopRestoreText: options.stopRestoreText }
           : {}),
@@ -121,6 +138,8 @@ export function useActiveChatRun({
   );
 
   return {
+    activeRun,
+    abortCurrentRunUnlessScope,
     abortRunForScope,
     failRun,
     finishRun,

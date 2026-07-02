@@ -12,10 +12,6 @@ import {
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
 import { parseDocumentIds, serializeDocumentIds } from "@/lib/chat-scope";
 
-export type ThreadRouteWriteOptions = QueryStateOptions & {
-  beforeCommit?: () => void;
-};
-
 const parseAsDocumentIds = createParser({
   parse: parseDocumentIds,
   serialize: serializeDocumentIds,
@@ -38,16 +34,6 @@ export interface ProjectScopedRouteState {
   threadId?: string | null;
 }
 
-function queryOptionsWithoutBeforeCommit(
-  options: ThreadRouteWriteOptions | undefined,
-): QueryStateOptions | undefined {
-  if (!options) {
-    return undefined;
-  }
-  const { beforeCommit: _beforeCommit, ...queryOptions } = options;
-  return queryOptions;
-}
-
 export function useWorkspaceRouteState() {
   const [routeState, setRouteState] = useQueryStates(workspaceRouteParsers);
   const searchParams = useSearchParams();
@@ -59,13 +45,8 @@ export function useWorkspaceRouteState() {
   );
 
   const setThreadId = useCallback(
-    (nextThreadId: string | null, options?: ThreadRouteWriteOptions) => {
-      options?.beforeCommit?.();
-      return setRouteState(
-        { threadId: nextThreadId },
-        queryOptionsWithoutBeforeCommit(options),
-      );
-    },
+    (nextThreadId: string | null, options?: QueryStateOptions) =>
+      setRouteState({ threadId: nextThreadId }, options),
     [setRouteState],
   );
 

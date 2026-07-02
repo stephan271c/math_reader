@@ -381,9 +381,10 @@ test("citation highlights report owner replace failure without caller-side creat
   assert.equal(lastToast().title, "PDF annotations are still initializing.");
 });
 
-test("citation highlights surface owner failure after partial transient mutation", async () => {
+test("citation highlights surface owner-thrown highlight failure", async () => {
   const toastCount = toast.getToasts().length;
   const documentId = "backend-doc";
+  const ownerError = new Error("incoherent highlight state");
   const activatedDocumentIds: string[] = [];
   const replaceCalls: ReplaceCall[] = [];
   const scrolledDocumentIds: string[] = [];
@@ -409,7 +410,7 @@ test("citation highlights surface owner failure after partial transient mutation
           regionCount: regions.length,
           viewerDocumentId,
         });
-        return false;
+        throw ownerError;
       },
       ensureBackendDocumentOpen: async () => undefined,
       viewerIdentity: createViewerIdentityTestResolver({
@@ -452,4 +453,8 @@ test("citation highlights surface owner failure after partial transient mutation
   assert.deepEqual(scrolledDocumentIds, [documentId]);
   assert.equal(toast.getToasts().length, toastCount + 1);
   assert.equal(lastToast().title, "PDF annotations are still initializing.");
+  assert.equal(
+    lastToast().description,
+    "Please try again after the PDF viewer finishes updating.",
+  );
 });

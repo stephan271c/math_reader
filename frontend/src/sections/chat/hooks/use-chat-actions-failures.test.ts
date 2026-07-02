@@ -168,7 +168,7 @@ test("current-scope anchor failure logs and shows a warning toast", async (t) =>
   assert.equal(toast.getToasts().at(-1)?.title, "Chat anchor was not saved");
 });
 
-test("rerun failure before streaming rolls back the cache", async (t) => {
+test("rerun request failure rolls back the cache", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
   ]);

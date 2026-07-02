@@ -62,15 +62,7 @@ export function useDocumentHighlightActions({
         return false;
       }
 
-      const activated = adapter.activateViewerDocument(viewerDocumentId);
-      if (!activated) {
-        return false;
-      }
-
-      const replaced = replaceDocumentHighlights(viewerDocumentId, regions, {
-        contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
-      });
-      if (!replaced) {
+      const scrollToFirstPage = () => {
         if (firstPageIndex !== undefined) {
           adapter.scrollToPage(
             viewerDocumentId,
@@ -78,17 +70,35 @@ export function useDocumentHighlightActions({
             scrollTargetOptions,
           );
         }
+      };
+
+      const activated = adapter.activateViewerDocument(viewerDocumentId);
+      if (!activated) {
+        return false;
+      }
+
+      let replaced: boolean;
+      try {
+        replaced = replaceDocumentHighlights(viewerDocumentId, regions, {
+          contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
+        });
+      } catch {
+        scrollToFirstPage();
+        toast.error("PDF annotations are still initializing.", {
+          description:
+            "Please try again after the PDF viewer finishes updating.",
+        });
+        return false;
+      }
+      if (!replaced) {
+        scrollToFirstPage();
         toast.error("PDF annotations are still initializing.");
         return false;
       }
 
       if (!regions.length) {
         if (firstPageIndex !== undefined) {
-          adapter.scrollToPage(
-            viewerDocumentId,
-            firstPageIndex,
-            scrollTargetOptions,
-          );
+          scrollToFirstPage();
           toast.warning("No usable highlight geometry was available.");
           return true;
         }
@@ -110,11 +120,7 @@ export function useDocumentHighlightActions({
         };
       }
       if (firstPageIndex !== undefined) {
-        adapter.scrollToPage(
-          viewerDocumentId,
-          firstPageIndex,
-          scrollTargetOptions,
-        );
+        scrollToFirstPage();
       }
       return true;
     },

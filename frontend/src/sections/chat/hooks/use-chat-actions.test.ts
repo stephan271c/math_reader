@@ -120,9 +120,13 @@ test("first submit exposes pending message, creates a thread, and streams into t
   const queryClient = createQueryClient(initialData);
   const createThread = createDeferred<Response>();
   const snapshots: RuntimeSnapshot[] = [];
-  const urlUpdates: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
   let runtimeControls: RuntimeControls | null = null;
-  let threadIdAtStreamRequest: string | null = null;
+  const streamRequests: string[] = [];
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -136,10 +140,7 @@ test("first submit exposes pending message, creates a thread, and streams into t
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
     ) {
-      const latestRoute = urlUpdates.at(-1);
-      threadIdAtStreamRequest = latestRoute
-        ? new URLSearchParams(latestRoute).get("threadId")
-        : null;
+      streamRequests.push(url.pathname);
       return finishedUiStream("assistant-first");
     }
     const defaultResponse = defaultFetchResponse(request);
@@ -163,7 +164,7 @@ test("first submit exposes pending message, creates a thread, and streams into t
       snapshots.push(snapshot);
     },
     onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -213,22 +214,23 @@ test("first submit exposes pending message, creates a thread, and streams into t
       ?.some((thread) => thread.id === "thread-first"),
     true,
   );
-  assert.equal(
-    urlUpdates.some(
-      (searchParams) =>
-        new URLSearchParams(searchParams).get("threadId") === "thread-first",
-    ),
-    true,
-  );
-  assert.equal(threadIdAtStreamRequest, "thread-first");
+  assert.equal(currentSearchParams.get("threadId"), "thread-first");
+  assert.deepEqual(streamRequests, [
+    "/api/v1/chat/threads/thread-first/runs/stream",
+  ]);
 });
 
 test("stop while first-thread creation is pending clears loading and ignores the late thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const createThread = createDeferred<Response>();
+  const restoredTexts: string[] = [];
   const snapshots: RuntimeSnapshot[] = [];
-  const urlUpdates: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
   let runtimeControls: RuntimeControls | null = null;
   const streamRequests: string[] = [];
 
@@ -261,11 +263,14 @@ test("stop while first-thread creation is pending clears loading and ignores the
     onRuntimeControls: (controls) => {
       runtimeControls = controls;
     },
+    onRestoreSubmittedText: (text) => {
+      restoredTexts.push(text);
+    },
     onRuntimeSnapshot: (snapshot) => {
       snapshots.push(snapshot);
     },
     onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -293,8 +298,10 @@ test("stop while first-thread creation is pending clears loading and ignores the
 
   await waitFor(() => {
     assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.equal(snapshots.at(-1)?.error, null);
     assert.deepEqual(snapshots.at(-1)?.messages, []);
   });
+  assert.deepEqual(restoredTexts, ["first prompt"]);
 
   await act(async () => {
     createThread.resolve(
@@ -314,21 +321,20 @@ test("stop while first-thread creation is pending clears loading and ignores the
       ?.some((thread) => thread.id === "thread-late"),
     false,
   );
-  assert.equal(
-    urlUpdates.some(
-      (searchParams) =>
-        new URLSearchParams(searchParams).get("threadId") === "thread-late",
-    ),
-    false,
-  );
+  assert.equal(currentSearchParams.get("threadId"), null);
 });
 
 test("stop during the first concrete stream returns to no-thread and ignores late assistant output", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const streamResponse = createDeferred<Response>();
+  const restoredTexts: string[] = [];
   const snapshots: RuntimeSnapshot[] = [];
-  const urlUpdates: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
   let runtimeControls: RuntimeControls | null = null;
   const streamRequests: string[] = [];
 
@@ -364,11 +370,14 @@ test("stop during the first concrete stream returns to no-thread and ignores lat
     onRuntimeControls: (controls) => {
       runtimeControls = controls;
     },
+    onRestoreSubmittedText: (text) => {
+      restoredTexts.push(text);
+    },
     onRuntimeSnapshot: (snapshot) => {
       snapshots.push(snapshot);
     },
     onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -387,13 +396,7 @@ test("stop during the first concrete stream returns to no-thread and ignores lat
       "/api/v1/chat/threads/thread-first/runs/stream",
     ]);
     assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.equal(
-      urlUpdates.some(
-        (searchParams) =>
-          new URLSearchParams(searchParams).get("threadId") === "thread-first",
-      ),
-      true,
-    );
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
   });
 
   await act(async () => {
@@ -402,15 +405,11 @@ test("stop during the first concrete stream returns to no-thread and ignores lat
 
   await waitFor(() => {
     assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.equal(snapshots.at(-1)?.error, null);
     assert.deepEqual(snapshots.at(-1)?.messages, []);
-    assert.equal(
-      urlUpdates.some(
-        (searchParams) =>
-          new URLSearchParams(searchParams).get("threadId") === null,
-      ),
-      true,
-    );
+    assert.equal(currentSearchParams.get("threadId"), null);
   });
+  assert.deepEqual(restoredTexts, ["first prompt"]);
 
   await act(async () => {
     streamResponse.resolve(finishedUiStream("assistant-late"));

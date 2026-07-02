@@ -61,10 +61,7 @@ export type UseChatActionsOptions = {
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
   threadId: string | null;
-  setThreadId: (
-    threadId: string | null,
-    options?: { beforeCommit?: () => void },
-  ) => Promise<unknown>;
+  setThreadId: (threadId: string | null) => Promise<unknown>;
 };
 
 type NoThreadChatRunScope = ChatRunScope & { threadId: null };
@@ -77,15 +74,9 @@ type FirstThreadDraft = {
   scope: NoThreadChatRunScope;
 };
 
-type PendingFirstThreadRouteWrite = {
+type CurrentFirstThreadConcreteScope = {
   requestId: string;
-  selectingThreadId: string;
-  restoreToThreadId: string | null;
-};
-
-type FirstThreadRouteCommit = {
-  fromThreadId: string | null;
-  routeWrite: PendingFirstThreadRouteWrite;
+  scope: ThreadChatRunScope;
 };
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -106,23 +97,21 @@ export function useChatActions({
   const messagesQuery = useThreadMessages(apiUrl, threadId ?? "", {
     enabled: Boolean(threadId),
   });
-  const { createAnchorForSubmittedMessage } = useChatAnchorActions({
-    visibleScope,
-  });
   const [firstThreadDraft, setFirstThreadDraft] =
     useState<FirstThreadDraft | null>(null);
   const firstThreadDraftRef = useLatestRef(firstThreadDraft);
   const currentFirstThreadRequestIdRef = useRef<string | null>(null);
   const firstThreadCreateControllerRef = useRef<AbortController | null>(null);
-  const pendingFirstThreadRouteWriteRef =
-    useRef<PendingFirstThreadRouteWrite | null>(null);
-  const firstThreadRouteCommitRef = useRef<FirstThreadRouteCommit | null>(null);
+  const currentFirstThreadConcreteScopeRef =
+    useRef<CurrentFirstThreadConcreteScope | null>(null);
   const firstThreadRequestSequenceRef = useRef(0);
   const firstThreadSubmittedTextRef = useRef<string | null>(null);
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
   const {
+    activeRun,
+    abortCurrentRunUnlessScope,
     abortRunForScope,
     failRun,
     finishRun,
@@ -130,6 +119,22 @@ export function useChatActions({
     startRun,
     visibleRun,
   } = useActiveChatRun({ visibleScope });
+  const { createAnchorForSubmittedMessage } = useChatAnchorActions({
+    isSubmittedScopeCurrent: (scope) => {
+      if (sameChatRunScope(visibleScopeRef.current, scope)) {
+        return true;
+      }
+
+      const currentFirstThreadScope = currentFirstThreadConcreteScopeRef.current;
+      return (
+        currentFirstThreadScope !== null &&
+        currentFirstThreadRequestIdRef.current ===
+          currentFirstThreadScope.requestId &&
+        sameChatRunScope(currentFirstThreadScope.scope, scope)
+      );
+    },
+    visibleScope,
+  });
 
   const messages = useMemo(() => {
     if (threadId) {
@@ -168,13 +173,8 @@ export function useChatActions({
       currentFirstThreadRequestIdRef.current = null;
       firstThreadCreateControllerRef.current?.abort();
       firstThreadCreateControllerRef.current = null;
-      if (pendingFirstThreadRouteWriteRef.current?.requestId === requestId) {
-        pendingFirstThreadRouteWriteRef.current = null;
-      }
-      if (
-        firstThreadRouteCommitRef.current?.routeWrite.requestId === requestId
-      ) {
-        firstThreadRouteCommitRef.current = null;
+      if (currentFirstThreadConcreteScopeRef.current?.requestId === requestId) {
+        currentFirstThreadConcreteScopeRef.current = null;
       }
       firstThreadSubmittedTextRef.current = null;
       if (clearDraft) {
@@ -187,6 +187,17 @@ export function useChatActions({
     [],
   );
 
+  const requestThreadNavigation = useCallback(
+    (nextThreadId: string | null) => {
+      try {
+        void setThreadId(nextThreadId).catch(() => {});
+      } catch {
+        // Navigation cancellation should not surface as a chat failure.
+      }
+    },
+    [setThreadId],
+  );
+
   const runStream = useCallback(
     async (options: {
       context: ChatRunContext;
@@ -196,7 +207,7 @@ export function useChatActions({
     }) => {
       const { context, request, rollbackMessages, run } = options;
       if (!isRunCurrent(run)) {
-        return;
+        return null;
       }
       const { apiUrl, projectId, threadId } = run.scope;
 
@@ -214,13 +225,15 @@ export function useChatActions({
           threadId,
         });
         finishRun(run);
+        return null;
       } catch (error) {
         if (!isRunCurrent(run)) {
-          return;
+          return null;
         }
         const nextError = toError(error);
         logApiError("Chat request failed", error);
         failRun(run, nextError);
+        return nextError;
       }
     },
     [failRun, finishRun, isRunCurrent, queryClient],
@@ -236,34 +249,6 @@ export function useChatActions({
         return;
       }
 
-      const routeCommit = firstThreadRouteCommitRef.current;
-      const isFirstThreadSetterLanding =
-        routeCommit !== null &&
-        cleanupScope.apiUrl === currentScope.apiUrl &&
-        cleanupScope.projectId === currentScope.projectId &&
-        cleanupScope.threadId === routeCommit.fromThreadId &&
-        currentScope.threadId === routeCommit.routeWrite.selectingThreadId;
-      if (isFirstThreadSetterLanding) {
-        firstThreadRouteCommitRef.current = null;
-        return;
-      }
-      if (routeCommit !== null) {
-        firstThreadRouteCommitRef.current = null;
-      }
-
-      const pendingRouteWrite = pendingFirstThreadRouteWriteRef.current;
-      if (
-        pendingRouteWrite !== null &&
-        cleanupScope.apiUrl === currentScope.apiUrl &&
-        cleanupScope.projectId === currentScope.projectId &&
-        cleanupScope.threadId === pendingRouteWrite.selectingThreadId &&
-        currentScope.threadId !== pendingRouteWrite.selectingThreadId
-      ) {
-        clearFirstThreadRequest(pendingRouteWrite.requestId, {
-          clearDraft: true,
-        });
-      }
-
       if (
         cleanupScope.apiUrl !== currentScope.apiUrl ||
         cleanupScope.projectId !== currentScope.projectId
@@ -271,24 +256,24 @@ export function useChatActions({
         pdfContextSnapshots.clear();
       }
 
-      abortRunForScope(cleanupScope);
+      abortCurrentRunUnlessScope(currentScope);
 
-      const requestId = currentFirstThreadRequestIdRef.current;
-      if (!requestId) {
+      const currentDraft = firstThreadDraftRef.current;
+      if (!currentDraft || !sameChatRunScope(currentDraft.scope, cleanupScope)) {
         return;
       }
 
-      const currentDraft = firstThreadDraftRef.current;
-      const isLeavingDraftScope =
-        currentDraft?.requestId === requestId &&
-        sameChatRunScope(currentDraft.scope, cleanupScope);
-
-      if (isLeavingDraftScope) {
-        clearFirstThreadRequest(requestId, { clearDraft: true });
+      if (currentFirstThreadRequestIdRef.current === currentDraft.requestId) {
+        clearFirstThreadRequest(currentDraft.requestId, { clearDraft: true });
+        return;
       }
+
+      setFirstThreadDraft((draft) =>
+        draft?.requestId === currentDraft.requestId ? null : draft,
+      );
     };
   }, [
-    abortRunForScope,
+    abortCurrentRunUnlessScope,
     clearFirstThreadRequest,
     firstThreadDraftRef,
     visibleScope,
@@ -296,18 +281,22 @@ export function useChatActions({
   ]);
 
   const stop = useCallback(() => {
-    const runToStop = visibleRun;
+    const runToStop = visibleRun ?? activeRun;
     const requestId = currentFirstThreadRequestIdRef.current;
 
-    abortRunForScope(visibleScope);
-
     if (runToStop?.stopRestoreText !== undefined) {
+      abortRunForScope(runToStop.scope);
+      if (requestId) {
+        clearFirstThreadRequest(requestId, { clearDraft: true });
+      }
       onRestoreSubmittedText?.(runToStop.stopRestoreText);
-      if (sameChatRunScope(runToStop.scope, visibleScope)) {
-        void setThreadId(null);
+      if (runToStop.stopNavigatesToNoThread) {
+        requestThreadNavigation(null);
       }
       return;
     }
+
+    abortRunForScope(visibleScope);
 
     if (!requestId) {
       return;
@@ -320,34 +309,16 @@ export function useChatActions({
 
     clearFirstThreadRequest(requestId, { clearDraft: true });
     onRestoreSubmittedText?.(submittedText);
-    void setThreadId(null);
+    requestThreadNavigation(null);
   }, [
+    activeRun,
     abortRunForScope,
     clearFirstThreadRequest,
     onRestoreSubmittedText,
-    setThreadId,
+    requestThreadNavigation,
     visibleRun,
     visibleScope,
   ]);
-
-  const supersedePendingFirstThreadBeforeConcreteRun = useCallback(
-    (runScope: ThreadChatRunScope) => {
-      const pendingRequestId = currentFirstThreadRequestIdRef.current;
-      if (!pendingRequestId) {
-        return;
-      }
-
-      const pendingRouteWrite = pendingFirstThreadRouteWriteRef.current;
-      if (
-        pendingRouteWrite?.requestId === pendingRequestId &&
-        pendingRouteWrite.selectingThreadId === runScope.threadId
-      ) {
-        pendingRouteWrite.restoreToThreadId = runScope.threadId;
-      }
-      clearFirstThreadRequest(pendingRequestId, { clearDraft: true });
-    },
-    [clearFirstThreadRequest],
-  );
 
   const submit = useCallback(
     (humanMessage: Message, context: ChatRunContext) => {
@@ -366,8 +337,9 @@ export function useChatActions({
 
       if (threadId) {
         const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
-        supersedePendingFirstThreadBeforeConcreteRun(runScope);
-        const run = startRun(runScope);
+        const run = startRun(runScope, {
+          stopRestoreText: submitPlan.trimmedMessage,
+        });
         patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
           appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
         );
@@ -404,6 +376,9 @@ export function useChatActions({
         threadId: null,
       };
 
+      if (currentFirstThreadRequestIdRef.current !== null) {
+        requestThreadNavigation(null);
+      }
       firstThreadCreateControllerRef.current?.abort();
       const createController = new AbortController();
       const requestId = String(++firstThreadRequestSequenceRef.current);
@@ -459,102 +434,18 @@ export function useChatActions({
             projectId,
             threadId: thread.id,
           };
-          const pendingRouteWrite: PendingFirstThreadRouteWrite = {
+          currentFirstThreadConcreteScopeRef.current = {
             requestId,
-            restoreToThreadId: visibleScopeRef.current.threadId,
-            selectingThreadId: thread.id,
-          };
-          let routeCommit: FirstThreadRouteCommit | null = null;
-
-          const restoreCommittedRouteWrite = async () => {
-            if (!routeCommit) {
-              return;
-            }
-            const latestScope = visibleScopeRef.current;
-            const restoreToThreadId = routeCommit.routeWrite.restoreToThreadId;
-            if (
-              latestScope.apiUrl !== threadScope.apiUrl ||
-              latestScope.projectId !== threadScope.projectId ||
-              latestScope.threadId !== threadScope.threadId ||
-              restoreToThreadId === threadScope.threadId
-            ) {
-              return;
-            }
-            try {
-              await setThreadId(restoreToThreadId);
-            } catch {
-              // A stale first-submit route repair should not surface an error.
-            }
+            scope: threadScope,
           };
 
-          let routeSelectionError: unknown = null;
-          pendingFirstThreadRouteWriteRef.current = pendingRouteWrite;
-          try {
-            await setThreadId(thread.id, {
-              beforeCommit: () => {
-                const fromThreadId = visibleScopeRef.current.threadId;
-                pendingRouteWrite.restoreToThreadId = fromThreadId;
-                routeCommit = {
-                  fromThreadId,
-                  routeWrite: pendingRouteWrite,
-                };
-                firstThreadRouteCommitRef.current = routeCommit;
-              },
-            });
-          } catch (error) {
-            routeSelectionError = error;
-          }
-          if (
-            pendingFirstThreadRouteWriteRef.current === pendingRouteWrite
-          ) {
-            pendingFirstThreadRouteWriteRef.current = null;
-          }
-
-          if (routeSelectionError !== null) {
-            if (currentFirstThreadRequestIdRef.current !== requestId) {
-              await restoreCommittedRouteWrite();
-              return;
-            }
-
-            clearFirstThreadRequest(requestId, { clearDraft: false });
-            await restoreCommittedRouteWrite();
-            if (sameChatRunScope(visibleScopeRef.current, runScope)) {
-              const nextError = toError(routeSelectionError);
-              setFirstThreadDraft((currentDraft) =>
-                currentDraft?.requestId === requestId
-                  ? {
-                      ...currentDraft,
-                      error: nextError,
-                      isLoading: false,
-                    }
-                  : currentDraft,
-              );
-            }
-            return;
-          }
-
-          if (
-            currentFirstThreadRequestIdRef.current !== requestId ||
-            createController.signal.aborted
-          ) {
-            await restoreCommittedRouteWrite();
-            return;
-          }
-
-          if (!sameChatRunScope(visibleScopeRef.current, threadScope)) {
-            clearFirstThreadRequest(requestId, { clearDraft: true });
-            await restoreCommittedRouteWrite();
-            return;
-          }
+          requestThreadNavigation(thread.id);
 
           const submittedText = firstThreadSubmittedTextRef.current;
-          clearFirstThreadRequest(requestId, { clearDraft: false });
           const threadRun = startRun(threadScope, {
+            stopNavigatesToNoThread: true,
             ...(submittedText ? { stopRestoreText: submittedText } : {}),
           });
-          setFirstThreadDraft((currentDraft) =>
-            currentDraft?.requestId === requestId ? null : currentDraft,
-          );
           if (
             submitAnchor &&
             isRunCurrent(threadRun) &&
@@ -565,7 +456,7 @@ export function useChatActions({
               submitAnchor,
             });
           }
-          await runStream({
+          const streamError = await runStream({
             context,
             request: (nextContext, signal) =>
               streamChatRun(
@@ -578,6 +469,16 @@ export function useChatActions({
               ),
             run: threadRun,
           });
+          if (
+            currentFirstThreadRequestIdRef.current === requestId &&
+            sameChatRunScope(visibleScopeRef.current, runScope)
+          ) {
+            setFirstThreadDraft((currentDraft) =>
+              currentDraft?.requestId === requestId
+                ? { ...currentDraft, error: streamError, isLoading: false }
+                : currentDraft,
+            );
+          }
         } catch (error) {
           if (isAbortError(error)) {
             clearFirstThreadRequest(requestId, { clearDraft: true });
@@ -611,10 +512,9 @@ export function useChatActions({
       isRunCurrent,
       projectId,
       queryClient,
+      requestThreadNavigation,
       runStream,
-      setThreadId,
       startRun,
-      supersedePendingFirstThreadBeforeConcreteRun,
       threadId,
       visibleScopeRef,
     ],
@@ -626,7 +526,6 @@ export function useChatActions({
 
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
-      supersedePendingFirstThreadBeforeConcreteRun(runScope);
       const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, rerunPlan.nextMessages);
       void runStream({
@@ -651,7 +550,6 @@ export function useChatActions({
       queryClient,
       runStream,
       startRun,
-      supersedePendingFirstThreadBeforeConcreteRun,
       threadId,
     ],
   );
@@ -662,7 +560,6 @@ export function useChatActions({
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
-      supersedePendingFirstThreadBeforeConcreteRun(runScope);
       const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
       void runStream({
@@ -688,7 +585,6 @@ export function useChatActions({
       queryClient,
       runStream,
       startRun,
-      supersedePendingFirstThreadBeforeConcreteRun,
       threadId,
     ],
   );

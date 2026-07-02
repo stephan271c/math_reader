@@ -1,13 +1,10 @@
 import { type TestContext } from "node:test";
 import {
   createElement,
-  useCallback,
   useEffect,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -65,18 +62,6 @@ export type RuntimeSnapshot = {
   error: Error | null;
   isLoading: boolean;
   messages: Message[];
-};
-
-export type VisibleThreadControls = {
-  showThread: (threadId: string | null) => void;
-};
-
-type ThreadSelectionDelay = (
-  nextThreadId: string | null,
-) => Promise<void> | void;
-
-type ThreadSelectionOptions = {
-  beforeCommit?: () => void;
 };
 
 export function createDeferred<T>(): Deferred<T> {
@@ -305,15 +290,18 @@ function RouteProbe({
 
 function ChatActionsProbe({
   onControls,
+  onRestoreSubmittedText,
   onSnapshot = () => {},
 }: {
   onControls: (controls: RuntimeControls) => void;
+  onRestoreSubmittedText?: (text: string) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
   const { activeProjectId, apiUrl } = useActiveProject();
   const { setThreadId, threadId } = useWorkspaceRouteState();
   const chatActions = useChatActions({
     apiUrl,
+    onRestoreSubmittedText,
     projectId: activeProjectId,
     setThreadId,
     threadId,
@@ -435,135 +423,12 @@ export function createQueryClient(
   return queryClient;
 }
 
-export function renderChatActionsWithVisibleThread({
-  onControls,
-  onRestoreSubmittedText = () => {},
-  onSnapshot = () => {},
-  onVisibleThreadControls = () => {},
-  onVisibleThreadId = () => {},
-  queryClient,
-  rejectThreadSelection,
-  waitBeforeSelection,
-  waitBeforeSelectionSettles,
-}: {
-  onControls: (controls: RuntimeControls) => void;
-  onRestoreSubmittedText?: (text: string) => void;
-  onSnapshot?: (snapshot: RuntimeSnapshot) => void;
-  onVisibleThreadControls?: (controls: VisibleThreadControls) => void;
-  onVisibleThreadId?: (threadId: string | null) => void;
-  queryClient: QueryClient;
-  rejectThreadSelection?: Error;
-  waitBeforeSelection?: ThreadSelectionDelay;
-  waitBeforeSelectionSettles?: ThreadSelectionDelay;
-}) {
-  function Harness() {
-    const [threadId, setThreadIdState] = useState<string | null>(null);
-    const threadIdRef = useRef<string | null>(threadId);
-    const pendingSelectionSettleRef = useRef<{
-      resolve: () => void;
-      threadId: string | null;
-    } | null>(null);
-    threadIdRef.current = threadId;
-
-    useEffect(() => {
-      onVisibleThreadId(threadId);
-      const pendingSelection = pendingSelectionSettleRef.current;
-      if (!pendingSelection || pendingSelection.threadId !== threadId) {
-        return;
-      }
-      pendingSelectionSettleRef.current = null;
-      void Promise.resolve(waitBeforeSelectionSettles?.(threadId)).then(
-        pendingSelection.resolve,
-      );
-    }, [onVisibleThreadId, threadId, waitBeforeSelectionSettles]);
-
-    const setThreadId = useCallback(
-      async (
-        nextThreadId: string | null,
-        options?: ThreadSelectionOptions,
-      ) => {
-        if (rejectThreadSelection) {
-          throw rejectThreadSelection;
-        }
-        await waitBeforeSelection?.(nextThreadId);
-        options?.beforeCommit?.();
-        if (threadIdRef.current !== nextThreadId) {
-          await new Promise<void>((resolve) => {
-            pendingSelectionSettleRef.current = {
-              resolve,
-              threadId: nextThreadId,
-            };
-            flushSync(() => {
-              setThreadIdState(nextThreadId);
-            });
-          });
-        }
-        return true;
-      },
-      [rejectThreadSelection, waitBeforeSelection],
-    );
-
-    const chatActions = useChatActions({
-      apiUrl,
-      onRestoreSubmittedText,
-      projectId: "project-1",
-      setThreadId,
-      threadId,
-    });
-
-    useEffect(() => {
-      onControls({
-        edit: chatActions.edit,
-        rerun: chatActions.rerun,
-        stop: chatActions.stop,
-        submit: chatActions.submit,
-      });
-    }, [
-      chatActions.edit,
-      chatActions.rerun,
-      chatActions.stop,
-      chatActions.submit,
-      onControls,
-    ]);
-
-    useEffect(() => {
-      onVisibleThreadControls({
-        showThread: (nextThreadId) => {
-          void setThreadId(nextThreadId);
-        },
-      });
-    }, [onVisibleThreadControls, setThreadId]);
-
-    useEffect(() => {
-      onSnapshot({
-        error: chatActions.error,
-        isLoading: chatActions.isLoading,
-        messages: chatActions.messages,
-      });
-    }, [
-      chatActions.error,
-      chatActions.isLoading,
-      chatActions.messages,
-      onSnapshot,
-    ]);
-
-    return null;
-  }
-
-  return render(
-    createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(Harness),
-    ),
-  );
-}
-
 export function renderRuntime({
   currentPdfContext = currentPdfContextValue,
   initialData,
   initialSearchParams,
   onRuntimeControls,
+  onRestoreSubmittedText,
   onRuntimeSnapshot,
   onProjectControls = () => {},
   onRouteControls = () => {},
@@ -575,6 +440,7 @@ export function renderRuntime({
   initialData: InitialWorkspaceData;
   initialSearchParams: string;
   onRuntimeControls: (controls: RuntimeControls) => void;
+  onRestoreSubmittedText?: (text: string) => void;
   onRuntimeSnapshot?: (snapshot: RuntimeSnapshot) => void;
   onProjectControls?: (controls: ProjectControls) => void;
   onRouteControls?: (controls: RouteControls) => void;
@@ -599,6 +465,7 @@ export function renderRuntime({
         createElement(RouteProbe, { onControls: onRouteControls }),
         createElement(ChatActionsProbe, {
           onControls: onRuntimeControls,
+          onRestoreSubmittedText,
           onSnapshot: onRuntimeSnapshot,
         }),
       ),

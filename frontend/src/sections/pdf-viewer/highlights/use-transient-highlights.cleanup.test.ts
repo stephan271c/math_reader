@@ -142,76 +142,6 @@ test("closed viewer document clears transient highlight annotations", async () =
   assert.equal(highlightRefs[documentId], undefined);
 });
 
-test("expanded selection highlights keep successful creates tracked after a later create failure", () => {
-  const documentId = "backend-doc";
-  const createdAnnotations: Array<{
-    annotation: { id?: string };
-    documentId: string;
-    pageIndex: number;
-  }> = [];
-  const purgedAnnotations: Array<{
-    annotationId: string;
-    documentId: string;
-    pageIndex: number;
-  }> = [];
-  let controls!: ReturnType<typeof useTransientHighlights>;
-
-  function Harness() {
-    const viewerState = viewerStateFixture(documentId);
-    controls = useTransientHighlights({
-      annotationPort: {
-        createAnnotation: (targetDocumentId, pageIndex, annotation) => {
-          createdAnnotations.push({
-            annotation: annotation as { id?: string },
-            documentId: targetDocumentId,
-            pageIndex,
-          });
-          return createdAnnotations.length === 1;
-        },
-        purgeAnnotation: (targetDocumentId, pageIndex, annotationId) => {
-          purgedAnnotations.push({
-            annotationId,
-            documentId: targetDocumentId,
-            pageIndex,
-          });
-          return true;
-        },
-      },
-      viewerIdentity: createViewerIdentityTestResolver({
-        getViewerState: () => viewerState,
-      }),
-      viewerState,
-    });
-    return null;
-  }
-
-  render(createElement(Harness));
-
-  controls.highlightOpenDocumentRegions(documentId, [
-    { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-    { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-  ]);
-
-  assert.equal(createdAnnotations.length, 2);
-  const trackedRefs = controls.highlightRefs.current[documentId] ?? [];
-  assert.equal(trackedRefs.length, 1);
-  assert.equal(trackedRefs[0].id, createdAnnotations[0].annotation.id);
-
-  controls.clearDocumentHighlights({
-    type: "viewer",
-    viewerDocumentId: documentId,
-  });
-
-  assert.deepEqual(purgedAnnotations, [
-    {
-      annotationId: trackedRefs[0].id,
-      documentId,
-      pageIndex: trackedRefs[0].pageIndex,
-    },
-  ]);
-  assert.equal(controls.highlightRefs.current[documentId], undefined);
-});
-
 test("clearDocumentHighlights attempts all refs and keeps refs whose purge returns false", () => {
   const documentId = "backend-doc";
   const purgedAnnotations: string[] = [];
@@ -361,7 +291,7 @@ test("transient highlight suspension purges before callback and restores after s
       assert.equal(controls.highlightRefs.current[documentId], undefined);
       return "saved";
     },
-    shouldRestore: () => true,
+    isCurrent: () => true,
     viewerDocumentId: documentId,
   });
 
@@ -445,7 +375,7 @@ test("transient highlight suspension restores after callback failure when curren
             controls.highlightRefs.current[documentId] === undefined;
           throw new Error("save failed");
         },
-        shouldRestore: () => true,
+        isCurrent: () => true,
         viewerDocumentId: documentId,
       }),
     /save failed/,
@@ -539,7 +469,7 @@ test("transient highlight suspension restores only missing refs after partial pu
         run: async () => {
           runCalled = true;
         },
-        shouldRestore: () => true,
+        isCurrent: () => true,
         viewerDocumentId: documentId,
       }),
     (error) => {
@@ -649,7 +579,7 @@ test("transient highlight suspension treats false purge as a primary failure", a
         run: async () => {
           runCalled = true;
         },
-        shouldRestore: () => true,
+        isCurrent: () => true,
         viewerDocumentId: documentId,
       }),
     /PDF annotations are still initializing/,
@@ -741,7 +671,7 @@ test("transient highlight suspension preserves purge failure when restore also f
         run: async () => {
           throw new Error("run should not be called after purge failure");
         },
-        shouldRestore: () => true,
+        isCurrent: () => true,
         viewerDocumentId: documentId,
       }),
     (error) => {
@@ -796,7 +726,7 @@ test("transient highlight suspension preserves callback failure when restore als
         run: async () => {
           throw callbackError;
         },
-        shouldRestore: () => true,
+        isCurrent: () => true,
         viewerDocumentId: documentId,
       }),
     (error) => {
@@ -847,7 +777,7 @@ test("transient highlight suspension surfaces restore failure after successful c
     () =>
       controls.withTransientHighlightsSuspended({
         run: async () => "saved",
-        shouldRestore: () => true,
+        isCurrent: () => true,
         viewerDocumentId: documentId,
       }),
     (error) => {
@@ -898,7 +828,7 @@ test("transient highlight suspension skips restore when save is stale", async ()
       callbackObservedEmptyInventory =
         controls.highlightRefs.current[documentId] === undefined;
     },
-    shouldRestore: () => false,
+    isCurrent: () => false,
     viewerDocumentId: documentId,
   });
 
@@ -939,7 +869,7 @@ test("transient highlight suspension does not purge or restore without refs", as
       runCalled = true;
       return "saved";
     },
-    shouldRestore: () => true,
+    isCurrent: () => true,
     viewerDocumentId: documentId,
   });
 

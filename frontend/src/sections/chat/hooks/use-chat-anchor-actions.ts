@@ -41,6 +41,8 @@ type CreateSubmittedChatAnchorVariables = {
   scope: SubmittedChatAnchorScope;
 };
 
+type SubmittedScopeCurrentCheck = (scope: SubmittedChatAnchorScope) => boolean;
+
 function sameVisibleScope(
   left: VisibleChatAnchorScope,
   right: SubmittedChatAnchorScope,
@@ -53,12 +55,26 @@ function sameVisibleScope(
 }
 
 export function useChatAnchorActions({
+  isSubmittedScopeCurrent,
   visibleScope,
 }: {
+  isSubmittedScopeCurrent?: SubmittedScopeCurrentCheck;
   visibleScope: VisibleChatAnchorScope;
 }) {
   const queryClient = useQueryClient();
   const visibleScopeRef = useLatestRef(visibleScope);
+  const isSubmittedScopeCurrentRef = useLatestRef(isSubmittedScopeCurrent);
+
+  const canHandleSubmittedScope = useCallback(
+    (scope: SubmittedChatAnchorScope) => {
+      const customCurrentCheck = isSubmittedScopeCurrentRef.current;
+      if (customCurrentCheck) {
+        return customCurrentCheck(scope);
+      }
+      return sameVisibleScope(visibleScopeRef.current, scope);
+    },
+    [isSubmittedScopeCurrentRef, visibleScopeRef],
+  );
 
   const { isPending: isCreatingAnchor, mutate: createSubmittedAnchor } =
     useMutation<
@@ -69,7 +85,7 @@ export function useChatAnchorActions({
     mutationFn: ({ documentId, payload, scope }) =>
       createDocumentChatAnchor(scope.apiUrl, documentId, payload),
     onError: (error, variables) => {
-      if (!sameVisibleScope(visibleScopeRef.current, variables.scope)) {
+      if (!canHandleSubmittedScope(variables.scope)) {
         return;
       }
       logApiError("Failed to create chat anchor", error);
@@ -78,7 +94,7 @@ export function useChatAnchorActions({
       });
     },
     onSuccess: (anchor, variables) => {
-      if (!sameVisibleScope(visibleScopeRef.current, variables.scope)) {
+      if (!canHandleSubmittedScope(variables.scope)) {
         return;
       }
       if (

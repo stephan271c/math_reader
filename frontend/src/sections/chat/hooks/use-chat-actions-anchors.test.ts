@@ -372,6 +372,128 @@ test("first submit with a PDF selection creates the chat anchor for the new thre
   );
 });
 
+test("first submit caches a PDF anchor for the created thread", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorBodies: unknown[] = [];
+  const streamRequests: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
+  let runtimeControls: RuntimeControls | null = null;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 2, rects: [] }],
+      sentence_indices: [5],
+      source_offsets: { start: 15, end: 35 },
+      text: "pre-route selected text",
+    },
+  };
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorBodies.push(await request.clone().json());
+      return Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first",
+        message_id: "human-first-anchor",
+        pages: [],
+        selected_text: "pre-route selected text",
+        sentence_indices: [5],
+        source_offsets: { start: 15, end: 35 },
+        thread_id: "thread-first",
+        updated_at: now,
+      });
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-first-anchor", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+      [
+        {
+          created_at: now,
+          document_id: "doc-1",
+          id: "anchor-first",
+          message_id: "human-first-anchor",
+          pages: [],
+          selected_text: "pre-route selected text",
+          sentence_indices: [5],
+          source_offsets: { start: 15, end: 35 },
+          thread_id: "thread-first",
+          updated_at: now,
+        },
+      ],
+    ),
+  );
+  assert.deepEqual(streamRequests, [
+    "/api/v1/chat/threads/thread-first/runs/stream",
+  ]);
+  assert.equal(currentSearchParams.get("threadId"), "thread-first");
+  assert.deepEqual(anchorBodies, [
+    {
+      message_id: "human-first-anchor",
+      pages: [{ page_index: 2, rects: [] }],
+      selected_text: "pre-route selected text",
+      sentence_indices: [5],
+      source_offsets: { start: 15, end: 35 },
+      thread_id: "thread-first",
+    },
+  ]);
+});
+
 test("submit with a PDF selection caches a chat anchor that resolves after the stream finishes", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),

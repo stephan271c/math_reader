@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { useSearchParams } from "next/navigation";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -38,6 +39,15 @@ const API_URL_B = "http://api-b.test";
 const ASSISTANT_ID = "assistant";
 const PROJECT_ID = "project-1";
 const DOCUMENT_ID = "doc-1";
+
+function createApiScopeQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false },
+    },
+  });
+}
 
 function makeSearchParams(apiUrl: string): URLSearchParams {
   return new URLSearchParams({
@@ -212,26 +222,32 @@ function renderApiScopeHarness({
   onPendingSelection,
   onSetter,
   onViewerState,
+  queryClient,
 }: {
   apiUrl: string;
   onPendingSelection: (pendingSelection: PendingSelection | null) => void;
   onSetter: (setter: Dispatch<SetStateAction<PendingSelection | null>>) => void;
   onViewerState: (viewerState: ViewerState) => void;
+  queryClient: QueryClient;
 }) {
   return createElement(
-    ApiScopeRouteHarness,
-    { apiUrl },
+    QueryClientProvider,
+    { client: queryClient },
     createElement(
-      SelectionProvider,
-      null,
+      ApiScopeRouteHarness,
+      { apiUrl },
       createElement(
-        RouteBackedPdfViewerStateProvider,
+        SelectionProvider,
         null,
-        createElement(ApiScopeProbe, {
-          onPendingSelection,
-          onSetter,
-          onViewerState,
-        }),
+        createElement(
+          RouteBackedPdfViewerStateProvider,
+          null,
+          createElement(ApiScopeProbe, {
+            onPendingSelection,
+            onSetter,
+            onViewerState,
+          }),
+        ),
       ),
     ),
   );
@@ -255,6 +271,7 @@ test("API scope reset through public provider state clears the pending PDF selec
   const onViewerState = (viewerState: ViewerState) => {
     viewerStateSnapshots.push(viewerState);
   };
+  const queryClient = createApiScopeQueryClient();
 
   const view = render(
     renderApiScopeHarness({
@@ -262,6 +279,7 @@ test("API scope reset through public provider state clears the pending PDF selec
       onPendingSelection,
       onSetter,
       onViewerState,
+      queryClient,
     }),
   );
 
@@ -290,6 +308,7 @@ test("API scope reset through public provider state clears the pending PDF selec
         onPendingSelection,
         onSetter,
         onViewerState,
+        queryClient,
       }),
     );
   });
@@ -300,4 +319,5 @@ test("API scope reset through public provider state clears the pending PDF selec
   await waitFor(() => {
     assert.equal(pendingSelectionSnapshots.at(-1), null);
   });
+  queryClient.clear();
 });

@@ -2,11 +2,10 @@ import "@/test/dom-test-setup";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { flushSync } from "react-dom";
 import { act, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
@@ -21,7 +20,6 @@ import {
   renderRuntime,
   runContext,
   threadFixture,
-  type ProjectControls,
   type RouteControls,
   type RuntimeControls,
   type RuntimeSnapshot,
@@ -38,7 +36,12 @@ test("api url switch aborts active stream and aborted work does not patch visibl
   const consoleErrors: unknown[][] = [];
   const snapshots: RuntimeSnapshot[] = [];
   const toastCount = toast.getToasts().length;
-  const urlUpdates: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+    threadId: "thread-1",
+  });
   const nextApiUrl = "http://api.changed.test";
   let routeControls: RouteControls | null = null;
   let runtimeControls: RuntimeControls | null = null;
@@ -98,7 +101,7 @@ test("api url switch aborts active stream and aborted work does not patch visibl
       snapshots.push(snapshot);
     },
     onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -125,13 +128,7 @@ test("api url switch aborts active stream and aborted work does not patch visibl
   });
 
   await waitFor(() => {
-    assert.equal(
-      urlUpdates.some(
-        (searchParams) =>
-          new URLSearchParams(searchParams).get("apiUrl") === nextApiUrl,
-      ),
-      true,
-    );
+    assert.equal(currentSearchParams.get("apiUrl"), nextApiUrl);
     assert.equal(snapshots.at(-1)?.isLoading, false);
   });
 
@@ -168,7 +165,12 @@ test("thread switch clears visible loading and hides stale run failure", async (
   const consoleErrors: unknown[][] = [];
   const snapshots: RuntimeSnapshot[] = [];
   const toastCount = toast.getToasts().length;
-  const urlUpdates: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+    threadId: "thread-1",
+  });
   let routeControls: RouteControls | null = null;
   let runtimeControls: RuntimeControls | null = null;
   let streamSignal: AbortSignal | null = null;
@@ -215,7 +217,7 @@ test("thread switch clears visible loading and hides stale run failure", async (
       snapshots.push(snapshot);
     },
     onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -242,13 +244,7 @@ test("thread switch clears visible loading and hides stale run failure", async (
   });
 
   await waitFor(() => {
-    assert.equal(
-      urlUpdates.some(
-        (searchParams) =>
-          new URLSearchParams(searchParams).get("threadId") === "thread-2",
-      ),
-      true,
-    );
+    assert.equal(currentSearchParams.get("threadId"), "thread-2");
     assert.equal(snapshots.at(-1)?.isLoading, false);
     assert.equal(snapshots.at(-1)?.error, null);
     assert.deepEqual(
@@ -263,6 +259,7 @@ test("thread switch clears visible loading and hides stale run failure", async (
   });
 
   await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-2");
     assert.equal(snapshots.at(-1)?.isLoading, false);
     assert.equal(snapshots.at(-1)?.error, null);
   });
@@ -488,7 +485,12 @@ test("new chat clears old thread loading state", async (t) => {
   ]);
   const streamResponse = createDeferred<Response>();
   const snapshots: RuntimeSnapshot[] = [];
-  const urlUpdates: string[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+    threadId: "thread-1",
+  });
   let routeControls: RouteControls | null = null;
   let runtimeControls: RuntimeControls | null = null;
   let streamSignal: AbortSignal | null = null;
@@ -527,7 +529,7 @@ test("new chat clears old thread loading state", async (t) => {
       snapshots.push(snapshot);
     },
     onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -554,13 +556,7 @@ test("new chat clears old thread loading state", async (t) => {
   });
 
   await waitFor(() => {
-    assert.equal(
-      urlUpdates.some(
-        (searchParams) =>
-          new URLSearchParams(searchParams).get("threadId") === null,
-      ),
-      true,
-    );
+    assert.equal(currentSearchParams.get("threadId"), null);
     assert.equal(snapshots.at(-1)?.isLoading, false);
     assert.equal(snapshots.at(-1)?.error, null);
     assert.deepEqual(snapshots.at(-1)?.messages, []);
@@ -666,333 +662,3 @@ test("stale run failure does not rollback cache after a newer run starts", async
     ),
   );
 });
-
-test("first submit does not expose a thread resolved after project switch", async (t) => {
-  const initialData = initialWorkspaceData("project-1");
-  const queryClient = createQueryClient(initialData);
-  const createThread = createDeferred<Response>();
-  const urlUpdates: string[] = [];
-  let projectControls: ProjectControls | null = null;
-  let runtimeControls: RuntimeControls | null = null;
-  const originalFetch = globalThis.fetch;
-
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/projects/project-1/chat/threads"
-    ) {
-      return createThread.promise;
-    }
-
-    return new Response("Unexpected request", { status: 500 });
-  };
-
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-    }).toString(),
-    onProjectControls: (controls) => {
-      projectControls = controls;
-    },
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
-    },
-    queryClient,
-  });
-
-  await waitFor(() => {
-    assert.ok(projectControls);
-    assert.ok(runtimeControls);
-  });
-
-  await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-first", "first prompt"),
-      runContext("project-1"),
-    );
-  });
-
-  await act(async () => {
-    flushSync(() => {
-      projectControls?.setProjectId("project-2");
-    });
-  });
-
-  const staleThread = threadFixture("thread-stale", "project-1");
-  await act(async () => {
-    createThread.resolve(Response.json(staleThread));
-    await createThread.promise;
-  });
-
-  assert.equal(
-    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-stale")),
-    undefined,
-  );
-  assert.equal(
-    queryClient
-      .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
-      ?.some((thread) => thread.id === "thread-stale"),
-    false,
-  );
-  assert.equal(
-    urlUpdates.some(
-      (searchParams) =>
-        new URLSearchParams(searchParams).get("threadId") === "thread-stale",
-    ),
-    false,
-  );
-});
-
-test("first submit does not expose a thread resolved after thread switch", async (t) => {
-  const initialData = initialWorkspaceData("project-1", [
-    threadFixture("thread-2", "project-1"),
-  ]);
-  const queryClient = createQueryClient(initialData);
-  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-2"), [
-    humanMessage("human-visible", "visible prompt"),
-  ]);
-  const createThread = createDeferred<Response>();
-  const snapshots: RuntimeSnapshot[] = [];
-  const urlUpdates: string[] = [];
-  let routeControls: RouteControls | null = null;
-  let runtimeControls: RuntimeControls | null = null;
-  const originalFetch = globalThis.fetch;
-
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const url = new URL(request.url);
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/projects/project-1/chat/threads"
-    ) {
-      return createThread.promise;
-    }
-
-    return new Response("Unexpected request", { status: 500 });
-  };
-
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-    }).toString(),
-    onRouteControls: (controls) => {
-      routeControls = controls;
-    },
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    onUrlUpdate: (event) => {
-      urlUpdates.push(event.searchParams.toString());
-    },
-    queryClient,
-  });
-
-  await waitFor(() => {
-    assert.ok(routeControls);
-    assert.ok(runtimeControls);
-  });
-
-  await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-first", "first prompt"),
-      runContext("project-1"),
-    );
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-first"],
-    );
-  });
-
-  await act(async () => {
-    routeControls?.setThreadId("thread-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-visible"],
-    );
-  });
-
-  const staleThread = threadFixture("thread-stale", "project-1");
-  await act(async () => {
-    createThread.resolve(Response.json(staleThread));
-    await createThread.promise;
-  });
-
-  assert.equal(
-    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-stale")),
-    undefined,
-  );
-  assert.equal(
-    queryClient
-      .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
-      ?.some((thread) => thread.id === "thread-stale"),
-    false,
-  );
-  assert.equal(
-    urlUpdates.some(
-      (searchParams) =>
-        new URLSearchParams(searchParams).get("threadId") === "thread-stale",
-    ),
-    false,
-  );
-});
-
-const staleCreateFailureScopes = [
-  {
-    name: "project switch",
-    switchScope: async ({
-      projectControls,
-    }: {
-      projectControls: ProjectControls | null;
-      routeControls: RouteControls | null;
-      urlUpdates: string[];
-    }) => {
-      flushSync(() => {
-        projectControls?.setProjectId("project-2");
-      });
-    },
-  },
-  {
-    name: "API URL switch",
-    switchScope: async ({
-      routeControls,
-      urlUpdates,
-    }: {
-      projectControls: ProjectControls | null;
-      routeControls: RouteControls | null;
-      urlUpdates: string[];
-    }) => {
-      routeControls?.setApiUrl("http://api.changed.test");
-      await waitFor(() =>
-        assert.equal(
-          urlUpdates.some(
-            (searchParams) =>
-              new URLSearchParams(searchParams).get("apiUrl") ===
-              "http://api.changed.test",
-          ),
-          true,
-        ),
-      );
-    },
-  },
-] as const;
-
-for (const { name, switchScope } of staleCreateFailureScopes) {
-  test(`stale first submit create failure after ${name} does not log or toast`, async (t) => {
-    const initialData = initialWorkspaceData("project-1");
-    const queryClient = createQueryClient(initialData);
-    const createThread = createDeferred<Response>();
-    const consoleErrors: unknown[][] = [];
-    const snapshots: RuntimeSnapshot[] = [];
-    const toastCount = toast.getToasts().length;
-    const urlUpdates: string[] = [];
-    let projectControls: ProjectControls | null = null;
-    let routeControls: RouteControls | null = null;
-    let runtimeControls: RuntimeControls | null = null;
-    const originalConsoleError = console.error;
-
-    t.after(() => {
-      console.error = originalConsoleError;
-    });
-    console.error = (...args: unknown[]) => {
-      consoleErrors.push(args);
-    };
-    installFetchMock(t, (request) => {
-      const url = new URL(request.url);
-      if (
-        request.method === "POST" &&
-        url.pathname === "/api/v1/projects/project-1/chat/threads"
-      ) {
-        return createThread.promise;
-      }
-      const defaultResponse = defaultFetchResponse(request);
-      if (defaultResponse) {
-        return defaultResponse;
-      }
-      return new Response("Unexpected request", { status: 500 });
-    });
-
-    renderRuntime({
-      initialData,
-      initialSearchParams: new URLSearchParams({
-        apiUrl,
-        assistantId: "assistant-1",
-        projectId: "project-1",
-      }).toString(),
-      onProjectControls: (controls) => {
-        projectControls = controls;
-      },
-      onRouteControls: (controls) => {
-        routeControls = controls;
-      },
-      onRuntimeControls: (controls) => {
-        runtimeControls = controls;
-      },
-      onRuntimeSnapshot: (snapshot) => {
-        snapshots.push(snapshot);
-      },
-      onUrlUpdate: (event) => {
-        urlUpdates.push(event.searchParams.toString());
-      },
-      queryClient,
-    });
-
-    await waitFor(() => {
-      assert.ok(projectControls);
-      assert.ok(routeControls);
-      assert.ok(runtimeControls);
-    });
-
-    await act(async () => {
-      runtimeControls?.submit(
-        humanMessage("human-first", "first prompt"),
-        runContext("project-1"),
-      );
-    });
-
-    await act(async () => {
-      await switchScope({ projectControls, routeControls, urlUpdates });
-      createThread.reject(new Error("stale create failed"));
-      await createThread.promise.catch(() => {});
-    });
-
-    await waitFor(() => {
-      assert.equal(snapshots.at(-1)?.error, null);
-      assert.equal(snapshots.at(-1)?.isLoading, false);
-    });
-    assert.equal(toast.getToasts().length, toastCount);
-    assert.equal(
-      consoleErrors.some((args) => args[0] === "Chat request failed"),
-      false,
-    );
-  });
-}
