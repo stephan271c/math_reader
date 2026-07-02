@@ -1,3 +1,5 @@
+"""Persistence boundary for RAG manifests and document chunks."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -23,6 +25,8 @@ from app.rag.models import DocumentChunk
 
 
 class RAGRepository:
+    """Writes validated RAG indexing output to document artifacts and chunks."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -32,7 +36,11 @@ class RAGRepository:
         document_id: UUID,
         embedded_chunks: Sequence[RagEmbeddedChunk],
     ) -> None:
+        """Replace all stored chunks for one document with one embedded draft set."""
+
         _validate_persistable_chunks(embedded_chunks)
+        # Reindexing is document-scoped: stale chunks are deleted before the new
+        # manifest-compatible set is inserted in the same session transaction.
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
         )
@@ -78,6 +86,8 @@ class RAGRepository:
         document_id: UUID,
         result: RagEmbeddedIndexingDraft,
     ) -> DocumentArtifact:
+        """Persist a complete embedded RAG result and its artifact manifest."""
+
         document = await self.session.get(Document, document_id)
         if document is None:
             raise DocumentPipelineDocumentMissing(

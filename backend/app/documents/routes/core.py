@@ -1,3 +1,5 @@
+"""Document read routes and OCR retry handoff behavior."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -60,6 +62,12 @@ async def retry_document_ocr(
     extraction_config: ExtractionPipelineConfig | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
+    """Move a saved document back to OCR pending and dispatch a worker retry.
+
+    The pending state is committed before dispatch because OCR workers read
+    artifacts through a separate session; dispatch failures are recorded on the
+    document and translated to a service-unavailable API error.
+    """
     resolved_extraction_config = resolve_request_extraction_config(
         extraction_config,
         settings=get_settings(),

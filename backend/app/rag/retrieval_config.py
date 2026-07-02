@@ -1,7 +1,11 @@
+"""Normalize retrieval database tuning settings."""
+
 from __future__ import annotations
 
 
 def normalize_hnsw_iterative_scan(value: str | None) -> str | None:
+    """Return a pgvector iterative_scan mode or None for the disabled state."""
+
     if value is None:
         return None
     normalized = value.strip().lower()

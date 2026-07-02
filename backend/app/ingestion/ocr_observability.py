@@ -1,3 +1,5 @@
+"""OCR observability recorder configuration for app pipeline events."""
+
 from __future__ import annotations
 
 import logging
@@ -29,6 +31,8 @@ def ocr_stage_recorder(
     logger: logging.Logger,
     logger_name: str,
 ) -> PipelineStageRecorder:
+    """Build the app recorder for OCR stage events."""
+
     return PipelineStageRecorder(
         session_factory,
         settings,

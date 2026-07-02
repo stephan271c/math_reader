@@ -1,3 +1,3 @@
-from __future__ import annotations
+"""Tool implementations and payload contracts for the PDF chat agent."""
 
-"""Tool implementations for the PDF chat agent."""
+from __future__ import annotations

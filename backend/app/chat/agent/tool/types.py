@@ -1,3 +1,9 @@
+"""Typed payload contracts for model-visible PDF chat tools.
+
+Tool functions serialize some shapes as JSON content and return others as UI
+artifacts. Model-facing line numbers are one-indexed unless named otherwise.
+"""
+
 from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
@@ -10,12 +16,16 @@ from app.statement_index.types import (
 
 
 class ProjectDocumentToolResult(TypedDict):
+    """Project document summary used by the model to choose tool targets."""
+
     id: str
     title: str
     status: ModelDocumentStatus
 
 
 class ReadFileResult(TypedDict):
+    """Bounded OCR markdown window with one-indexed source-line pagination."""
+
     document_id: str
     title: str
     content_type: Literal["ocr_markdown"]
@@ -32,6 +42,8 @@ class ReadFileResult(TypedDict):
 
 
 class RetrievalMarkdownLocation(TypedDict):
+    """Retrieval markdown span with one-indexed lines and zero-based offsets."""
+
     start_line: int | None
     end_line: int | None
     start_offset: int | None
@@ -39,6 +51,8 @@ class RetrievalMarkdownLocation(TypedDict):
 
 
 class RetrievalStatementMarkdownLocation(TypedDict):
+    """Statement span embedded in retrieval context; offsets may be omitted."""
+
     start_line: int | None
     end_line: int | None
     start_offset: NotRequired[int | None]
@@ -46,6 +60,8 @@ class RetrievalStatementMarkdownLocation(TypedDict):
 
 
 class RetrievalModelStatementContextResult(TypedDict):
+    """Compact statement context nested under a retrieved chunk."""
+
     name: str
     statement_type: str | None
     author_label: str | None
@@ -59,6 +75,8 @@ class RetrievalModelStatementContextResult(TypedDict):
 
 
 class RetrievalModelResult(TypedDict):
+    """Model-facing retrieval hit joined to artifacts by citation/source refs."""
+
     document_id: str
     document_title: str
     document_ref: str
@@ -72,6 +90,8 @@ class RetrievalModelResult(TypedDict):
 
 
 class RetrievalArtifactSource(TypedDict):
+    """UI source payload for highlighting a retrieved chunk."""
+
     sourceId: str
     sourceRef: str
     documentId: str
@@ -89,10 +109,13 @@ class RetrievalArtifactSource(TypedDict):
 
 
 class RetrievalSourceArtifact(TypedDict):
+    """Artifact paired with retrieval content; consumed by chat clients."""
+
     toolCallId: str | None
     sources: list[RetrievalArtifactSource]
 
 
+# Keep this union aligned with registered tools that return UI artifacts.
 ToolArtifact = RetrievalSourceArtifact | _StatementSearchSourceArtifact
 
 

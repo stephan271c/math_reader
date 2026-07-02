@@ -1,3 +1,5 @@
+"""Stateful mapping from agent stream chunks to UI stream protocol events."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -39,6 +41,8 @@ __all__ = ["AssistantStreamState", "StreamEventMapper"]
 
 @dataclass(slots=True)
 class AssistantStreamState:
+    """Per-response assembly state for text, reasoning, and tool UI parts."""
+
     assistant_message_id: UUID = field(default_factory=uuid4)
     emitted_text: str = ""
     text_part_id: str | None = None
@@ -48,6 +52,8 @@ class AssistantStreamState:
     tool_steps: ToolStepLedger = field(default_factory=ToolStepLedger)
 
     def append_text_delta(self, text: str) -> list[StreamChunk]:
+        """Append user-visible assistant text and emit matching text-part events."""
+
         events: list[StreamChunk] = []
         text_part_id = self.text_part_id
         if text_part_id is None:
@@ -58,6 +64,8 @@ class AssistantStreamState:
         return events
 
     def append_reasoning_delta(self, text: str) -> list[StreamChunk]:
+        """Emit live reasoning deltas without adding them to persisted text."""
+
         events: list[StreamChunk] = []
         reasoning_part_id = self.reasoning_part_id
         if reasoning_part_id is None:
@@ -67,6 +75,8 @@ class AssistantStreamState:
         return events
 
     def finish_active_content_parts(self) -> list[StreamChunk]:
+        """Close open content parts before step boundaries or final persistence."""
+
         events: list[StreamChunk] = []
         if self.reasoning_part_id is not None:
             events.append(ReasoningEndChunk(id=self.reasoning_part_id))
@@ -93,9 +103,13 @@ class AssistantStreamState:
 
 @dataclass(slots=True)
 class StreamEventMapper:
+    """Convert LangGraph `updates` and `messages` chunks into UI stream events."""
+
     state: AssistantStreamState
 
     def events_from_agent_chunk(self, chunk: Any) -> list[StreamChunk]:
+        """Map one raw agent stream chunk and ignore unsupported stream modes."""
+
         stream_type, stream_data = stream_part(chunk)
         if stream_type == "updates":
             return self._events_from_update_chunk(stream_data)
@@ -104,6 +118,8 @@ class StreamEventMapper:
         return []
 
     def finish_uncompleted_tool_steps(self) -> list[StreamChunk]:
+        """Close started tool steps that never produced a final tool message."""
+
         events: list[StreamChunk] = []
         for _ in range(self.state.tool_steps.finish_uncompleted()):
             events.extend(self.state.finish_active_content_parts())

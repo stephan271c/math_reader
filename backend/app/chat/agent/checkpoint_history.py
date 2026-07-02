@@ -1,3 +1,5 @@
+"""Read LangGraph checkpoints as chat-turn history markers."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -13,7 +15,11 @@ from app.chat.agent.runtime_config import (
 
 
 class PdfChatCheckpointHistory:
-    """Typed adapter for checkpoint replay lookup."""
+    """Adapter for locating replay checkpoints around app chat turns.
+
+    LangGraph stores snapshots under runtime config; this exposes only the
+    chat-turn-relative checkpoint ids routes need for replay and rewind.
+    """
 
     def __init__(self, *, checkpointer: BaseCheckpointSaver) -> None:
         self.checkpointer = checkpointer
@@ -24,6 +30,7 @@ class PdfChatCheckpointHistory:
         thread_id: UUID,
         turn_id: UUID,
     ) -> str | None:
+        """Return the checkpoint id persisted immediately after the human turn."""
         for checkpoint in await self._checkpoints_oldest_first(thread_id):
             if _checkpoint_turn_id(checkpoint) != str(turn_id):
                 continue
@@ -40,6 +47,7 @@ class PdfChatCheckpointHistory:
         thread_id: UUID,
         turn_id: UUID,
     ) -> str | None:
+        """Return the checkpoint id that replays from before the given turn."""
         previous_checkpoint_id: str | None = None
 
         for checkpoint in await self._checkpoints_oldest_first(thread_id):

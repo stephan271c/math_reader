@@ -1,3 +1,9 @@
+"""Generated-context event for statements explicitly mentioned by the user.
+
+Mention metadata is persisted as a canonical non-empty list so reruns can reuse
+the same model-facing statement hints without rerunning mention detection.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -23,6 +29,8 @@ if TYPE_CHECKING:
 def mentioned_statements_draft(
     statements: Sequence[MentionedStatementContext],
 ) -> GeneratedContextMessageDraft | None:
+    """Build a mentioned-statements context row only when mentions exist."""
+
     if not statements:
         return None
     statement_list = list(statements)
@@ -36,6 +44,8 @@ def mentioned_statements_draft(
 def parse_mentioned_statements_context_metadata(
     payload: object,
 ) -> MentionedStatementsContextMetadata:
+    """Validate and canonicalize the stored mentioned-statements payload."""
+
     if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
             "mentioned_statements generated context metadata must be an object"
@@ -65,6 +75,8 @@ def parse_mentioned_statements_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
+    """Rehydrate one persisted mentioned-statements generated-context row."""
+
     from app.chat.context.generated_records import MentionedStatementsGeneratedContext
 
     metadata = parse_mentioned_statements_context_metadata(payload)
@@ -79,6 +91,8 @@ def parse_mentioned_statements_generated_context_record(
 def mentioned_statements_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> tuple[MentionedStatementContext, ...]:
+    """Return mentioned statements only from their event-specific record."""
+
     from app.chat.context.generated_records import (
         GeneratedContextInvariantError,
         MentionedStatementsGeneratedContext,

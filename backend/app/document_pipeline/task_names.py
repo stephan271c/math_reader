@@ -1,3 +1,5 @@
+"""Stable Celery task names registered for document pipeline workers."""
+
 from __future__ import annotations
 
 DOCUMENT_OCR_TASK_NAME = "app.document_pipeline.tasks.process_document_ocr_task"

@@ -1,3 +1,9 @@
+"""Validate app-owned selection metadata persisted with chat messages.
+
+The selection shape is narrower than the live selection API response and keeps
+only the context needed for replay, rendering, and message metadata.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -39,16 +45,22 @@ class RectInput(TypedDict):
 
 
 class SelectionPageInput(TypedDict):
+    """Persisted selection geometry grouped by zero-based PDF page index."""
+
     page_index: int
     rects: list[RectInput]
 
 
 class SelectionOffsetRange(TypedDict):
+    """Half-open markdown source span; both endpoints are present or both null."""
+
     start: int | None
     end: int | None
 
 
 class SelectionMarkdownLocationInput(TypedDict):
+    """One-indexed markdown lines plus zero-based source offsets."""
+
     start_line: int | None
     end_line: int | None
     start_offset: int | None
@@ -98,6 +110,7 @@ class SelectionInput(TypedDict):
 
 
 def selection_input_from_metadata(value: object) -> SelectionInput | None:
+    """Validate untrusted persisted selection JSON into the app-owned subset."""
     if not isinstance(value, Mapping):
         return None
 
@@ -332,6 +345,8 @@ def _strict_selection_offset_range_from_metadata(
 ) -> SelectionOffsetRange | None:
     if value is None:
         return None
+    # Reuse the API model so persisted selections keep the same half-open source
+    # offset contract as fresh selection-resolution results.
     try:
         offsets = SelectionOffsetRangeModel.model_validate(value)
     except ValidationError:

@@ -1,3 +1,10 @@
+"""Bridge OCR artifacts into the app-owned statement extraction state.
+
+doc_processing returns pipeline-shaped data. This module projects that output
+into validated statement-index rows while preserving a response-shaped payload
+for callers.
+"""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -35,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class StoredStatementExtractionResult:
+    """Validated app projection of a statement pipeline result."""
+
     app_resolved_statements: AppResolvedStatements
     _response_payload: Mapping[str, Any]
 
@@ -43,6 +52,8 @@ class StoredStatementExtractionResult:
         cls,
         result: Mapping[str, Any],
     ) -> StoredStatementExtractionResult:
+        """Validate pipeline statements before exposing or storing app state."""
+
         if "resolved_statements" not in result:
             raise ValueError("Statement pipeline result requires resolved_statements.")
         app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
@@ -86,6 +97,8 @@ class StatementExtractionService:
         force_refresh: bool = False,
         correlation: CorrelationSnapshot | None = None,
     ) -> dict:
+        """Run extraction from PDF-backed OCR and store app-valid statements."""
+
         stage_recorder = statement_stage_recorder(
             self.session_factory,
             self.settings,
@@ -117,6 +130,8 @@ class StatementExtractionService:
         )
 
         async def report_progress(completed: int, total: int) -> None:
+            # Progress is committed with its own session because the extraction
+            # runner invokes this callback outside final statement storage.
             async with self.session_factory() as progress_session:
                 await DocumentPipelineStateService(
                     progress_session
@@ -135,6 +150,8 @@ class StatementExtractionService:
                 payload_json={"completed": completed, "total": total},
             )
 
+        # The extraction runner is framework-neutral. Cache, progress, and
+        # observability adapters are the only app side effects during the run.
         result = await run_statement_pipeline_async(
             document_id=str(document_id),
             markdown_text=source_ocr.ocr_markdown,

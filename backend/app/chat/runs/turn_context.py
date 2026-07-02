@@ -1,3 +1,5 @@
+"""Assemble PDF chat context and generated context drafts for each turn."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -69,6 +71,8 @@ class ReplayContextRepository(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedTurnContext:
+    """Complete turn context after current PDF, baseline, and drafts are resolved."""
+
     selection: SelectionInput | None
     current_pdf: CurrentPdfContext
     current_page: CurrentPdfPageContext | None
@@ -86,6 +90,8 @@ def chat_context(
     baseline: PdfChatContextBaseline,
     payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
 ) -> PdfChatContext:
+    """Build the model-visible context object stored with the prepared run."""
+
     return {
         "project_id": str(project_id),
         "selection": selection,
@@ -108,6 +114,8 @@ async def resolve_new_turn_context(
     selection: SelectionInput | None,
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
+    """Build context for a new human turn from current thread/project state."""
+
     thread_id = UUID(str(thread.id))
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
         session=session,
@@ -186,6 +194,8 @@ async def resolve_replay_turn_context(
     selection: SelectionInput | None,
     document_loader: ProjectDocumentLoader,
 ) -> ResolvedTurnContext:
+    """Rebuild context for a rerun/edit using persisted turn records as input."""
+
     persisted_context_records = (
         await repository.list_generated_context_records_for_human(
             thread_id=UUID(str(thread.id)),
@@ -212,6 +222,7 @@ async def resolve_replay_turn_context(
     )
     selection = selection_with_trusted_document_title(selection, baseline)
     if isinstance(payload, ChatEditRequest):
+        # Edits change user text, so statement mentions must be recomputed.
         mentioned_statements = await mentioned_statements_for_current_pdf(
             session=session,
             current_pdf=current_pdf,
@@ -219,6 +230,7 @@ async def resolve_replay_turn_context(
             human_content=payload.message,
         )
     else:
+        # Reruns keep the original generated mention context for the turn.
         mentioned_statements = mentioned_statements_from_turn(
             persisted_context_records,
             human_message_id,

@@ -1,3 +1,11 @@
+"""Post-process resolved selections with statement-index context.
+
+Statement expansion prefers zero-based half-open markdown offsets when the
+resolver produced them, then falls back to app line-region overlap. Expansion
+updates only the response draft; it does not rerun alignment resolution or
+mutate persisted statement/index data.
+"""
+
 from __future__ import annotations
 
 import math
@@ -36,6 +44,8 @@ _STATEMENT_PARTS: tuple[StatementPart, ...] = ("statement", "proof")
 
 @dataclass(frozen=True, slots=True)
 class StatementPartSpan:
+    """Half-open markdown span for a statement or proof part."""
+
     part: StatementPart
     offsets: SelectionOffsets
 
@@ -82,6 +92,8 @@ class StatementPartSpan:
 
 @dataclass(frozen=True, slots=True)
 class StatementSelectionMatch:
+    """Scored overlap between a resolved selection and one statement record."""
+
     statement: StatementIndexRecord
     coverage: float
     matched_parts: tuple[StatementPart, ...]
@@ -120,6 +132,8 @@ class StatementSelectionMatch:
 
 @dataclass(frozen=True, slots=True)
 class _StatementExpansionResult:
+    """Response-only projection for accepted statement expansion matches."""
+
     text: str
     offsets: SelectionOffsets
     line_regions: list[AppLineRegion]
@@ -140,6 +154,7 @@ class _StatementExpansionResult:
         expanded: list[StatementSelectionMatch],
         threshold: float,
     ) -> _StatementExpansionResult:
+        """Collapse accepted statement matches into one expanded response span."""
         ranges: list[tuple[int, int]] = []
         invalid_indices: list[int] = []
         for item in expanded:
@@ -198,10 +213,13 @@ async def add_statement_context_to_selection(
     result: ResolvedSelectionDraft,
     session: AsyncSession,
 ) -> ResolvedSelectionDraft:
+    """Attach statement context and expand the response when coverage is high."""
     start = result.source_offsets.start
     end = result.source_offsets.end
 
     if isinstance(start, int) and isinstance(end, int) and start < end:
+        # Offset scoring is the precise path: offsets are zero-based, half-open
+        # markdown spans carried forward from alignment resolution.
         expansion_threshold = _OFFSET_STATEMENT_EXPANSION_THRESHOLD
         service = StatementIndexService(session)
         candidates = await service.find_overlapping_offsets(
@@ -214,6 +232,8 @@ async def add_statement_context_to_selection(
             for statement in candidates
         ]
     else:
+        # Raw fallback or raw-edge policy can leave no source offsets. In that
+        # case, statement context is a geometry overlap over app line regions.
         expansion_threshold = _LINE_REGION_STATEMENT_EXPANSION_THRESHOLD
         line_regions = result.line_regions
         if not line_regions:
@@ -309,6 +329,8 @@ def _apply_statement_expansion_result(
         else None
     )
 
+    # Statement expansion rewrites response text and geometry to the accepted
+    # statement span while preserving the original offsets in expansion metadata.
     return replace(
         result,
         text=expansion.text,
@@ -400,6 +422,7 @@ def normalize_statement_part_span(
     start: object,
     end: object,
 ) -> StatementPartSpan | None:
+    """Validate an optional statement-index markdown span before scoring."""
     part = _statement_part(part_name)
     if start is None and end is None:
         return None
@@ -454,6 +477,7 @@ def _score_statement_by_offsets(
     start: int,
     end: int,
 ) -> StatementSelectionMatch | None:
+    """Score statement coverage using statement/proof markdown offset spans."""
     spans = _statement_part_spans(statement)
     if not spans:
         raise DocumentSelectionInvariantError(
@@ -487,6 +511,7 @@ def _score_statement_by_line_regions(
     *,
     selection_line_regions: list[AppLineRegion],
 ) -> StatementSelectionMatch | None:
+    """Score statement coverage by line geometry when source offsets are absent."""
     spans = _statement_part_spans(statement)
     statement_regions = statement.line_regions
     proof_regions = statement.proof_line_regions
@@ -527,6 +552,8 @@ def _score_statement_by_line_regions(
 def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
     left_key = left.identity_key
     right_key = right.identity_key
+    # Stable line identities beat geometry overlap; bbox matching is only a
+    # fallback for regions without persisted line identifiers.
     if left_key is not None and left_key == right_key:
         return True
     if left.page_index != right.page_index:
@@ -541,6 +568,7 @@ def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
 def _merge_line_regions(
     statements: Iterable[StatementIndexRecord],
 ) -> list[AppLineRegion]:
+    """Deduplicate statement/proof line regions in page and line order."""
     merged: list[AppLineRegion] = []
     seen: set[tuple[object, ...]] = set()
     for statement in statements:
@@ -572,6 +600,7 @@ def _statement_expansion_geometry_projection(
     list[MatchedBlocksByPage],
     list[SelectionResolvedPage] | None,
 ]:
+    """Build response geometry from expanded statement line regions."""
     page_indices: set[int] = set()
     by_page: dict[int, set[int]] = {}
     pages: dict[int, list[SelectionResolvedRect]] = {}
@@ -584,6 +613,8 @@ def _statement_expansion_geometry_projection(
         rect = region.bbox_2d
         if rect is None:
             continue
+        # Resolved pages reuse zero-based page indices and the same OCR bbox
+        # coordinate space carried by AppLineRegion.
         x0, y0, x1, y1 = rect
         pages.setdefault(region.page_index, []).append(
             SelectionResolvedRect(x0=x0, y0=y0, x1=x1, y1=y1)

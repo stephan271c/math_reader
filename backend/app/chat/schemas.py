@@ -1,3 +1,9 @@
+"""Request and response schemas for the chat HTTP boundary.
+
+These models preserve the client payload shape while projecting selection data
+into app-owned context contracts used by chat runs.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -58,6 +64,8 @@ class ChatThreadRead(ORMModel):
 
 
 class ChatMessageRead(ORMModel):
+    """Public message shape; generated context rows are filtered by routes."""
+
     id: UUID
     thread_id: UUID
     role: ChatMessageRole
@@ -70,6 +78,8 @@ class ChatMessageRead(ORMModel):
 
 
 class CurrentPdfPageInput(BaseModel):
+    """Client-reported reading position using zero-based index and one-based label."""
+
     document_id: UUID
     page_index: int = Field(ge=0)
     page_number: int = Field(ge=1)
@@ -93,11 +103,15 @@ class ActiveSelectionRectRequest(StrictSelectionRect):
 
 
 class ActiveSelectionPageRequest(BaseModel):
+    """Selection rectangles grouped by zero-based PDF page index."""
+
     page_index: int = Field(strict=True, ge=0)
     rects: list[ActiveSelectionRectRequest] = Field(min_length=1)
 
 
 class ActiveSelectionExpansionRequest(BaseModel):
+    """Statement-expansion metadata attached to a user text selection."""
+
     model_config = ConfigDict(extra="forbid")
 
     original_offsets: SelectionOffsetRange
@@ -116,6 +130,8 @@ class ActiveSelectionExpansionRequest(BaseModel):
         return value
 
     def to_selection_expansion_input(self) -> SelectionExpansionInput:
+        """Project request validation into the persisted selection context shape."""
+
         expansion: dict[str, object] = {
             "original_offsets": self.original_offsets.model_dump(mode="json"),
             "expanded_offsets": self.expanded_offsets.model_dump(mode="json"),
@@ -128,6 +144,8 @@ class ActiveSelectionExpansionRequest(BaseModel):
 
 
 class ActiveSelectionRequest(BaseModel):
+    """Client selection payload carried into chat context generation."""
+
     document_id: str = Field(min_length=1)
     document_title: str | None = None
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
@@ -147,6 +165,8 @@ class ActiveSelectionRequest(BaseModel):
         return value
 
     def to_selection_input(self) -> SelectionInput:
+        """Return the app-owned selection context shape consumed by chat runs."""
+
         selection = self.model_dump(exclude_none=True)
         if self.selection_expansion is not None:
             selection["selection_expansion"] = (
@@ -196,6 +216,8 @@ class ChatEditRequest(ChatRunRequest):
 
 
 class ChatSseEvent(BaseModel):
+    """Server-sent event envelope emitted by streaming chat endpoints."""
+
     event: Literal[
         "message_start",
         "step_start",

@@ -1,3 +1,5 @@
+"""Project-scoped retrieval implementation behind the model-visible tool."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -33,6 +35,8 @@ async def retrieve_project_context_impl(
     tool_call_id: str | None = None,
     allow_non_postgres_fallback: bool = False,
 ) -> tuple[list[RetrievalModelResult], RetrievalSourceArtifact]:
+    """Run project-authorized retrieval and return model JSON plus UI sources."""
+
     scoped_document_id = None
     async with session_factory() as session:
         if document_id is not None:
@@ -59,6 +63,8 @@ async def retrieve_project_context_impl(
             results=retrieval_results,
             document_titles=document_titles,
         )
+        # Statement context enriches retrieved chunks for follow-up lookup; it
+        # does not affect ranking, chunk identity, or citation ids.
         citation_refs = retrieval_citation_refs(retrieval_results)
         model_result = [
             retrieval_model_result(
@@ -86,6 +92,8 @@ async def _document_titles_for_retrieval_results(
     session: AsyncSession,
     results: list[RetrievalResult],
 ) -> dict[UUID, str]:
+    """Load display titles for already project-scoped retrieval results."""
+
     document_ids = list(dict.fromkeys(item.document_id for item in results))
     if not document_ids:
         return {}

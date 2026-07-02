@@ -1,3 +1,9 @@
+"""Run OCR and persist the source snapshot used by downstream alignment.
+
+The OCR markdown, OCR block JSON, and source PDF bytes form the provenance
+bundle reused to build selection alignment pages.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -50,6 +56,8 @@ class OcrSourcePdfMissingError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class _OcrParseResult:
+    """Validated OCR output before it is committed to document artifacts."""
+
     markdown: str
     blocks: OcrBlocksPayload
 
@@ -261,6 +269,8 @@ class DocumentOcrService:
         markdown = result.markdown_result or ""
         markdown = strip_nul_chars(markdown)
 
+        # GLM layout blocks preserve page order used later for PDF/OCR
+        # provenance and alignment geometry.
         raw_blocks = strip_nul_chars(result.json_result)
         blocks = parse_glm_ocr_blocks_payload(raw_blocks)
 
@@ -275,6 +285,8 @@ class DocumentOcrService:
         recorder: PipelineStageRecorder,
     ) -> bool:
         async with self.session_factory() as session:
+            # This snapshot is the provenance boundary for OCR storage and
+            # alignment; downstream hashes refer to these exact inputs.
             source = AlignmentSourceSnapshot(
                 markdown_text=markdown,
                 ocr_blocks=blocks,
@@ -306,6 +318,8 @@ class DocumentOcrService:
                 AlignmentSourceInvariantError,
                 AlignmentSourceOcrNotReadyError,
             ):
+                # Source invariant failures mean the stored OCR/PDF bundle is
+                # not usable as provenance, so OCR should fail loudly.
                 raise
             except Exception as exc:
                 logger.warning(

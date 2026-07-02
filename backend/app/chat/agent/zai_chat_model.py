@@ -1,3 +1,5 @@
+"""Z.ai chat adapter for LangChain messages, tool calls, and usage metadata."""
+
 from __future__ import annotations
 
 import json
@@ -28,7 +30,11 @@ from doc_processing.llm_io.usage import (
 
 
 class ZaiChatModel(BaseChatModel):
-    """LangChain chat model boundary for Z.ai's OpenAI-compatible chat API."""
+    """LangChain boundary for Z.ai's OpenAI-compatible chat API.
+
+    The adapter preserves reasoning_content across tool-call turns so Z.ai's
+    interleaved thinking flow works with checkpointed agent history.
+    """
 
     model: str
     api_key: str
@@ -160,6 +166,7 @@ class ZaiChatModel(BaseChatModel):
 
 
 def messages_to_zai_payload(messages: Sequence[BaseMessage]) -> list[dict[str, Any]]:
+    """Convert LangChain messages into the provider payload Z.ai expects."""
     return [_message_to_zai_payload(message) for message in messages]
 
 

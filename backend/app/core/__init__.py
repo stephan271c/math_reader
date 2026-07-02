@@ -1,1 +1,1 @@
-"""Core app configuration."""
+"""Core application contracts shared across API modules."""

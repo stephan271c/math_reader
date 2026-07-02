@@ -1,3 +1,5 @@
+"""Runtime model override values carried from chat payloads into turn context."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,6 +18,8 @@ class AgentRuntimeContextFields(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class AgentRuntimeOverride:
+    """Optional per-run model settings supplied by the caller."""
+
     model: str | None = None
     api_key: str | None = field(default=None, repr=False)
     provider: str | None = None
@@ -27,6 +31,8 @@ class AgentRuntimeOverride:
         cls,
         payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
     ) -> AgentRuntimeOverride:
+        """Normalize blank override fields so context consumers see absence."""
+
         return cls(
             model=_blank_to_none(payload.agentModel),
             api_key=_blank_to_none(payload.agentApiKey),

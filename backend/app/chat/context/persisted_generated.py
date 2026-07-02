@@ -1,3 +1,9 @@
+"""Prepare persisted chat messages with generated context for model replay.
+
+Generated context rows are stored separately from human rows but rendered before
+their owning human message, then merged into one SystemMessage for LangChain.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -31,6 +37,7 @@ else:
 def sort_persisted_chat_messages_with_generated_context(
     messages: Sequence["ChatMessage"],
 ) -> list["ChatMessage"]:
+    """Return storage rows in the same order used for replay and display."""
     return [
         entry.message if isinstance(entry, _GeneratedContextMessage) else entry
         for entry in _sorted_persisted_chat_message_entries(messages)
@@ -65,6 +72,8 @@ def _sorted_persisted_chat_message_entries(
             ordered.extend(context_by_human.pop(str(message.id), []))
         ordered.append(message)
 
+    # Rows without their owning human message are still persisted data; keep
+    # them after normal history rather than dropping context during replay.
     for orphaned_context in context_by_human.values():
         ordered.extend(orphaned_context)
     return ordered
@@ -73,6 +82,7 @@ def _sorted_persisted_chat_message_entries(
 def persisted_chat_messages_to_langchain_messages(
     messages: Sequence["ChatMessage"],
 ) -> list[BaseMessage]:
+    """Convert DB rows into LangChain messages, coalescing same-turn context."""
     converted: list[BaseMessage] = []
     generated_context_buffer: list[ChatMessage] = []
     for entry in _sorted_persisted_chat_message_entries(messages):

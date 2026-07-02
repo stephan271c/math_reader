@@ -1,3 +1,5 @@
+"""SQLAlchemy models for persisted RAG chunks and vector search indexes."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -23,9 +25,13 @@ class DocumentChunkContractError(ValueError):
 
 
 class DocumentChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Persisted chunk, citation metadata, search text, and embedding vector."""
+
     __tablename__ = "document_chunks"
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_id", name="uq_document_chunk_id"),
+        # PostgreSQL owns production semantic and keyword search. Other
+        # dialects keep the table shape but intentionally skip these indexes.
         Index(
             "ix_document_chunks_embedding_hnsw_ip",
             "embedding",

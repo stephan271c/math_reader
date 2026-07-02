@@ -1,7 +1,15 @@
+"""Celery worker entry point for document pipeline tasks.
+
+Worker configuration lives here; task modules are imported at the bottom so
+registration happens after queue routing and logging hooks are configured.
+"""
+
 from __future__ import annotations
 
 from celery import Celery, signals
 
+# Import mapped models for SQLAlchemy metadata side effects before task modules
+# touch persistence services in worker processes.
 import app.db.models  # noqa: F401
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, get_settings
 from app.document_pipeline.task_names import (
@@ -34,7 +42,11 @@ celery_app.conf.update(
 
 @signals.setup_logging.connect
 def _configure_celery_logging(**_: object) -> None:
+    """Apply app logging when Celery initializes worker logging."""
+
     configure_logging(settings)
 
 
+# Task modules register Celery tasks at import time; keep this after app
+# configuration so registration uses the final routing and serializer settings.
 import app.document_pipeline.tasks  # noqa: E402, F401

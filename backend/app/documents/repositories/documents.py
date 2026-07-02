@@ -1,3 +1,10 @@
+"""Document aggregate queries and source-loading shapes.
+
+Specialized getters load only the artifact fields needed by downstream source
+adapters, keeping OCR, alignment, and summary boundaries explicit instead of
+relying on lazy relationship access during validation.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -30,6 +37,8 @@ from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 
 
 class DocumentsRepository:
+    """Persists document aggregate rows; callers own commit and rollback scope."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -75,6 +84,8 @@ class DocumentsRepository:
         )
 
     async def get_for_ocr_source_load(self, document_id: UUID) -> Document | None:
+        """Load source payloads and hashes needed to inspect OCR provenance."""
+
         return await self.session.scalar(
             select(Document)
             .options(
@@ -96,6 +107,8 @@ class DocumentsRepository:
         document_id: UUID,
         *artifact_fields: Any,
     ) -> Document | None:
+        """Load project links plus the exact artifact columns a reader expects."""
+
         options = [selectinload(Document.project_links)]
         if artifact_fields:
             options.append(selectinload(Document.artifact).load_only(*artifact_fields))
@@ -109,6 +122,8 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> AlignmentReadSource | None:
+        """Return OCR markdown plus hashes for alignment-backed selection reads."""
+
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
@@ -124,6 +139,8 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> AlignmentPageBuildSource | None:
+        """Return complete source material for building alignment page shards."""
+
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown,
@@ -138,6 +155,8 @@ class DocumentsRepository:
         self,
         document_id: UUID,
     ) -> PageAlignmentSummaryReadSource | None:
+        """Return only current source hashes for page-summary freshness checks."""
+
         document = await self._get_with_artifact_fields(
             document_id,
             DocumentArtifact.ocr_markdown_sha256,
@@ -188,6 +207,8 @@ class DocumentsRepository:
     async def delete_orphaned_documents(
         self, document_ids: Sequence[UUID]
     ) -> list[UUID]:
+        """Delete unlinked documents and their dependent rows in this transaction."""
+
         unique_document_ids = list(dict.fromkeys(document_ids))
         if not unique_document_ids:
             return []
@@ -206,6 +227,8 @@ class DocumentsRepository:
         if not orphaned_document_ids:
             return []
 
+        # Bulk deletes bypass ORM cascades, so dependent rows are removed
+        # explicitly before deleting the document rows.
         await self.session.execute(
             delete(DocumentStatementLabel).where(
                 DocumentStatementLabel.document_id.in_(orphaned_document_ids)

@@ -1,3 +1,5 @@
+"""SentenceTransformer embedding helpers for RAG indexing and retrieval."""
+
 from __future__ import annotations
 
 from functools import lru_cache
@@ -9,6 +11,8 @@ from app.core.config import get_settings
 
 @lru_cache(maxsize=1)
 def _load_model_cached(model_name: str) -> SentenceTransformer:
+    """Cache the most recently used process-local embedding model."""
+
     return SentenceTransformer(model_name)
 
 
@@ -24,12 +28,16 @@ def embed_texts(
     *,
     model_name: str | None = None,
 ) -> list[list[float]]:
+    """Embed persisted chunk text for vector storage."""
+
     model = _load_model(model_name)
     embeddings = model.encode(texts, convert_to_numpy=True)
     return embeddings.tolist()
 
 
 def embed_query(query: str) -> list[float]:
+    """Embed a user query, applying the configured model-bundled query prompt."""
+
     model = _load_model()
     prompt_name = get_settings().embedding_query_prompt_name
     prompt_name = prompt_name.strip() if prompt_name is not None else None

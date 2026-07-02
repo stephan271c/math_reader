@@ -1,3 +1,10 @@
+"""Build the app-owned LangGraph PDF chat agent.
+
+This module owns the boundary between application turn/context contracts and
+LangGraph's broader compiled graph API, including model selection, tool safety,
+checkpointing, and model-call observability.
+"""
+
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -46,6 +53,8 @@ type PdfChatStreamVersion = Literal["v1", "v2"]
 
 
 class PdfChatAgent(Protocol):
+    """Application-facing chat graph contract requiring per-call PDF context."""
+
     def astream(
         self,
         input: PdfTurnAgentInput,
@@ -106,6 +115,8 @@ class _CompiledPdfChatGraph(Protocol):
 
 
 class _PdfChatAgentAdapter:
+    """Narrow LangGraph's permissive graph API to the app-owned protocol."""
+
     def __init__(self, compiled_graph: _CompiledPdfChatGraph) -> None:
         self._compiled_graph = compiled_graph
 
@@ -162,6 +173,7 @@ def create_pdf_chat_agent(
     middleware: Sequence[ChatAgentMiddleware] | None = None,
     allow_non_postgres_retrieval_fallback: bool = False,
 ) -> PdfChatAgent:
+    """Create the PDF chat graph with RAG tools and runtime safety boundaries."""
     extra_middleware = list(middleware or ())
     rag_tools = build_pdf_chat_tools(
         session_factory_provider=session_factory_provider,
@@ -212,6 +224,8 @@ def create_pdf_chat_agent(
 class SelectPdfChatModelMiddleware(
     AgentMiddleware[AgentState[Any], PdfChatModelCallContext | None, Any]
 ):
+    """Resolve the model from explicit injection or per-turn chat context."""
+
     def __init__(self, *, explicit_model: BaseChatModel | None) -> None:
         super().__init__()
         self._explicit_model = explicit_model
@@ -232,6 +246,8 @@ class SelectPdfChatModelMiddleware(
 class RecordPdfChatModelCallMiddleware(
     AgentMiddleware[AgentState[Any], PdfChatModelCallContext | None, Any]
 ):
+    """Record every underlying model call with the turn correlation context."""
+
     def __init__(
         self,
         *,
@@ -287,6 +303,7 @@ def _require_model_call_context(
 def _model_call_correlation(
     context: PdfChatModelCallContext,
 ) -> CorrelationSnapshot:
+    """Build the observability snapshot carried across the model boundary."""
     try:
         request_id = context["observabilityRequestId"]
         thread_id = context["observabilityThreadId"]

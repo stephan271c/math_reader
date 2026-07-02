@@ -1,3 +1,9 @@
+"""ORM storage shapes for persisted observability rows.
+
+Application code should write these tables through ObservabilityService so text
+and JSON payloads are redacted before they become durable diagnostics.
+"""
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -19,6 +25,8 @@ class CreatedAtMixin:
 
 
 class ObservabilityEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """Generic timeline event with correlation fields, not application state."""
+
     __tablename__ = "observability_events"
     __table_args__ = (
         Index("ix_observability_events_created_at", "created_at"),
@@ -69,6 +77,8 @@ class ObservabilityEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
 
 class LlmUsageEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """LLM token, cost, and latency row correlated to requests or domain IDs."""
+
     __tablename__ = "llm_usage_events"
     __table_args__ = (
         Index("ix_llm_usage_events_created_at", "created_at"),

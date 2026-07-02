@@ -1,3 +1,5 @@
+"""Build bounded project-document context and detect added/changed documents."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -23,6 +25,8 @@ from app.projects.snapshots import (
     ProjectDocumentSnapshot,
 )
 
+# Project-document context is prompt-facing, so it is bounded independently of
+# API/tool listings that can return the complete project inventory.
 MAX_PROJECT_DOCUMENT_ENTRIES = 500
 MAX_PROJECT_DOCUMENT_CONTEXT_CHARS = 4000
 
@@ -44,6 +48,7 @@ def build_project_documents_context(
     documents: list[ProjectDocumentSnapshot],
     current_document_id: str | None,
 ) -> ProjectDocumentsContext:
+    """Build a prompt-sized project document list with truncation metadata."""
     from app.chat.context.rendering import render_project_documents_context
 
     items = [
@@ -65,6 +70,8 @@ def build_project_documents_context(
             "truncated": truncated or len(rendered_items) + 1 < len(items),
             "items": [*rendered_items, item],
         }
+        # Measure the rendered block; item count alone does not bound prompt
+        # size because document titles can be long.
         rendered = render_project_documents_context(candidate)
         if (
             rendered is not None
@@ -106,6 +113,7 @@ async def project_document_context_diff(
     human_message_id: UUID,
     document_loader: _ProjectDocumentLoader,
 ) -> ProjectDocumentContextDiff:
+    """Compare current snapshots with the baseline plus prior context events."""
     prior_generated_context_records = tuple(
         record
         for record in generated_context_records

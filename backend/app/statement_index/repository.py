@@ -1,3 +1,10 @@
+"""Persistence boundary for the app-owned statement index.
+
+The repository stores one full replacement set per document. JSON region and
+pointer columns are treated as persisted contracts and are validated again when
+rows are serialized into app read models.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -244,6 +251,8 @@ def _document_statement_from_draft(
 
 
 class StatementIndexRepository:
+    """Read and write persisted statement-index rows for one DB session."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -267,6 +276,8 @@ class StatementIndexRepository:
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
     ) -> list[DocumentStatement]:
+        """Replace a document's statement index from sanitized resolver output."""
+
         app_resolved_statements_json = app_resolved_statements.as_dict()
 
         source_hash = _canonical_json_sha256(app_resolved_statements_json)
@@ -304,6 +315,8 @@ class StatementIndexRepository:
         document_id: UUID,
         statement_index: int,
     ) -> DocumentStatement | None:
+        """Fetch one app-visible statement by stable in-document index."""
+
         return await self.session.scalar(
             select(DocumentStatement)
             .options(selectinload(DocumentStatement.labels))
@@ -348,6 +361,8 @@ class StatementIndexRepository:
         start: int,
         end: int,
     ) -> list[DocumentStatement]:
+        """Find statements whose statement or proof spans overlap a half-open span."""
+
         if end < start:
             raise ValueError(
                 "Selection end offset must be greater than or equal to start."
@@ -402,6 +417,8 @@ class StatementIndexRepository:
         *,
         document_id: UUID,
     ) -> list[StatementCatalogRecord]:
+        """Return canonical names and aliases for app-visible statements."""
+
         result = await self.session.execute(
             select(
                 DocumentStatement.id,
@@ -495,6 +512,8 @@ class StatementIndexRepository:
         *,
         document_id: UUID,
     ) -> list[DocumentStatementIndexRecord]:
+        """Return serialized statements with document titles for response builders."""
+
         stmt = (
             select(Document.title, DocumentStatement)
             .join(Document, Document.id == DocumentStatement.document_id)
@@ -517,6 +536,8 @@ class StatementIndexRepository:
 def serialize_statement_index_record(
     statement: DocumentStatement,
 ) -> StatementIndexRecord:
+    """Validate stored JSON columns and detach a statement read model."""
+
     labels = _labels_for_statement(statement)
     return StatementIndexRecord(
         id=statement.id,

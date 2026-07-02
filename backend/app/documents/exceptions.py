@@ -1,3 +1,5 @@
+"""Document-domain errors translated to HTTP responses at the API boundary."""
+
 from __future__ import annotations
 
 from http import HTTPStatus
@@ -55,6 +57,8 @@ class DocumentAlignmentUnavailableError(ConflictError):
 
 
 class InvalidPdfUploadError(AppError):
+    """Raised when source or annotated PDF bytes fail upload boundary checks."""
+
     status_code = int(HTTPStatus.UNPROCESSABLE_ENTITY)
     code = "invalid_pdf_upload"
     message = "Annotated PDF upload is invalid."

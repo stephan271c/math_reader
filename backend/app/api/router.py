@@ -1,3 +1,5 @@
+"""Top-level API router and shared documented error response contract."""
+
 from http import HTTPStatus
 
 from fastapi import APIRouter
@@ -9,6 +11,8 @@ from app.observability.routes import router as observability_router
 from app.projects.routes import router as projects_router
 
 api_router = APIRouter(
+    # Runtime exception handlers emit this envelope; the router advertises it
+    # once for the statuses that route modules commonly raise.
     responses=error_response_metadata(
         int(HTTPStatus.BAD_REQUEST),
         int(HTTPStatus.NOT_FOUND),

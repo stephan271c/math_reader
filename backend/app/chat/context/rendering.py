@@ -1,3 +1,9 @@
+"""Render chat context payloads into compact model-readable system text.
+
+The output is prompt text, not an API contract, but it preserves document ids,
+line windows, and statement pointers from validated context metadata.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -123,6 +129,7 @@ def _render_project_document_event_item(item: ProjectDocumentContextItem) -> str
 
 
 def render_active_selection_context(selection: SelectionInput) -> str:
+    """Render validated selection metadata without exposing debug-only fields."""
     lines = [
         "<active_selection>",
         f"Document id: {selection['document_id']}",
@@ -232,6 +239,8 @@ def _render_current_pdf_context(
     ]
     if isinstance(start_line, int) and isinstance(end_line, int):
         limit = min(max(end_line - start_line + 1, 1), MAX_READ_FILE_LIMIT)
+        # read_file offsets are one-indexed markdown lines; current-page
+        # summaries are already in that domain.
         lines.append(
             f'Use read_file(document_id="{page["document_id"]}", '
             f"offset={start_line}, limit={limit}) to inspect the page text "

@@ -1,3 +1,5 @@
+"""Collapse document pipeline statuses into model-visible availability states."""
+
 from __future__ import annotations
 
 from typing import Literal, cast
@@ -15,6 +17,7 @@ _SIMPLIFIED_STATUSES: set[str] = {
     "fully_indexed",
 }
 
+# These pipeline states expose OCR markdown even when RAG chunks are not ready.
 _OCR_MARKDOWN_STATUSES: set[str] = {
     "ocr_ready",
     "statements_pending",

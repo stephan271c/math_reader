@@ -1,3 +1,5 @@
+"""Typed project-document context payloads stored in chat metadata."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -36,6 +38,8 @@ class ProjectDocumentContextEventMetadata(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentContextEvent:
+    """Generated-context event pairing model-facing item metadata with a snapshot."""
+
     item: ProjectDocumentContextItem
     snapshot: ProjectDocumentSnapshot
 
@@ -47,6 +51,8 @@ class ProjectDocumentContextEvent:
 
 
 class ProjectDocumentsContext(TypedDict):
+    """Bounded project-document list persisted in context baseline metadata."""
+
     total_count: int
     rendered_count: int
     truncated: bool
@@ -56,6 +62,7 @@ class ProjectDocumentsContext(TypedDict):
 def project_documents_context_from_metadata(
     raw_project_documents: object,
 ) -> ProjectDocumentsContext | None:
+    """Parse the baseline document list atomically from stored metadata."""
     if not isinstance(raw_project_documents, Mapping):
         return None
     total_count = raw_project_documents.get("total_count")
@@ -103,6 +110,8 @@ def project_document_context_item_from_metadata(
         or not isinstance(is_current, bool)
     ):
         return None
+    # Recalculate model-visible status from the snapshot so older simplified
+    # statuses stay comparable with current pipeline statuses.
     has_ocr_markdown = snapshot is not None and bool(snapshot.ocr_markdown_sha256)
     return {
         "id": document_id,

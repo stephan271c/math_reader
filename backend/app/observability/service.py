@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 
 class ObservabilityService:
+    """Sanitizing persistence boundary for best-effort observability writes."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -93,6 +95,8 @@ class ObservabilityService:
         correlation_db_kwargs = record.correlation.to_event_db_kwargs()
         try:
             async with session.begin_nested():
+                # The caller owns the outer transaction; the savepoint keeps a
+                # failed observability insert from poisoning domain persistence.
                 repository = ObservabilityRepository(session)
                 await repository.record_event(
                     level=record.level,

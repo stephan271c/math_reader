@@ -8,6 +8,8 @@ from app.chat.context.generated_metadata import GeneratedContextMetadata
 
 @dataclass(frozen=True, slots=True)
 class GeneratedContextMessageDraft:
+    """Rendered content and canonical metadata queued for a context row."""
+
     event: ContextEvent
     content: str
     metadata_json: GeneratedContextMetadata

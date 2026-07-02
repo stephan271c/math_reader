@@ -1,3 +1,5 @@
+"""PDF artifact routes for inline serving and annotation replacement."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -39,6 +41,7 @@ async def get_document_pdf(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    """Serve the current PDF, preferring annotated bytes over source bytes."""
     repository = DocumentsRepository(session)
     pdf = await require_current_pdf(repository, document_id)
     return pdf.to_response()
@@ -63,6 +66,7 @@ async def get_original_document_pdf(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
+    """Serve the original source PDF uploaded for the document."""
     repository = DocumentsRepository(session)
     pdf = await require_source_pdf(repository, document_id)
     return pdf.to_response()
@@ -78,6 +82,7 @@ async def save_annotated_document_pdf(
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentAnnotationMetadata:
+    """Validate and store annotated PDF bytes without replacing the source PDF."""
     repository = DocumentsRepository(session)
     artifacts = DocumentArtifactRepository(session)
     await require_source_pdf(repository, document_id)
@@ -104,6 +109,7 @@ async def reset_annotated_document_pdf(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> DocumentAnnotationMetadata:
+    """Remove annotated bytes and return the document's annotation metadata."""
     repository = DocumentsRepository(session)
     artifacts = DocumentArtifactRepository(session)
     await require_source_pdf(repository, document_id)

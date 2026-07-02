@@ -42,6 +42,8 @@ def statement_stage_recorder(
     logger: logging.Logger,
     logger_name: str,
 ) -> PipelineStageRecorder:
+    """Build the app recorder for statement extraction stage events."""
+
     return PipelineStageRecorder(
         session_factory,
         settings,
@@ -58,6 +60,8 @@ def statement_stage_recorder(
 
 
 class StatementPipelineTelemetryAdapter:
+    """Translate doc_processing telemetry callbacks into app stage records."""
+
     def __init__(self, recorder: PipelineStageRecorder) -> None:
         self.recorder = recorder
 
@@ -81,6 +85,8 @@ class StatementPipelineTelemetryAdapter:
 
 
 class StatementLlmUsageRecorder:
+    """Persist LLM usage emitted by the statement extraction runner."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],

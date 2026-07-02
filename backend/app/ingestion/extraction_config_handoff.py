@@ -1,3 +1,10 @@
+"""Serialize short-lived extraction settings for async pipeline workers.
+
+Request-supplied extraction credentials cannot live only in request memory once
+Celery takes over. Handoff plans either persist a transient database row or
+send an environment reference that the worker resolves from settings.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -38,6 +45,8 @@ _HANDOFF_MODE_BY_STATE: dict[
 
 @dataclass(frozen=True, slots=True, init=False)
 class ExtractionConfigHandoffPlan:
+    """Classify a resolved config into one supported worker handoff mode."""
+
     resolved_config: ResolvedExtractionPipelineConfig
     _mode: ExtractionConfigHandoffMode
 
@@ -95,6 +104,8 @@ class ExtractionConfigHandoffPlan:
 
 @dataclass(frozen=True, slots=True)
 class DatabaseExtractionConfigReference:
+    """Task payload pointing to a transient extraction config database row."""
+
     config_id: UUID
 
     @classmethod
@@ -115,6 +126,8 @@ class DatabaseExtractionConfigReference:
 
 @dataclass(frozen=True, slots=True)
 class EnvironmentExtractionConfigReference:
+    """Task payload telling the worker to resolve settings from environment."""
+
     @classmethod
     def from_task_arg(
         cls,
@@ -155,6 +168,8 @@ class ExtractionConfigReference:
 def parse_extraction_config_reference(
     value: Mapping[str, Any] | None,
 ) -> ExtractionTaskReference:
+    """Validate the extraction config reference carried in a task payload."""
+
     if value is None:
         raise ValueError(
             "Statement extraction requires an extraction config reference."
@@ -184,6 +199,8 @@ def parse_extraction_config_reference(
 
 
 class ExtractionConfigResolver:
+    """Resolve task references at the worker boundary."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -242,6 +259,8 @@ class ExtractionConfigResolver:
                 source=source,
                 handoff="database",
             )
+            # Consumption records that the worker observed the handoff; expiry
+            # and pruning still own physical row lifetime.
             await repository.mark_consumed(
                 config_id=config_id,
                 consumed_at=now,

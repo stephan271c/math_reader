@@ -1,3 +1,5 @@
+"""Environment-backed settings shared by the API, workers, and migrations."""
+
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,12 @@ DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
 
 
 class Settings(BaseSettings):
+    """Process configuration loaded from environment and workspace defaults.
+
+    Field names are the environment contract; computed properties adapt shared
+    settings for clients that require different URL schemes or filesystem paths.
+    """
+
     app_name: str = "Math Reader API"
     api_v1_prefix: str = "/api/v1"
     database_url: str = Field(
@@ -90,6 +98,8 @@ class Settings(BaseSettings):
 
     @property
     def alembic_database_url(self) -> str:
+        """Synchronous database URL used by Alembic migrations."""
+
         if self.sync_database_url:
             return self.sync_database_url
         return self.database_url.replace(
@@ -98,16 +108,22 @@ class Settings(BaseSettings):
 
     @property
     def langgraph_checkpointer_url(self) -> str:
+        """Database URL normalized for LangGraph's checkpoint store."""
+
         return self.database_url.replace(
             "postgresql+asyncpg://", "postgresql://"
         ).replace("postgresql+psycopg://", "postgresql://")
 
     @property
     def resolved_celery_broker_url(self) -> str:
+        """Celery broker URL, defaulting to Redis when not configured separately."""
+
         return self.celery_broker_url or self.redis_url
 
     @property
     def ocr_artifacts_mount_dir(self) -> Path:
+        """Host artifact root mounted into the OCR container."""
+
         return ARTIFACTS_ROOT
 
     @property
@@ -117,6 +133,8 @@ class Settings(BaseSettings):
     @field_validator("observability_log_retention_days", mode="before")
     @classmethod
     def _parse_optional_retention_days(cls, value: Any) -> Any:
+        """Allow env files to disable observability log retention explicitly."""
+
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
             return None
         return value
@@ -124,4 +142,6 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """Return the process-wide settings instance."""
+
     return Settings()

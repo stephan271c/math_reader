@@ -1,3 +1,9 @@
+"""Read-side projections for observability timeline and usage APIs.
+
+Queries expose observability diagnostics only. Raw stored event payloads are
+projected through safe_payload before leaving the backend.
+"""
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -17,6 +23,8 @@ from app.observability.usage_groups import UsageGroupBy
 
 
 class ObservabilityQueryService:
+    """Session-scoped read model builder for observability API responses."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -125,6 +133,8 @@ def _shared_filters(
 ) -> list[Any]:
     where: list[Any] = []
     if filters.request_id is not None:
+        # A request lookup follows both the originating request and child work
+        # that recorded the originating request as parent_request_id.
         where.append(
             or_(
                 model.request_id == filters.request_id,
@@ -152,6 +162,8 @@ def _shared_filters(
 def _usage_filters(filters: ObservabilityUsageFilters) -> list[Any]:
     where: list[Any] = []
     if filters.request_id is not None:
+        # Usage summaries follow child LLM work linked back to the originating
+        # request, matching timeline filtering semantics.
         where.append(
             or_(
                 LlmUsageEvent.request_id == filters.request_id,

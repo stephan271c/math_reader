@@ -1,3 +1,9 @@
+"""Project document snapshots stored in chat context metadata.
+
+Snapshots preserve the document status and artifact digests used to detect
+added or changed project documents across chat turns.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -24,6 +30,8 @@ PROJECT_DOCUMENT_SNAPSHOT_DIGEST_KEYS = (
 
 
 class ProjectDocumentSnapshotMetadata(TypedDict):
+    """Stable metadata shape persisted in chat baselines and context events."""
+
     id: str
     title: str
     status: str
@@ -35,6 +43,8 @@ class ProjectDocumentSnapshotMetadata(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentSnapshot:
+    """Immutable app-owned projection of a project document's chat-visible state."""
+
     id: str
     title: str
     status: str
@@ -45,6 +55,7 @@ class ProjectDocumentSnapshot:
 
     @property
     def has_ocr(self) -> bool:
+        """Return whether chat context should treat the document as OCR-ready."""
         return bool(self.ocr_markdown_sha256) or self.status in OCR_READY_STATUSES
 
     @classmethod
@@ -52,6 +63,7 @@ class ProjectDocumentSnapshot:
         cls,
         raw_snapshot: object,
     ) -> "ProjectDocumentSnapshot | None":
+        """Parse stored snapshot metadata, rejecting malformed required fields."""
         if not isinstance(raw_snapshot, Mapping):
             return None
         document_id = raw_snapshot.get("id")
@@ -84,6 +96,7 @@ class ProjectDocumentSnapshot:
         )
 
     def to_metadata(self) -> ProjectDocumentSnapshotMetadata:
+        """Serialize only stable fields; derived OCR readiness is recalculated."""
         return {
             "id": self.id,
             "title": self.title,
@@ -101,6 +114,7 @@ class ProjectDocumentSnapshot:
 def project_document_snapshots_from_metadata(
     value: object,
 ) -> list[ProjectDocumentSnapshot] | None:
+    """Parse a snapshot list atomically from persisted chat metadata."""
     if not isinstance(value, list):
         return None
     snapshots: list[ProjectDocumentSnapshot] = []

@@ -1,3 +1,5 @@
+"""Immutable plans for replacing chat tail messages after replay streaming."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -15,6 +17,8 @@ from app.chat.repository import ChatRepository
 
 @dataclass(frozen=True, slots=True, init=False)
 class ChatMessageUpdatePlan:
+    """Frozen edit payload for the human message being replayed."""
+
     message_id: UUID
     content: str
     turn_id: UUID
@@ -36,11 +40,15 @@ class ChatMessageUpdatePlan:
 
     @property
     def metadata_json(self) -> ChatMessageMetadata | None:
+        """Return a defensive copy so callers cannot mutate the plan."""
+
         return _copy_chat_message_metadata(self._metadata_json)
 
 
 @dataclass(frozen=True, slots=True)
 class _GeneratedContextDraftSnapshot:
+    """Frozen copy of generated-context draft data held until replacement."""
+
     event: ContextEvent
     content: str
     _metadata_json: GeneratedContextMetadata = field(repr=False, compare=True)
@@ -66,6 +74,12 @@ class _GeneratedContextDraftSnapshot:
 
 @dataclass(frozen=True, slots=True, init=False)
 class ChatReplacementPlan:
+    """Validated rerun/edit replacement contract for a visible message tail.
+
+    ``expected_tail_message_ids`` is the optimistic concurrency guard: the plan
+    is applied only if the visible thread tail still matches what was prepared.
+    """
+
     expected_tail_message_ids: tuple[UUID, ...]
     human_message_id: UUID
     turn_id: UUID
@@ -238,6 +252,8 @@ async def apply_replacement_plan(
     thread_id: UUID,
     replacement_plan: ChatReplacementPlan | None,
 ) -> None:
+    """Apply a prepared replacement plan if the visible thread tail is unchanged."""
+
     if replacement_plan is None:
         return
 
@@ -294,6 +310,8 @@ async def _ensure_rerun_human_message_turn(
     thread_id: UUID,
     replacement_plan: ChatReplacementPlan,
 ) -> None:
+    """Ensure rerun context is still tied to the original human turn."""
+
     human_message = await repository.get_message_by_role(
         thread_id=thread_id,
         message_id=replacement_plan.human_message_id,
@@ -317,6 +335,8 @@ def _ensure_replacement_tail(
     actual_tail: tuple[UUID, ...],
     replacement_plan: ChatReplacementPlan,
 ) -> None:
+    """Reject replacement if another visible message appeared during streaming."""
+
     expected = replacement_plan.expected_tail_message_ids
     if actual_tail != expected:
         raise RuntimeError(

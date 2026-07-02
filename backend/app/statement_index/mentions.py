@@ -1,3 +1,5 @@
+"""Resolve prose mentions like `Theorem 1.2` to indexed statements."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -65,6 +67,8 @@ async def resolve_mentioned_statement_context(
     text: str,
     limit: int = MAX_MENTIONED_STATEMENTS,
 ) -> tuple[MentionedStatementContext, ...]:
+    """Return canonical statement contexts mentioned in document-local prose."""
+
     if limit <= 0 or not text.strip():
         return ()
 
@@ -227,6 +231,8 @@ def _parse_mentioned_statement_name(
     raw_label: str,
     fallback_base_label: str | None = None,
 ) -> tuple[str, tuple[tuple[str, ...], ...]] | None:
+    """Normalize a prose mention into exact label groups for lookup."""
+
     normalized_type = normalize_statement_type_with_typos(raw_type)
     if normalized_type is None:
         return None

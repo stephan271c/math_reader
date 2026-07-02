@@ -1,3 +1,5 @@
+"""Prepare new, rerun, and edit chat runs before assistant streaming starts."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -46,6 +48,8 @@ from app.chat.runs.turn_context import (
 
 @dataclass(slots=True)
 class PreparedChatRun:
+    """Prepared run state handed to the streaming layer."""
+
     thread_id: UUID
     human_message_id: UUID
     turn_id: UUID
@@ -64,6 +68,8 @@ class _LoadedThread:
 
 @dataclass(slots=True)
 class _ReplayPreparation:
+    """Shared replay state before the caller chooses rerun or edit replacement."""
+
     human_message_id: UUID
     turn_id: UUID
     checkpoint_id: str
@@ -90,6 +96,8 @@ class ChatRunService:
         thread_id: UUID,
         payload: ChatRunRequest,
     ) -> PreparedChatRun:
+        """Persist a new human turn and its generated context before streaming."""
+
         loaded = await _load_thread(self.repository, thread_id)
         human_message_id = payload.message_id or uuid4()
         turn_id = uuid4()
@@ -158,6 +166,8 @@ class ChatRunService:
         assistant_message_id: UUID,
         payload: ChatRerunRequest,
     ) -> PreparedChatRun:
+        """Prepare a latest-assistant rerun without mutating the tail yet."""
+
         loaded = await _load_thread(self.repository, thread_id)
         latest_message = await self.repository.get_latest_visible_message(thread_id)
         assistant_message = _require_latest_assistant_message(
@@ -215,6 +225,8 @@ class ChatRunService:
         human_message_id: UUID,
         payload: ChatEditRequest,
     ) -> PreparedChatRun:
+        """Prepare a latest-human edit and defer tail replacement until success."""
+
         loaded = await _load_thread(self.repository, thread_id)
         human_message = await self.repository.get_message_by_role(
             thread_id=thread_id,
@@ -293,6 +305,8 @@ class ChatRunService:
         selection: SelectionInput | None,
         missing_checkpoint_detail: str,
     ) -> _ReplayPreparation:
+        """Resolve checkpoint and context shared by rerun and edit flows."""
+
         turn_id = _message_turn_id(human_message)
         if turn_id is None:
             raise ChatTurnReplayUnavailableError()
@@ -377,6 +391,8 @@ def _require_latest_human_message(
 def _request_selection_state(
     payload: ChatRerunRequest | ChatEditRequest,
 ) -> ReplaySelectionState:
+    """Preserve omitted/null/explicit selection semantics from the payload."""
+
     if "selection" not in payload.model_fields_set:
         return ReplaySelectionState.omitted()
     if payload.selection is None:

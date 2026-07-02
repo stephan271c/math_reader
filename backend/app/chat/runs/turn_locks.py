@@ -1,3 +1,5 @@
+"""In-process per-thread locks for active chat turn streaming."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +13,8 @@ from app.chat.exceptions import ChatTurnConflictError
 
 @dataclass(slots=True)
 class ThreadTurnLock:
+    """Acquired thread lock whose release is idempotent for cleanup paths."""
+
     manager: ThreadTurnLockManager
     thread_id: UUID
     lock: asyncio.Lock
@@ -24,6 +28,8 @@ class ThreadTurnLock:
 
 
 class ThreadTurnLockManager:
+    """In-process lock manager that rejects concurrent turns per thread."""
+
     def __init__(self) -> None:
         self._locks: dict[UUID, asyncio.Lock] = {}
         self._guard = asyncio.Lock()

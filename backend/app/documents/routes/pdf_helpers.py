@@ -1,3 +1,5 @@
+"""Helpers for turning persisted PDF artifacts into route responses."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,6 +19,8 @@ class DocumentPdfVariant(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ServableDocumentPdf:
+    """Persisted PDF bytes that have passed route-level response validation."""
+
     document_id: UUID
     filename: str
     content: bytes
@@ -31,6 +35,7 @@ class ServableDocumentPdf:
             )
 
     def to_response(self) -> Response:
+        """Build the inline ``application/pdf`` response used by PDF routes."""
         return Response(
             content=self.content,
             media_type="application/pdf",
@@ -41,6 +46,7 @@ class ServableDocumentPdf:
 
 
 def annotation_metadata(document_id: UUID, artifact) -> DocumentAnnotationMetadata:
+    """Expose annotation state after save/reset without returning PDF bytes."""
     return DocumentAnnotationMetadata(
         document_id=document_id,
         annotation_revision=artifact.annotation_revision,
@@ -50,6 +56,7 @@ def annotation_metadata(document_id: UUID, artifact) -> DocumentAnnotationMetada
 
 
 def current_pdf(document) -> ServableDocumentPdf | None:
+    """Return annotated PDF when present; otherwise fall back to the source upload."""
     if document.artifact is None:
         return None
     annotated_pdf = document.artifact.annotated_pdf
@@ -64,6 +71,7 @@ def current_pdf(document) -> ServableDocumentPdf | None:
 
 
 def source_pdf(document) -> ServableDocumentPdf | None:
+    """Return the original uploaded PDF artifact if it is stored."""
     if document.artifact is None or document.artifact.source_pdf is None:
         return None
     return ServableDocumentPdf(

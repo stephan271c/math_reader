@@ -1,3 +1,9 @@
+"""Document API serializers for persisted rows and chat-anchor JSON.
+
+Chat anchor geometry and offsets are stored as JSON, so this boundary validates
+those payloads before exposing them as app-owned response models.
+"""
+
 from __future__ import annotations
 
 from math import isfinite
@@ -25,6 +31,8 @@ from app.selection.sentence_indices import validate_optional_sentence_index_list
 
 
 class _PersistedChatAnchorRect(BaseModel):
+    """Stored selection rectangle from a chat anchor's ``pages_json`` payload."""
+
     model_config = ConfigDict(extra="forbid")
 
     x0: float
@@ -54,6 +62,8 @@ class _PersistedChatAnchorRect(BaseModel):
 
 
 class _PersistedChatAnchorPage(BaseModel):
+    """Stored anchor geometry grouped by zero-based PDF page index."""
+
     model_config = ConfigDict(extra="forbid")
 
     page_index: int = Field(strict=True, ge=0)
@@ -73,6 +83,8 @@ def serialize_document(
     document,
     project_ids: list[UUID] | None = None,
 ) -> DocumentRead:
+    """Project a document ORM row into the API shape without changing provenance."""
+
     if project_ids is None:
         project_ids = [link.project_id for link in document.project_links]
     return DocumentRead.model_validate(document).model_copy(
@@ -81,6 +93,12 @@ def serialize_document(
 
 
 def serialize_chat_anchor(anchor) -> DocumentChatAnchorRead:
+    """Expose a persisted chat anchor without recomputing its selection result.
+
+    Identity, thread linkage, and timestamps come from the row; geometry,
+    offsets, and sentence indices are validated from the stored JSON payloads.
+    """
+
     return DocumentChatAnchorRead(
         id=anchor.id,
         document_id=anchor.document_id,
@@ -110,6 +128,8 @@ def _anchor_pages_from_persisted_json(
     *,
     anchor,
 ) -> list[SelectionPageRead]:
+    """Validate stored page geometry before returning response models."""
+
     try:
         pages = _PERSISTED_CHAT_ANCHOR_PAGES.validate_python(value)
     except ValidationError as exc:
@@ -125,6 +145,8 @@ def _anchor_source_offsets_from_persisted_json(
     *,
     anchor,
 ) -> SelectionOffsetRange | None:
+    """Validate the persisted half-open source span, if one was resolved."""
+
     if value is None:
         return None
     try:

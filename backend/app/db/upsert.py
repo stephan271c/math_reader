@@ -8,7 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def dialect_upsert_insert(session: AsyncSession, model: type[Any]) -> Any:
-    """Return the dialect-specific insert used for production Postgres and test SQLite."""
+    """Return an insert builder with the dialect's conflict-update API.
+
+    Production uses PostgreSQL while tests commonly use SQLite; both expose
+    ``on_conflict_do_update`` through dialect-specific insert constructors.
+    """
+
     dialect_name = session.get_bind().dialect.name
     if dialect_name == "postgresql":
         return postgresql_insert(model)

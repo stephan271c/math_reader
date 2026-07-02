@@ -1,3 +1,5 @@
+"""Selection resolution route for mapping PDF rectangles onto OCR markdown."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -27,7 +29,12 @@ async def resolve_document_selection(
     body: SelectionResolveRequest,
     session: AsyncSession = Depends(get_session),
 ) -> ResolvedSelectionResponse:
-    """Resolve an EmbedPDF selection to OCR markdown sentence text."""
+    """Resolve an EmbedPDF selection against current alignment shards.
+
+    The request uses zero-based page indices and PDF rectangles; the response
+    exposes OCR markdown text, source offsets, statement context, and debug
+    metrics. Missing or stale shards become document-alignment API errors.
+    """
     repository = DocumentsRepository(session)
     source = await require_alignment_read_source(repository, document_id)
 

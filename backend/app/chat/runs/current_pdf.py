@@ -1,3 +1,5 @@
+"""Resolve and persist the current-PDF state used to build chat context."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -30,6 +32,8 @@ class ChatCurrentPdfStateInvalidError(RuntimeError):
 
 
 def current_pdf_state_from_thread(thread: ChatThread) -> CurrentPdfContext | None:
+    """Parse thread current-PDF metadata and fail on malformed persisted state."""
+
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     if "current_pdf_state" not in metadata:
         return None
@@ -50,6 +54,8 @@ async def resolve_and_persist_current_pdf_for_payload(
     document_loader: ProjectDocumentLoader,
     fallback: CurrentPdfContext | None = None,
 ) -> CurrentPdfContext:
+    """Apply only explicitly supplied payload fields over prior current-PDF state."""
+
     previous = current_pdf_state_from_thread(thread) or fallback or CurrentPdfContext()
     current_page = previous.page
     fields = payload.model_fields_set
@@ -89,6 +95,8 @@ async def resolve_and_persist_current_pdf_for_payload(
         if not document_id:
             document_id = current_page["document_id"]
         elif current_page.get("document_id") != document_id:
+            # A page is document-specific; changing documents must not carry a
+            # stale page context into the next model turn.
             current_page = None
     elif "currentPdfDocumentId" in fields and document_id is None:
         current_page = None
@@ -136,6 +144,8 @@ def should_add_new_reading_position(
     baseline: PdfChatContextBaseline,
     latest_reading_position: CurrentPdfContext | None,
 ) -> bool:
+    """Return whether a new turn needs a reading-position context message."""
+
     current_key = current_pdf.key()
     if current_pdf.is_empty():
         return False
@@ -151,6 +161,8 @@ def should_preserve_or_add_replay_reading_position(
     current_pdf: CurrentPdfContext,
     baseline: PdfChatContextBaseline,
 ) -> bool:
+    """Return whether replay should preserve a non-baseline reading position."""
+
     current_key = current_pdf.key()
     if current_pdf.is_empty():
         return False
@@ -171,6 +183,8 @@ def current_pdf_from_existing_context(
     generated_context_records: Sequence[GeneratedContextRecord],
     human_message_id: UUID,
 ) -> CurrentPdfContext | None:
+    """Recover a replay fallback from the turn's persisted reading-position row."""
+
     for record in generated_context_records:
         if (
             record.human_message_id != human_message_id

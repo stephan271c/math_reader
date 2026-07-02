@@ -1,3 +1,5 @@
+"""Repository read models for app-visible statement-index data."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,6 +10,8 @@ from app.documents.regions import AppLineRegion, AppPdfRegion
 
 @dataclass(slots=True, frozen=True)
 class StatementIndexRecord:
+    """Validated statement row detached from ORM state for service responses."""
+
     id: object
     document_id: UUID
     statement_index: int
@@ -42,6 +46,8 @@ class StatementIndexRecord:
 
 @dataclass(slots=True, frozen=True)
 class StatementCatalogRecord:
+    """Name and alias projection used by lookup, mention, and graph context."""
+
     document_id: UUID
     statement_index: int
     name: str
@@ -53,12 +59,16 @@ class StatementCatalogRecord:
 
 @dataclass(slots=True, frozen=True)
 class DocumentStatementIndexRecord:
+    """Statement record paired with its document title for response assembly."""
+
     document_title: str
     statement: StatementIndexRecord
 
 
 @dataclass(slots=True, frozen=True)
 class StatementSearchRecord:
+    """Resolved exact-name search match with its relationship records."""
+
     document_title: str
     statement: StatementIndexRecord
     references: list[StatementIndexRecord]

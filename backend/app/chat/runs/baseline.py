@@ -1,3 +1,10 @@
+"""Create and validate the persisted baseline for PDF chat context.
+
+The baseline is thread metadata: it freezes the initial project document
+manifest and current-PDF state so later turns can describe only meaningful
+changes from that starting point.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -47,6 +54,8 @@ async def ensure_context_baseline(
     current_page: CurrentPdfPageContext | None,
     document_loader: ProjectDocumentLoader,
 ) -> PdfChatContextBaseline:
+    """Return the thread baseline, creating the versioned metadata if absent."""
+
     metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
     if "context_baseline" in metadata:
         existing_baseline = pdf_chat_context_baseline_from_metadata(
@@ -150,6 +159,8 @@ def _is_valid_project_document_baseline(
     current_pdf_document_id: str | None,
     page: CurrentPdfPageContext | None,
 ) -> bool:
+    """Validate that stored manifest, snapshots, and initial PDF agree."""
+
     total_count = project_documents["total_count"]
     rendered_count = project_documents["rendered_count"]
     items = project_documents["items"]
@@ -217,6 +228,8 @@ def selection_with_trusted_document_title(
     selection: SelectionInput | None,
     baseline: PdfChatContextBaseline,
 ) -> SelectionInput | None:
+    """Prefer the baseline snapshot title over client-provided selection text."""
+
     if selection is None:
         return None
     document_title = _trusted_selection_document_title(

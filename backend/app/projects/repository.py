@@ -1,3 +1,9 @@
+"""Persistence boundary for projects and document membership links.
+
+Methods flush pending writes so callers can observe generated values, but route
+and service layers retain ownership of commit and rollback decisions.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -14,6 +20,8 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 
 
 class ProjectsRepository:
+    """Session-scoped project repository for metadata and membership queries."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -59,6 +67,7 @@ class ProjectsRepository:
         return project
 
     async def delete(self, project: Project) -> None:
+        """Delete the project row; callers handle shared document cleanup."""
         await self.session.delete(project)
         await self.session.flush()
 
@@ -80,6 +89,7 @@ class ProjectsRepository:
     async def list_document_snapshots(
         self, project_id: UUID
     ) -> list[ProjectDocumentSnapshot]:
+        """Build app-owned document snapshots for chat context metadata."""
         result = await self.session.execute(
             select(
                 Document.id,
@@ -125,6 +135,7 @@ class ProjectsRepository:
     async def add_documents(
         self, project_id: UUID, document_ids: Sequence[UUID]
     ) -> None:
+        """Create missing membership links without taking document ownership."""
         existing = await self.session.scalars(
             select(ProjectDocument.document_id).where(
                 ProjectDocument.project_id == project_id
@@ -140,6 +151,7 @@ class ProjectsRepository:
         await self.session.flush()
 
     async def remove_document(self, project_id: UUID, document_id: UUID) -> None:
+        """Remove one membership link; callers decide any orphan cleanup policy."""
         await self.session.execute(
             delete(ProjectDocument).where(
                 ProjectDocument.project_id == project_id,

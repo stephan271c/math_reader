@@ -1,3 +1,9 @@
+"""Strict coercion helpers for chat metadata loaded from JSON columns.
+
+They reject Python's bool-as-int behavior so persisted numeric fields do not
+silently accept flags.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -44,6 +50,7 @@ def filtered_string_list_from_metadata(value: object) -> list[str]:
 
 
 def coerce_current_pdf_page_context(value: object) -> CurrentPdfPageContext | None:
+    """Validate persisted current-page metadata and copy only known fields."""
     if not isinstance(value, Mapping):
         return None
     document_id = value.get("document_id")

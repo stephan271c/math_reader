@@ -1,3 +1,5 @@
+"""Controller helpers for preparing chat streams under a thread turn lock."""
+
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +20,8 @@ async def prepare_locked_stream_response(
     thread_id: UUID,
     prepare: Callable[[], Awaitable[PreparedChatRun]],
 ) -> StreamingResponse:
+    """Acquire the turn lock before preparation and transfer release to streaming."""
+
     turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
     try:
         prepared = await prepare()

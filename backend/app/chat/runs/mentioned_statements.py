@@ -1,3 +1,5 @@
+"""Resolve statement mentions that belong to the current PDF turn context."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -22,6 +24,8 @@ async def mentioned_statements_for_current_pdf(
     document_loader: ProjectDocumentLoader,
     human_content: str,
 ) -> tuple[MentionedStatementContext, ...]:
+    """Resolve mentions only when the current PDF maps to a project document."""
+
     document_id = await _current_project_document_id(
         current_pdf,
         document_loader=document_loader,
@@ -39,6 +43,8 @@ def mentioned_statements_from_turn(
     generated_context_records: Sequence[GeneratedContextRecord],
     human_message_id: UUID,
 ) -> tuple[MentionedStatementContext, ...]:
+    """Read the mentioned-statement context previously generated for a turn."""
+
     for record in generated_context_records:
         if (
             record.human_message_id != human_message_id
@@ -56,6 +62,8 @@ async def _current_project_document_id(
     *,
     document_loader: ProjectDocumentLoader,
 ) -> UUID | None:
+    """Accept only UUID current-PDF ids that still belong to the project."""
+
     raw_document_id = current_pdf.document_id
     if not raw_document_id:
         return None

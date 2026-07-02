@@ -1,3 +1,5 @@
+"""Async SQLAlchemy engine and session factories for app and worker boundaries."""
+
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -15,12 +17,16 @@ from app.core.config import get_settings
 
 @lru_cache
 def get_engine() -> AsyncEngine:
+    """Return the cached application async engine for request-scoped sessions."""
+
     settings = get_settings()
     return create_async_engine(settings.database_url, echo=settings.sql_echo)
 
 
 @lru_cache
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return the cached sessionmaker while keeping committed ORM state loaded."""
+
     return async_sessionmaker(get_engine(), expire_on_commit=False)
 
 
@@ -28,6 +34,8 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 async def task_session_factory_context() -> AsyncIterator[
     async_sessionmaker[AsyncSession]
 ]:
+    """Yield a disposable sessionmaker for tasks that must close their own engine."""
+
     settings = get_settings()
     engine = create_async_engine(
         settings.database_url,

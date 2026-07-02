@@ -1,3 +1,10 @@
+"""Translate LangChain/LangGraph stream payloads into app-owned stream parts.
+
+The rest of the streaming package consumes only normalized text/reasoning
+parts and update messages; tool observations and internal system messages stay
+inside the agent runtime boundary.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -22,11 +29,15 @@ __all__ = [
 
 
 class StreamContentPart(TypedDict):
+    """Text-like content that can be emitted as UI stream deltas."""
+
     type: Literal["reasoning", "text"]
     text: str
 
 
 def stream_part(chunk: Any) -> tuple[str, Any]:
+    """Return the LangGraph stream mode and payload from supported chunk shapes."""
+
     if isinstance(chunk, dict) and "type" in chunk:
         return str(chunk["type"]), chunk.get("data")
     if isinstance(chunk, tuple) and len(chunk) == 2:
@@ -35,6 +46,8 @@ def stream_part(chunk: Any) -> tuple[str, Any]:
 
 
 def messages_from_update(step_update: Any) -> list[BaseMessage]:
+    """Extract LangChain messages from one `updates` stream step payload."""
+
     if isinstance(step_update, BaseMessage):
         return [step_update]
     if not isinstance(step_update, dict):
@@ -50,6 +63,8 @@ def messages_from_update(step_update: Any) -> list[BaseMessage]:
 def content_parts_from_message_stream_part(
     stream_data: Any,
 ) -> list[StreamContentPart]:
+    """Map one `messages` stream payload to UI-visible content deltas."""
+
     if not isinstance(stream_data, tuple | list) or not stream_data:
         return []
     message = stream_data[0]

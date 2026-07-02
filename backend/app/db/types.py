@@ -1,3 +1,5 @@
+"""SQLAlchemy types that enforce database-specific storage contracts."""
+
 from typing import Any
 
 from sqlalchemy import JSON, Integer, String, Text
@@ -14,6 +16,8 @@ except ImportError:  # pragma: no cover
 
 
 def embedding_vector_type() -> TypeEngine[object]:
+    """Return the vector storage type, with JSON fallback for SQLite tests."""
+
     dimensions = get_settings().pgvector_dimensions
     if Vector is None:
         return JSON()
@@ -21,6 +25,8 @@ def embedding_vector_type() -> TypeEngine[object]:
 
 
 class NulStrippingString(TypeDecorator[str]):
+    """String column that strips NUL characters before binding."""
+
     impl = String
     cache_ok = True
 
@@ -29,6 +35,8 @@ class NulStrippingString(TypeDecorator[str]):
 
 
 class NulStrippingText(TypeDecorator[str]):
+    """Text column that strips NUL characters before binding."""
+
     impl = Text
     cache_ok = True
 
@@ -37,6 +45,8 @@ class NulStrippingText(TypeDecorator[str]):
 
 
 class NulStrippingJSON(TypeDecorator[Any]):
+    """JSON/JSONB column that recursively strips NUL characters before binding."""
+
     impl = JSON
     cache_ok = True
 
@@ -50,6 +60,8 @@ class NulStrippingJSON(TypeDecorator[Any]):
 
 
 class NulStrippingStringList(TypeDecorator[list[str]]):
+    """String-list column stored as PostgreSQL ARRAY or JSON in SQLite tests."""
+
     impl = JSON
     cache_ok = True
 
@@ -63,6 +75,8 @@ class NulStrippingStringList(TypeDecorator[list[str]]):
 
 
 class NulStrippingIntegerList(TypeDecorator[list[int]]):
+    """Integer-list column stored as PostgreSQL ARRAY or JSON in SQLite tests."""
+
     impl = JSON
     cache_ok = True
 

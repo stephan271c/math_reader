@@ -1,3 +1,9 @@
+"""Project membership models for documents and chat threads.
+
+Projects own their chat threads, while documents are shared app records linked
+through membership rows so a document can belong to multiple projects.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -14,6 +20,8 @@ if TYPE_CHECKING:
 
 
 class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Workspace grouping project chat threads and document memberships."""
+
     __tablename__ = "projects"
     __table_args__ = (UniqueConstraint("name", name="uq_project_name"),)
 
@@ -30,6 +38,8 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class ProjectDocument(TimestampMixin, Base):
+    """Project/document membership row that does not imply exclusive ownership."""
+
     __tablename__ = "project_documents"
 
     project_id: Mapped[object] = mapped_column(

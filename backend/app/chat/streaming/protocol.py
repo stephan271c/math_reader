@@ -1,3 +1,10 @@
+"""UI Message Stream Protocol chunk models for chat SSE output.
+
+These models own the serialized wire shape sent to AI SDK clients. CamelCase
+aliases are part of the public stream contract; geometry validators normalize
+tool-owned source payloads before they cross that boundary.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -25,6 +32,8 @@ from app.documents.regions import (
 
 
 class StreamChunkModel(BaseModel):
+    """Base model for stream chunks whose JSON shape must stay explicit."""
+
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
@@ -162,6 +171,8 @@ _source_page_indices_adapter = TypeAdapter(list[StrictInt])
 
 @dataclass(frozen=True, slots=True)
 class SourceGeometry:
+    """Validated citation geometry shared by RAG and statement source events."""
+
     page_indices: list[StrictInt]
     line_regions: list[AppLineRegionPayload]
     pdf_regions: list[AppPdfRegionPayload]
@@ -227,6 +238,8 @@ def _normalize_source_geometry_payload(
     page_indices_keys: tuple[str, ...],
     output_page_indices_key: str,
 ) -> Any:
+    """Accept one legacy page-index spelling and emit the event-owned spelling."""
+
     if not isinstance(value, Mapping):
         return value
     present_page_indices_keys = tuple(key for key in page_indices_keys if key in value)
@@ -252,6 +265,8 @@ def _normalize_source_geometry_payload(
 
 
 class RagCitationSource(StreamChunkModel):
+    """RAG citation source payload streamed from tool artifacts to the UI."""
+
     source_id: str = Field(alias="sourceId")
     source_ref: str = Field(alias="sourceRef")
     document_id: str = Field(alias="documentId")
@@ -283,6 +298,8 @@ class RagSourcesData(StreamChunkModel):
 
 
 class StatementSearchSourceTarget(StreamChunkModel):
+    """Statement-search target geometry emitted as source data for one hit."""
+
     kind: str
     label: str
     page_indices: list[StrictInt]
@@ -350,6 +367,8 @@ stream_chunk_adapter = TypeAdapter(StreamChunk)
 
 
 def encode_ui_sse_chunk(chunk: StreamChunk) -> str:
+    """Serialize one validated UI message stream chunk as an SSE data frame."""
+
     validated = stream_chunk_adapter.validate_python(chunk)
     payload = validated.model_dump_json(by_alias=True, exclude_none=True)
     return f"data: {payload}\n\n"

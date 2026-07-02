@@ -1,3 +1,8 @@
+"""API response schemas for observability timelines and usage summaries.
+
+Timeline event payloads expose safe projections only, not raw stored JSON.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime

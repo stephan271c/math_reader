@@ -1,3 +1,9 @@
+"""Celery enqueue boundary for document pipeline phases.
+
+Helpers normalize document IDs and scrub extraction-config references into
+serializable task arguments before a payload leaves the application process.
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -28,6 +34,8 @@ settings = get_settings()
 pipeline_task_dispatcher = PipelineTaskDispatcher()
 
 
+# Dispatch specs are the single map from pipeline phase to Celery task, queue,
+# and user-visible dispatch error. Phase-specific args stay in the helpers below.
 OCR_PIPELINE_DISPATCH = PipelineTaskDispatchSpec(
     pipeline_phase=PipelinePhase.OCR.value,
     task=process_document_ocr_task,
@@ -63,6 +71,8 @@ def enqueue_document_ocr(
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    """Enqueue OCR and carry an optional config reference for later phases."""
+
     task_arg = _extraction_config_reference_arg(extraction_config_reference)
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=OCR_PIPELINE_DISPATCH,
@@ -105,6 +115,8 @@ def enqueue_document_statements(
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    """Enqueue statement extraction with the required worker config reference."""
+
     task_arg = _extraction_config_reference_arg(extraction_config_reference)
     if task_arg is None:
         raise ValueError(
@@ -149,6 +161,8 @@ def enqueue_document_rag(
     *,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    """Enqueue RAG indexing, whose task input is only the document identity."""
+
     return pipeline_task_dispatcher.dispatch_and_record_sync(
         spec=RAG_PIPELINE_DISPATCH,
         document_id=document_id,
@@ -184,6 +198,8 @@ async def async_enqueue_pipeline_phase(
     ) = None,
     parent_request_id: str | None = None,
 ) -> EnqueuedPipelineTask:
+    """Dispatch a transition-selected phase with phase-specific validation."""
+
     resolved_phase = PipelinePhase(phase)
     if resolved_phase == PipelinePhase.OCR:
         return await async_enqueue_document_ocr(
@@ -215,6 +231,8 @@ def _document_statements_args(
     force_refresh: bool,
 ) -> list[Any]:
     args: list[Any] = [str(document_id), extraction_config_reference]
+    # Ordinary queue payloads keep the two-argument shape; only forced reruns
+    # need the third argument.
     if force_refresh:
         args.append(force_refresh)
     return args
@@ -228,6 +246,12 @@ def _extraction_config_reference_arg(
         | None
     ),
 ) -> ExtractionConfigReferencePayload | None:
+    """Return the safe task payload for a config reference.
+
+    Parsing typed and raw references here strips fields that workers must not
+    receive, such as resolved provider credentials.
+    """
+
     if reference is None:
         return None
     if isinstance(

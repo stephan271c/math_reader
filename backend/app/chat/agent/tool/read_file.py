@@ -1,3 +1,10 @@
+"""Read bounded OCR markdown windows for PDF chat tools.
+
+The model sees one-indexed line labels and pages through source lines with
+next_offset. Long source lines may be split for display without changing the
+source-line pagination contract.
+"""
+
 from __future__ import annotations
 
 from typing import Literal
@@ -25,6 +32,8 @@ async def read_file_impl(
     offset: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
 ) -> ReadFileResult:
+    """Return a project-authorized OCR markdown slice with bounded text size."""
+
     if offset < 1:
         raise ValueError("Markdown read offset must be greater than or equal to 1.")
     if limit < 1:
@@ -73,6 +82,8 @@ async def read_file_impl(
         )
         if rendered_chars + additional_chars > MAX_READ_FILE_TOTAL_CHARS:
             truncated_by = "total_chars"
+            # Return one shortened line when needed so callers can still
+            # advance with next_offset instead of retrying the same window.
             if rendered_lines:
                 next_line_number = line_number
                 break
@@ -108,6 +119,8 @@ async def read_file_impl(
 
 
 def _format_file_read_lines(line_number: int, line: str) -> list[str]:
+    """Prefix OCR lines with stable one-indexed labels for model use."""
+
     if len(line) <= MAX_READ_FILE_LINE_CHARS:
         return [f"{line_number:05d} | {line}"]
 

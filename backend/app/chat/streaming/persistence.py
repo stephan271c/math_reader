@@ -1,3 +1,5 @@
+"""Persistence boundary for completed assistant stream responses."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -31,6 +33,8 @@ async def persist_assistant_message(
     citation_context: CitationContextMetadata | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
 ) -> None:
+    """Persist the assembled assistant text and replayable UI parts atomically."""
+
     session_factory = get_session_factory()
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -60,6 +64,8 @@ def _assistant_metadata(
     persisted_ui_parts: list[PersistedUiPart],
     citation_context: CitationContextMetadata | None = None,
 ) -> ChatMessageMetadata | None:
+    """Build stored metadata for stream-only details that survive rehydration."""
+
     metadata: ChatMessageMetadata = {}
     if persisted_ui_parts:
         metadata["ui_parts"] = persisted_ui_parts
@@ -73,6 +79,8 @@ def _assistant_metadata(
 def citation_context_from_chat_context(
     context: PdfChatContext,
 ) -> CitationContextMetadata | None:
+    """Capture the active PDF context as stable message metadata."""
+
     document_id = context["currentPdfDocumentId"]
     if not isinstance(document_id, str) or not document_id.strip():
         return None
@@ -84,6 +92,8 @@ def stream_message_metadata(
     assistant_message_id: UUID,
     citation_context: CitationContextMetadata | None,
 ) -> StreamMessageMetadata:
+    """Build metadata sent during streaming for client-side message correlation."""
+
     metadata: StreamMessageMetadata = {"backend_message_id": str(assistant_message_id)}
     if citation_context is not None:
         metadata["citation_context"] = citation_context

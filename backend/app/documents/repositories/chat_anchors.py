@@ -1,3 +1,10 @@
+"""Persistence boundary for document-scoped chat anchors.
+
+Anchor JSON stores API-validated selection pages, source offsets, and
+zero-based sentence indices so reads can validate the persisted contract before
+returning chat context.
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -11,6 +18,8 @@ from app.documents.models import DocumentChatAnchor
 
 
 class DocumentChatAnchorRepository:
+    """Stores chat anchors; callers own validation and transaction commit."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -38,6 +47,8 @@ class DocumentChatAnchorRepository:
         source_offsets_json: dict[str, int | None] | None,
         sentence_indices_json: list[int] | None,
     ) -> DocumentChatAnchor:
+        """Persist validated anchor JSON without normalizing its shape again."""
+
         anchor = DocumentChatAnchor(
             document_id=document_id,
             thread_id=thread_id,

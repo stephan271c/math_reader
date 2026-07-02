@@ -1,3 +1,9 @@
+"""Current-PDF metadata contract for generated chat context.
+
+The context stores the visible PDF identity plus optional resolved page context;
+when both carry a document id they must agree before the value is replayed.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -17,12 +23,15 @@ CurrentPdfContextKey = tuple[
 
 @dataclass(frozen=True, slots=True)
 class CurrentPdfContext:
+    """Normalized current-PDF state persisted in reading-position context rows."""
+
     name: str | None = None
     document_id: str | None = None
     page: CurrentPdfPageContext | None = None
 
     @classmethod
     def from_metadata(cls, value: object) -> Self | None:
+        """Parse untrusted metadata and reject document-id disagreement with page."""
         if not isinstance(value, Mapping):
             return None
 

@@ -1,3 +1,10 @@
+"""Build alignment source DTOs from already-loaded document artifacts.
+
+Read sources carry persisted artifact hashes for cache currentness checks. Build
+sources require OCR markdown, OCR page blocks, and source PDF bytes so shard
+hashes describe the exact artifacts used to create the cache.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,6 +40,8 @@ class AlignmentSourceInvariantError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class AlignmentReadSource:
+    """Read boundary for serving shards against current OCR markdown and hashes."""
+
     document_id: UUID
     ocr_markdown: str
     source_hashes: AlignmentSourceHashes
@@ -58,6 +67,8 @@ class AlignmentReadSource:
 
 @dataclass(frozen=True, slots=True)
 class PageAlignmentSummaryReadSource:
+    """Minimal source-hash context for serving page alignment summaries."""
+
     document_id: UUID
     source_hashes: AlignmentSourceHashes
 
@@ -73,6 +84,8 @@ class PageAlignmentSummaryReadSource:
 
 @dataclass(frozen=True, slots=True)
 class AlignmentPageBuildSource:
+    """Ready artifact snapshot used to build page shards and source hashes."""
+
     document_id: UUID
     source: AlignmentSourceSnapshot
 
@@ -104,6 +117,8 @@ class AlignmentPageBuildSource:
 def alignment_read_source_from_document(
     document: Document,
 ) -> AlignmentReadSource:
+    """Project a loaded document artifact into the shard-read source contract."""
+
     context = "alignment read source"
     artifact = _loaded_artifact(
         document,
@@ -139,6 +154,8 @@ def alignment_read_source_from_document(
 def alignment_page_build_source_from_document(
     document: Document,
 ) -> AlignmentPageBuildSource:
+    """Require markdown, OCR blocks, and PDF bytes before shard production."""
+
     context = "alignment page build source"
     artifact = _loaded_artifact(
         document,
@@ -184,6 +201,8 @@ def alignment_page_build_source_from_document(
 def page_alignment_summary_read_source_from_document(
     document: Document,
 ) -> PageAlignmentSummaryReadSource:
+    """Project only source hashes needed to check summary-row currentness."""
+
     context = "page alignment summary read source"
     artifact = _loaded_artifact(
         document,
@@ -208,6 +227,8 @@ def _loaded_artifact(
     *,
     context: str,
 ) -> DocumentArtifact:
+    """Return the preloaded artifact without triggering lazy SQLAlchemy IO."""
+
     state = inspect(document)
     if "artifact" in state.unloaded or "artifact" in state.expired_attributes:
         raise AlignmentSourceInvariantError(
@@ -227,6 +248,8 @@ def _require_loaded_fields(
     *,
     context: str,
 ) -> None:
+    """Fail fast when a repository query omitted required artifact columns."""
+
     state = inspect(artifact)
     unloaded = state.unloaded | state.expired_attributes
     missing = [field for field in fields if field in unloaded]
@@ -242,6 +265,8 @@ def _source_hashes_from_loaded_artifact(
     *,
     context: str,
 ) -> AlignmentSourceHashes:
+    """Validate persisted artifact digests before cache currentness comparisons."""
+
     try:
         return AlignmentSourceHashes(
             ocr_markdown_sha256=_required_source_hash(

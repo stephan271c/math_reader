@@ -1,3 +1,5 @@
+"""Persistence boundary for transient extraction config handoff rows."""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -15,6 +17,8 @@ if TYPE_CHECKING:
 
 
 class ExtractionPipelineConfigRepository:
+    """Store and expire extraction settings passed to async workers."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -49,6 +53,8 @@ class ExtractionPipelineConfigRepository:
         document_id: UUID,
         now: datetime,
     ) -> ExtractionPipelineConfigRecord | None:
+        """Load a handoff row only while it still belongs to the document."""
+
         now = _require_aware_utc(now)
         return await self.session.scalar(
             select(ExtractionPipelineConfigRecord).where(

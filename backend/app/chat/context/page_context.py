@@ -1,3 +1,5 @@
+"""Resolve visible PDF pages into chat context with optional OCR line windows."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -21,6 +23,11 @@ async def resolve_current_page_context(
     page: CurrentPdfPageInput | None,
     project_documents: Sequence[ProjectDocumentSnapshot] | None = None,
 ) -> CurrentPdfPageContext | None:
+    """Return page context for a project-linked PDF page.
+
+    ``page_index`` remains zero-based for PDF identity; markdown line windows
+    are one-indexed ``read_file`` offsets when alignment can map the page.
+    """
     if page is None:
         return None
 
@@ -38,6 +45,8 @@ async def resolve_current_page_context(
             "Current PDF page document is not linked to the thread project."
         )
 
+    # The unresolved base still carries page identity so tools can inspect the
+    # broader document even when OCR alignment cannot provide a line window.
     base: CurrentPdfPageContext = {
         "document_id": str(page.document_id),
         "page_index": page.page_index,

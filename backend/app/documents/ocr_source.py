@@ -1,3 +1,5 @@
+"""Load immutable OCR source snapshots from stored document artifacts."""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -19,6 +21,12 @@ from doc_processing.layout.document_layout import (
 
 @dataclass(frozen=True, slots=True, init=False)
 class DocumentOcrSource:
+    """OCR artifact snapshot used after the database session boundary.
+
+    Nested OCR block geometry is defensively copied so downstream layout code
+    cannot mutate the persisted-source view by accident.
+    """
+
     document_id: UUID
     source_pdf: bytes
     ocr_markdown: str
@@ -48,6 +56,8 @@ class DocumentOcrSource:
 
     @property
     def ocr_blocks(self) -> OcrBlocksPayload:
+        """Return a fresh OCR block payload copy for each caller."""
+
         return deepcopy(self._ocr_blocks)
 
     @property
@@ -65,6 +75,8 @@ class DocumentOcrSource:
 
 @dataclass(frozen=True, slots=True)
 class PdfBackedOcrLayoutSource:
+    """OCR source paired with PDF-derived line geometry for layout-aware stages."""
+
     ocr_source: DocumentOcrSource
     layout_context: PdfBackedDocumentLayoutContext
 
@@ -90,6 +102,8 @@ async def load_document_ocr_source(
     *,
     document_id: UUID,
 ) -> DocumentOcrSource:
+    """Load the artifact pieces required by OCR-backed downstream pipelines."""
+
     document = await DocumentsRepository(session).get_for_ocr_source_load(document_id)
     if document is None:
         raise DocumentPipelineDocumentMissing(f"Document {document_id} was not found.")
@@ -119,6 +133,8 @@ async def load_document_ocr_source(
 def build_pdf_backed_ocr_layout_source(
     ocr_source: DocumentOcrSource,
 ) -> PdfBackedOcrLayoutSource:
+    """Attach PDF line geometry to a stored OCR source snapshot."""
+
     return PdfBackedOcrLayoutSource(
         ocr_source=ocr_source,
         layout_context=build_pdf_backed_document_layout_context(
@@ -135,6 +151,8 @@ async def load_pdf_backed_ocr_layout_source(
     *,
     document_id: UUID,
 ) -> PdfBackedOcrLayoutSource:
+    """Load OCR artifacts, then build layout context outside the DB session."""
+
     async with session_factory() as session:
         ocr_source = await load_document_ocr_source(
             session,

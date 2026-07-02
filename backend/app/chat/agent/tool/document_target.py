@@ -1,3 +1,10 @@
+"""Normalize model-provided document targeting before tools touch storage.
+
+The public tool contract accepts either project-wide retrieval, the current PDF,
+or an explicit document. This module only resolves that intent; implementation
+modules still enforce project membership before reading document data.
+"""
+
 from __future__ import annotations
 
 from typing import Literal
@@ -12,6 +19,8 @@ def resolve_retrieval_document_id(
     target: RetrievalTarget | None,
     document_id: str | None,
 ) -> str | None:
+    """Return the optional document filter implied by the retrieval target."""
+
     normalized_document_id = _normalize_document_id(document_id)
     if target is None:
         return normalized_document_id
@@ -47,6 +56,8 @@ def resolve_statement_search_document_id(
     context: PdfChatContext,
     document_id: str | None,
 ) -> str:
+    """Default statement search to the current PDF because names are local."""
+
     normalized_document_id = _normalize_document_id(document_id)
     if normalized_document_id is not None:
         return normalized_document_id
@@ -63,6 +74,8 @@ def resolve_read_file_document_id(
     context: PdfChatContext,
     document_id: str | None,
 ) -> str:
+    """Default file reads to the current PDF while requiring a concrete target."""
+
     normalized_document_id = _normalize_document_id(document_id)
     if normalized_document_id is not None:
         return normalized_document_id
@@ -76,6 +89,8 @@ def resolve_read_file_document_id(
 
 
 def _resolve_current_pdf_document_id(context: PdfChatContext) -> str:
+    """Return the open PDF document id or raise model-actionable guidance."""
+
     current_document_id = _normalize_document_id(context["currentPdfDocumentId"])
     if current_document_id is not None:
         return current_document_id

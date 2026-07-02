@@ -1,3 +1,9 @@
+"""FastAPI application factory and process startup wiring.
+
+This module owns app construction, middleware/router registration, and
+lifespan resources that should exist once per web process.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +15,8 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+# Import mapped models so SQLAlchemy metadata is populated before services and
+# routers use the application session factory.
 import app.db.models  # noqa: F401
 from app.api.router import api_router
 from app.chat.agent.runtime import (
@@ -35,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 
 async def _run_startup_maintenance(app: FastAPI) -> None:
+    """Group best-effort cleanup jobs behind one cancellable lifespan task."""
+
     session_factory = get_session_factory()
     await _run_startup_maintenance_step(
         "observability log retention",
@@ -54,6 +64,8 @@ async def _run_startup_maintenance_step(
     name: str,
     awaitable: Awaitable[Any],
 ) -> None:
+    """Log cleanup failures without aborting app startup."""
+
     try:
         await awaitable
     except Exception:
@@ -62,6 +74,10 @@ async def _run_startup_maintenance_step(
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    """Start process-scoped services and tear them down with the ASGI lifespan."""
+
+    # Retention cleanup is best effort; serving should not wait on daily
+    # maintenance once the required chat and OCR startup checks pass.
     startup_maintenance_task = asyncio.create_task(_run_startup_maintenance(app))
     try:
         await start_pdf_chat_agent(app)
@@ -82,6 +98,8 @@ async def _lifespan(app: FastAPI):
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the FastAPI app with configured state, middleware, handlers, and routes."""
+
     settings = settings or get_settings()
     configure_logging(settings)
     app = FastAPI(title=settings.app_name, lifespan=_lifespan)
@@ -101,6 +119,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings,
     )
     app.middleware("http")(request_timing_middleware)
+    # Registered after timing so request logs and handlers observe the same
+    # request ID that will be echoed in the response header.
     app.middleware("http")(request_id_middleware)
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_v1_prefix)

@@ -1,3 +1,9 @@
+"""Read persisted generated-context chat rows into typed records.
+
+Generated context is stored as ordinary chat rows flagged by event and owning
+human-message id. This module validates those rows before replay or rendering.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -29,6 +35,8 @@ class GeneratedContextInvariantError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class GeneratedContextRecord:
+    """Base projection of a generated context row attached to one human message."""
+
     event: ContextEvent
     human_message_id: UUID
     metadata_json: GeneratedContextMetadata
@@ -89,6 +97,7 @@ def generated_context_record_order_key(
     *,
     message_id: object,
 ) -> tuple[int, str]:
+    """Order same-turn context rows by event policy, then row id for stability."""
     return (context_event_order(record.event), str(message_id))
 
 

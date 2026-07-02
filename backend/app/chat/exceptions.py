@@ -1,3 +1,5 @@
+"""HTTP error contracts raised by chat route and run boundaries."""
+
 from __future__ import annotations
 
 from app.core.exceptions import ConflictError, NotFoundError, UnprocessableEntityError
@@ -9,21 +11,29 @@ class ThreadNotFoundError(NotFoundError):
 
 
 class InvalidChatRerunError(ConflictError):
+    """Raised when an assistant message cannot be used as a rerun checkpoint."""
+
     code = "chat_invalid_rerun_target"
     message = "Invalid chat rerun target."
 
 
 class InvalidChatEditError(ConflictError):
+    """Raised when a human message cannot be edited into a new turn."""
+
     code = "chat_invalid_edit_target"
     message = "Invalid chat edit target."
 
 
 class ChatCheckpointUnavailableError(ConflictError):
+    """Raised when stored checkpoint history cannot support the requested replay."""
+
     code = "chat_checkpoint_unavailable"
     message = "Chat checkpoint history is unavailable."
 
 
 class ChatTurnReplayUnavailableError(ConflictError):
+    """Raised for legacy messages that predate turn_id-based replay."""
+
     code = "chat_turn_replay_unavailable"
     message = (
         "Cannot replay this turn because it was created before turn tracking was "
@@ -32,6 +42,8 @@ class ChatTurnReplayUnavailableError(ConflictError):
 
 
 class ChatTurnConflictError(ConflictError):
+    """Raised when a per-thread turn lock already protects an active stream."""
+
     code = "chat_turn_conflict"
     message = "Thread is busy. Wait for the active chat turn to finish."
 
@@ -42,10 +54,14 @@ class ChatThreadNotFoundForAnchorError(UnprocessableEntityError):
 
 
 class ChatMessageThreadMismatchError(UnprocessableEntityError):
+    """Raised when anchor metadata references a message outside the target thread."""
+
     code = "chat_message_thread_mismatch"
     message = "Chat message does not belong to this thread."
 
 
 class ChatCurrentPageInvalidError(UnprocessableEntityError):
+    """Raised when current-page context cannot be tied to a valid project document."""
+
     code = "chat_current_page_invalid"
     message = "Current PDF page is invalid."

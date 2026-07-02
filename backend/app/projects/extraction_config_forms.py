@@ -1,3 +1,9 @@
+"""Multipart upload adapter for optional extraction configuration fields.
+
+Project upload forms send blank strings for omitted text inputs; this boundary
+normalizes them before the shared ingestion config model validates defaults.
+"""
+
 from __future__ import annotations
 
 from app.ingestion.schemas import ExtractionPipelineConfig
@@ -19,6 +25,7 @@ def extraction_config_from_upload_form(
     chunk_limit: int | None,
     reasoning_effort: str | None = None,
 ) -> ExtractionPipelineConfig | None:
+    """Return a request config only when the form supplies an override field."""
     normalized_api_key = _blank_to_none(api_key)
     normalized_model = _blank_to_none(model)
     normalized_provider = _blank_to_none(provider)

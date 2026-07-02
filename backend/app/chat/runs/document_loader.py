@@ -1,3 +1,5 @@
+"""Project document snapshot loading shared across chat run preparation."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,6 +20,8 @@ class ProjectDocumentLoader(Protocol):
 
 @dataclass(slots=True)
 class CachedProjectDocumentLoader:
+    """Cache document snapshots so one turn resolves context from one list."""
+
     session: AsyncSession
     project_id: UUID
     _documents: list[ProjectDocumentSnapshot] | None = None

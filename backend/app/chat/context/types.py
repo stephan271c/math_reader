@@ -1,3 +1,5 @@
+"""Core chat context types shared by request handling, metadata, and rendering."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +14,8 @@ from app.projects.snapshots import (
 
 
 class CurrentPdfPageContext(TypedDict):
+    """Zero-based PDF page identity plus optional one-indexed markdown window."""
+
     document_id: str
     page_index: int
     page_number: int
@@ -32,6 +36,8 @@ class PdfChatContextBaselineMetadata(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class PdfChatContextBaseline:
+    """Persisted baseline used to detect context changes across chat turns."""
+
     schema_version: Literal[1]
     project_documents: ProjectDocumentsContext
     project_document_snapshots: tuple[ProjectDocumentSnapshot, ...]

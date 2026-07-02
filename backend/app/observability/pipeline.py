@@ -35,6 +35,8 @@ _MISSING = object()
 
 @dataclass(frozen=True, slots=True)
 class EnqueuedPipelineTask:
+    """Observed identity returned after a Celery pipeline task is dispatched."""
+
     pipeline_phase: str
     document_id: UUID
     celery_task_id: str | None
@@ -43,6 +45,8 @@ class EnqueuedPipelineTask:
 
 @dataclass(frozen=True, slots=True)
 class PipelineTaskDispatchSpec:
+    """Static dispatch settings for one pipeline phase and queue."""
+
     pipeline_phase: str
     task: Any
     queue: str
@@ -73,6 +77,8 @@ def validate_optional_parent_request_id(parent_request_id: object) -> str | None
 
 
 def pipeline_task_headers(parent_request_id: str | None) -> dict[str, str]:
+    """Serialize parent request correlation into Celery task headers."""
+
     validated_parent_request_id = validate_optional_parent_request_id(parent_request_id)
     if validated_parent_request_id is None:
         return {}
@@ -242,6 +248,8 @@ async def run_pipeline_task_lifecycle(
     operation: Callable[[CorrelationSnapshot], Awaitable[PipelineTaskOutcome]],
     settings: Settings | None = None,
 ) -> PipelineTaskOutcome:
+    """Record task started/final lifecycle events around a Celery operation."""
+
     resolved_settings = settings or get_settings()
     correlation = CorrelationSnapshot(
         document_id=parse_document_uuid(document_id),

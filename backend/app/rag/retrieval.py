@@ -1,3 +1,10 @@
+"""Retrieve persisted RAG chunks across the PostgreSQL/pgvector boundary.
+
+Production retrieval uses pgvector semantic search, PostgreSQL full-text search,
+and reciprocal rank fusion. The in-process fallback is explicit test-only
+behavior and must not silently replace the database-backed path.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +44,7 @@ class RetrievalDatabaseBoundaryError(RuntimeError):
 
 
 class RetrievalService:
-    """Hybrid retrieval backed by pgvector and PostgreSQL full-text search."""
+    """Hybrid retrieval service with an explicit non-Postgres test fallback."""
 
     def __init__(
         self,
@@ -62,6 +69,8 @@ class RetrievalService:
         document_id: UUID | None = None,
         limit: int = 5,
     ) -> list[retrieval_results.RetrievalResult]:
+        """Return ranked chunk read models for a project-scoped user query."""
+
         if not self._is_pg and not self._allow_non_postgres_fallback:
             raise RetrievalDatabaseBoundaryError(
                 "RetrievalService requires PostgreSQL/pgvector unless "
@@ -89,6 +98,8 @@ class RetrievalService:
         document_id: UUID | None,
         limit: int,
     ) -> list[retrieval_results.RetrievalResult]:
+        """Rank pgvector and full-text candidates with reciprocal rank fusion."""
+
         await self._configure_hnsw_search()
 
         candidate_limit = _rrf_candidate_limit(limit)
@@ -167,6 +178,8 @@ class RetrievalService:
         ).label("chunk_pk")
         semantic_rank = semantic_search.c.rank.label("semantic_rank")
         keyword_rank = keyword_search.c.rank.label("keyword_rank")
+        # RRF combines the independent semantic and keyword ranks without letting
+        # either raw score scale dominate the other retrieval channel.
         score = (
             func.coalesce(1.0 / (RRF_K + semantic_search.c.rank), 0.0)
             + func.coalesce(1.0 / (RRF_K + keyword_search.c.rank), 0.0)
@@ -209,6 +222,8 @@ class RetrievalService:
         document_id: UUID | None,
         limit: int,
     ) -> list[retrieval_results.RetrievalResult]:
+        """Mirror the ranking policy in memory for explicit non-Postgres tests."""
+
         stmt = (
             select(DocumentChunk)
             .join(
@@ -286,6 +301,8 @@ class RetrievalService:
         ]
 
     async def _configure_hnsw_search(self) -> None:
+        """Apply pgvector HNSW settings for the current transaction only."""
+
         settings = get_settings()
         ef_search = settings.rag_hnsw_ef_search
         if ef_search <= 0:

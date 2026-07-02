@@ -1,3 +1,9 @@
+"""App-owned region geometry contracts shared by statements, retrieval, and chat.
+
+Region coordinates are PDF-space ``bbox_2d`` values. Page, block, and line
+indices are zero-based and validated before persistence or API serialization.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -8,11 +14,15 @@ from doc_processing.layout.geometry_types import BBox2D, parse_strict_bbox_2d
 
 
 class AppPdfRegionPayload(TypedDict):
+    """JSON-compatible PDF-space region payload for one page."""
+
     page_index: int
     bbox_2d: list[float]
 
 
 class AppLineRegionPayload(TypedDict):
+    """JSON-compatible line region payload resolved by geometry or line identity."""
+
     page_index: int
     bbox_2d: list[float] | None
     global_line_index: NotRequired[int]
@@ -25,6 +35,8 @@ class RegionGeometryContractError(ValueError):
 
 
 def bbox_overlap_ratio(left: BBox2D, right: BBox2D) -> float:
+    """Return overlap normalized by the smaller box area."""
+
     lx0, ly0, lx1, ly1 = left
     rx0, ry0, rx1, ry1 = right
     ix0 = max(lx0, rx0)
@@ -41,6 +53,8 @@ def bbox_overlap_ratio(left: BBox2D, right: BBox2D) -> float:
 
 @dataclass(frozen=True, slots=True)
 class AppPdfRegion:
+    """Canonical app PDF region on a zero-based page."""
+
     page_index: int
     bbox_2d: BBox2D
 
@@ -53,6 +67,8 @@ class AppPdfRegion:
 
 @dataclass(frozen=True, slots=True)
 class AppLineRegion:
+    """Canonical line region identified by geometry or PDF line indexes."""
+
     page_index: int
     bbox_2d: BBox2D | None
     global_line_index: int | None = None
@@ -61,6 +77,8 @@ class AppLineRegion:
 
     @property
     def identity_key(self) -> tuple[object, ...] | None:
+        """Return a stable de-duplication key when line identity is available."""
+
         if self.global_line_index is not None:
             return ("global", self.page_index, self.global_line_index)
         if self.block_index is not None and self.line_index is not None:
@@ -161,6 +179,8 @@ def normalize_pdf_regions_for_app(
     *,
     field_name: str = "pdf_regions",
 ) -> list[AppPdfRegion]:
+    """Validate JSON-like PDF regions into app-owned dataclasses."""
+
     regions = _region_payload_list(value, field_name=field_name)
     output: list[AppPdfRegion] = []
     for index, item in enumerate(regions):
@@ -179,6 +199,8 @@ def normalize_line_regions_for_app(
     *,
     field_name: str = "line_regions",
 ) -> list[AppLineRegion]:
+    """Validate JSON-like line regions into app-owned dataclasses."""
+
     regions = _region_payload_list(value, field_name=field_name)
     output: list[AppLineRegion] = []
     for index, item in enumerate(regions):
@@ -202,6 +224,8 @@ def normalize_line_regions_for_app(
         )
         has_block_index = block_index is not None
         has_line_index = line_index is not None
+        # Page-local line identity is only meaningful as a complete block/line
+        # pair; otherwise callers must use geometry or a global line index.
         if has_block_index != has_line_index:
             raise RegionGeometryContractError(
                 f"{field_path} must include both block_index and line_index or neither."

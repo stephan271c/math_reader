@@ -1,3 +1,9 @@
+"""Persisted chat thread and message rows.
+
+Visible conversation history and generated context sidecars share the message
+table so turn ordering, deletion, and thread ownership stay in one boundary.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -15,6 +21,8 @@ if TYPE_CHECKING:
 
 
 class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Project-owned conversation whose messages and anchors delete with it."""
+
     __tablename__ = "chat_threads"
     __table_args__ = (Index("ix_chat_threads_project_id", "project_id"),)
 
@@ -41,6 +49,8 @@ class ChatThread(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Persisted chat row for a visible message or generated context sidecar."""
+
     __tablename__ = "chat_messages"
     __table_args__ = (
         Index("ix_chat_messages_thread_id", "thread_id"),
@@ -67,6 +77,8 @@ class ChatMessage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
+    # turn_id groups the human prompt, generated context, and assistant answer
+    # that belong to one replayable chat turn.
     turn_id: Mapped[object | None] = mapped_column(Uuid, nullable=True)
     is_generated_context: Mapped[bool] = mapped_column(
         Boolean,

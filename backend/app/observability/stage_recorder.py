@@ -35,6 +35,8 @@ _STAGE_LOG_LEVELS = {
 
 @dataclass(frozen=True, slots=True)
 class StageRecorderConfig:
+    """Static naming contract for a family of pipeline stage events."""
+
     pipeline_phase: str
     event_type_prefix: str
     stage_log_extra_key: str
@@ -43,6 +45,8 @@ class StageRecorderConfig:
 
 @dataclass(frozen=True, slots=True)
 class ObservedStageExceptionStatus:
+    """Map a domain exception to an observed status while still re-raising it."""
+
     exception_type: type[Exception]
     status: str
     message: str | Callable[[Exception], str]
@@ -53,6 +57,8 @@ class ObservedStageExceptionStatus:
 
 
 class PipelineStageRecorder:
+    """Dual emitter for user-visible stage logs and persisted event records."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -191,12 +197,20 @@ async def run_observed_stage(
     failed_payload: Mapping[str, Any] | None = None,
     exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T:
+    """Emit started/completed/failed events around one pipeline operation.
+
+    The returned value and raised exception are the operation's domain contract;
+    stage statuses are observability labels only.
+    """
+
     await recorder.record(
         stage=stage,
         status=started_status,
         message=started_message,
         payload_json=_payload_snapshot(started_payload),
     )
+    # The duration intentionally excludes the started event write so completed
+    # and failed timings describe only the observed operation body.
     started_at = perf_counter()
     try:
         maybe_result = operation()

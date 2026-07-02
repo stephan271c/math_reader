@@ -1,3 +1,9 @@
+"""Build model content and UI source artifacts for retrieval tools.
+
+Model JSON stays compact for reasoning. Artifacts preserve client-facing source
+fields and region payloads used to highlight citations in document viewers.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,17 +24,23 @@ RETRIEVAL_SNIPPET_MAX_CHARS = 320
 
 @dataclass(frozen=True, slots=True)
 class RetrievalCitationRef:
+    """Compact refs the model can cite without repeating document UUIDs."""
+
     document_ref: str
     source_ref: str
 
 
 def _citation_id(document_id: str, chunk_id: str) -> str:
+    """Return the stable join key shared by model results and artifacts."""
+
     return f"{document_id}:chunk:{chunk_id}"
 
 
 def retrieval_citation_refs(
     results: list[RetrievalResult],
 ) -> dict[tuple[UUID, str], RetrievalCitationRef]:
+    """Assign compact refs while keeping chunk ids unambiguous across documents."""
+
     document_ids = list(dict.fromkeys(item.document_id for item in results))
     document_refs = {
         document_id: f"D{index}"
@@ -55,6 +67,8 @@ def retrieval_model_result(
     citation_ref: RetrievalCitationRef,
     statements: list[StatementContextResult],
 ) -> RetrievalModelResult:
+    """Serialize one retrieval hit for model consumption."""
+
     document_id = str(item.document_id)
     return {
         "document_id": document_id,
@@ -80,6 +94,8 @@ def retrieval_model_result(
 def retrieval_model_statement_context(
     statement: StatementContextResult,
 ) -> RetrievalModelStatementContextResult:
+    """Expose statement context without the full UI highlight payload."""
+
     return {
         "name": statement["name"],
         "statement_type": statement["statement_type"],
@@ -109,6 +125,8 @@ def retrieval_source_artifact(
     citation_refs: dict[tuple[UUID, str], RetrievalCitationRef],
     tool_call_id: str | None,
 ) -> RetrievalSourceArtifact:
+    """Build the non-prose source payload consumed by chat clients."""
+
     return {
         "toolCallId": tool_call_id,
         "sources": [
@@ -128,6 +146,8 @@ def retrieval_artifact_source(
     document_title: str,
     citation_ref: RetrievalCitationRef,
 ) -> RetrievalArtifactSource:
+    """Convert one retrieval hit into a client highlight source."""
+
     document_id = str(item.document_id)
     citation_id = _citation_id(document_id, item.chunk_id)
     return {

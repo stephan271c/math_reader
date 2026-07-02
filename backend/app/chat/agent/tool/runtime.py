@@ -1,3 +1,5 @@
+"""Runtime contract shared by all PDF chat tools."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -12,6 +14,8 @@ from app.chat.context.types import PdfChatModelCallContext
 
 @dataclass(frozen=True, slots=True)
 class PdfChatToolRuntime:
+    """Validated LangChain runtime values needed by project-scoped tools."""
+
     context: PdfChatModelCallContext
     scope: ProjectScope
     session_factory: async_sessionmaker[AsyncSession]
@@ -24,6 +28,8 @@ class PdfChatToolRuntime:
         *,
         session_factory_provider: Callable[[], async_sessionmaker[AsyncSession]],
     ) -> PdfChatToolRuntime:
+        """Validate chat context and preserve tool_call_id for artifacts."""
+
         context = runtime.context
         if context is None:
             raise ValueError("PDF chat tools require runtime context.")

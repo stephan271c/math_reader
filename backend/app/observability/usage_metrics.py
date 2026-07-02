@@ -1,3 +1,9 @@
+"""Shared SQL aggregate and formatting helpers for LLM usage summaries.
+
+Usage APIs serialize costs as fixed 8-decimal strings so clients do not depend
+on database Decimal objects or JSON floating-point behavior.
+"""
+
 from __future__ import annotations
 
 from decimal import Decimal

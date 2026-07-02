@@ -1,3 +1,5 @@
+"""Validate source and annotated PDF uploads before artifacts are persisted."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,6 +13,8 @@ from app.documents.exceptions import InvalidPdfUploadError
 
 @dataclass(frozen=True, slots=True)
 class ValidatedPdfUpload:
+    """Raw upload bytes plus PyMuPDF page count after boundary validation."""
+
     filename: str
     payload: bytes
     page_count: int
@@ -18,6 +22,8 @@ class ValidatedPdfUpload:
 
 @dataclass(frozen=True, slots=True)
 class ValidatedSourcePdfUpload(ValidatedPdfUpload):
+    """Validated original upload used to create document identity and provenance."""
+
     title: str
 
     @classmethod
@@ -50,6 +56,8 @@ class ValidatedSourcePdfUpload(ValidatedPdfUpload):
 
 @dataclass(frozen=True, slots=True)
 class ValidatedAnnotatedPdfUpload(ValidatedPdfUpload):
+    """Validated display PDF replacement that leaves source provenance unchanged."""
+
     @classmethod
     async def from_upload(
         cls,
@@ -100,6 +108,8 @@ def _validated_page_count(
     max_size_bytes: int,
     purpose: str,
 ) -> int:
+    """Enforce upload invariants and return the readable PDF page count."""
+
     if not payload:
         raise InvalidPdfUploadError(
             f"{purpose} PDF upload is empty.",
@@ -112,6 +122,8 @@ def _validated_page_count(
             reason="pdf_upload_too_large",
             status_code=int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
         )
+    # The header check gives a precise client error; PyMuPDF remains the
+    # authority for whether the PDF is actually readable.
     if not payload.startswith(b"%PDF"):
         raise InvalidPdfUploadError(
             f"{purpose} PDF upload does not look like a PDF.",

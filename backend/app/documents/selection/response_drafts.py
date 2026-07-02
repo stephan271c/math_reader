@@ -1,3 +1,11 @@
+"""App-owned drafts for resolved selection API responses.
+
+These dataclasses detach doc-processing resolver output and statement-index
+records before building ``ResolvedSelectionResponse``. Source offsets are
+zero-based half-open markdown spans, and page indices remain zero-based PDF
+page indices throughout the response shape.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
@@ -29,6 +37,7 @@ def selection_resolution_method(
     *,
     field_name: str,
 ) -> SelectionResolutionMethod:
+    """Validate response method strings against the resolver-owned vocabulary."""
     if value in SELECTION_RESOLUTION_METHODS:
         return cast(SelectionResolutionMethod, value)
     raise DocumentSelectionInvariantError(
@@ -48,6 +57,7 @@ _STATEMENT_EXPANDED_METHOD_BY_BASE: dict[
 def statement_expanded_resolution_method(
     method: SelectionResolutionMethod,
 ) -> SelectionResolutionMethod:
+    """Record statement expansion without erasing the base resolution method."""
     if method in _STATEMENT_EXPANDED_METHOD_BY_BASE:
         return _STATEMENT_EXPANDED_METHOD_BY_BASE[
             cast(BaseSelectionResolutionMethod, method)
@@ -60,6 +70,8 @@ def statement_expanded_resolution_method(
 
 @dataclass(frozen=True, slots=True)
 class SelectionExpansionDraft:
+    """Response metadata for post-processing a selection to full statements."""
+
     original_offsets: SelectionOffsets
     expanded_offsets: SelectionOffsets
     threshold: float
@@ -78,6 +90,8 @@ class SelectionExpansionDraft:
 
 @dataclass(frozen=True, slots=True)
 class SelectionDebugMetricsDraft:
+    """Selection debug metrics after app-level response post-processing."""
+
     resolution_method: SelectionResolutionMethod
     final_resolution_method: SelectionResolutionMethod
     text_match_score: float
@@ -192,6 +206,8 @@ class SelectionDebugMetricsDraft:
 
 @dataclass(frozen=True, slots=True)
 class SelectionStatementDraft:
+    """App response projection for a statement overlapped by the selection."""
+
     statement_index: int
     name: str
     statement_type: str | None
@@ -282,6 +298,8 @@ class SelectionStatementDraft:
 
 @dataclass(frozen=True, slots=True)
 class SelectionResolvedRect:
+    """Resolved selection rectangle in the OCR/alignment page coordinate space."""
+
     x0: float
     y0: float
     x1: float
@@ -298,6 +316,8 @@ class SelectionResolvedRect:
 
 @dataclass(frozen=True, slots=True)
 class SelectionResolvedPage:
+    """Resolved rectangles grouped by zero-based PDF page index."""
+
     page_index: int
     rects: tuple[SelectionResolvedRect, ...]
 
@@ -310,6 +330,8 @@ class SelectionResolvedPage:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedSelectionDraft:
+    """App-owned response draft assembled from resolver and statement context."""
+
     document_id: UUID
     text: str
     raw_pdf_text: str
@@ -342,6 +364,7 @@ class ResolvedSelectionDraft:
         document_id: UUID,
         result: SelectionResolutionResult,
     ) -> ResolvedSelectionDraft:
+        """Project a resolver result into the stable app response draft shape."""
         return cls(
             document_id=document_id,
             text=result.text,
@@ -363,6 +386,7 @@ class ResolvedSelectionDraft:
 
     @classmethod
     def raw_fallback(cls, document_id: UUID, raw_text: str) -> ResolvedSelectionDraft:
+        """Build an explicit raw-PDF-text fallback draft with empty mapping data."""
         return cls(
             document_id=document_id,
             text=raw_text,
@@ -407,6 +431,7 @@ class ResolvedSelectionDraft:
         )
 
     def to_payload(self) -> dict[str, Any]:
+        """Return the exact payload shape accepted by ResolvedSelectionResponse."""
         return {
             "document_id": self.document_id,
             "text": self.text,
@@ -444,6 +469,7 @@ def _offsets_payload(offsets: SelectionOffsets) -> dict[str, int | None]:
 def _app_line_region_from_selection(
     region: SelectionLineRegion,
 ) -> AppLineRegion:
+    """Convert resolver line geometry into the app response region contract."""
     if region.page_index is None:
         raise DocumentSelectionInvariantError(
             "Resolved selection line region is missing page_index."

@@ -1,3 +1,10 @@
+"""SQLAlchemy storage for the app-owned statement index.
+
+Rows mirror sanitized resolved-statement payloads. Statement identity is stable
+within a document by `(document_id, statement_index)`, while region JSON columns
+store app-region payloads that are revalidated when serialized.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -19,6 +26,8 @@ if TYPE_CHECKING:
 
 
 class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Persisted app-visible statement plus source spans and graph pointers."""
+
     __tablename__ = "document_statements"
     __table_args__ = (
         UniqueConstraint(
@@ -108,6 +117,8 @@ class DocumentStatement(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class DocumentStatementLabel(TimestampMixin, Base):
+    """Normalized label row used for statement name and mention lookup."""
+
     __tablename__ = "document_statement_labels"
     __table_args__ = (
         Index(

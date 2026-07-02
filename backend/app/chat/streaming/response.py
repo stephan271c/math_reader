@@ -1,3 +1,5 @@
+"""SSE controller for one prepared PDF chat assistant turn."""
+
 from __future__ import annotations
 
 import asyncio
@@ -39,6 +41,8 @@ __all__ = [
 
 
 def stream_headers() -> dict[str, str]:
+    """Return headers required by browsers, proxies, and AI SDK stream clients."""
+
     return {
         "Cache-Control": "no-cache",
         "Connection": "keep-alive",
@@ -54,7 +58,8 @@ async def stream_chat_response(
     prepared: PreparedChatRun,
     turn_lock: ThreadTurnLock | None = None,
 ) -> AsyncIterator[str]:
-    """Route-facing chat stream boundary for SSE generation."""
+    """Run the agent and emit the complete UI Message Stream lifecycle."""
+
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None
     started_at = perf_counter()
@@ -84,6 +89,8 @@ async def stream_chat_response(
             )
         )
 
+        # Updates carry tool lifecycle messages; messages carry token-level
+        # content deltas. The mapper owns the merge into one UI event stream.
         async for chunk in agent.astream(
             prepared.agent_input,
             config=pdf_chat_agent_config(
@@ -137,6 +144,8 @@ async def stream_chat_response(
         raise
     finally:
         if turn_lock is not None:
+            # Release the per-thread turn lock even when the client disconnects
+            # while this async generator is being closed.
             await asyncio.shield(turn_lock.release())
         if correlation is not None:
             await record_chat_stream_timing(

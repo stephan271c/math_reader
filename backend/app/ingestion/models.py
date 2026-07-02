@@ -10,6 +10,8 @@ from app.db.types import NulStrippingString, NulStrippingText
 
 
 class ExtractionPipelineConfigRecord(UUIDPrimaryKeyMixin, Base):
+    """Transient extraction settings handed from request handling to workers."""
+
     __tablename__ = "extraction_pipeline_configs"
     __table_args__ = (
         Index("ix_extraction_pipeline_configs_document_id", "document_id"),

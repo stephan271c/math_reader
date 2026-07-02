@@ -1,3 +1,5 @@
+"""Strict app-facing PDF selection geometry models."""
+
 from __future__ import annotations
 
 from math import isfinite
@@ -7,6 +9,8 @@ from pydantic import BaseModel, field_validator, model_validator
 
 
 class StrictSelectionRect(BaseModel):
+    """Client selection rectangle with finite, positive-area PDF coordinates."""
+
     x0: float
     y0: float
     x1: float

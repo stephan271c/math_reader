@@ -1,3 +1,5 @@
+"""Build statement-index response payloads from repository records."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -34,6 +36,8 @@ SNIPPET_MAX_CHARS = 320
 
 
 def statement_display_name(statement: StatementIndexRecord) -> str:
+    """Return the canonical display name for an app-visible statement record."""
+
     return require_statement_display_name_from_parts(
         statement.statement_type,
         statement.author_label,
@@ -72,6 +76,8 @@ def statement_context(
     *,
     document_title: str | None = None,
 ) -> StatementContextResult:
+    """Build the full statement context payload exposed to app callers."""
+
     display_name = statement_display_name(statement)
     payload: StatementContextResult = {
         "document_id": str(statement.document_id),
@@ -112,6 +118,12 @@ async def statement_contexts_for_retrieval_results(
     results: Sequence[RetrievalResult],
     document_titles: Mapping[UUID, str],
 ) -> dict[tuple[UUID, str], list[StatementContextResult]]:
+    """Attach app-visible statement contexts to retrieval chunks.
+
+    Relationship pointers are converted to canonical statement names here so
+    retrieval metadata does not expose internal integer graph edges.
+    """
+
     indices_by_document: dict[UUID, list[int]] = {}
     for item in results:
         indices = indices_by_document.setdefault(item.document_id, [])
@@ -239,6 +251,8 @@ def _relationship_names(statements: list[StatementIndexRecord]) -> list[str]:
 def statement_search_model_result(
     record: StatementSearchRecord,
 ) -> StatementSearchResult:
+    """Build the compact model-facing statement search response."""
+
     statement = record.statement
     return {
         "document_id": str(statement.document_id),
@@ -288,6 +302,8 @@ def statement_search_source_artifact(
     *,
     tool_call_id: str | None,
 ) -> StatementSearchSourceArtifact:
+    """Build source highlights paired with a model-facing search result."""
+
     statement = record.statement
     targets = [
         target
@@ -320,6 +336,8 @@ def statement_search_source_artifact(
 
 
 def statement_search_result(record: StatementSearchRecord) -> dict[str, Any]:
+    """Build the detailed statement search response for app/UI callers."""
+
     statement = record.statement
     return {
         "document_id": str(statement.document_id),

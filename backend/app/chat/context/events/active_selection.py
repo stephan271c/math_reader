@@ -1,3 +1,9 @@
+"""Generated-context event for the user's current PDF text selection.
+
+The payload is the app-owned ``SelectionInput`` subset that can be rendered
+back into model context on reruns, edits, and persisted chat replay.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -23,6 +29,8 @@ if TYPE_CHECKING:
 def active_selection_draft(
     selection: SelectionInput | None,
 ) -> GeneratedContextMessageDraft | None:
+    """Build the rendered selection context row when the turn has a selection."""
+
     if selection is None:
         return None
     return GeneratedContextMessageDraft(
@@ -35,6 +43,8 @@ def active_selection_draft(
 def parse_active_selection_context_metadata(
     payload: object,
 ) -> ActiveSelectionContextMetadata:
+    """Validate the stored ``active_selection`` metadata object before replay."""
+
     if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
             "active_selection generated context metadata must be an object"
@@ -60,6 +70,8 @@ def parse_active_selection_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
+    """Rehydrate one persisted active-selection generated-context row."""
+
     from app.chat.context.generated_records import ActiveSelectionGeneratedContext
 
     metadata = parse_active_selection_context_metadata(payload)
@@ -74,6 +86,8 @@ def parse_active_selection_generated_context_record(
 def active_selection_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> SelectionInput:
+    """Return the selection only from an active-selection context record."""
+
     from app.chat.context.generated_records import (
         ActiveSelectionGeneratedContext,
         GeneratedContextInvariantError,

@@ -1,3 +1,9 @@
+"""Best-effort redaction for observability text and JSON before persistence.
+
+Redaction is storage hygiene, not an authorization boundary. API responses
+still project stored payloads through the explicit safe-payload allow-list.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -68,6 +74,8 @@ _UNQUOTED_KEY_QUOTED_VALUE_PATTERN = re.compile(
 
 
 def sanitize_observability_text(value: str) -> str:
+    """Remove common credential shapes from log messages and error text."""
+
     sanitized = _URL_CREDENTIALS_PATTERN.sub(
         lambda match: f"{match.group('scheme')}{REDACTED}@",
         value,
@@ -94,6 +102,8 @@ def sanitize_observability_text(value: str) -> str:
 
 
 def sanitize_observability_payload(value: Any) -> Any:
+    """Recursively redact sensitive keys and strings in JSON-compatible payloads."""
+
     if isinstance(value, Mapping):
         return {
             key: REDACTED

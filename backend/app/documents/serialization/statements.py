@@ -1,3 +1,10 @@
+"""Statement serializers for document API response boundaries.
+
+Statement-index read models already carry the canonical identity chosen by the
+index layer; this module copies that identity and provenance into app-owned
+response schemas.
+"""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -18,6 +25,8 @@ def serialize_statement_catalog_item(
     *,
     document_title: str,
 ) -> DocumentStatementCatalogItem:
+    """Return the compact statement identity shape used by document catalogs."""
+
     return DocumentStatementCatalogItem(
         document_id=statement.document_id,
         document_title=document_title,
@@ -35,6 +44,12 @@ def serialize_statement_detail(
     *,
     document_title: str,
 ) -> DocumentStatementDetailRead:
+    """Build a detail response while preserving statement-index provenance.
+
+    Regions are re-instantiated as document schemas so callers receive the
+    app-owned API shape, not mutable pipeline payloads.
+    """
+
     context = statement_context(statement)
     pdf_regions = [
         PdfRegion(**payload)

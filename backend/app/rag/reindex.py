@@ -1,3 +1,5 @@
+"""CLI helpers for regenerating persisted RAG chunks and embeddings."""
+
 from __future__ import annotations
 
 import argparse
@@ -18,6 +20,8 @@ from app.statement_index.models import DocumentStatement
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Build the reindex CLI parser without opening database connections."""
+
     parser = argparse.ArgumentParser(
         description="Regenerate RAG chunks and embeddings for existing documents."
     )
@@ -46,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
 async def list_indexable_document_ids(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> list[UUID]:
+    """Return documents with OCR artifacts and statement rows ready for RAG."""
+
     async with session_factory() as session:
         rows = await session.execute(
             select(Document.id)
@@ -66,6 +72,8 @@ async def run(
     *,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> int:
+    """Regenerate RAG data inline or enqueue the same document-scoped work."""
+
     resolved_session_factory = session_factory or get_session_factory()
     if args.document_id is not None:
         document_ids = [args.document_id]

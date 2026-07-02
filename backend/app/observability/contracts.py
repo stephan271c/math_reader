@@ -1,3 +1,9 @@
+"""Typed observability contracts shared by emitters, storage, and queries.
+
+These records carry correlation and telemetry metadata only. Domain state stays
+with the owning domain service or repository and is referenced here by stable IDs.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +13,8 @@ from typing import Any, Protocol, cast
 from uuid import UUID
 
 
+# Correlation fields are the shared vocabulary copied into logs, DB rows, and
+# payload metadata. Additions here become cross-boundary observability contract.
 CORRELATION_FIELDS = (
     "request_id",
     "parent_request_id",
@@ -23,6 +31,8 @@ CORRELATION_FIELDS = (
 EVENT_CORRELATION_FIELDS = tuple(
     field for field in CORRELATION_FIELDS if field != "llm_call_id"
 )
+# Stage payloads own these keys so callers cannot desynchronize event identity
+# from the persisted payload shown in timeline views.
 STAGE_EVENT_RESERVED_PAYLOAD_KEYS = frozenset(
     ("stage", "status", "duration_ms", "error_type", "error_message")
 )
@@ -32,6 +42,8 @@ _STAGE_EVENT_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$
 
 @dataclass(frozen=True, slots=True)
 class CorrelationSnapshot:
+    """Immutable observability correlation context propagated across boundaries."""
+
     request_id: str | None = None
     parent_request_id: str | None = None
     celery_task_id: str | None = None
@@ -99,6 +111,8 @@ class CorrelationSnapshot:
         return values
 
     def to_event_db_kwargs(self) -> dict[str, Any]:
+        """Return correlation fields supported by generic event rows."""
+
         return self.to_mapping(
             allowed_fields=EVENT_CORRELATION_FIELDS,
             include_none=True,
@@ -124,6 +138,8 @@ class CorrelationSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ObservabilityEventRecord:
+    """Generic event row intent before service-level redaction and persistence."""
+
     event_type: str
     message: str
     correlation: CorrelationSnapshot
@@ -138,6 +154,8 @@ class ObservabilityEventRecord:
 
 @dataclass(frozen=True, slots=True)
 class ObservedStageEvent:
+    """Canonical stage/status pair used in event types, payloads, and logs."""
+
     stage: str
     status: str
 
@@ -200,6 +218,8 @@ class ObservedStageEvent:
 
 @dataclass(frozen=True, slots=True)
 class LlmUsageMetrics:
+    """Validated non-negative LLM accounting values for persistence and summaries."""
+
     input_tokens: int | None = None
     cached_input_tokens: int | None = None
     output_tokens: int | None = None
@@ -291,6 +311,8 @@ class _LlmUsageMetricsView:
 
 @dataclass(frozen=True, slots=True)
 class LlmUsageRecord(_LlmUsageMetricsView):
+    """Persistence-ready LLM usage event with normalized correlation context."""
+
     operation: str
     success: bool
     correlation: CorrelationSnapshot
@@ -307,6 +329,8 @@ class LlmUsageRecord(_LlmUsageMetricsView):
 
 @dataclass(frozen=True, slots=True)
 class LlmUsageTelemetry(_LlmUsageMetricsView):
+    """Observer-facing LLM usage payload before correlation is attached."""
+
     operation: str
     success: bool
     llm_call_id: str

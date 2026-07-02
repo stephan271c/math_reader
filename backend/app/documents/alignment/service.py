@@ -1,3 +1,9 @@
+"""Build, replace, and serve app-owned document alignment page shards.
+
+Stored rows cache doc-processing shard JSON. The app serves a row only when its
+alignment version and source hashes still match the current document artifacts.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -42,6 +48,8 @@ from doc_processing.selection.source_hashes import (
 
 @dataclass(frozen=True)
 class AlignmentBuildOrReplaceResult:
+    """Outcome of replacing the cache; successful replacements always have pages."""
+
     cache_replaced: bool
     page_count: int
 
@@ -74,6 +82,8 @@ class AlignmentBuildOrReplaceResult:
 
 
 class AlignmentUnavailableError(Exception):
+    """Raised when requested pages lack complete current shard coverage."""
+
     def __init__(
         self,
         *,
@@ -90,7 +100,7 @@ class AlignmentUnavailableError(Exception):
 
 
 class AlignmentInvariantError(ValueError):
-    """Current app-owned alignment cache data is malformed."""
+    """Hash-compatible app-owned alignment cache data is malformed."""
 
 
 class _AlignmentCurrentnessRow(Protocol):
@@ -138,6 +148,8 @@ class _StoredAlignmentPageRow(_AlignmentCurrentnessRow, Protocol):
 
 @dataclass(frozen=True, slots=True)
 class _CurrentPageShardCoverage:
+    """Currentness audit for a page request before shard data is served."""
+
     requested_page_indices: list[int]
     missing_page_indices: list[int]
     stale_page_indices: list[int]
@@ -164,7 +176,7 @@ class AlignmentIndexService:
     Read methods only return stored shards whose alignment version and source
     hashes match the document artifact. Source-based builds/replacements are
     explicit mutations; document-id builds/replacements are reserved for repair
-    callers.
+    callers. Malformed current rows raise instead of being repaired silently.
     """
 
     async def build_or_replace_all_alignment_pages_from_source(
@@ -174,6 +186,8 @@ class AlignmentIndexService:
         session: AsyncSession,
         commit_on_success: bool = True,
     ) -> AlignmentBuildOrReplaceResult:
+        """Replace all cached page shards from an already validated source snapshot."""
+
         return await self._replace_alignment_pages(
             source=source,
             session=session,
@@ -198,6 +212,8 @@ class AlignmentIndexService:
             try:
                 page_count = 0
                 async with session.begin_nested():
+                    # Delete and stream replacements inside one transaction so
+                    # callers do not observe a partially rebuilt cache.
                     await alignment_pages.delete_alignment_pages(
                         document_id=source.document_id
                     )
@@ -247,6 +263,8 @@ class AlignmentIndexService:
         session: AsyncSession,
         commit_on_success: bool = True,
     ) -> AlignmentBuildOrReplaceResult:
+        """Repair path that rebuilds from the document artifact source material."""
+
         source = await DocumentsRepository(session).get_alignment_page_build_source(
             document_id
         )
@@ -255,6 +273,8 @@ class AlignmentIndexService:
 
         try:
             async with session.begin_nested():
+                # Store hashes computed from the exact source inputs before
+                # replacing rows that use the same compatibility tuple.
                 artifact = await DocumentArtifactRepository(
                     session
                 ).update_artifact_source_hashes(
@@ -288,6 +308,12 @@ class AlignmentIndexService:
         page_indices: set[int],
         session: AsyncSession,
     ) -> list[AlignmentPageShardJson]:
+        """Return shard JSON only when every requested page is current and valid.
+
+        Missing or stale pages produce an empty result. Malformed current rows
+        still raise because the app owns the persisted cache contract.
+        """
+
         if not page_indices:
             return []
 
@@ -307,6 +333,8 @@ class AlignmentIndexService:
         page_indices: set[int],
         session: AsyncSession,
     ) -> list[AlignmentPageShardJson]:
+        """Return current shard JSON or raise with missing/stale page details."""
+
         shards = await self._require_current_page_shard_models(
             source=source,
             page_indices=page_indices,
@@ -321,6 +349,8 @@ class AlignmentIndexService:
         page_indices: set[int],
         session: AsyncSession,
     ) -> SelectionAlignmentIndex:
+        """Build a typed selection index from current, markdown-compatible shards."""
+
         shards = await self._require_current_page_shard_models(
             source=source,
             page_indices=page_indices,
@@ -364,6 +394,8 @@ class AlignmentIndexService:
         page_indices: set[int],
         session: AsyncSession,
     ) -> _CurrentPageShardCoverage:
+        """Classify requested rows as current, stale, or missing before serving."""
+
         requested_page_indices = sorted(page_indices)
         alignment_pages = DocumentAlignmentRepository(session)
         stored_pages = cast(
@@ -373,6 +405,8 @@ class AlignmentIndexService:
                 page_indices=requested_page_indices,
             ),
         )
+        # Only version/hash-compatible rows are parsed. Stale malformed JSON is
+        # unavailable cache data, while current malformed JSON is an app bug.
         current_pages = [
             page
             for page in stored_pages
@@ -404,6 +438,8 @@ class AlignmentIndexService:
         page_index: int,
         session: AsyncSession,
     ) -> dict[str, Any] | None:
+        """Return a mapped page summary only for a current, valid cache row."""
+
         summary_row = await DocumentAlignmentRepository(session).get_page_summary_row(
             document_id=source.document_id,
             page_index=page_index,
@@ -422,6 +458,8 @@ class AlignmentIndexService:
         page: _AlignmentCurrentnessRow,
         source_hashes: AlignmentSourceHashes,
     ) -> bool:
+        """Check persisted compatibility against the shard format and artifacts."""
+
         return (
             page.alignment_version == ALIGNMENT_VERSION
             and page.source_ocr_markdown_sha256 == source_hashes.ocr_markdown_sha256
@@ -431,6 +469,8 @@ class AlignmentIndexService:
 
 
 def _shard_from_page(page: _StoredAlignmentPageRow) -> AlignmentPageShard:
+    """Validate a current DB row and expose its stored shard JSON unchanged."""
+
     try:
         return AlignmentPageShard.from_stored_fields(
             page_index=page.page_index,
@@ -452,6 +492,8 @@ def _shard_from_page(page: _StoredAlignmentPageRow) -> AlignmentPageShard:
 
 
 def _summary_from_row(row: PageSummaryRow) -> AlignmentPageSummary:
+    """Validate materialized summary columns before exposing them to callers."""
+
     try:
         return AlignmentPageSummary(
             page_index=row.page_index,
@@ -467,6 +509,8 @@ def _summary_from_row(row: PageSummaryRow) -> AlignmentPageSummary:
 
 
 class _PageShardProducer:
+    """Stream page-shard building from a worker thread into async DB writes."""
+
     def __init__(
         self,
         *,
@@ -505,6 +549,8 @@ class _PageShardProducer:
             ):
                 if self._stop.is_set():
                     break
+                # Preserve the shard JSON shape while removing DB-invalid NULs
+                # from strings at the app persistence boundary.
                 self._put(strip_nul_chars(shard))
         except BaseException as exc:  # pragma: no cover - defensive producer bridge
             self._put(exc)

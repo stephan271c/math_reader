@@ -1,3 +1,9 @@
+"""Retention pruning for persisted observability diagnostics.
+
+Pruning deletes observability rows by created_at only. It never mutates domain
+tables, even when rows reference documents, threads, or chat turns.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -22,6 +28,8 @@ _last_startup_prune_date: date | None = None
 
 @dataclass(frozen=True, slots=True)
 class ObservabilityPruneResult:
+    """Deletion counts and cutoff from one observability retention pass."""
+
     enabled: bool
     cutoff: datetime | None
     observability_events_deleted: int
@@ -34,6 +42,8 @@ async def prune_observability_logs(
     *,
     now: datetime | None = None,
 ) -> ObservabilityPruneResult:
+    """Delete observability rows older than the configured UTC retention cutoff."""
+
     retention_days = settings.observability_log_retention_days
     if retention_days is None:
         return ObservabilityPruneResult(
@@ -68,6 +78,8 @@ async def best_effort_prune_observability_logs_once_per_day(
     *,
     now: datetime | None = None,
 ) -> ObservabilityPruneResult | None:
+    """Run startup pruning at most once per process-local UTC date."""
+
     global _last_startup_prune_date
 
     run_date = _as_utc(now or datetime.now(UTC)).date()

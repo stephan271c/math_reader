@@ -1,3 +1,5 @@
+"""Pydantic API schemas for document workflows and selection provenance."""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -15,11 +17,15 @@ from app.selection.debug_metrics import SelectionDebugMetrics
 
 
 class PdfRegion(BaseModel):
+    """API region payload in PDF coordinate space for a zero-based page."""
+
     page_index: int = Field(ge=0)
     bbox_2d: list[float] = Field(min_length=4, max_length=4)
 
 
 class LineRegion(BaseModel):
+    """API line-region payload resolved by geometry or line identity."""
+
     page_index: int = Field(ge=0)
     bbox_2d: list[float] | None = Field(
         default=None,
@@ -32,11 +38,15 @@ class LineRegion(BaseModel):
 
 
 class SelectionResolvePageRequest(BaseModel):
+    """Client selection rectangles for one zero-based PDF page."""
+
     page_index: int = Field(strict=True, ge=0)
     rects: list[StrictSelectionRect] = Field(min_length=1)
 
 
 class DocumentChatAnchorPageCreate(BaseModel):
+    """Selection geometry persisted with a chat anchor for one PDF page."""
+
     page_index: int = Field(strict=True, ge=0)
     rects: list[StrictSelectionRect] = Field(min_length=1)
 
@@ -49,6 +59,8 @@ class SelectionRectRead(BaseModel):
 
 
 class SelectionPageRead(BaseModel):
+    """Resolved selection rectangles grouped by zero-based PDF page."""
+
     page_index: int = Field(ge=0)
     rects: list[SelectionRectRead]
 
@@ -64,6 +76,8 @@ class SelectionResolveRequest(BaseModel):
 
 
 class SelectionMarkdownLocation(BaseModel):
+    """Markdown citation span with one-based lines and zero-based half-open offsets."""
+
     start_line: int | None
     end_line: int | None
     start_offset: int | None
@@ -101,6 +115,8 @@ class SelectionStatementContext(BaseModel):
 
 
 class SelectionOffsetRange(BaseModel):
+    """Nullable pair of zero-based half-open offsets for resolved source text."""
+
     model_config = ConfigDict(extra="forbid")
 
     start: int | None
@@ -146,6 +162,8 @@ class SelectionExpansion(BaseModel):
 
 
 class ResolvedSelectionResponse(BaseModel):
+    """Selection resolution result with text, geometry, provenance, and metrics."""
+
     document_id: UUID
     text: str
     raw_pdf_text: str
@@ -163,6 +181,8 @@ class ResolvedSelectionResponse(BaseModel):
 
 
 class DocumentRead(ORMModel):
+    """Document list/detail response with validated transient progress data."""
+
     id: UUID
     title: str
     original_filename: str
@@ -176,6 +196,8 @@ class DocumentRead(ORMModel):
 
 
 class DocumentAnnotationMetadata(BaseModel):
+    """Revision metadata for the mutable annotated PDF copy."""
+
     document_id: UUID
     annotation_revision: int
     annotated_pdf_sha256: str | None = None
@@ -194,6 +216,8 @@ class DocumentStatementCatalogItem(BaseModel):
 
 
 class DocumentStatementDetailRead(BaseModel):
+    """Full statement payload including statement/proof provenance geometry."""
+
     document_id: UUID
     document_title: str
     statement_index: int
@@ -219,6 +243,8 @@ class DocumentStatementDetailRead(BaseModel):
 
 
 class DocumentChatAnchorCreate(BaseModel):
+    """Create payload for preserving a chat selection against a document."""
+
     thread_id: UUID
     message_id: UUID | None = None
     selected_text: str | None = None
@@ -228,6 +254,8 @@ class DocumentChatAnchorCreate(BaseModel):
 
 
 class DocumentChatAnchorRead(ORMModel):
+    """Persisted chat anchor rehydrated with selection geometry and source offsets."""
+
     id: UUID
     document_id: UUID
     thread_id: UUID

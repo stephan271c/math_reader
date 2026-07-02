@@ -1,3 +1,10 @@
+"""Normalize HTTP chat turns into LangGraph message inputs.
+
+The initial turn owns the durable system prompt. Later turns add only generated
+context plus the current human message so checkpoint replay keeps one base
+prompt.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -19,6 +26,7 @@ def build_pdf_turn_agent_input(
     chat_context: PdfChatContext,
     is_initial_turn: bool,
 ) -> PdfTurnAgentInput:
+    """Build the LangGraph input payload for one normalized chat turn."""
     agent_messages = (
         _build_initial_turn_agent_messages(
             human_message_id=human_message_id,
@@ -42,6 +50,7 @@ def build_current_turn_agent_messages_from_drafts(
     human_content: str,
     generated_context_drafts: Sequence[GeneratedContextMessageDraft],
 ) -> list[BaseMessage]:
+    """Build non-initial turn messages without reinserting the base prompt."""
     agent_messages: list[BaseMessage] = []
     generated_context = join_generated_context_drafts(generated_context_drafts)
     if generated_context is not None:

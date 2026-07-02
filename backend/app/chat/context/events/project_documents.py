@@ -1,3 +1,9 @@
+"""Generated-context events for project documents added or changed since baseline.
+
+Each payload carries rendered document items plus snapshots, allowing replay to
+preserve the same diff even if the project changes again later.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -26,6 +32,8 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentEventsContextParseResult:
+    """Strict project-document payload parsed for both metadata and replay."""
+
     metadata: ProjectDocumentEventsContextMetadata
     events: tuple[ProjectDocumentContextEvent, ...]
 
@@ -33,6 +41,8 @@ class ProjectDocumentEventsContextParseResult:
 def project_document_added_draft(
     events: Sequence[ProjectDocumentContextEvent],
 ) -> GeneratedContextMessageDraft | None:
+    """Build model context for PDFs that appeared after the chat baseline."""
+
     if not events:
         return None
     return GeneratedContextMessageDraft(
@@ -47,6 +57,8 @@ def project_document_added_draft(
 def project_document_changed_draft(
     events: Sequence[ProjectDocumentContextEvent],
 ) -> GeneratedContextMessageDraft | None:
+    """Build model context for PDFs whose snapshots changed after baseline."""
+
     if not events:
         return None
     return GeneratedContextMessageDraft(
@@ -61,12 +73,16 @@ def project_document_changed_draft(
 def parse_project_document_events_context_metadata(
     payload: object,
 ) -> ProjectDocumentEventsContextMetadata:
+    """Validate the shared project-document event metadata payload."""
+
     return parse_project_document_events_context_payload_strict(payload).metadata
 
 
 def parse_project_document_events_context_payload_strict(
     payload: object,
 ) -> ProjectDocumentEventsContextParseResult:
+    """Parse the shared payload shape used by added and changed events."""
+
     if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
             "project-document generated context metadata must be an object"
@@ -94,6 +110,8 @@ def parse_project_document_added_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
+    """Rehydrate one persisted project-document-added context row."""
+
     from app.chat.context.generated_records import ProjectDocumentGeneratedContext
 
     parsed = parse_project_document_events_context_payload_strict(payload)
@@ -109,6 +127,8 @@ def parse_project_document_changed_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
+    """Rehydrate one persisted project-document-changed context row."""
+
     from app.chat.context.generated_records import ProjectDocumentGeneratedContext
 
     parsed = parse_project_document_events_context_payload_strict(payload)
@@ -123,6 +143,8 @@ def parse_project_document_changed_generated_context_record(
 def _parse_project_document_context_events_payload_strict(
     raw_events: object,
 ) -> tuple[ProjectDocumentContextEvent, ...]:
+    # Draft builders skip empty diffs, so a persisted project-document row must
+    # contain at least one snapshot-backed event.
     if not isinstance(raw_events, list) or not raw_events:
         raise GeneratedContextMetadataParseError(
             "project-document generated context metadata has malformed "
@@ -143,6 +165,8 @@ def _parse_project_document_context_events_payload_strict(
 def project_document_events_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> tuple[ProjectDocumentContextEvent, ...]:
+    """Return document events only from a project-document context record."""
+
     from app.chat.context.generated_records import (
         GeneratedContextInvariantError,
         ProjectDocumentGeneratedContext,

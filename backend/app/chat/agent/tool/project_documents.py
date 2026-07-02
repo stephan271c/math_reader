@@ -1,3 +1,5 @@
+"""Project-scoped document discovery for PDF chat tools."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -14,6 +16,8 @@ from app.projects.repository import ProjectsRepository
 async def load_project_documents(
     *, session: AsyncSession, project_id: UUID
 ) -> list[Document]:
+    """Load documents through the project boundary used by chat tools."""
+
     projects = ProjectsRepository(session)
     project = await projects.get(project_id)
     if project is None:
@@ -27,6 +31,8 @@ async def list_project_documents_impl(
     session_factory: async_sessionmaker[AsyncSession],
     scope: ProjectScope,
 ) -> list[DocumentSummary]:
+    """Return summaries the model can use to choose explicit document ids."""
+
     async with session_factory() as session:
         documents = await load_project_documents(
             session=session, project_id=scope.project_id

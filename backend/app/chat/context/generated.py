@@ -1,3 +1,5 @@
+"""Convert persisted generated-context rows back into rerunnable drafts."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING

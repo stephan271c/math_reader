@@ -1,3 +1,9 @@
+"""Translate persisted RAG chunks into retrieval response read models.
+
+This module validates the database JSON payloads before exposing them to API
+callers so malformed stored chunk/citation data fails at the retrieval boundary.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,6 +26,8 @@ from app.documents.regions import (
 
 @dataclass(slots=True)
 class RetrievalResult:
+    """Response-only retrieval hit with validated citation and region metadata."""
+
     document_id: UUID
     chunk_id: str
     score: float
@@ -36,6 +44,8 @@ class RetrievalResult:
 
 
 def required_search_text_for_retrieval(chunk: DocumentChunk) -> str:
+    """Return the non-blank search text required by ranking implementations."""
+
     return require_non_blank_search_text(
         chunk.search_text,
         chunk_id=chunk.chunk_id,
@@ -44,6 +54,8 @@ def required_search_text_for_retrieval(chunk: DocumentChunk) -> str:
 
 
 def validate_persisted_chunk_contract(chunk: DocumentChunk) -> str:
+    """Validate stored fields that retrieval ranking and citation output require."""
+
     search_text = required_search_text_for_retrieval(chunk)
     validate_chunk_location_spans(
         chunk_id=chunk.chunk_id,
@@ -63,6 +75,8 @@ def retrieval_result_from_persisted_chunk(
     *,
     score: float,
 ) -> RetrievalResult:
+    """Build a retrieval result after validating the persisted chunk contract."""
+
     validate_persisted_chunk_contract(chunk)
     return RetrievalResult(
         document_id=chunk.document_uuid,

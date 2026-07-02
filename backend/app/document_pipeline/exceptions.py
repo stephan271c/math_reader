@@ -1,3 +1,5 @@
+"""Document pipeline exception types shared across dispatch and task lifecycle."""
+
 from __future__ import annotations
 
 

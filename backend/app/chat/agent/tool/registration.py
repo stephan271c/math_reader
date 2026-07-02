@@ -1,3 +1,5 @@
+"""Register PDF chat tools and their model-facing instructions."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -36,6 +38,8 @@ def build_pdf_chat_tools(
     ] = get_session_factory,
     allow_non_postgres_retrieval_fallback: bool = False,
 ) -> list[BaseTool]:
+    """Build fresh LangChain tools whose docstrings are model instructions."""
+
     @tool
     async def list_project_documents(
         runtime: ToolRuntime[PdfChatModelCallContext],

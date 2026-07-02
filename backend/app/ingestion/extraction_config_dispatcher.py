@@ -1,3 +1,9 @@
+"""Prepare extraction config references before queue dispatch.
+
+Database handoff rows and Celery enqueue cannot share one transaction, so this
+module owns the compensating cleanup for rows created during a failed dispatch.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -38,11 +44,15 @@ StatementDispatch = Callable[
 
 @dataclass(frozen=True, slots=True)
 class PreparedExtractionConfigReference:
+    """Task argument plus any database row created for this dispatch attempt."""
+
     task_arg: ExtractionTaskReference | None
     newly_created_config_id: UUID | None = None
 
 
 class ExtractionConfigHandoffDispatcher:
+    """Create extraction config handoff references and enqueue pipeline tasks."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -145,6 +155,8 @@ class ExtractionConfigHandoffDispatcher:
         self,
         reference: PreparedExtractionConfigReference,
     ) -> None:
+        """Best-effort compensation for a row created before enqueue failed."""
+
         if reference.newly_created_config_id is None:
             return
         try:

@@ -1,3 +1,9 @@
+"""Generated-context event for the PDF/page visible at the human turn.
+
+The payload stores both the current PDF identity and optional page window so
+replay can reconstruct the same reading-position guidance for the model.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -22,6 +28,8 @@ if TYPE_CHECKING:
 
 
 def render_reading_position_context(current_pdf: CurrentPdfContext) -> str | None:
+    """Render model guidance for the current PDF when it has a usable identity."""
+
     return render_page_reading_position_context(
         current_pdf_name=current_pdf.name,
         current_pdf_document_id=current_pdf.document_id,
@@ -34,6 +42,8 @@ def reading_position_draft(
     *,
     include: bool,
 ) -> GeneratedContextMessageDraft | None:
+    """Build a reading-position row when upstream decides it is worth repeating."""
+
     if not include:
         return None
     content = render_reading_position_context(current_pdf)
@@ -53,6 +63,8 @@ def reading_position_draft(
 def parse_reading_position_context_metadata(
     payload: object,
 ) -> ReadingPositionContextMetadata:
+    """Validate the two-part reading-position metadata payload."""
+
     if not isinstance(payload, Mapping):
         raise GeneratedContextMetadataParseError(
             "reading_position generated context metadata must be an object"
@@ -78,6 +90,8 @@ def parse_reading_position_context_metadata(
 
     raw_page = payload["current_pdf_page"]
     if raw_page is None:
+        # A visible document can be known before the page-to-markdown window is
+        # available; replay still preserves that document-level context.
         current_pdf_page = None
     else:
         current_pdf_page = coerce_current_pdf_page_context(raw_page)
@@ -97,6 +111,8 @@ def parse_reading_position_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
+    """Rehydrate one persisted reading-position generated-context row."""
+
     from app.chat.context.generated_records import ReadingPositionGeneratedContext
 
     metadata = parse_reading_position_context_metadata(payload)
@@ -116,6 +132,8 @@ def parse_reading_position_generated_context_record(
 def current_pdf_from_generated_context_record(
     record: "GeneratedContextRecord",
 ) -> CurrentPdfContext:
+    """Return the current-PDF context only from a reading-position record."""
+
     from app.chat.context.generated_records import (
         GeneratedContextInvariantError,
         ReadingPositionGeneratedContext,

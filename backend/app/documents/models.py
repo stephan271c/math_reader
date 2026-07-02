@@ -1,3 +1,9 @@
+"""ORM models for document identity, artifacts, alignment, and selection provenance.
+
+These tables persist state shared by upload, OCR, selection resolution, RAG, and
+chat. JSON columns stay close to the serialized boundary shapes they cache.
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -22,6 +28,12 @@ if TYPE_CHECKING:
 
 
 class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Document identity and pipeline state.
+
+    Large artifact bytes, OCR output, and source hashes live in the one-to-one
+    ``DocumentArtifact`` row.
+    """
+
     __tablename__ = "documents"
     __table_args__ = (
         Index("ix_documents_status", "status"),
@@ -49,6 +61,8 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     @property
     def processing_progress(self) -> DocumentProcessingProgress | None:
+        """Validate optional persisted progress JSON before API serialization."""
+
         if self.processing_progress_json is None:
             return None
         return DocumentProcessingProgress.model_validate(self.processing_progress_json)
@@ -82,6 +96,8 @@ class Document(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 class DocumentArtifact(TimestampMixin, Base):
+    """One-to-one artifact row for PDFs, OCR outputs, source hashes, and RAG data."""
+
     __tablename__ = "document_artifacts"
 
     document_id: Mapped[object] = mapped_column(
@@ -163,6 +179,12 @@ class DocumentStatementExtractionPart(TimestampMixin, Base):
 
 
 class DocumentAlignmentPage(TimestampMixin, Base):
+    """Persisted per-page alignment shard used by selection resolution.
+
+    ``alignment_json`` is a stable shard payload; source hashes identify the
+    OCR/PDF inputs used to build it.
+    """
+
     __tablename__ = "document_alignment_pages"
 
     document_id: Mapped[object] = mapped_column(
@@ -198,6 +220,12 @@ class DocumentAlignmentPage(TimestampMixin, Base):
 
 
 class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Stored chat-to-document selection provenance.
+
+    ``pages_json`` and ``source_offsets_json`` keep API selection shapes so an
+    anchor can be rehydrated without rerunning selection resolution.
+    """
+
     __tablename__ = "document_chat_anchors"
     __table_args__ = (
         Index("ix_document_chat_anchors_document_id", "document_id"),

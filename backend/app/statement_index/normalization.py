@@ -1,3 +1,5 @@
+"""Statement-name normalization used by lookup and mention resolution."""
+
 from __future__ import annotations
 
 import re
@@ -15,6 +17,8 @@ __all__ = [
 
 
 def normalize_statement_label_candidates(raw_label: str) -> tuple[str, ...]:
+    """Return canonical label candidates without broad fuzzy matching."""
+
     normalized_label = normalize_label_canonical(raw_label)
     if not normalized_label:
         return ()
@@ -26,6 +30,8 @@ def normalize_statement_label_candidates(raw_label: str) -> tuple[str, ...]:
 
 
 def normalize_statement_type_with_typos(raw_type: str) -> str | None:
+    """Normalize a statement type, allowing small prose/OCR typos only."""
+
     normalized_type = normalize_type(raw_type)
     if normalized_type is not None:
         return normalized_type

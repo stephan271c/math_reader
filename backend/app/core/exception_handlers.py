@@ -1,3 +1,5 @@
+"""Translate framework and application exceptions into one API error envelope."""
+
 from __future__ import annotations
 
 import logging
@@ -30,6 +32,8 @@ def _error_response(
     request_id: str,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
+    """Build the JSON error envelope and always echo the request ID header."""
+
     response_headers = dict(headers or {})
     response_headers[REQUEST_ID_HEADER] = request_id
     return JSONResponse(
@@ -49,6 +53,8 @@ def _error_response(
 
 
 async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+    """Expose AppError metadata exactly as the public error contract."""
+
     request_id = get_request_id(request)
     return _error_response(
         status_code=exc.status_code,
@@ -63,6 +69,8 @@ async def request_validation_error_handler(
     request: Request,
     exc: RequestValidationError,
 ) -> JSONResponse:
+    """Normalize FastAPI validation errors into the public issues shape."""
+
     request_id = get_request_id(request)
     issues = [
         {
@@ -82,6 +90,8 @@ async def request_validation_error_handler(
 
 
 def _http_error_code(status_code: int) -> str:
+    """Derive a deterministic machine code for Starlette HTTP exceptions."""
+
     try:
         phrase = HTTPStatus(status_code).phrase
     except ValueError:
@@ -94,6 +104,8 @@ async def http_exception_handler(
     request: Request,
     exc: StarletteHTTPException,
 ) -> JSONResponse:
+    """Convert framework HTTP exceptions to the application error envelope."""
+
     request_id = get_request_id(request)
     try:
         message = str(exc.detail or HTTPStatus(exc.status_code).phrase)
@@ -113,6 +125,8 @@ async def unexpected_exception_handler(
     request: Request,
     exc: Exception,
 ) -> JSONResponse:
+    """Hide internal exception details while preserving request correlation."""
+
     request_id = get_request_id(request)
     logger.exception(
         "Unhandled request exception. request_id=%s",
@@ -129,11 +143,15 @@ async def unexpected_exception_handler(
     )
     process_time_ms = getattr(request.state, "process_time_ms", None)
     if isinstance(process_time_ms, int):
+        # Timing middleware records this on exception paths before this handler
+        # can synthesize the final 500 response.
         response.headers[PROCESS_TIME_HEADER] = str(process_time_ms)
     return response
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    """Register the application-wide exception to response boundary."""
+
     app.add_exception_handler(AppError, cast(ExceptionHandler, app_error_handler))
     app.add_exception_handler(
         StarletteHTTPException,

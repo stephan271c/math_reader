@@ -1,3 +1,10 @@
+"""Sanitize resolver statement payloads into the app-owned index projection.
+
+The pipeline may emit richer statement JSON than the app persists. This module
+keeps only statement-index fields, validates app-visible identity and source
+locations, and exposes immutable rows for repository ingestion.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -48,6 +55,8 @@ APP_STATEMENT_FIELDS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class AppStatementRow:
+    """Validated app projection of one resolver statement payload."""
+
     statement_index: int
     statement_type: str | None
     author_label: str | None
@@ -86,6 +95,8 @@ def ordered_unique_ints(values: Iterable[int]) -> list[int]:
 
 
 def _reference_pointer_indices(raw_references: Any) -> list[int]:
+    """Collapse resolver reference objects to ordered statement-index pointers."""
+
     if not isinstance(raw_references, list):
         raise StatementIndexContractError(
             f"Statement references must be a list when present; "
@@ -392,6 +403,8 @@ def _sanitize_statement(
 
 
 def _sanitize_resolved_statements_for_app(payload: Any) -> dict[str, Any]:
+    """Validate and project raw resolver JSON into the app statement shape."""
+
     sanitized = strip_nul_chars(payload)
     if not isinstance(sanitized, dict):
         raise StatementIndexContractError(
@@ -541,6 +554,8 @@ def _app_statement_row_from_payload(statement: dict[str, Any]) -> AppStatementRo
 
 @dataclass(frozen=True, slots=True, init=False)
 class AppResolvedStatements:
+    """Immutable sanitized resolved-statement payload used by app ingestion."""
+
     _payload: Mapping[str, Any]
     _statement_rows: tuple[AppStatementRow, ...]
 
@@ -552,6 +567,8 @@ class AppResolvedStatements:
 
     @classmethod
     def from_pipeline_payload(cls, raw_payload: Any) -> AppResolvedStatements:
+        """Create the app projection from raw pipeline/resolver JSON."""
+
         payload = deepcopy(_sanitize_resolved_statements_for_app(raw_payload))
         statements = payload.get("statements", [])
         if not isinstance(statements, list):

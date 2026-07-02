@@ -1,3 +1,9 @@
+"""Celery task entry points and direct-call helpers for document pipeline work.
+
+Celery wrappers own lifecycle correlation. The process_* helpers own
+document-status transitions and failure marking around service boundaries.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -47,6 +53,8 @@ async def _mark_current_statement_phase_failed(
     session_factory: async_sessionmaker[AsyncSession],
     document_id: UUID,
 ) -> bool:
+    """Mark statement failure after an exception; False means the document is gone."""
+
     async with session_factory() as session:
         try:
             await DocumentPipelineStateService(session).update_status(
@@ -68,6 +76,8 @@ async def _run_document_ocr_task(
     *,
     correlation: CorrelationSnapshot,
 ) -> PipelineTaskOutcome:
+    """Run OCR under task lifecycle and continue only after completed work."""
+
     async with task_session_factory_context() as session_factory:
         document_uuid = UUID(document_id)
         task_correlation = _task_correlation(
@@ -124,6 +134,8 @@ def process_document_ocr_task(
 def _build_statement_pipeline_config(
     config: ResolvedExtractionPipelineConfig,
 ) -> StatementPipelineContractConfig:
+    """Translate resolved app config into the doc_processing pipeline contract."""
+
     statement_config = StatementPipelineContractConfig(
         extraction_chunk_limit=config.chunk_limit
     )
@@ -149,6 +161,13 @@ async def process_document_statements(
     correlation: CorrelationSnapshot | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> PipelineTaskOutcome:
+    """Run statement extraction from app code or Celery task runners.
+
+    The helper marks statements_pending before config resolution, persists
+    progress through StatementExtractionService, and marks statement_failed
+    before re-raising unexpected exceptions. Missing documents return SKIPPED.
+    """
+
     # Public service helper: direct callers may provide correlation or a parent ID.
     resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
@@ -160,6 +179,8 @@ async def process_document_statements(
     )
     try:
         async with resolved_session_factory() as session:
+            # Pending is committed before config resolution so the UI reflects
+            # task handoff even if worker-local setup fails.
             await DocumentPipelineStateService(session).update_status(
                 document_uuid,
                 DocumentStatus.statements_pending,
@@ -182,6 +203,8 @@ async def process_document_statements(
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except Exception:
+        # Preserve lifecycle failure observability by re-raising after the
+        # document status records the user-visible statement failure.
         if not await _mark_current_statement_phase_failed(
             resolved_session_factory,
             document_uuid,
@@ -246,6 +269,12 @@ async def process_document_rag(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     correlation: CorrelationSnapshot | None = None,
 ) -> PipelineTaskOutcome:
+    """Run RAG indexing and mark indexing_failed before surfacing errors.
+
+    The helper makes indexing_pending visible before delegation. Missing
+    documents return SKIPPED because there is no user-visible state to update.
+    """
+
     # Public service helper: direct callers may omit lifecycle correlation.
     resolved_session_factory = session_factory or get_session_factory()
     document_uuid = UUID(str(document_id))
@@ -255,6 +284,8 @@ async def process_document_rag(
     )
     try:
         async with resolved_session_factory() as session:
+            # Pending status is the handoff boundary; chunk replacement happens
+            # inside RAGIndexingService after it validates statement artifacts.
             await DocumentPipelineStateService(session).update_status(
                 document_uuid,
                 DocumentStatus.indexing_pending,
@@ -268,6 +299,7 @@ async def process_document_rag(
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except Exception:
+        # Re-raise after status marking so lifecycle logs keep the root cause.
         async with resolved_session_factory() as session:
             try:
                 await DocumentPipelineStateService(session).update_status(
@@ -324,6 +356,12 @@ def _task_correlation(
     pipeline_phase: PipelinePhase | str,
     parent_request_id: str | None = None,
 ) -> CorrelationSnapshot:
+    """Merge lifecycle correlation with direct-call fallbacks.
+
+    Existing parent IDs win so downstream phases remain tied to the originating
+    request even when direct callers provide a fallback parent_request_id.
+    """
+
     base = correlation or CorrelationSnapshot(parent_request_id=parent_request_id)
     return base.merge(
         document_id=document_id,

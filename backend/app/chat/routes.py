@@ -1,3 +1,5 @@
+"""HTTP routes for chat threads, messages, and streaming run entry points."""
+
 from __future__ import annotations
 
 import asyncio
@@ -34,6 +36,8 @@ from app.projects.repository import ProjectsRepository
 router = APIRouter()
 
 
+# Streaming endpoints use SSE and acquire per-thread turn locks before the
+# response body starts, so concurrent edits/reruns do not interleave turns.
 STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "Server-sent chat events.",
@@ -134,6 +138,8 @@ async def list_chat_thread_messages(
     repository = ChatRepository(session)
     await require_thread(repository, thread_id)
     messages = await repository.list_messages(thread_id)
+    # Generated context is persisted beside visible messages for replay, but it
+    # is an internal prompt input rather than public chat history.
     return [
         ChatMessageRead.model_validate(message)
         for message in messages

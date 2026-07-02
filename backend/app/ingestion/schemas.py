@@ -47,6 +47,8 @@ class ExtractionPipelineConfig(BaseModel):
 
 
 class ResolvedExtractionPipelineConfig(BaseModel):
+    """Resolved LLM settings plus internal provenance for async handoff."""
+
     api_key: str = Field(min_length=1)
     model: str = Field(min_length=1)
     provider: str = Field(min_length=1)
@@ -82,6 +84,8 @@ def resolve_extraction_pipeline_config(
     *,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
+    """Merge request overrides with environment defaults for one extraction run."""
+
     request_api_key: str | None = None
     request_model: str | None = None
     request_provider: str | None = None

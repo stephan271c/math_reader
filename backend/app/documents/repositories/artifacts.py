@@ -1,3 +1,10 @@
+"""Persistence boundary for document source artifacts and derived digests.
+
+Source hash columns identify the OCR markdown, OCR blocks JSON, and source PDF
+bytes used to build alignment pages. They must move with artifact replacement
+so alignment provenance can be checked without reading large payload columns.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +25,8 @@ from doc_processing.selection.source_hashes import (
 
 
 def set_artifact_source_hashes(artifact: DocumentArtifact) -> None:
+    """Recompute nullable source digests from the artifact's current payloads."""
+
     digests = build_artifact_source_digest_update(
         markdown_text=artifact.ocr_markdown,
         ocr_blocks=artifact.ocr_blocks_json,
@@ -32,6 +41,8 @@ def apply_artifact_source_hashes(
     artifact: DocumentArtifact,
     source_hashes: AlignmentSourceHashes,
 ) -> None:
+    """Copy validated alignment source hashes onto artifact provenance columns."""
+
     artifact.ocr_markdown_sha256 = source_hashes.ocr_markdown_sha256
     artifact.ocr_blocks_sha256 = source_hashes.ocr_blocks_sha256
     artifact.source_pdf_sha256 = source_hashes.source_pdf_sha256
@@ -42,6 +53,8 @@ def require_ocr_markdown_artifact(
     *,
     document_id: UUID,
 ) -> DocumentArtifact:
+    """Require the OCR markdown needed by markdown-only document readers."""
+
     if (
         artifact is None
         or not isinstance(artifact.ocr_markdown, str)
@@ -59,6 +72,8 @@ def require_ocr_source_artifact(
     *,
     document_id: UUID,
 ) -> DocumentArtifact:
+    """Require the complete source material needed to build page alignment."""
+
     artifact = require_ocr_text_artifact(artifact, document_id=document_id)
     if not isinstance(artifact.source_pdf, bytes) or not artifact.source_pdf:
         raise ValueError(
@@ -72,6 +87,8 @@ def require_ocr_text_artifact(
     *,
     document_id: UUID,
 ) -> DocumentArtifact:
+    """Require OCR markdown plus block JSON for text/geometry consumers."""
+
     artifact = require_ocr_markdown_artifact(artifact, document_id=document_id)
     if artifact.ocr_blocks_json is None:
         raise ValueError(f"Document {document_id} does not have OCR blocks available.")
@@ -79,6 +96,8 @@ def require_ocr_text_artifact(
 
 
 class DocumentArtifactRepository:
+    """Writes document artifacts; callers own the surrounding transaction."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -91,6 +110,8 @@ class DocumentArtifactRepository:
         ocr_blocks_json: OcrBlocksPayload | None = None,
         rag_manifest_json: dict[str, Any] | None = None,
     ) -> DocumentArtifact:
+        """Create an artifact row with source digests matching the payloads."""
+
         artifact = DocumentArtifact(
             document_id=document_id,
             source_pdf=source_pdf,
@@ -156,11 +177,14 @@ class DocumentArtifactRepository:
         document_id: UUID,
         source: AlignmentSourceSnapshot,
     ) -> None:
+        """Upsert OCR source payloads and matching hashes from one snapshot."""
+
         source_hashes = source.source_hashes
         values = {
             "source_pdf": source.source_pdf,
             "ocr_markdown": source.markdown_text,
             "ocr_blocks_json": source.ocr_blocks,
+            # OCR replacement invalidates manifests derived from previous text.
             "rag_manifest_json": None,
             **source_hashes.as_artifact_update(),
         }
@@ -185,6 +209,8 @@ class DocumentArtifactRepository:
         document_id: UUID,
         annotated_pdf: bytes,
     ) -> DocumentArtifact:
+        """Store a display PDF copy without changing source PDF provenance."""
+
         artifact = await self.get_or_create_artifact(document_id)
         artifact.annotated_pdf = annotated_pdf
         artifact.annotated_pdf_sha256 = hashlib.sha256(annotated_pdf).hexdigest()
@@ -194,6 +220,8 @@ class DocumentArtifactRepository:
         return artifact
 
     async def clear_annotated_pdf(self, *, document_id: UUID) -> DocumentArtifact:
+        """Clear the display PDF copy without changing source PDF provenance."""
+
         artifact = await self.get_or_create_artifact(document_id)
         artifact.annotated_pdf = None
         artifact.annotated_pdf_sha256 = None

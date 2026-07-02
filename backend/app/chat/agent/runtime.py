@@ -1,3 +1,9 @@
+"""FastAPI lifecycle hooks for the singleton PDF chat agent runtime.
+
+The compiled LangGraph agent, checkpointer, and checkpoint-history adapter share
+one app.state lifetime so checkpoint resources close with the application.
+"""
+
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
@@ -11,6 +17,7 @@ from app.chat.agent.pdf_chat import PdfChatAgent, create_pdf_chat_agent
 
 
 async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
+    """Initialize the app-owned chat agent and checkpoint boundary once."""
     existing_agent = getattr(app.state, "pdf_chat_agent", None)
     if existing_agent is not None:
         raise RuntimeError("PDF chat agent is already initialized.")
@@ -31,6 +38,7 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent:
 
 
 async def close_pdf_chat_agent(app: FastAPI) -> None:
+    """Close checkpoint resources and clear app.state runtime references."""
     exit_stack = getattr(app.state, "pdf_chat_agent_exit_stack", None)
     app.state.pdf_chat_agent = None
     app.state.pdf_chat_checkpoint_history = None

@@ -1,3 +1,9 @@
+"""State mutation boundary for document pipeline documents and artifacts.
+
+Methods validate document existence, update user-visible status/progress, and
+remove downstream outputs when upstream artifacts are replaced.
+"""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -31,6 +37,12 @@ def statement_extraction_progress(
     total: int | None,
     message: str | None = None,
 ) -> DocumentProcessingProgress:
+    """Build persisted progress for statement extraction parts.
+
+    ``total=None`` means the extractor has not discovered the full part count.
+    Counter validation is owned by DocumentProcessingProgress.
+    """
+
     return DocumentProcessingProgress(
         phase="statement_extraction",
         completed=completed,
@@ -41,6 +53,12 @@ def statement_extraction_progress(
 
 
 class DocumentPipelineStateService:
+    """Owns document status and artifact mutations for pipeline phases.
+
+    Callers commit explicitly so task flows can group status updates with nearby
+    repository writes.
+    """
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -55,6 +73,12 @@ class DocumentPipelineStateService:
     async def update_status(
         self, document_id: UUID, status: DocumentStatus
     ) -> Document:
+        """Set visible document status and clear stale progress except on failure.
+
+        ``statement_failed`` preserves the last progress payload so users can
+        see where extraction stopped.
+        """
+
         document = await self._get_document_or_raise(document_id)
         document.status = status
         if status != DocumentStatus.statement_failed:
@@ -66,6 +90,12 @@ class DocumentPipelineStateService:
     async def mark_statement_extraction_pending_if_failed(
         self, document_id: UUID
     ) -> Document | None:
+        """Atomically reopen a failed statement phase for retry.
+
+        Returns None when the document is not currently statement_failed; raises
+        an invariant error if the database reports an update but reload fails.
+        """
+
         result = await self.session.execute(
             update(Document)
             .where(
@@ -95,6 +125,8 @@ class DocumentPipelineStateService:
         document_id: UUID,
         progress: DocumentProcessingProgress | None,
     ) -> Document:
+        """Persist or clear the current statement-extraction progress JSON."""
+
         document = await self._get_document_or_raise(document_id)
         document.processing_progress_json = (
             progress.model_dump(mode="json") if progress is not None else None
@@ -110,6 +142,12 @@ class DocumentPipelineStateService:
         source: AlignmentSourceSnapshot,
         status: DocumentStatus = DocumentStatus.ocr_ready,
     ) -> Document:
+        """Store OCR success and invalidate outputs derived from older OCR.
+
+        Replacing OCR invalidates statements, chunks, and alignment pages because
+        their offsets, geometry, and source hashes refer to the previous artifact.
+        """
+
         document = await self.session.get(Document, document_id)
         if document is None:
             raise DocumentPipelineDocumentMissing(
@@ -122,6 +160,8 @@ class DocumentPipelineStateService:
         )
         document.status = status
         document.processing_progress_json = None
+        # OCR replacement invalidates every downstream artifact keyed by OCR text
+        # or geometry.
         await StatementIndexRepository(self.session).delete_for_document(
             document_id=document_id
         )
@@ -143,6 +183,12 @@ class DocumentPipelineStateService:
         ocr_markdown: str,
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
+        """Store statements only if they match the current OCR artifact.
+
+        On success, stale RAG manifest/chunks are removed because chunking depends
+        on the statement index. Markdown mismatch fails before destructive writes.
+        """
+
         document = await self.session.get(Document, document_id)
         if document is None:
             raise DocumentPipelineDocumentMissing(

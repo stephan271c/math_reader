@@ -1,3 +1,10 @@
+"""Typed response and metadata payloads emitted by the statement index.
+
+These shapes are app-owned API/metadata contracts. They use canonical statement
+display names and preserve persisted markdown offsets and one-based line
+numbers as nullable fields.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -7,6 +14,8 @@ from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class MentionedStatementContext(TypedDict):
+    """Compact statement context persisted in retrieval-result metadata."""
+
     document_id: str
     document_title: str
     statement_index: int
@@ -45,6 +54,8 @@ _MENTIONED_STATEMENT_LINE_KEYS = (
 def mentioned_statement_context_from_metadata(
     value: object,
 ) -> MentionedStatementContext | None:
+    """Validate one mentioned-statement metadata object without repairing it."""
+
     if not _is_mentioned_statement_context_mapping(value):
         return None
 
@@ -89,6 +100,8 @@ def mentioned_statement_context_from_metadata(
 def mentioned_statement_contexts_from_metadata(
     value: object,
 ) -> tuple[MentionedStatementContext, ...] | None:
+    """Validate a non-empty metadata list of mentioned-statement contexts."""
+
     if not isinstance(value, list) or not value:
         return None
 
@@ -104,6 +117,8 @@ def mentioned_statement_contexts_from_metadata(
 def mentioned_statement_context_to_metadata(
     statement: MentionedStatementContext,
 ) -> MentionedStatementContext:
+    """Return the canonical metadata object or fail for non-canonical input."""
+
     parsed = mentioned_statement_context_from_metadata(statement)
     if parsed is None:
         raise ValueError("mentioned statement context has non-canonical shape")
@@ -156,6 +171,8 @@ def _required_string_list_field(
 
 
 class StatementContextResult(TypedDict):
+    """Full app response for one statement and its source locations."""
+
     document_id: str
     document_title: str | None
     statement_index: int
@@ -189,6 +206,8 @@ class StatementContextResult(TypedDict):
 
 
 class StatementMarkdownLocation(TypedDict):
+    """Nullable markdown span using persisted offsets and one-based lines."""
+
     start_line: int | None
     end_line: int | None
     start_offset: int | None
@@ -219,6 +238,8 @@ def statement_markdown_location(
 
 
 class StatementRelationshipResult(TypedDict):
+    """Minimal relationship target exposed in detailed statement responses."""
+
     document_id: str
     statement_index: int
     citation_id: str
@@ -229,6 +250,8 @@ class StatementRelationshipResult(TypedDict):
 
 
 class StatementSearchResult(TypedDict):
+    """Compact search response returned to model-facing statement tools."""
+
     document_id: str
     document_title: str
     name: str
@@ -242,6 +265,8 @@ class StatementSearchResult(TypedDict):
 
 
 class StatementSearchSourceTarget(TypedDict):
+    """Highlight target for one source span in a statement search artifact."""
+
     kind: str
     label: str
     page_indices: list[int]
@@ -250,6 +275,8 @@ class StatementSearchSourceTarget(TypedDict):
 
 
 class StatementSearchSourceArtifact(TypedDict):
+    """Tool-call source artifact that lets clients highlight statement regions."""
+
     toolCallId: str | None
     document_id: str
     document_title: str

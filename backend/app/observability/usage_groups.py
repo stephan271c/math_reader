@@ -1,3 +1,5 @@
+"""Grouping specifications for persisted LLM usage summaries."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -25,6 +27,8 @@ class UsageGroupBy(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class UsageGroupColumns:
+    """SQL expressions that define one usage grouping contract."""
+
     select_columns: tuple[ColumnElement[Any], ...]
     group_by_columns: tuple[ColumnElement[Any], ...]
     exclude_null_column: ColumnElement[Any] | None = None
@@ -80,6 +84,8 @@ def supported_usage_group_values() -> tuple[str, ...]:
 
 
 def utc_day_bucket_expression(dialect_name: str) -> ColumnElement[Any]:
+    """Return a UTC calendar-day bucket expression for the active database."""
+
     if dialect_name == "postgresql":
         return cast(func.timezone("UTC", LlmUsageEvent.created_at), Date)
     return func.date(LlmUsageEvent.created_at)
@@ -126,6 +132,8 @@ def _context_columns(field_name: str) -> Callable[[AsyncSession], UsageGroupColu
         return UsageGroupColumns(
             select_columns=(column.label(field_name),),
             group_by_columns=(column,),
+            # Context groups represent concrete domain objects, so rows without
+            # that domain ID are excluded instead of grouped under null.
             exclude_null_column=column,
         )
 

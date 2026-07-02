@@ -1,3 +1,5 @@
+"""Observability wiring for the RAG document pipeline phase."""
+
 from __future__ import annotations
 
 import logging
@@ -14,6 +16,8 @@ from app.observability.stage_recorder import (
 
 
 RAG_STAGE_RECORDER = StageRecorderConfig(
+    # RAG events share a phase and prefix so dashboards can group chunking,
+    # embedding, and vector-write stages for the same document.
     pipeline_phase="rag",
     event_type_prefix="document_pipeline.rag",
     stage_log_extra_key="rag_stage",
@@ -30,6 +34,8 @@ def rag_stage_recorder(
     logger: logging.Logger,
     logger_name: str,
 ) -> PipelineStageRecorder:
+    """Create a recorder scoped to one document's RAG indexing run."""
+
     return PipelineStageRecorder(
         session_factory,
         settings,

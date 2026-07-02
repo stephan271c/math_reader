@@ -1,3 +1,9 @@
+"""Low-level ORM writer for observability tables.
+
+The repository maps already-sanitized values into ORM rows and flushes them.
+Callers own redaction, transaction scope, commits, and failure policy.
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -13,6 +19,8 @@ from app.observability.models import LlmUsageEvent, ObservabilityEvent
 
 
 class ObservabilityRepository:
+    """Session-scoped persistence adapter for observability rows."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -38,6 +46,8 @@ class ObservabilityRepository:
         error_message: str | None = None,
         payload_json: dict[str, Any] | None = None,
     ) -> ObservabilityEvent:
+        """Add and flush a generic event row without committing the session."""
+
         event = ObservabilityEvent(
             level=level,
             event_type=event_type,
@@ -87,6 +97,8 @@ class ObservabilityRepository:
         raw_response_metadata_json: dict[str, Any] | None = None,
         observability_metadata_json: dict[str, Any] | None = None,
     ) -> LlmUsageEvent:
+        """Add and flush an LLM usage row without committing the session."""
+
         event = LlmUsageEvent(
             request_id=request_id,
             parent_request_id=parent_request_id,

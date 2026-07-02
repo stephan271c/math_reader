@@ -1,3 +1,9 @@
+"""Model routing for the PDF chat agent.
+
+Per-turn frontend model settings override backend defaults, while provider
+adapters normalize the small API differences the agent relies on.
+"""
+
 from __future__ import annotations
 
 import json
@@ -70,6 +76,7 @@ def create_chat_model(
     model_name: str | None = None,
     context: PdfChatContext | None = None,
 ) -> BaseChatModel:
+    """Resolve the chat model for a turn from context or backend settings."""
     settings = settings or get_settings()
     if settings.pdf_chat_test_mode == "echo":
         return EchoChatModel()

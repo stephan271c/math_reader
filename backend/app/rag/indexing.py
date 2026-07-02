@@ -1,3 +1,9 @@
+"""Application service for building, embedding, and persisting RAG chunks.
+
+Each stage is recorded separately so ingestion telemetry can distinguish input
+load, chunking, embedding, and vector-write failures for one document.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -41,6 +47,8 @@ logger = logging.getLogger(__name__)
 
 
 class RAGIndexingService:
+    """Coordinates RAG indexing for a document using observed pipeline stages."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -56,6 +64,8 @@ class RAGIndexingService:
         config: RAGChunkingConfig,
         correlation: CorrelationSnapshot | None = None,
     ) -> RagIndexingDraft:
+        """Build and persist RAG chunks, returning the pre-embedding draft."""
+
         recorder = rag_stage_recorder(
             self.session_factory,
             self.settings,
@@ -91,6 +101,8 @@ class RAGIndexingService:
         document_id: UUID,
         recorder: PipelineStageRecorder,
     ) -> tuple[PdfBackedOcrLayoutSource, list[StatementIndexRecord]]:
+        """Load OCR layout and statement index records as one observed stage."""
+
         async def load_indexing_input() -> tuple[
             PdfBackedOcrLayoutSource, list[StatementIndexRecord]
         ]:
@@ -130,6 +142,8 @@ class RAGIndexingService:
         config: RAGChunkingConfig,
         recorder: PipelineStageRecorder,
     ) -> RagIndexingDraft:
+        """Run deterministic chunking before embeddings are attached."""
+
         stage = "chunking"
         ocr_source = ocr_layout_source.ocr_source
 
@@ -162,6 +176,8 @@ class RAGIndexingService:
         result: RagIndexingDraft,
         recorder: PipelineStageRecorder,
     ) -> RagEmbeddedIndexingDraft:
+        """Embed every draft chunk with the configured embedding model."""
+
         stage = "embedding"
         chunk_count = len(result.chunks)
         embedding_model = self.settings.embedding_model_name
@@ -195,6 +211,8 @@ class RAGIndexingService:
         result: RagEmbeddedIndexingDraft,
         recorder: PipelineStageRecorder,
     ) -> None:
+        """Write vectors and mark the document indexed in one observed commit."""
+
         stage = "vector_write"
         payload = {
             **_chunk_payload(result),
@@ -231,6 +249,8 @@ class RAGIndexingService:
         *,
         embedding_model: str,
     ) -> RagEmbeddedIndexingDraft:
+        """Attach embeddings without changing chunk ordering or metadata."""
+
         texts = [chunk.text for chunk in result.chunks]
         embeddings = (
             await asyncio.to_thread(embed_texts, texts, model_name=embedding_model)
@@ -245,6 +265,8 @@ class RAGIndexingService:
         document_id: UUID,
         result: RagEmbeddedIndexingDraft,
     ) -> None:
+        """Commit the chunk replacement and indexed status atomically."""
+
         async with self.session_factory() as session:
             await RAGRepository(session).store_rag_result(
                 document_id=document_id,

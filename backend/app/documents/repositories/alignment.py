@@ -1,3 +1,10 @@
+"""Persistence boundary for page-sharded document alignment data.
+
+Rows mirror ``AlignmentPageShard``: scalar columns support summary and
+provenance lookups, while ``alignment_json`` remains the stable shard payload
+consumed by selection resolution.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -13,6 +20,8 @@ from doc_processing.selection.alignment import AlignmentPageShard
 
 @dataclass(frozen=True, slots=True)
 class PageSummaryRow:
+    """Scalar projection of a stored alignment page without shard JSON."""
+
     page_index: int
     alignment_version: int
     source_ocr_markdown_sha256: str | None
@@ -31,6 +40,8 @@ def _alignment_page_from_shard(
     document_id: UUID,
     shard: AlignmentPageShard,
 ) -> DocumentAlignmentPage:
+    """Copy a validated shard into ORM fields without reinterpreting JSON."""
+
     source_hashes = shard.source_hashes
     return DocumentAlignmentPage(
         document_id=document_id,
@@ -51,6 +62,8 @@ def _alignment_page_from_shard(
 
 
 class DocumentAlignmentRepository:
+    """Stores alignment page shards; callers own commit and rollback scope."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -60,6 +73,8 @@ class DocumentAlignmentRepository:
         document_id: UUID,
         shards: Sequence[AlignmentPageShard],
     ) -> list[DocumentAlignmentPage]:
+        """Replace all page shards for a document in the current transaction."""
+
         await self.delete_alignment_pages(document_id=document_id)
         pages: list[DocumentAlignmentPage] = []
         for shard in shards:
@@ -121,6 +136,8 @@ class DocumentAlignmentRepository:
         document_id: UUID,
         page_index: int,
     ) -> PageSummaryRow | None:
+        """Read provenance and coverage columns without loading shard JSON."""
+
         result = await self.session.execute(
             select(
                 DocumentAlignmentPage.page_index,

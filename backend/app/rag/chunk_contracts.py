@@ -1,3 +1,9 @@
+"""Shared validation rules for persisted and draft RAG chunk locations.
+
+Markdown offsets are zero-based half-open spans. Markdown line numbers are
+one-based citation metadata, and page indices are zero-based PDF page indices.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,6 +19,8 @@ def require_non_blank_search_text(
     chunk_id: str,
     owner: str,
 ) -> str:
+    """Require search text at the storage boundary so retrieval can rank chunks."""
+
     if not isinstance(value, str) or not value.strip():
         raise RAGChunkContractError(
             f"{owner} search_text must be a non-empty persisted value "
@@ -23,6 +31,8 @@ def require_non_blank_search_text(
 
 @dataclass(frozen=True, slots=True)
 class RagChunkLocationSpans:
+    """Validated optional chunk spans in markdown, citation, and PDF domains."""
+
     markdown_start_offset: int | None
     markdown_end_offset: int | None
     markdown_start_line: int | None
@@ -134,6 +144,8 @@ def validate_chunk_location_spans(
     page_start_index: object,
     page_end_index: object,
 ) -> RagChunkLocationSpans:
+    """Validate the common location span contract used by drafts and DB rows."""
+
     return RagChunkLocationSpans.validate(
         chunk_id=chunk_id,
         owner=owner,

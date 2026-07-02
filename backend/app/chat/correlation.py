@@ -1,9 +1,13 @@
+"""Small parsers for correlation fields accepted at external boundaries."""
+
 from __future__ import annotations
 
 from uuid import UUID
 
 
 def parse_optional_uuid_boundary(value: object | None, field_name: str) -> UUID | None:
+    """Parse optional UUID inputs strictly enough for correlation identifiers."""
+
     if value is None:
         return None
     if isinstance(value, UUID):

@@ -1,3 +1,5 @@
+"""Cleanup helpers for expired extraction config handoff rows."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,6 +20,8 @@ _last_startup_prune_date: date | None = None
 
 @dataclass(frozen=True, slots=True)
 class ExtractionConfigPruneResult:
+    """Summary of one expired handoff-row pruning pass."""
+
     cutoff: datetime
     extraction_pipeline_configs_deleted: int
 
@@ -27,6 +31,8 @@ async def prune_expired_extraction_pipeline_configs(
     *,
     now: datetime | None = None,
 ) -> ExtractionConfigPruneResult:
+    """Delete handoff rows whose expiry is older than the UTC cutoff."""
+
     cutoff = _as_utc(now or datetime.now(UTC))
     async with session_factory() as session:
         async with session.begin():
@@ -44,6 +50,8 @@ async def best_effort_prune_expired_extraction_configs(
     *,
     now: datetime | None = None,
 ) -> ExtractionConfigPruneResult | None:
+    """Prune expired handoff rows without failing the caller's workflow."""
+
     try:
         result = await prune_expired_extraction_pipeline_configs(
             session_factory,

@@ -1,3 +1,9 @@
+"""HTTP request timing middleware for logs and slow/failed event rows.
+
+Every timed request is logged with request correlation. Only slow or failed
+requests are persisted as observability events to keep the timeline actionable.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable

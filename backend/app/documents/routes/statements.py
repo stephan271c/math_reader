@@ -1,3 +1,5 @@
+"""Statement extraction control and statement-index read routes."""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -46,6 +48,12 @@ async def resume_document_statements(
     force_refresh: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
+    """Resume statement extraction from a failed or already-pending document.
+
+    Already-pending documents are returned without a second enqueue. When a
+    worker dispatch is needed, pending state is committed before queuing and
+    dispatch failures are translated to a service-unavailable API error.
+    """
     resolved_extraction_config = require_request_extraction_config(
         resolve_request_extraction_config(
             extraction_config,
@@ -87,6 +95,7 @@ async def list_document_statement_catalog(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> list[DocumentStatementCatalogItem]:
+    """Return lightweight statement index entries for document navigation."""
     repository = DocumentsRepository(session)
     document = await require_basic_document(repository, document_id)
 
@@ -112,6 +121,7 @@ async def get_document_statement_detail(
     statement_index: int,
     session: AsyncSession = Depends(get_session),
 ) -> DocumentStatementDetailRead:
+    """Return one statement with statement/proof text and source locations."""
     repository = DocumentsRepository(session)
     document = await require_basic_document(repository, document_id)
 

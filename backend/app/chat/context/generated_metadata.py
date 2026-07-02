@@ -1,3 +1,9 @@
+"""Canonical metadata builders for generated context messages.
+
+These helpers keep stored JSON aligned with the event parsers; callers should
+persist these shapes rather than hand-building generated-context payloads.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -85,6 +91,7 @@ def mentioned_statements_context_metadata(
 def coerce_reading_position_metadata(
     value: object,
 ) -> ReadingPositionMetadata | None:
+    """Parse the nullable string pair stored under ``reading_position``."""
     if not isinstance(value, Mapping):
         return None
     current_pdf_name_valid, current_pdf_name = _required_nullable_string_field(

@@ -1,3 +1,10 @@
+"""Application boundary for resolving PDF selections into response payloads.
+
+Incoming page indices are zero-based PDF page indices. This service validates
+API geometry through the doc-processing selection contract before it reads the
+current alignment index and builds an app response draft.
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +27,8 @@ from doc_processing.selection.resolution import (
 
 
 class SelectionResolutionService:
+    """Resolve user selection geometry against current alignment data."""
+
     async def resolve_with_alignment(
         self,
         *,
@@ -33,6 +42,8 @@ class SelectionResolutionService:
             raise ValueError("resolve_with_alignment requires an AsyncSession")
 
         try:
+            # SelectionGeometry owns duplicate-page and rectangle validation; the
+            # app layer only translates the request shape into that contract.
             geometry = SelectionGeometry.from_pages(
                 tuple(
                     SelectionPageGeometry(
@@ -83,6 +94,8 @@ class SelectionResolutionService:
             )
             return draft.to_response()
 
+        # No alignment-backed selection was found. The fallback remains explicit
+        # in the draft metrics so callers can distinguish it from mapped text.
         return ResolvedSelectionDraft.raw_fallback(
             source.document_id,
             raw_text,

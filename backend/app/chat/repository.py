@@ -1,3 +1,9 @@
+"""Database boundary for chat threads, messages, and generated context rows.
+
+The repository owns persisted chat JSON validation and the distinction between
+visible conversation messages and hidden generated context sidecars.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -43,6 +49,8 @@ type ChatMetadataJson = ChatMessageMetadata | GeneratedContextMetadata
 
 
 class ChatMessagesMissingError(RuntimeError):
+    """Raised when a caller asks for a thread-scoped message set that is incomplete."""
+
     def __init__(self, *, thread_id: UUID, missing_message_ids: Sequence[UUID]) -> None:
         self.thread_id = thread_id
         self.missing_message_ids = tuple(missing_message_ids)
@@ -65,6 +73,8 @@ _CHAT_METADATA_KEYS = frozenset(
 
 
 class ChatRepository:
+    """Persistence boundary for chat state; callers own transaction commits."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
@@ -118,6 +128,8 @@ class ChatRepository:
         await self.session.flush()
 
     async def list_messages(self, thread_id: UUID) -> list[ChatMessage]:
+        """Return persisted messages in display order, including generated context."""
+
         result = await self.session.scalars(
             select(ChatMessage)
             .where(ChatMessage.thread_id == thread_id)
@@ -235,6 +247,8 @@ class ChatRepository:
         thread_id: UUID,
         message_ids: Sequence[UUID],
     ) -> list[ChatMessage]:
+        """Return messages in caller-provided order and fail on cross-thread gaps."""
+
         if not message_ids:
             return []
         result = await self.session.scalars(
@@ -259,6 +273,8 @@ class ChatRepository:
         thread_id: UUID,
         human_message_id: UUID,
     ) -> list[GeneratedContextRecord]:
+        """Load generated context sidecars attached to one human message."""
+
         result = await self.session.scalars(
             _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
@@ -389,6 +405,8 @@ class ChatRepository:
         turn_id: UUID,
         generated_context_drafts: Sequence[GeneratedContextMessageDraft],
     ) -> None:
+        """Replace derived context sidecars for one human prompt atomically in-session."""
+
         result = await self.session.execute(
             _generated_context_messages_delete(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
@@ -455,6 +473,8 @@ def _visible_after_message_filter(message: ChatMessage) -> ColumnElement[bool]:
     turn_id = getattr(message, "turn_id", None)
     if turn_id is None:
         return _sql_bool(ChatMessage.created_at > message.created_at)
+    # Edits and reruns operate on turn groups, so same-turn peers remain part of
+    # the visible tail even when their timestamps are not strictly later.
     return _sql_bool(
         or_(
             ChatMessage.created_at > message.created_at,
@@ -502,6 +522,8 @@ def _new_generated_context_message(
     metadata_json: ChatMetadataJson | None = None,
     turn_id: UUID | None = None,
 ) -> ChatMessage:
+    """Create a hidden context row linked to the human prompt that caused it."""
+
     message = _new_chat_message(
         thread_id=thread_id,
         role=ChatMessageRole.context,
@@ -529,6 +551,8 @@ def _normalize_thread_title(text: str) -> str:
 def _metadata_json_to_dict(
     metadata_json: ChatMetadataJson | None,
 ) -> dict[str, Any] | None:
+    """Validate and detach known persisted chat metadata before storing it."""
+
     if metadata_json is None:
         return None
     unknown_keys = frozenset(metadata_json) - _CHAT_METADATA_KEYS

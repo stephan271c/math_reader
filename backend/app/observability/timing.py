@@ -11,6 +11,8 @@ def duration_ms_since(
     *,
     now: Callable[[], float] = perf_counter,
 ) -> int:
+    """Return rounded elapsed milliseconds from a perf_counter-compatible clock."""
+
     elapsed_ms = (now() - started_at) * 1000
     if elapsed_ms < 0:
         raise ValueError("Impossible negative duration_ms from perf_counter().")

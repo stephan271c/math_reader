@@ -1,3 +1,9 @@
+"""Sanitized app payload shape for selection-resolution debug telemetry.
+
+Document selection resolution builds these metrics in doc_processing. The app
+keeps only known, JSON-safe fields before logging or echoing request metadata.
+"""
+
 from __future__ import annotations
 
 import math
@@ -10,6 +16,12 @@ from doc_processing.selection.resolution import (
 
 
 class SelectionDebugMetrics(TypedDict, total=False):
+    """Optional diagnostics for selection resolution and statement expansion.
+
+    Page and statement index lists use the same zero-based conventions as the
+    resolved selection payload; malformed telemetry fields are dropped.
+    """
+
     resolution_method: SelectionResolutionMethod
     final_resolution_method: SelectionResolutionMethod
     text_match_score: float
@@ -47,10 +59,18 @@ _BOOL_FIELDS = {
     "has_source_offsets",
     "statement_expanded",
 }
+# Metrics are observability data, not source-of-truth selection state, so large
+# index lists are capped before they can be logged or round-tripped.
 _MAX_INDEX_LIST_LENGTH = 100
 
 
 def sanitize_selection_debug_metrics(value: object) -> SelectionDebugMetrics | None:
+    """Keep recognized metric fields from untrusted app payloads.
+
+    Invalid fields are omitted instead of rejecting the surrounding selection
+    because debug metrics should not control selection replay behavior.
+    """
+
     if not isinstance(value, dict):
         return None
 

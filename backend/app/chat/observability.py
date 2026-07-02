@@ -36,6 +36,8 @@ CHAT_STREAM_EVENT_TYPE = "chat.stream"
 
 
 class ChatStreamTimingRecorder(Protocol):
+    """Narrow ObservabilityService contract used by stream timing hooks."""
+
     async def record_event_record(
         self,
         record: ObservabilityEventRecord,
@@ -45,6 +47,8 @@ class ChatStreamTimingRecorder(Protocol):
 
 
 class ChatObservabilityRecorder:
+    """Records chat LLM usage with request correlation carried across async work."""
+
     def __init__(
         self,
         session_factory: async_sessionmaker[AsyncSession],
@@ -113,6 +117,8 @@ class ChatObservabilityRecorder:
         )
 
     def _llm_correlation(self, llm_call_id: str) -> CorrelationSnapshot:
+        """Attach the per-provider call id without mutating request correlation."""
+
         return self.correlation.merge(llm_call_id=llm_call_id)
 
 
@@ -125,6 +131,8 @@ async def record_chat_stream_timing(
     error_type: str | None = None,
     error_message: str | None = None,
 ) -> None:
+    """Record one minimal stream lifecycle event for chat observability."""
+
     level = "error" if status == "failed" else "info"
     await service.record_event_record(
         ObservabilityEventRecord(
@@ -147,6 +155,8 @@ def new_llm_call_id() -> str:
 
 
 def _response_ai_message(response: Any) -> AIMessage | None:
+    """Extract the AI message shape returned by supported chat model adapters."""
+
     if isinstance(response, AIMessage):
         return response
     result = getattr(response, "result", None)

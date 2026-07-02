@@ -1,3 +1,5 @@
+"""Project API routes for membership and project-scoped document workflows."""
+
 from __future__ import annotations
 
 import asyncio
@@ -127,9 +129,11 @@ async def delete_project(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> None:
+    """Delete a project, its chats, and documents no other project references."""
     projects = ProjectsRepository(session)
     project = await _require_project(projects, project_id)
     document_ids = await projects.list_project_document_ids(project_id)
+    # Stable lock acquisition order keeps multi-thread project deletion predictable.
     thread_ids = sorted(
         await projects.list_project_thread_ids(project_id),
         key=lambda thread_id: str(thread_id),
@@ -141,6 +145,8 @@ async def delete_project(
         for thread_id in thread_ids:
             acquired_locks.append(await lock_manager.acquire(thread_id))
         await projects.delete(project)
+        # Documents are shared across projects, so only rows orphaned by the
+        # project deletion are removed with their derived metadata.
         await DocumentsRepository(session).delete_orphaned_documents(document_ids)
         await session.commit()
     except Exception:
@@ -192,6 +198,7 @@ async def upload_project_document(
     extraction_reasoning_effort: str | None = Form(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
+    """Persist a project-linked upload and enqueue OCR after commit."""
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
@@ -211,6 +218,8 @@ async def upload_project_document(
         title=title,
     )
     document_id = _uuid_from_orm_value(document.id)
+    # OCR workers use a separate session, so source bytes and the project link
+    # must be committed before dispatch.
     await session.commit()
     if ingest.settings.ocr_auto_process_on_upload:
         try:
@@ -220,6 +229,8 @@ async def upload_project_document(
                 parent_request_id=get_request_id(request),
             )
         except Exception:
+            # The upload remains valid if queue dispatch fails; surface the
+            # failure through document state rather than rolling back the file.
             await ingest.record_ocr_enqueue_failure(document_id)
             await session.commit()
     return await _read_document_response(session, document_id)
@@ -235,6 +246,7 @@ async def link_existing_documents(
     payload: LinkExistingDocumentsRequest,
     session: AsyncSession = Depends(get_session),
 ) -> list[DocumentRead]:
+    """Attach existing documents without transferring document ownership."""
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
@@ -262,6 +274,7 @@ async def remove_project_document(
     document_id: UUID,
     session: AsyncSession = Depends(get_session),
 ) -> None:
+    """Remove a project membership link while leaving the document record intact."""
     projects = ProjectsRepository(session)
     await _require_project(projects, project_id)
     document = await DocumentsRepository(session).get_basic(document_id)

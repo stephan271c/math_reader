@@ -1,3 +1,5 @@
+"""Service API for statement-index ingestion, lookup, and search responses."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -38,6 +40,8 @@ _STATEMENT_NAME_RE = re.compile(r"^\s*([A-Za-z]+)\.?\s+(.+?)\s*$")
 
 
 class StatementIndexService:
+    """App service that exposes serialized statement-index records and responses."""
+
     def __init__(self, session: AsyncSession) -> None:
         self.repository = StatementIndexRepository(session)
 
@@ -48,6 +52,8 @@ class StatementIndexService:
         app_resolved_statements: AppResolvedStatements,
         ocr_markdown: str,
     ) -> None:
+        """Persist a sanitized statement-index projection for one document."""
+
         await self.repository.replace_for_document(
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
@@ -84,6 +90,8 @@ class StatementIndexService:
         document_id: UUID,
         statement_indices: Sequence[int],
     ) -> list[StatementIndexRecord]:
+        """Return found statements in caller-requested index order."""
+
         requested_indices = list(dict.fromkeys(statement_indices))
         if not requested_indices:
             return []
@@ -147,6 +155,8 @@ class StatementIndexService:
         document_id: UUID,
         query: str,
     ) -> StatementSearchResult | None:
+        """Search by canonical statement name and return the model-facing shape."""
+
         record = await self._search_document_statement_record(
             document_id=document_id,
             query=query,
@@ -162,6 +172,8 @@ class StatementIndexService:
         query: str,
         tool_call_id: str | None = None,
     ) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
+        """Search by name and return both model payload and source artifact."""
+
         record = await self._search_document_statement_record(
             document_id=document_id,
             query=query,
@@ -179,6 +191,8 @@ class StatementIndexService:
         document_id: UUID,
         query: str,
     ) -> dict[str, Any] | None:
+        """Search by name and return the detailed app/UI response shape."""
+
         record = await self._search_document_statement_record(
             document_id=document_id,
             query=query,
@@ -243,6 +257,8 @@ class StatementIndexService:
 
 
 def _parse_statement_name_query(query: str) -> tuple[str, tuple[str, ...]] | None:
+    """Parse `Type label` queries into normalized exact-label lookup keys."""
+
     match = _STATEMENT_NAME_RE.match(query)
     if match is None:
         return None

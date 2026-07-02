@@ -18,6 +18,8 @@ from app.observability.contracts import (
 
 @dataclass(frozen=True, slots=True)
 class PipelineEventFactory:
+    """Build Celery task lifecycle records without emitting them."""
+
     logger_name: str
 
     def lifecycle_record(
@@ -90,6 +92,8 @@ class PipelineEventFactory:
 
 @dataclass(frozen=True, slots=True)
 class StageEventFactory:
+    """Build stage records with stable event type and reserved payload identity."""
+
     pipeline_phase: str
     event_type_prefix: str
     logger_name: str

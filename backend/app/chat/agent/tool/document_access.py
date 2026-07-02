@@ -1,3 +1,9 @@
+"""Project membership gate for document-specific chat tools.
+
+Tools call this before document reads, retrieval filters, or statement lookup so
+raw document ids cannot escape the configured project boundary.
+"""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -17,6 +23,8 @@ async def require_project_document(
     project_id: UUID,
     document_id: str,
 ) -> UUID:
+    """Validate that a requested document belongs to the active project."""
+
     requested_document_id = UUID(document_id)
     if not await ProjectsRepository(session).has_document(
         project_id,

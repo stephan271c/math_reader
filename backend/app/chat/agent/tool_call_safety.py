@@ -1,3 +1,9 @@
+"""Safety middleware for model-issued PDF chat tool calls.
+
+The model sees only domain tools. Hidden safety middleware repairs unavailable
+tool names, patches interrupted tool-call history, and stops repeated call loops.
+"""
+
 from __future__ import annotations
 
 import json
@@ -40,6 +46,7 @@ REPEATED_TOOL_CALL_STOP_MESSAGE = (
 
 
 def build_tool_call_safety_tools(*, available_tool_names: set[str]) -> list[BaseTool]:
+    """Build hidden recovery tools for invalid model-issued tool names."""
     available_tools = tuple(sorted(available_tool_names - SAFETY_TOOL_NAMES))
 
     @tool
@@ -61,6 +68,7 @@ def build_tool_call_safety_middleware(
     tool_call_run_limit: int | None = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
     repeated_tool_call_threshold: int = REPEATED_TOOL_CALL_THRESHOLD,
 ) -> list[ChatAgentMiddleware]:
+    """Return the ordered safety middleware applied around PDF chat tools."""
     middleware: list[ChatAgentMiddleware] = [HideSafetyToolsMiddleware()]
 
     _validate_run_limit("model_call_run_limit", model_call_run_limit)
@@ -102,6 +110,12 @@ def _validate_run_limit(name: str, value: int | None) -> None:
 
 
 class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
+    """Route misspelled tool names before LangGraph tries to execute them.
+
+    Exact, case-insensitive, and separator-normalized matches are allowed;
+    fuzzy matching stays opt-in to avoid silently choosing the wrong tool.
+    """
+
     def __init__(
         self,
         *,
@@ -208,6 +222,8 @@ class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
 
 
 class HideSafetyToolsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
+    """Hide recovery-only tools from the model-facing tool list."""
+
     def wrap_model_call(
         self,
         request: ModelRequest[Any],
@@ -226,6 +242,8 @@ class HideSafetyToolsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
 
 
 class PatchToolCallsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
+    """Insert synthetic ToolMessages for interrupted calls before replay."""
+
     def before_agent(
         self,
         state: AgentState[Any],

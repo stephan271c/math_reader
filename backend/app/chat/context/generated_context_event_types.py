@@ -1,3 +1,5 @@
+"""Event names persisted on generated context chat rows."""
+
 from __future__ import annotations
 
 from typing import Literal

@@ -1,3 +1,10 @@
+"""Tool streaming and persistence contracts for chat assistant responses.
+
+Known tool artifacts are validated here before they become source data chunks
+or persisted UI parts. Unknown tools still stream their raw output, but do not
+create structured source events unless a contract is defined in this module.
+"""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -74,6 +81,8 @@ class ChatStreamArtifactContractError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class StatementSearchSourcesArtifact:
+    """Validated statement-search source artifact used for stream data parts."""
+
     tool_call_id: str | None
     document_id: str
     document_title: str
@@ -151,6 +160,8 @@ class StatementSearchSourcesArtifact:
 
 @dataclass(frozen=True, slots=True)
 class RagSourcesArtifact:
+    """Validated RAG source artifact emitted alongside retrieval tool output."""
+
     tool_call_id: str | None
     sources: tuple[RagCitationSource, ...]
 
@@ -207,6 +218,8 @@ ParsedToolArtifact = StatementSearchSourcesArtifact | RagSourcesArtifact | ToolA
 
 @dataclass(frozen=True, slots=True)
 class ToolOutputResult:
+    """Normalized final state for a LangChain tool message."""
+
     status: Literal["success", "error"]
     output: Any
     tool_name: str
@@ -222,6 +235,8 @@ class _ToolStep:
 
 @dataclass(slots=True)
 class ToolStepLedger:
+    """Mutable ledger for tool steps that must be streamed and persisted once."""
+
     _parts: list[PersistedUiPart] = field(default_factory=list, init=False)
     _steps: dict[str, _ToolStep] = field(default_factory=dict, init=False)
     _completed_call_ids: set[str] = field(default_factory=set, init=False)
@@ -235,6 +250,8 @@ class ToolStepLedger:
         return tuple(self.persisted_parts())
 
     def persisted_parts(self) -> list[PersistedUiPart]:
+        """Return a detached copy safe for persistence metadata."""
+
         return cast(list[PersistedUiPart], deepcopy(self._parts))
 
     def start_tool_call(
@@ -245,6 +262,8 @@ class ToolStepLedger:
         tool_input: dict[str, Any],
         title: str,
     ) -> bool:
+        """Register a tool input and its persisted UI part exactly once."""
+
         if tool_call_id in self._steps:
             return False
         self._parts.append({"type": "step-start"})
@@ -272,6 +291,8 @@ class ToolStepLedger:
         tool_call_id: str,
         output_result: ToolOutputResult,
     ) -> bool:
+        """Attach output to the matching persisted tool part exactly once."""
+
         if tool_call_id in self._completed_call_ids:
             return False
         self._apply_tool_output(tool_call_id, output_result)
@@ -285,6 +306,8 @@ class ToolStepLedger:
         self._parts.append(_persisted_data_part(chunk))
 
     def finish_uncompleted(self) -> int:
+        """Mark started-but-unanswered tool steps complete for stream closure."""
+
         finished_count = 0
         for tool_call_id in self._steps:
             if tool_call_id in self._completed_call_ids:
@@ -367,6 +390,8 @@ def stream_tool_output_chunk(
     tool_call_id: str,
     output_result: ToolOutputResult,
 ) -> ToolOutputAvailableChunk | ToolOutputErrorChunk:
+    """Build the UI protocol event for a completed tool call."""
+
     if output_result.status == "error":
         return ToolOutputErrorChunk(
             toolCallId=tool_call_id,
@@ -382,6 +407,8 @@ def tool_data_chunks(
     tool_call_id: str,
     output_result: ToolOutputResult,
 ) -> tuple[DataStatementSearchSourceChunk | DataRagSourcesChunk, ...]:
+    """Build structured source data chunks from known successful tool artifacts."""
+
     if output_result.status == "error":
         return ()
     if output_result.tool_name == "statement_search":
@@ -504,6 +531,8 @@ def _updated_persisted_tool_part(
 
 
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:
+    """Normalize a LangChain tool message before streaming or persistence."""
+
     output = _parse_tool_output(message.content)
     tool_name = required_tool_name(
         getattr(message, "name", None),

@@ -1,3 +1,5 @@
+"""RunnableConfig helpers for namespaced PDF chat checkpoints."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -17,6 +19,11 @@ def pdf_chat_agent_config(
     checkpoint_id: str | None = None,
     turn_id: str | None = None,
 ) -> RunnableConfig:
+    """Build LangGraph config with app chat ids in checkpoint metadata.
+
+    LangGraph's thread id is namespaced separately from the app thread id so
+    new agent runtime versions can coexist with older checkpoint spaces.
+    """
     configurable: dict[str, Any] = {
         "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
     }

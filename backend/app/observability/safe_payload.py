@@ -1,3 +1,9 @@
+"""Allow-list projection for payloads exposed by observability APIs.
+
+Persisted payloads may contain redacted diagnostic context. Timeline responses
+only return fields whose names and value shapes are explicitly safe here.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -72,6 +78,8 @@ def keep_token_list(value: Any) -> list[str] | object:
     return projected
 
 
+# Only include non-sensitive identifiers, counts, booleans, and status tokens.
+# Unknown payload keys stay stored for diagnostics but are hidden from API reads.
 SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
     "alignment_pages_built_or_replaced": keep_boolean,
     "block_count": keep_non_negative_number,
@@ -119,6 +127,8 @@ SAFE_PAYLOAD_FIELDS: dict[str, PayloadPolicy] = {
 
 
 def project_safe_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the API-safe subset of a stored event payload."""
+
     if payload is None:
         return None
 

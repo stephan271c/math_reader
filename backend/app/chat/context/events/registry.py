@@ -1,3 +1,10 @@
+"""Registry for generated chat-context event types.
+
+Definitions centralize the stable event name, persisted metadata parser, and
+draft builder. Their order is the model-context order used for new turns and
+for replaying persisted generated context next to the human message.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -39,6 +46,8 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class GeneratedContextBuildInputs:
+    """Per-turn facts that may produce generated context rows."""
+
     selection: SelectionInput | None
     current_pdf: CurrentPdfContext
     include_reading_position: bool = False
@@ -49,6 +58,8 @@ class GeneratedContextBuildInputs:
 
 @dataclass(frozen=True, slots=True)
 class GeneratedContextEventDefinition:
+    """Registry entry for one stable generated-context event contract."""
+
     event: ContextEvent
     order: int
     record_parser: Callable[[UUID, object], "GeneratedContextRecord"]
@@ -104,22 +115,30 @@ _DEFINITIONS: dict[ContextEvent, GeneratedContextEventDefinition] = {
 def generated_context_event_definitions() -> tuple[
     GeneratedContextEventDefinition, ...
 ]:
+    """Return event definitions in the order they are shown to the model."""
+
     return tuple(sorted(_DEFINITIONS.values(), key=lambda definition: definition.order))
 
 
 def is_context_event(value: object) -> TypeGuard[ContextEvent]:
+    """Narrow a stored event string to the generated-context event set."""
+
     return isinstance(value, str) and value in _DEFINITIONS
 
 
 def generated_context_event_definition(
     event: str | None,
 ) -> GeneratedContextEventDefinition | None:
+    """Look up the registry entry for a stored event name."""
+
     if not is_context_event(event):
         return None
     return _DEFINITIONS[event]
 
 
 def context_event_order(event: str | None) -> int:
+    """Return the sort position used when generated rows are replayed."""
+
     definition = generated_context_event_definition(event)
     return definition.order if definition is not None else 100
 
@@ -127,6 +146,8 @@ def context_event_order(event: str | None) -> int:
 def build_generated_context_drafts(
     inputs: GeneratedContextBuildInputs,
 ) -> tuple[GeneratedContextMessageDraft, ...]:
+    """Build the generated context messages that precede a human turn."""
+
     drafts: list[GeneratedContextMessageDraft] = []
     for definition in generated_context_event_definitions():
         draft = definition.build_draft(inputs)
@@ -146,6 +167,8 @@ def parse_generated_context_record(
     human_message_id: UUID,
     payload: object,
 ) -> "GeneratedContextRecord":
+    """Validate one persisted generated-context row through its event parser."""
+
     definition = generated_context_event_definition(event)
     if definition is None:
         raise GeneratedContextMetadataParseError(

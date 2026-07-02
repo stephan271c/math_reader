@@ -1,3 +1,5 @@
+"""Build persistable statement-index drafts from sanitized app payloads."""
+
 from __future__ import annotations
 
 from bisect import bisect_right
@@ -24,6 +26,8 @@ from doc_processing.latex_utils.references.normalization import (
 
 @dataclass(slots=True, frozen=True)
 class StatementIndexInput:
+    """Sanitized resolver output plus OCR text needed to derive line spans."""
+
     app_resolved_statements: AppResolvedStatements
     ocr_markdown: str
     source_payload_hash: str | None
@@ -31,6 +35,12 @@ class StatementIndexInput:
 
 @dataclass(slots=True, frozen=True)
 class StatementRowDraft:
+    """Persistable statement row before ORM construction.
+
+    Markdown offsets are zero-based half-open spans. Markdown line fields are
+    one-based and recomputed from trusted offsets when offsets are present.
+    """
+
     statement_index: int
     statement_type: str | None
     author_label: str | None
@@ -63,6 +73,8 @@ class StatementRowDraft:
 
 @dataclass(slots=True, frozen=True)
 class StatementLabelDraft:
+    """Normalized lookup label derived from one statement row draft."""
+
     label_kind: str
     normalized_type: str
     normalized_label: str
@@ -71,6 +83,8 @@ class StatementLabelDraft:
 def build_statement_row_drafts(
     statement_input: StatementIndexInput,
 ) -> list[StatementRowDraft]:
+    """Project sanitized app rows into unique statement drafts for storage."""
+
     statement_rows = statement_input.app_resolved_statements.statement_rows()
     line_starts = _line_starts(statement_input.ocr_markdown)
     drafts: list[StatementRowDraft] = []
@@ -95,6 +109,8 @@ def build_statement_row_drafts(
 def build_statement_label_drafts(
     row_draft: StatementRowDraft,
 ) -> list[StatementLabelDraft]:
+    """Build normalized author/system labels used for exact name lookup."""
+
     normalized_statement_type = normalize_type(row_draft.statement_type)
     if not normalized_statement_type:
         return []
@@ -125,6 +141,8 @@ def build_statement_label_drafts(
 def link_statement_graph(
     drafts: Sequence[StatementRowDraft],
 ) -> list[StatementRowDraft]:
+    """Resolve stored reference pointers and derive inverse `used_by` pointers."""
+
     draft_by_index = {draft.statement_index: draft for draft in drafts}
     known_indices = set(draft_by_index)
 
@@ -267,6 +285,8 @@ def _offset_and_line_span(
     line_starts: list[int],
     ocr_markdown: str,
 ) -> tuple[int | None, int | None, int | None, int | None]:
+    """Validate trusted half-open offsets and derive one-based line numbers."""
+
     if (start is None) != (end is None):
         missing_field = (
             end_field if start is not None else end_field.replace("_end_", "_start_")

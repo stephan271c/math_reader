@@ -1,3 +1,9 @@
+"""System prompt contract for PDF chat tool use and citation formatting.
+
+The prompt defines model-facing conventions for project-scoped evidence,
+source_ref citations, OCR markdown line windows, and current-PDF defaults.
+"""
+
 from __future__ import annotations
 
 from app.chat.context.types import PdfChatContext

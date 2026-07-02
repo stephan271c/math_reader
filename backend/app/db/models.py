@@ -1,4 +1,9 @@
-"""Import all ORM models so SQLAlchemy metadata is populated."""
+"""Populate SQLAlchemy metadata with every app-owned ORM model.
+
+Alembic, startup, and tests import this module for its side effects before
+reading ``Base.metadata``; keep model imports explicit so missing tables fail
+at import review time instead of during migration generation.
+"""
 
 from app.chat.models import ChatMessage, ChatThread
 from app.documents.models import (

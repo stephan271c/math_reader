@@ -1,3 +1,9 @@
+"""Resolve API-supplied extraction settings into the ingestion config contract.
+
+This boundary keeps route handlers independent of config-source details and
+translates Pydantic validation failures into FastAPI request validation errors.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -31,6 +37,7 @@ def resolve_request_extraction_config(
     *,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
+    """Resolve JSON-body extraction settings against application defaults."""
     try:
         return resolve_extraction_pipeline_config(config, settings=settings)
     except ValidationError as exc:
@@ -47,6 +54,7 @@ def resolve_upload_extraction_config(
     reasoning_effort: str | None,
     settings: Settings,
 ) -> ResolvedExtractionPipelineConfig | None:
+    """Resolve multipart upload extraction fields against application defaults."""
     try:
         return resolve_extraction_pipeline_config(
             extraction_config_from_upload_form(
@@ -71,6 +79,7 @@ def require_request_extraction_config(
     *,
     message: str,
 ) -> ResolvedExtractionPipelineConfig:
+    """Report missing required extraction settings as a body validation error."""
     if config is None:
         raise RequestValidationError(
             [
@@ -89,6 +98,7 @@ def _request_validation_error(
     *,
     field_aliases: Mapping[str, str] = _EMPTY_FIELD_ALIASES,
 ) -> RequestValidationError:
+    """Preserve Pydantic error details while rooting locations at the request body."""
     return RequestValidationError(
         [_request_error(error, field_aliases=field_aliases) for error in exc.errors()]
     )
@@ -120,5 +130,6 @@ def _request_error_loc(
         return raw_parts
     first = raw_parts[0]
     if isinstance(first, str):
+        # Upload forms use public field names that differ from the shared config model.
         return (field_aliases.get(first, first), *raw_parts[1:])
     return raw_parts

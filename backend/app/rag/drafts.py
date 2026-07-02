@@ -1,3 +1,10 @@
+"""Validated RAG indexing drafts exchanged between chunking, embedding, and DB writes.
+
+These Pydantic models normalize chunker output into the storage contract used by
+``DocumentChunk`` while preserving source offsets, citation lines, regions, and
+source checksums exactly after validation.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -29,6 +36,8 @@ from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class RagSourceOffsets(BaseModel):
+    """Zero-based half-open source offsets attached to a chunk."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     start: int | None = None
@@ -51,6 +60,8 @@ class RagSourceOffsets(BaseModel):
 
 
 class RagPdfRegionDraft(BaseModel):
+    """PDF-space citation geometry for a zero-based page index."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     page_index: int = Field(ge=0)
@@ -68,6 +79,8 @@ class RagPdfRegionDraft(BaseModel):
 
 
 class RagLineRegionDraft(BaseModel):
+    """Line-level citation signal from OCR layout or statement alignment."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     page_index: int = Field(ge=0)
@@ -115,6 +128,8 @@ class RagLineRegionDraft(BaseModel):
 
 
 class RagChunkDraft(BaseModel):
+    """Validated chunk payload before embeddings are attached."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     chunk_id: str
@@ -200,6 +215,8 @@ class RagChunkDraft(BaseModel):
 
 
 class RagEmbeddedChunk(RagChunkDraft):
+    """Persistable chunk payload with its embedding vector."""
+
     embedding: tuple[float, ...]
 
     @classmethod
@@ -222,6 +239,8 @@ def rag_embedded_chunks_from_embeddings(
     chunks: Sequence[RagChunkDraft],
     embeddings: Sequence[Sequence[float]],
 ) -> tuple[RagEmbeddedChunk, ...]:
+    """Attach embeddings to chunks without reordering either sequence."""
+
     if len(chunks) != len(embeddings):
         raise ValueError("Chunk and embedding counts must match.")
     return tuple(
@@ -231,6 +250,8 @@ def rag_embedded_chunks_from_embeddings(
 
 
 class RagIndexingDraft(BaseModel):
+    """Complete chunking result plus manifest before vector persistence."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     chunk_count: int = Field(ge=0)
@@ -304,12 +325,16 @@ class RagIndexingDraft(BaseModel):
 
 
 class RagEmbeddedIndexingDraft(RagIndexingDraft):
+    """Complete indexing result after every chunk has an embedding."""
+
     chunks: tuple[RagEmbeddedChunk, ...]
 
 
 def rag_pdf_regions_to_payload(
     regions: Iterable[RagPdfRegionDraft],
 ) -> list[AppPdfRegionPayload]:
+    """Serialize validated PDF regions into the JSON shape stored on chunks."""
+
     return [
         {
             "page_index": region.page_index,
@@ -322,6 +347,8 @@ def rag_pdf_regions_to_payload(
 def rag_line_regions_to_payload(
     regions: Iterable[RagLineRegionDraft],
 ) -> list[AppLineRegionPayload]:
+    """Serialize validated line regions into the JSON shape stored on chunks."""
+
     payloads: list[AppLineRegionPayload] = []
     for region in regions:
         payload: AppLineRegionPayload = {
@@ -339,6 +366,8 @@ def rag_line_regions_to_payload(
 
 
 def rag_indexing_draft_from_chunking_result(value: object) -> RagIndexingDraft:
+    """Canonicalize raw chunker output before embedding or persistence."""
+
     if not isinstance(value, Mapping):
         return RagIndexingDraft.model_validate(value)
 

@@ -1,3 +1,9 @@
+"""Service boundary for persisted document-scoped chat selection anchors.
+
+Anchors keep the chat thread/message link and the document selection payload
+that lets later chat turns return to the same source geometry.
+"""
+
 from __future__ import annotations
 
 from uuid import UUID
@@ -13,6 +19,8 @@ from app.documents.schemas import DocumentChatAnchorCreate
 
 
 class DocumentChatAnchorService:
+    """Coordinates document, chat, and persisted anchor scope checks."""
+
     def __init__(
         self,
         documents: DocumentsRepository,
@@ -28,6 +36,12 @@ class DocumentChatAnchorService:
         thread_id: UUID,
         message_id: UUID | None = None,
     ) -> None:
+        """Validate the cross-resource scope before an anchor is persisted.
+
+        Message checks are thread-relative so an anchor cannot attach a message
+        from a different chat thread to this document selection.
+        """
+
         document = await self.documents.get_basic(document_id)
         if document is None:
             raise DocumentNotFoundError()
@@ -48,11 +62,15 @@ class DocumentChatAnchorService:
         document_id: UUID,
         payload: DocumentChatAnchorCreate,
     ):
+        """Persist a validated anchor using the JSON shape read models expect."""
+
         await self.validate_scope(
             document_id=document_id,
             thread_id=payload.thread_id,
             message_id=payload.message_id,
         )
+        # Persist only complete spans. Null-only offsets mean the selection had
+        # no reliable source-text anchor, so serializers expose no offset payload.
         source_offsets_json = (
             payload.source_offsets.model_dump(mode="json")
             if payload.source_offsets is not None
@@ -75,6 +93,8 @@ class DocumentChatAnchorService:
         document_id: UUID,
         anchor_id: UUID,
     ):
+        """Return an anchor only when it belongs to the route document."""
+
         document = await self.documents.get_basic(document_id)
         if document is None:
             raise DocumentNotFoundError()
@@ -90,6 +110,8 @@ class DocumentChatAnchorService:
         document_id: UUID,
         anchor_id: UUID,
     ) -> None:
+        """Delete an anchor after enforcing the same document scope as reads."""
+
         await self.require_anchor_for_document(
             document_id=document_id,
             anchor_id=anchor_id,
