@@ -85,10 +85,13 @@ function ApiScopeRouteHarness({
   apiUrl: string;
   children?: ReactNode;
 }) {
-  return createElement(SearchParamsContext.Provider, {
+  return createElement(
+    SearchParamsContext.Provider,
+    {
+      value: makeSearchParams(apiUrl),
+    },
     children,
-    value: makeSearchParams(apiUrl),
-  });
+  );
 }
 
 function RouteBackedPdfViewerStateProvider({
@@ -115,10 +118,13 @@ function RouteBackedPdfViewerStateProvider({
     [viewerState],
   );
 
-  return createElement(PdfViewerDocumentContext.Provider, {
+  return createElement(
+    PdfViewerDocumentContext.Provider,
+    {
+      value: documentContextValue,
+    },
     children,
-    value: documentContextValue,
-  });
+  );
 }
 
 function PdfViewerSelectionControllerBridge() {
@@ -139,9 +145,9 @@ function PdfViewerSelectionControllerBridge() {
 
   usePdfViewerSelectionController({
     apiUrl,
-    clearDocumentHighlights: () => undefined,
+    clearDocumentHighlights: () => true,
     getViewerDocuments,
-    highlightOpenDocumentRegions: () => undefined,
+    highlightOpenDocumentRegions: () => true,
     registerSelectionHandler: () => () => undefined,
     viewerIdentity,
     viewerState,

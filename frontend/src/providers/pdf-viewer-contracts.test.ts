@@ -17,8 +17,8 @@ import {
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 
 const stableHighlightActions = {
-  clearDocumentHighlights: () => {},
-  highlightBackendDocumentRegions: async () => {},
+  clearDocumentHighlights: () => true,
+  highlightBackendDocumentRegions: async () => true,
 };
 
 function documentContextValueFixture(

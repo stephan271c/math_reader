@@ -14,6 +14,11 @@ export type ActiveThreadChatRun = {
   scope: ThreadChatRunScope;
   controller: AbortController;
   error: Error | null;
+  stopRestoreText?: string;
+};
+
+type StartChatRunOptions = {
+  stopRestoreText?: string;
 };
 
 export function sameChatRunScope(
@@ -35,13 +40,10 @@ export function useActiveChatRun({
   const [activeRun, setActiveRun] = useState<ActiveThreadChatRun | null>(null);
   const activeRunRef = useRef<ActiveThreadChatRun | null>(null);
 
-  const writeActiveRun = useCallback(
-    (nextRun: ActiveThreadChatRun | null) => {
-      activeRunRef.current = nextRun;
-      setActiveRun(nextRun);
-    },
-    [],
-  );
+  const writeActiveRun = useCallback((nextRun: ActiveThreadChatRun | null) => {
+    activeRunRef.current = nextRun;
+    setActiveRun(nextRun);
+  }, []);
 
   const visibleRun = useMemo(
     () =>
@@ -75,7 +77,10 @@ export function useActiveChatRun({
   );
 
   const startRun = useCallback(
-    (scope: ThreadChatRunScope): ActiveThreadChatRun => {
+    (
+      scope: ThreadChatRunScope,
+      options: StartChatRunOptions = {},
+    ): ActiveThreadChatRun => {
       const currentRun = activeRunRef.current;
       if (currentRun) {
         currentRun.controller.abort();
@@ -85,6 +90,9 @@ export function useActiveChatRun({
         controller: new AbortController(),
         error: null,
         scope,
+        ...(options.stopRestoreText !== undefined
+          ? { stopRestoreText: options.stopRestoreText }
+          : {}),
       };
       writeActiveRun(run);
       return run;

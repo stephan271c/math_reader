@@ -238,6 +238,7 @@ function cloneHighlightRegions(
 
 export function createSelectionHarness({
   apiUrl = "http://api.test",
+  highlightOpenDocumentRegionsResult = true,
   initialPendingSelection = null,
   localUploadBackendDocumentIds = { "viewer-doc": "backend-doc" },
   openDocumentIds,
@@ -250,6 +251,7 @@ export function createSelectionHarness({
   },
 }: {
   apiUrl?: string;
+  highlightOpenDocumentRegionsResult?: boolean;
   initialPendingSelection?: PendingSelection | null;
   localUploadBackendDocumentIds?: Record<string, string>;
   openDocumentIds?: string[];
@@ -306,13 +308,18 @@ export function createSelectionHarness({
       },
       clearDocumentHighlights: (target) => {
         highlightEvents.push({ target, type: "clear" });
+        return true;
       },
       highlightOpenDocumentRegions: (documentId, regions) => {
+        if (!highlightOpenDocumentRegionsResult) {
+          return false;
+        }
         highlightEvents.push({
           documentId,
           regions: cloneHighlightRegions(regions),
           type: "highlight",
         });
+        return true;
       },
       setPendingSelection: (action) => {
         act(() => {

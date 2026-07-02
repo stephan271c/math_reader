@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useThreadMessages } from "@/hooks/use-server-state";
 import {
+  createProjectChatThreadForApi,
   editChatMessage,
   rerunChatMessage,
   streamChatRun,
@@ -14,6 +15,7 @@ import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
+import { upsertProjectThread } from "@/lib/thread-list-cache";
 import { createSubmitAnchorPlan } from "@/sections/chat/api/chat-submit-anchor";
 import {
   isAbortError,
@@ -21,7 +23,6 @@ import {
   toError,
   type ChatStreamRequest,
 } from "@/sections/chat/api/chat-stream-runner";
-import { createFirstChatThread } from "@/sections/chat/api/chat-thread-bootstrap";
 import {
   sameChatRunScope,
   useActiveChatRun,
@@ -57,40 +58,41 @@ export type ChatActions = {
 
 export type UseChatActionsOptions = {
   apiUrl: string;
+  onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
   threadId: string | null;
-  setThreadId: (threadId: string | null) => Promise<unknown>;
-};
-
-type PendingMessagesState = {
-  messages: Message[];
-  scope: NoThreadChatRunScope;
+  setThreadId: (
+    threadId: string | null,
+    options?: { beforeCommit?: () => void },
+  ) => Promise<unknown>;
 };
 
 type NoThreadChatRunScope = ChatRunScope & { threadId: null };
 
-type FirstThreadBootstrap = {
-  controller: AbortController;
+type FirstThreadDraft = {
   error: Error | null;
-  handoffThreadScope: ThreadChatRunScope | null;
-  noThreadScope: NoThreadChatRunScope;
+  isLoading: boolean;
+  messages: Message[];
+  requestId: string;
+  scope: NoThreadChatRunScope;
+};
+
+type PendingFirstThreadRouteWrite = {
+  requestId: string;
+  selectingThreadId: string;
+  restoreToThreadId: string | null;
+};
+
+type FirstThreadRouteCommit = {
+  fromThreadId: string | null;
+  routeWrite: PendingFirstThreadRouteWrite;
 };
 
 const EMPTY_MESSAGES: Message[] = [];
 
-function isFirstThreadBootstrapInScope(
-  bootstrap: FirstThreadBootstrap,
-  scope: ChatRunScope,
-): boolean {
-  return (
-    sameChatRunScope(bootstrap.noThreadScope, scope) ||
-    (bootstrap.handoffThreadScope !== null &&
-      sameChatRunScope(bootstrap.handoffThreadScope, scope))
-  );
-}
-
 export function useChatActions({
   apiUrl,
+  onRestoreSubmittedText,
   projectId,
   setThreadId,
   threadId,
@@ -107,11 +109,16 @@ export function useChatActions({
   const { createAnchorForSubmittedMessage } = useChatAnchorActions({
     visibleScope,
   });
-  const [pendingMessages, setPendingMessages] =
-    useState<PendingMessagesState | null>(null);
-  const [firstThreadBootstrap, setFirstThreadBootstrap] =
-    useState<FirstThreadBootstrap | null>(null);
-  const firstThreadBootstrapRef = useRef<FirstThreadBootstrap | null>(null);
+  const [firstThreadDraft, setFirstThreadDraft] =
+    useState<FirstThreadDraft | null>(null);
+  const firstThreadDraftRef = useLatestRef(firstThreadDraft);
+  const currentFirstThreadRequestIdRef = useRef<string | null>(null);
+  const firstThreadCreateControllerRef = useRef<AbortController | null>(null);
+  const pendingFirstThreadRouteWriteRef =
+    useRef<PendingFirstThreadRouteWrite | null>(null);
+  const firstThreadRouteCommitRef = useRef<FirstThreadRouteCommit | null>(null);
+  const firstThreadRequestSequenceRef = useRef(0);
+  const firstThreadSubmittedTextRef = useRef<string | null>(null);
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
@@ -124,106 +131,61 @@ export function useChatActions({
     visibleRun,
   } = useActiveChatRun({ visibleScope });
 
-  const writeFirstThreadBootstrap = useCallback(
-    (nextBootstrap: FirstThreadBootstrap | null) => {
-      firstThreadBootstrapRef.current = nextBootstrap;
-      setFirstThreadBootstrap(nextBootstrap);
-    },
-    [],
-  );
-
-  const isFirstThreadBootstrapCurrent = useCallback(
-    (bootstrap: FirstThreadBootstrap) => {
-      const currentBootstrap = firstThreadBootstrapRef.current;
-      return currentBootstrap?.controller === bootstrap.controller;
-    },
-    [],
-  );
-
-  const isFirstThreadBootstrapVisible = useCallback(
-    (bootstrap: FirstThreadBootstrap) => {
-      const currentBootstrap = firstThreadBootstrapRef.current;
-      return (
-        currentBootstrap?.controller === bootstrap.controller &&
-        isFirstThreadBootstrapInScope(
-          currentBootstrap,
-          visibleScopeRef.current,
-        )
-      );
-    },
-    [visibleScopeRef],
-  );
-
-  const abortFirstThreadBootstrapForScope = useCallback(
-    (scope: ChatRunScope) => {
-      const currentBootstrap = firstThreadBootstrapRef.current;
-      if (
-        !currentBootstrap ||
-        !isFirstThreadBootstrapInScope(currentBootstrap, scope)
-      ) {
-        return;
-      }
-      currentBootstrap.controller.abort();
-      writeFirstThreadBootstrap(null);
-    },
-    [writeFirstThreadBootstrap],
-  );
-
-  const abortStaleFirstThreadBootstrapForScope = useCallback(
-    (scope: ChatRunScope, currentVisibleScope: ChatRunScope) => {
-      const currentBootstrap = firstThreadBootstrapRef.current;
-      if (!currentBootstrap) {
-        return;
-      }
-      const isNoThreadToHandoffThreadCleanup =
-        sameChatRunScope(currentBootstrap.noThreadScope, scope) &&
-        currentBootstrap.handoffThreadScope !== null &&
-        sameChatRunScope(
-          currentBootstrap.handoffThreadScope,
-          currentVisibleScope,
-        );
-      if (isNoThreadToHandoffThreadCleanup) {
-        return;
-      }
-      if (!isFirstThreadBootstrapInScope(currentBootstrap, scope)) {
-        return;
-      }
-      currentBootstrap.controller.abort();
-      writeFirstThreadBootstrap(null);
-    },
-    [writeFirstThreadBootstrap],
-  );
-
   const messages = useMemo(() => {
     if (threadId) {
       return messagesQuery.data ?? EMPTY_MESSAGES;
     }
     if (
-      pendingMessages &&
-      sameChatRunScope(pendingMessages.scope, visibleScope)
+      firstThreadDraft &&
+      sameChatRunScope(firstThreadDraft.scope, visibleScope)
     ) {
-      return pendingMessages.messages;
+      return firstThreadDraft.messages;
     }
     return EMPTY_MESSAGES;
-  }, [messagesQuery.data, pendingMessages, threadId, visibleScope]);
+  }, [firstThreadDraft, messagesQuery.data, threadId, visibleScope]);
 
-  const visibleFirstThreadBootstrap = useMemo(
+  const visibleFirstThreadDraft = useMemo(
     () =>
-      firstThreadBootstrap &&
-      isFirstThreadBootstrapInScope(firstThreadBootstrap, visibleScope)
-        ? firstThreadBootstrap
+      firstThreadDraft && sameChatRunScope(firstThreadDraft.scope, visibleScope)
+        ? firstThreadDraft
         : null,
-    [firstThreadBootstrap, visibleScope],
+    [firstThreadDraft, visibleScope],
   );
 
   const error =
     visibleRun?.error ??
-    visibleFirstThreadBootstrap?.error ??
+    visibleFirstThreadDraft?.error ??
     (threadId ? (messagesQuery.error ?? null) : null);
   const isLoading =
     (visibleRun !== null && visibleRun.error === null) ||
-    (visibleFirstThreadBootstrap !== null &&
-      visibleFirstThreadBootstrap.error === null);
+    (visibleFirstThreadDraft?.isLoading ?? false);
+
+  const clearFirstThreadRequest = useCallback(
+    (requestId: string, { clearDraft }: { clearDraft: boolean }) => {
+      if (currentFirstThreadRequestIdRef.current !== requestId) {
+        return false;
+      }
+      currentFirstThreadRequestIdRef.current = null;
+      firstThreadCreateControllerRef.current?.abort();
+      firstThreadCreateControllerRef.current = null;
+      if (pendingFirstThreadRouteWriteRef.current?.requestId === requestId) {
+        pendingFirstThreadRouteWriteRef.current = null;
+      }
+      if (
+        firstThreadRouteCommitRef.current?.routeWrite.requestId === requestId
+      ) {
+        firstThreadRouteCommitRef.current = null;
+      }
+      firstThreadSubmittedTextRef.current = null;
+      if (clearDraft) {
+        setFirstThreadDraft((currentDraft) =>
+          currentDraft?.requestId === requestId ? null : currentDraft,
+        );
+      }
+      return true;
+    },
+    [],
+  );
 
   const runStream = useCallback(
     async (options: {
@@ -266,36 +228,126 @@ export function useChatActions({
 
   useEffect(() => {
     const cleanupScope = visibleScope;
+    const pdfContextSnapshots = lastSentPdfContextByThread.current;
+
     return () => {
       const currentScope = visibleScopeRef.current;
       if (sameChatRunScope(cleanupScope, currentScope)) {
         return;
       }
-      abortRunForScope(cleanupScope);
-      abortStaleFirstThreadBootstrapForScope(cleanupScope, currentScope);
-      setPendingMessages((currentMessages) =>
-        currentMessages && sameChatRunScope(currentMessages.scope, cleanupScope)
-          ? null
-          : currentMessages,
-      );
+
+      const routeCommit = firstThreadRouteCommitRef.current;
+      const isFirstThreadSetterLanding =
+        routeCommit !== null &&
+        cleanupScope.apiUrl === currentScope.apiUrl &&
+        cleanupScope.projectId === currentScope.projectId &&
+        cleanupScope.threadId === routeCommit.fromThreadId &&
+        currentScope.threadId === routeCommit.routeWrite.selectingThreadId;
+      if (isFirstThreadSetterLanding) {
+        firstThreadRouteCommitRef.current = null;
+        return;
+      }
+      if (routeCommit !== null) {
+        firstThreadRouteCommitRef.current = null;
+      }
+
+      const pendingRouteWrite = pendingFirstThreadRouteWriteRef.current;
+      if (
+        pendingRouteWrite !== null &&
+        cleanupScope.apiUrl === currentScope.apiUrl &&
+        cleanupScope.projectId === currentScope.projectId &&
+        cleanupScope.threadId === pendingRouteWrite.selectingThreadId &&
+        currentScope.threadId !== pendingRouteWrite.selectingThreadId
+      ) {
+        clearFirstThreadRequest(pendingRouteWrite.requestId, {
+          clearDraft: true,
+        });
+      }
+
       if (
         cleanupScope.apiUrl !== currentScope.apiUrl ||
         cleanupScope.projectId !== currentScope.projectId
       ) {
-        lastSentPdfContextByThread.current.clear();
+        pdfContextSnapshots.clear();
+      }
+
+      abortRunForScope(cleanupScope);
+
+      const requestId = currentFirstThreadRequestIdRef.current;
+      if (!requestId) {
+        return;
+      }
+
+      const currentDraft = firstThreadDraftRef.current;
+      const isLeavingDraftScope =
+        currentDraft?.requestId === requestId &&
+        sameChatRunScope(currentDraft.scope, cleanupScope);
+
+      if (isLeavingDraftScope) {
+        clearFirstThreadRequest(requestId, { clearDraft: true });
       }
     };
   }, [
-    abortStaleFirstThreadBootstrapForScope,
     abortRunForScope,
+    clearFirstThreadRequest,
+    firstThreadDraftRef,
     visibleScope,
     visibleScopeRef,
   ]);
 
   const stop = useCallback(() => {
+    const runToStop = visibleRun;
+    const requestId = currentFirstThreadRequestIdRef.current;
+
     abortRunForScope(visibleScope);
-    abortFirstThreadBootstrapForScope(visibleScope);
-  }, [abortFirstThreadBootstrapForScope, abortRunForScope, visibleScope]);
+
+    if (runToStop?.stopRestoreText !== undefined) {
+      onRestoreSubmittedText?.(runToStop.stopRestoreText);
+      if (sameChatRunScope(runToStop.scope, visibleScope)) {
+        void setThreadId(null);
+      }
+      return;
+    }
+
+    if (!requestId) {
+      return;
+    }
+
+    const submittedText = firstThreadSubmittedTextRef.current;
+    if (submittedText === null) {
+      return;
+    }
+
+    clearFirstThreadRequest(requestId, { clearDraft: true });
+    onRestoreSubmittedText?.(submittedText);
+    void setThreadId(null);
+  }, [
+    abortRunForScope,
+    clearFirstThreadRequest,
+    onRestoreSubmittedText,
+    setThreadId,
+    visibleRun,
+    visibleScope,
+  ]);
+
+  const supersedePendingFirstThreadBeforeConcreteRun = useCallback(
+    (runScope: ThreadChatRunScope) => {
+      const pendingRequestId = currentFirstThreadRequestIdRef.current;
+      if (!pendingRequestId) {
+        return;
+      }
+
+      const pendingRouteWrite = pendingFirstThreadRouteWriteRef.current;
+      if (
+        pendingRouteWrite?.requestId === pendingRequestId &&
+        pendingRouteWrite.selectingThreadId === runScope.threadId
+      ) {
+        pendingRouteWrite.restoreToThreadId = runScope.threadId;
+      }
+      clearFirstThreadRequest(pendingRequestId, { clearDraft: true });
+    },
+    [clearFirstThreadRequest],
+  );
 
   const submit = useCallback(
     (humanMessage: Message, context: ChatRunContext) => {
@@ -314,6 +366,7 @@ export function useChatActions({
 
       if (threadId) {
         const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+        supersedePendingFirstThreadBeforeConcreteRun(runScope);
         const run = startRun(runScope);
         patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
           appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
@@ -350,63 +403,158 @@ export function useChatActions({
         projectId,
         threadId: null,
       };
-      const currentBootstrap = firstThreadBootstrapRef.current;
-      if (currentBootstrap) {
-        currentBootstrap.controller.abort();
-      }
-      const bootstrap: FirstThreadBootstrap = {
-        controller: new AbortController(),
+
+      firstThreadCreateControllerRef.current?.abort();
+      const createController = new AbortController();
+      const requestId = String(++firstThreadRequestSequenceRef.current);
+      currentFirstThreadRequestIdRef.current = requestId;
+      firstThreadCreateControllerRef.current = createController;
+      firstThreadSubmittedTextRef.current = submitPlan.trimmedMessage;
+
+      setFirstThreadDraft({
         error: null,
-        handoffThreadScope: null,
-        noThreadScope: runScope,
-      };
-      writeFirstThreadBootstrap(bootstrap);
-      setPendingMessages({
+        isLoading: true,
         messages: submitPlan.pendingMessages,
+        requestId,
         scope: runScope,
       });
 
       void (async () => {
-        if (!isFirstThreadBootstrapVisible(bootstrap)) {
+        if (
+          currentFirstThreadRequestIdRef.current !== requestId ||
+          !sameChatRunScope(visibleScopeRef.current, runScope)
+        ) {
           return;
         }
+
         try {
-          const thread = await createFirstChatThread({
+          const thread = await createProjectChatThreadForApi(
             apiUrl,
-            isCurrentScope: () => isFirstThreadBootstrapVisible(bootstrap),
-            pendingMessages: submitPlan.pendingMessages,
             projectId,
+            submitPlan.trimmedMessage,
+            createController.signal,
+          );
+          if (
+            currentFirstThreadRequestIdRef.current !== requestId ||
+            createController.signal.aborted ||
+            !sameChatRunScope(visibleScopeRef.current, runScope)
+          ) {
+            return;
+          }
+
+          if (firstThreadCreateControllerRef.current === createController) {
+            firstThreadCreateControllerRef.current = null;
+          }
+
+          upsertProjectThread(queryClient, { apiUrl, projectId }, thread);
+          setThreadMessages(
             queryClient,
-            signal: bootstrap.controller.signal,
-            title: submitPlan.trimmedMessage,
-          });
-          if (!thread) {
-            return;
-          }
-          if (!isFirstThreadBootstrapVisible(bootstrap)) {
-            return;
-          }
+            apiUrl,
+            thread.id,
+            submitPlan.pendingMessages,
+          );
+
           const threadScope: ThreadChatRunScope = {
             apiUrl,
             projectId,
             threadId: thread.id,
           };
-          const handoffBootstrap: FirstThreadBootstrap = {
-            ...bootstrap,
-            handoffThreadScope: threadScope,
+          const pendingRouteWrite: PendingFirstThreadRouteWrite = {
+            requestId,
+            restoreToThreadId: visibleScopeRef.current.threadId,
+            selectingThreadId: thread.id,
           };
-          writeFirstThreadBootstrap(handoffBootstrap);
-          await setThreadId(thread.id);
+          let routeCommit: FirstThreadRouteCommit | null = null;
+
+          const restoreCommittedRouteWrite = async () => {
+            if (!routeCommit) {
+              return;
+            }
+            const latestScope = visibleScopeRef.current;
+            const restoreToThreadId = routeCommit.routeWrite.restoreToThreadId;
+            if (
+              latestScope.apiUrl !== threadScope.apiUrl ||
+              latestScope.projectId !== threadScope.projectId ||
+              latestScope.threadId !== threadScope.threadId ||
+              restoreToThreadId === threadScope.threadId
+            ) {
+              return;
+            }
+            try {
+              await setThreadId(restoreToThreadId);
+            } catch {
+              // A stale first-submit route repair should not surface an error.
+            }
+          };
+
+          let routeSelectionError: unknown = null;
+          pendingFirstThreadRouteWriteRef.current = pendingRouteWrite;
+          try {
+            await setThreadId(thread.id, {
+              beforeCommit: () => {
+                const fromThreadId = visibleScopeRef.current.threadId;
+                pendingRouteWrite.restoreToThreadId = fromThreadId;
+                routeCommit = {
+                  fromThreadId,
+                  routeWrite: pendingRouteWrite,
+                };
+                firstThreadRouteCommitRef.current = routeCommit;
+              },
+            });
+          } catch (error) {
+            routeSelectionError = error;
+          }
           if (
-            !isFirstThreadBootstrapCurrent(bootstrap) ||
-            bootstrap.controller.signal.aborted ||
-            !sameChatRunScope(visibleScopeRef.current, threadScope)
+            pendingFirstThreadRouteWriteRef.current === pendingRouteWrite
           ) {
+            pendingFirstThreadRouteWriteRef.current = null;
+          }
+
+          if (routeSelectionError !== null) {
+            if (currentFirstThreadRequestIdRef.current !== requestId) {
+              await restoreCommittedRouteWrite();
+              return;
+            }
+
+            clearFirstThreadRequest(requestId, { clearDraft: false });
+            await restoreCommittedRouteWrite();
+            if (sameChatRunScope(visibleScopeRef.current, runScope)) {
+              const nextError = toError(routeSelectionError);
+              setFirstThreadDraft((currentDraft) =>
+                currentDraft?.requestId === requestId
+                  ? {
+                      ...currentDraft,
+                      error: nextError,
+                      isLoading: false,
+                    }
+                  : currentDraft,
+              );
+            }
             return;
           }
-          const threadRun = startRun(threadScope);
-          writeFirstThreadBootstrap(null);
-          setPendingMessages(null);
+
+          if (
+            currentFirstThreadRequestIdRef.current !== requestId ||
+            createController.signal.aborted
+          ) {
+            await restoreCommittedRouteWrite();
+            return;
+          }
+
+          if (!sameChatRunScope(visibleScopeRef.current, threadScope)) {
+            clearFirstThreadRequest(requestId, { clearDraft: true });
+            await restoreCommittedRouteWrite();
+            return;
+          }
+
+          const submittedText = firstThreadSubmittedTextRef.current;
+          clearFirstThreadRequest(requestId, { clearDraft: false });
+          const threadRun = startRun(threadScope, {
+            ...(submittedText ? { stopRestoreText: submittedText } : {}),
+          });
+          setFirstThreadDraft((currentDraft) =>
+            currentDraft?.requestId === requestId ? null : currentDraft,
+          );
           if (
             submitAnchor &&
             isRunCurrent(threadRun) &&
@@ -432,40 +580,43 @@ export function useChatActions({
           });
         } catch (error) {
           if (isAbortError(error)) {
-            if (isFirstThreadBootstrapCurrent(bootstrap)) {
-              writeFirstThreadBootstrap(null);
-            }
+            clearFirstThreadRequest(requestId, { clearDraft: true });
             return;
           }
-          if (!isFirstThreadBootstrapVisible(bootstrap)) {
+          if (
+            currentFirstThreadRequestIdRef.current !== requestId ||
+            !sameChatRunScope(visibleScopeRef.current, runScope)
+          ) {
             return;
           }
           const nextError = toError(error);
           logApiError("Chat request failed", error);
-          const currentBootstrap = firstThreadBootstrapRef.current;
-          if (currentBootstrap?.controller === bootstrap.controller) {
-            writeFirstThreadBootstrap({
-              ...currentBootstrap,
-              error: nextError,
-            });
-          }
+          clearFirstThreadRequest(requestId, { clearDraft: false });
+          setFirstThreadDraft((currentDraft) =>
+            currentDraft?.requestId === requestId
+              ? {
+                  ...currentDraft,
+                  error: nextError,
+                  isLoading: false,
+                }
+              : currentDraft,
+          );
         }
       })();
     },
     [
       apiUrl,
+      clearFirstThreadRequest,
       createAnchorForSubmittedMessage,
-      isFirstThreadBootstrapCurrent,
-      isFirstThreadBootstrapVisible,
       isRunCurrent,
       projectId,
       queryClient,
       runStream,
       setThreadId,
       startRun,
+      supersedePendingFirstThreadBeforeConcreteRun,
       threadId,
       visibleScopeRef,
-      writeFirstThreadBootstrap,
     ],
   );
 
@@ -475,6 +626,7 @@ export function useChatActions({
 
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
+      supersedePendingFirstThreadBeforeConcreteRun(runScope);
       const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, rerunPlan.nextMessages);
       void runStream({
@@ -499,6 +651,7 @@ export function useChatActions({
       queryClient,
       runStream,
       startRun,
+      supersedePendingFirstThreadBeforeConcreteRun,
       threadId,
     ],
   );
@@ -509,6 +662,7 @@ export function useChatActions({
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+      supersedePendingFirstThreadBeforeConcreteRun(runScope);
       const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
       void runStream({
@@ -534,6 +688,7 @@ export function useChatActions({
       queryClient,
       runStream,
       startRun,
+      supersedePendingFirstThreadBeforeConcreteRun,
       threadId,
     ],
   );

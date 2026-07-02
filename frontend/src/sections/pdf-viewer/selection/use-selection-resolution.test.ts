@@ -61,6 +61,51 @@ test("backend selection resolution applies resolved text and visible expansion",
   ]);
 });
 
+test("backend selection resolution publishes fallback when expansion highlight is rejected", async (t) => {
+  const toastCount = toast.getToasts().length;
+  const calls = installSelectionResolveFetch(t, () =>
+    jsonResponse(
+      resolvedSelectionResponse({
+        line_regions: [
+          {
+            bbox_2d: [11, 12, 13, 14],
+            page_index: 1,
+          },
+        ],
+        resolved_pages: [
+          {
+            page_index: 1,
+            rects: [{ x0: 4, x1: 6, y0: 5, y1: 7 }],
+          },
+        ],
+        selection_expansion: {
+          expanded_offsets: { end: 60, start: 10 },
+          expanded_statement_indices: [2],
+          expanded_statement_names: ["Theorem 2"],
+          original_offsets: { end: 30, start: 10 },
+          threshold: 0.5,
+        },
+      }),
+    ),
+  );
+  const { controls, getPendingSelection, getVisibleHighlights } =
+    createSelectionHarness({ highlightOpenDocumentRegionsResult: false });
+
+  await controls.syncPendingSelection(selectionChange());
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(getPendingSelection()?.identity, {
+    type: "backend",
+    backendDocumentId: "backend-doc",
+    viewerDocumentId: "viewer-doc",
+  });
+  assert.equal(getPendingSelection()?.text, "Raw PDF text");
+  assert.equal(getPendingSelection()?.selection_expansion, undefined);
+  assert.deepEqual(getVisibleHighlights("viewer-doc"), []);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "PDF annotations are still initializing.");
+});
+
 test("resolved selections without expansion clear transient viewer highlights", async (t) => {
   installSelectionResolveFetch(t, () =>
     jsonResponse(resolvedSelectionResponse()),

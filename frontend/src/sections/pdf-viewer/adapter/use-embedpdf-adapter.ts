@@ -516,25 +516,34 @@ export function useEmbedPdfAdapter(
   const transientAnnotationPort = useMemo<TransientAnnotationAdapterPort>(
     () => ({
       createAnnotation: (viewerDocumentId, pageIndex, annotation) => {
-        annotationRef.current
-          ?.forDocument(viewerDocumentId)
+        const annotationCapability = annotationRef.current;
+        if (!annotationCapability) {
+          return false;
+        }
+        annotationCapability
+          .forDocument(viewerDocumentId)
           .createAnnotation(pageIndex, annotation);
+        return true;
       },
       purgeAnnotation: (viewerDocumentId, pageIndex, annotationId) => {
         const annotation = annotationRef.current;
         if (!annotation) {
-          return;
+          return false;
         }
         const scope = annotation.forDocument(viewerDocumentId);
         if (scope.purgeAnnotation) {
           scope.purgeAnnotation(pageIndex, annotationId);
-        } else {
-          annotation.purgeAnnotation?.(
-            pageIndex,
-            annotationId,
-            viewerDocumentId,
-          );
+          return true;
         }
+        if (scope.deleteAnnotation) {
+          scope.deleteAnnotation(pageIndex, annotationId);
+          return true;
+        }
+        if (annotation.purgeAnnotation) {
+          annotation.purgeAnnotation(pageIndex, annotationId, viewerDocumentId);
+          return true;
+        }
+        return false;
       },
     }),
     [annotationRef],
@@ -550,16 +559,6 @@ export function useEmbedPdfAdapter(
         docManager.setActiveDocument(viewerDocumentId);
         setAdapterActiveDocument(viewerDocumentId);
         syncFromManagerSafely(refreshViewerStateFromManager);
-        return true;
-      },
-      createAnnotation: (viewerDocumentId, pageIndex, annotation) => {
-        const annotationCapability = annotationRef.current;
-        if (!annotationCapability) {
-          return false;
-        }
-        annotationCapability
-          .forDocument(viewerDocumentId)
-          .createAnnotation(pageIndex, annotation);
         return true;
       },
       isViewerDocumentAvailable: (viewerDocumentId) => {
@@ -591,7 +590,6 @@ export function useEmbedPdfAdapter(
       },
     }),
     [
-      annotationRef,
       docManagerRef,
       scrollRef,
       setAdapterActiveDocument,

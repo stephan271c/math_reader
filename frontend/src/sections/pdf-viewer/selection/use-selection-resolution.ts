@@ -45,11 +45,11 @@ interface UseSelectionResolutionOptions {
   clearPendingSelectionForDocument: (
     identity: SelectionDocumentIdentity,
   ) => void;
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
+  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => boolean;
   highlightOpenDocumentRegions: (
     documentId: string,
     regions: DrawableHighlightRegion[],
-  ) => void;
+  ) => boolean;
   setPendingSelection: Dispatch<SetStateAction<PendingSelection | null>>;
   viewerState: ViewerState;
   getViewerDocuments: () => ViewerState["documents"];
@@ -71,8 +71,7 @@ export function useSelectionResolution({
   viewerIdentity,
   viewerState,
 }: UseSelectionResolutionOptions) {
-  const activeSelectionRequestRef =
-    useRef<ActiveSelectionRequest | null>(null);
+  const activeSelectionRequestRef = useRef<ActiveSelectionRequest | null>(null);
 
   const documentIdentityForViewerDocumentId = useCallback(
     (documentId: string): SelectionDocumentIdentity =>
@@ -188,11 +187,7 @@ export function useSelectionResolution({
     if (!isSelectionDocumentOpen(activeRequest.identity)) {
       cancelActiveRequest();
     }
-  }, [
-    cancelActiveRequest,
-    isSelectionDocumentOpen,
-    viewerState,
-  ]);
+  }, [cancelActiveRequest, isSelectionDocumentOpen, viewerState]);
 
   useEffect(
     () => () => {
@@ -313,10 +308,18 @@ export function useSelectionResolution({
       }
 
       if (resolvedData.expansionHighlightRegions !== null) {
-        highlightOpenDocumentRegions(
+        const highlighted = highlightOpenDocumentRegions(
           request.identity.viewerDocumentId,
           resolvedData.expansionHighlightRegions,
         );
+        if (!highlighted) {
+          setPendingSelection(
+            fallbackSelectionData(rawSelection, backendDocumentId),
+          );
+          toast.error("PDF annotations are still initializing.");
+          finishRequest(request);
+          return;
+        }
       } else {
         clearDocumentHighlights({
           type: "viewer",

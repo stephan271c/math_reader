@@ -43,18 +43,13 @@ export function usePdfViewerHighlightController({
         openBackendDocument,
         projectDocuments: projectDocumentsRef.current,
       }),
-    [
-      openBackendDocument,
-      projectDocumentsRef,
-      viewerIdentity,
-    ],
+    [openBackendDocument, projectDocumentsRef, viewerIdentity],
   );
 
   const { highlightBackendDocumentRegions } = useDocumentHighlightActions({
     adapter: citationHighlightPort,
-    clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
     ensureBackendDocumentOpen,
-    setDocumentHighlightRefs: transientHighlights.setDocumentHighlightRefs,
+    replaceDocumentHighlights: transientHighlights.replaceDocumentHighlights,
     viewerIdentity,
   });
 

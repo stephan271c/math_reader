@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useQueryState } from "nuqs";
 
 import { ThreadsHeader } from "@/sections/navigation/sidebar-mode-header";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
@@ -33,10 +32,9 @@ export function ThreadNavigationPane({
   onNavigate,
   onShowProjects,
 }: ThreadNavigationPaneProps) {
-  const [threadId, setThreadId] = useQueryState("threadId");
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
-  const { apiUrl } = useWorkspaceRouteState();
+  const { apiUrl, setThreadId, threadId } = useWorkspaceRouteState();
   const { activeProjectId: projectId } = useActiveProject();
   const threadsQuery = useProjectThreads(apiUrl, projectId);
   const threads = useMemo(() => threadsQuery.data ?? [], [threadsQuery.data]);
@@ -44,7 +42,7 @@ export function ThreadNavigationPane({
     apiUrl,
     clearActiveThreadId: () => setThreadId(null),
     projectId,
-    threadId,
+    threadId: threadId ?? null,
   });
 
   const visibleThreadPendingDelete =

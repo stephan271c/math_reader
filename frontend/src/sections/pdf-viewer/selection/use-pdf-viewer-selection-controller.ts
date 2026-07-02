@@ -18,12 +18,12 @@ export function usePdfViewerSelectionController({
   viewerState,
 }: {
   apiUrl: string;
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
+  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => boolean;
   getViewerDocuments: () => ViewerState["documents"];
   highlightOpenDocumentRegions: (
     documentId: string,
     regions: DrawableHighlightRegion[],
-  ) => void;
+  ) => boolean;
   registerSelectionHandler: (
     handler: (change: PdfSelectionChange) => Promise<void>,
   ) => () => void;

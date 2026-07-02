@@ -6,35 +6,22 @@ import {
   type DrawableHighlightRegion,
 } from "@/lib/pdf-highlights";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
-import type {
-  CitationHighlightAdapterPort,
-} from "@/sections/pdf-viewer/adapter/types";
+import type { CitationHighlightAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import { toastablePdfAdapterError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
-import {
-  buildTransientHighlightsFromRegions,
-  TRANSIENT_HIGHLIGHT_CONTENTS,
-} from "./transient-highlights";
-import type {
-  ClearDocumentHighlightsTarget,
-  ViewerHighlightAnnotationRef,
-} from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import { TRANSIENT_HIGHLIGHT_CONTENTS } from "./transient-highlights";
+import type { ReplaceDocumentHighlights } from "./use-transient-highlights";
 
 interface UseDocumentHighlightActionsOptions {
   adapter: CitationHighlightAdapterPort;
-  clearDocumentHighlights: (target: ClearDocumentHighlightsTarget) => void;
   ensureBackendDocumentOpen: (backendDocumentId: string) => Promise<void>;
-  setDocumentHighlightRefs: (
-    documentId: string,
-    refs: ViewerHighlightAnnotationRef[],
-  ) => void;
+  replaceDocumentHighlights: ReplaceDocumentHighlights;
   viewerIdentity: ViewerDocumentIdentityResolver;
 }
 
 export function useDocumentHighlightActions({
   adapter,
-  clearDocumentHighlights,
   ensureBackendDocumentOpen,
-  setDocumentHighlightRefs,
+  replaceDocumentHighlights,
   viewerIdentity,
 }: UseDocumentHighlightActionsOptions) {
   const highlightBackendDocumentRegions = useCallback(
@@ -62,30 +49,40 @@ export function useDocumentHighlightActions({
         toast.error(toastError.title, {
           description: toastError.description,
         });
-        return;
+        return false;
       }
       const viewerDocumentId =
         viewerIdentity.openViewerDocumentIdForBackendId(backendDocumentId);
       if (!viewerDocumentId) {
-        return;
+        return false;
       }
 
       if (!adapter.isViewerDocumentAvailable(viewerDocumentId)) {
         toast.error("Document is not available in the PDF viewer.");
-        return;
+        return false;
       }
 
-      adapter.activateViewerDocument(viewerDocumentId);
-      clearDocumentHighlights({
-        type: "viewer",
-        viewerDocumentId,
-      });
+      const activated = adapter.activateViewerDocument(viewerDocumentId);
+      if (!activated) {
+        return false;
+      }
 
-      const highlights = buildTransientHighlightsFromRegions(regions, {
+      const replaced = replaceDocumentHighlights(viewerDocumentId, regions, {
         contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
       });
+      if (!replaced) {
+        if (firstPageIndex !== undefined) {
+          adapter.scrollToPage(
+            viewerDocumentId,
+            firstPageIndex,
+            scrollTargetOptions,
+          );
+        }
+        toast.error("PDF annotations are still initializing.");
+        return false;
+      }
 
-      if (!highlights.length) {
+      if (!regions.length) {
         if (firstPageIndex !== undefined) {
           adapter.scrollToPage(
             viewerDocumentId,
@@ -93,34 +90,12 @@ export function useDocumentHighlightActions({
             scrollTargetOptions,
           );
           toast.warning("No usable highlight geometry was available.");
-          return;
+          return true;
         }
         toast.error("No usable highlight geometry was available.");
-        return;
+        return true;
       }
 
-      const refs: ViewerHighlightAnnotationRef[] = [];
-      for (const { pageIndex, annotation, ref } of highlights) {
-        const created = adapter.createAnnotation(
-          viewerDocumentId,
-          pageIndex,
-          annotation,
-        );
-        if (!created) {
-          if (firstPageIndex !== undefined) {
-            adapter.scrollToPage(
-              viewerDocumentId,
-              firstPageIndex,
-              scrollTargetOptions,
-            );
-          }
-          toast.error("PDF annotations are still initializing.");
-          return;
-        }
-        refs.push(ref);
-      }
-
-      setDocumentHighlightRefs(viewerDocumentId, refs);
       if (process.env.NODE_ENV !== "production") {
         (
           window as typeof window & {
@@ -131,7 +106,7 @@ export function useDocumentHighlightActions({
           }
         ).__mathReaderLastHighlight = {
           documentId: viewerDocumentId,
-          refCount: refs.length,
+          refCount: new Set(regions.map((region) => region.page_index)).size,
         };
       }
       if (firstPageIndex !== undefined) {
@@ -141,12 +116,12 @@ export function useDocumentHighlightActions({
           scrollTargetOptions,
         );
       }
+      return true;
     },
     [
       adapter,
-      clearDocumentHighlights,
       ensureBackendDocumentOpen,
-      setDocumentHighlightRefs,
+      replaceDocumentHighlights,
       viewerIdentity,
     ],
   );

@@ -265,6 +265,148 @@ test("ChatPanel valid submit posts the draft text and clears the composer", asyn
   );
 });
 
+test("ChatPanel cancel during first-thread creation restores the submitted draft", async (t) => {
+  installNextImageTestDouble();
+  const createThread = createDeferred<Response>();
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  let streamPostCount = 0;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return createThread.promise;
+    }
+    if (request.method === "POST" && url.pathname.includes("/runs/stream")) {
+      streamPostCount += 1;
+      return finishedUiStream("assistant-late");
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  const { view } = renderChatPanel({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+    }).toString(),
+    queryClient,
+  });
+  const user = userEvent.setup();
+  const input = await view.findByPlaceholderText("Ask about the open PDFs...");
+
+  await user.type(input, "Explain the first theorem");
+  await user.click(view.getByRole("button", { name: "Send" }));
+
+  await waitFor(() => {
+    assert.equal((input as HTMLTextAreaElement).value, "");
+    assert.ok(view.getByRole("button", { name: "Cancel" }));
+  });
+
+  await user.click(view.getByRole("button", { name: "Cancel" }));
+
+  await waitFor(() => {
+    assert.equal(
+      (input as HTMLTextAreaElement).value,
+      "Explain the first theorem",
+    );
+    assert.ok(view.getByRole("button", { name: "Send" }));
+  });
+
+  await act(async () => {
+    createThread.resolve(
+      Response.json(threadFixture("thread-late", "project-1")),
+    );
+    await createThread.promise;
+  });
+
+  assert.equal(streamPostCount, 0);
+  assert.equal(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-late")),
+    undefined,
+  );
+});
+
+test("ChatPanel cancel during the first-thread stream restores the submitted draft", async (t) => {
+  installNextImageTestDouble();
+  const streamResponse = createDeferred<Response>();
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  let streamPostCount = 0;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamPostCount += 1;
+      return streamResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  const { view } = renderChatPanel({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+    }).toString(),
+    queryClient,
+  });
+  const user = userEvent.setup();
+  const input = await view.findByPlaceholderText("Ask about the open PDFs...");
+
+  await user.type(input, "Explain the opening lemma");
+  await user.click(view.getByRole("button", { name: "Send" }));
+
+  await waitFor(() => {
+    assert.equal(streamPostCount, 1);
+    assert.ok(view.getByRole("button", { name: "Cancel" }));
+  });
+
+  await user.click(view.getByRole("button", { name: "Cancel" }));
+
+  await waitFor(() => {
+    assert.equal(
+      (input as HTMLTextAreaElement).value,
+      "Explain the opening lemma",
+    );
+    assert.ok(view.getByRole("button", { name: "Send" }));
+  });
+
+  await act(async () => {
+    streamResponse.resolve(finishedUiStream("assistant-late"));
+    await streamResponse.promise;
+  });
+
+  const messages =
+    queryClient.getQueryData<Message[]>(
+      queryKeys.threadMessages(apiUrl, "thread-first"),
+    ) ?? [];
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.role, "user");
+});
+
 test("ChatPanel submits pending selection context and clears local selection state", async (t) => {
   installNextImageTestDouble();
   const selection = pendingSelectionFixture();
@@ -280,6 +422,7 @@ test("ChatPanel submits pending selection context and clears local selection sta
     ...pdfHighlightContextValue,
     clearDocumentHighlights: (target) => {
       clearHighlightTargets.push(target);
+      return true;
     },
   };
 

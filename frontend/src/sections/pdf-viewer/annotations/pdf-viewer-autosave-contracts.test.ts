@@ -23,62 +23,90 @@ async function flushPendingAutosaveTimer(
   assert.equal(timers.flushNextAutosaveTimer(), true);
 }
 
-function recordTransientSuspension({
-  restoredDocumentIds,
-  suspendedDocumentIds,
-}: {
+function annotatedPdfUploadResponse(callCount: number): Response {
+  return new Response(
+    JSON.stringify({
+      annotation_revision: callCount,
+      document_id: "backend-doc-1",
+      has_annotated_pdf: true,
+    }),
+    { headers: { "content-type": "application/json" }, status: 200 },
+  );
+}
+
+function createTransientSuspensionProbe(): {
   restoredDocumentIds: string[];
   suspendedDocumentIds: string[];
-}): WithTransientHighlightsSuspended {
-  return async ({ assertCanSuspend, run, shouldRestore, viewerDocumentId }) => {
-    assertCanSuspend?.();
-    suspendedDocumentIds.push(viewerDocumentId);
-    try {
-      return await run();
-    } finally {
-      if (shouldRestore()) {
-        restoredDocumentIds.push(viewerDocumentId);
+  withTransientHighlightsSuspended: WithTransientHighlightsSuspended;
+} {
+  const restoredDocumentIds: string[] = [];
+  const suspendedDocumentIds: string[] = [];
+  const withTransientHighlightsSuspended: WithTransientHighlightsSuspended =
+    async ({ assertCanSuspend, run, shouldRestore, viewerDocumentId }) => {
+      assertCanSuspend?.();
+      suspendedDocumentIds.push(viewerDocumentId);
+      try {
+        return await run();
+      } finally {
+        if (shouldRestore()) {
+          restoredDocumentIds.push(viewerDocumentId);
+        }
       }
-    }
+    };
+
+  return {
+    restoredDocumentIds,
+    suspendedDocumentIds,
+    withTransientHighlightsSuspended,
   };
 }
 
 test("annotation autosave successful save commits, exports, and uploads the viewer document", async (t) => {
   const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  let committedDocumentId: string | null = null;
-  let exportedDocumentId: string | null = null;
+  const suspension = createTransientSuspensionProbe();
+  const calls = installAnnotationSaveFetch(t, annotatedPdfUploadResponse);
+  const committedDocumentIds: string[] = [];
+  const exportedDocumentIds: string[] = [];
   const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     annotation: {
       forDocument: (documentId) => {
-        committedDocumentId = documentId;
         return {
-          commit: () => ({ toPromise: async () => undefined }),
+          commit: () => ({
+            toPromise: async () => {
+              committedDocumentIds.push(documentId);
+            },
+          }),
           createAnnotation: () => ({}),
         };
       },
     },
     exportApi: {
       forDocument: (documentId) => {
-        exportedDocumentId = documentId;
         return {
           saveAsCopy: () => ({
-            toPromise: async () => new ArrayBuffer(4),
+            toPromise: async () => {
+              exportedDocumentIds.push(documentId);
+              return new ArrayBuffer(4);
+            },
           }),
         };
       },
       saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
     },
+    withTransientHighlightsSuspended:
+      suspension.withTransientHighlightsSuspended,
   });
 
   emitDirtyAnnotationEvent();
   assert.equal(timers.flushNextAutosaveTimer(), true);
 
   await waitFor(() => {
-    assert.equal(committedDocumentId, "doc-1");
-    assert.equal(exportedDocumentId, "doc-1");
+    assert.deepEqual(committedDocumentIds, ["doc-1"]);
+    assert.deepEqual(exportedDocumentIds, ["doc-1"]);
     assert.equal(calls.length, 1);
   });
+  assert.deepEqual(suspension.suspendedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.restoredDocumentIds, ["doc-1"]);
   assert.equal(
     calls[0].url,
     "http://api.test/api/v1/documents/backend-doc-1/pdf/annotated",
@@ -224,27 +252,32 @@ test("late autosave completion after upload failure is stale and does not toast 
   const commit = createDeferred();
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const toastCount = toast.getToasts().length;
-  const suspendedDocumentIds: string[] = [];
-  const restoredDocumentIds: string[] = [];
+  const suspension = createTransientSuspensionProbe();
+  const committedDocumentIds: string[] = [];
   const { emitDirtyAnnotationEvent, setUploadStatus } = createAutosaveHarness({
     annotation: {
-      forDocument: () => ({
-        commit: () => ({ toPromise: () => commit.promise }),
+      forDocument: (documentId) => ({
+        commit: () => ({
+          toPromise: () => {
+            committedDocumentIds.push(documentId);
+            return commit.promise;
+          },
+        }),
         createAnnotation: () => ({}),
       }),
     },
     exportApi: {
       saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
     },
-    withTransientHighlightsSuspended: recordTransientSuspension({
-      restoredDocumentIds,
-      suspendedDocumentIds,
-    }),
+    withTransientHighlightsSuspended:
+      suspension.withTransientHighlightsSuspended,
   });
 
   emitDirtyAnnotationEvent();
   assert.equal(timers.flushNextAutosaveTimer(), true);
-  await waitFor(() => assert.deepEqual(suspendedDocumentIds, ["doc-1"]));
+  await waitFor(() =>
+    assert.deepEqual(suspension.suspendedDocumentIds, ["doc-1"]),
+  );
 
   await act(async () => {
     setUploadStatus("error");
@@ -254,7 +287,8 @@ test("late autosave completion after upload failure is stale and does not toast 
 
   await Promise.resolve();
   assert.equal(calls.length, 0);
-  assert.deepEqual(restoredDocumentIds, []);
+  assert.deepEqual(committedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.restoredDocumentIds, []);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -265,12 +299,13 @@ test("annotation autosave retries the current backend document after backend rem
   const toastCount = toast.getToasts().length;
   const staleUpload = createDeferred<Response>();
   const originalFetch = globalThis.fetch;
-  const suspendedDocumentIds: string[] = [];
-  const restoredDocumentIds: string[] = [];
+  const suspension = createTransientSuspensionProbe();
+  const exportedDocumentIds: string[] = [];
   const uploadUrls: string[] = [];
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     uploadUrls.push(request.url);
+    await Promise.resolve();
     if (uploadUrls.length === 1) {
       return staleUpload.promise;
     }
@@ -289,16 +324,25 @@ test("annotation autosave retries the current backend document after backend rem
 
   const { emitDirtyAnnotationEvent, replaceCurrentDocument } =
     createAutosaveHarness({
-      withTransientHighlightsSuspended: recordTransientSuspension({
-        restoredDocumentIds,
-        suspendedDocumentIds,
-      }),
+      exportApi: {
+        forDocument: (documentId) => ({
+          saveAsCopy: () => ({
+            toPromise: async () => {
+              exportedDocumentIds.push(documentId);
+              return new ArrayBuffer(4);
+            },
+          }),
+        }),
+        saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
+      },
+      withTransientHighlightsSuspended:
+        suspension.withTransientHighlightsSuspended,
     });
 
   emitDirtyAnnotationEvent();
   assert.equal(timers.flushNextAutosaveTimer(), true);
   await waitFor(() => assert.equal(uploadUrls.length, 1));
-  assert.deepEqual(suspendedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.suspendedDocumentIds, ["doc-1"]);
 
   await act(async () => {
     replaceCurrentDocument("backend-doc-2");
@@ -318,7 +362,7 @@ test("annotation autosave retries the current backend document after backend rem
     );
     await Promise.resolve();
   });
-  assert.deepEqual(restoredDocumentIds, []);
+  assert.deepEqual(suspension.restoredDocumentIds, []);
 
   await act(async () => {
     await flushPendingAutosaveTimer(timers);
@@ -333,7 +377,10 @@ test("annotation autosave retries the current backend document after backend rem
     uploadUrls[1],
     "http://api.test/api/v1/documents/backend-doc-2/pdf/annotated",
   );
-  await waitFor(() => assert.deepEqual(restoredDocumentIds, ["doc-1"]));
+  await waitFor(() =>
+    assert.deepEqual(suspension.restoredDocumentIds, ["doc-1"]),
+  );
+  assert.deepEqual(exportedDocumentIds, ["doc-1", "doc-1"]);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -344,12 +391,13 @@ test("annotation autosave retries the current API URL after API URL change", asy
   const toastCount = toast.getToasts().length;
   const staleUpload = createDeferred<Response>();
   const originalFetch = globalThis.fetch;
-  const suspendedDocumentIds: string[] = [];
-  const restoredDocumentIds: string[] = [];
+  const suspension = createTransientSuspensionProbe();
+  const exportedDocumentIds: string[] = [];
   const uploadUrls: string[] = [];
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     uploadUrls.push(request.url);
+    await Promise.resolve();
     if (uploadUrls.length === 1) {
       return staleUpload.promise;
     }
@@ -367,16 +415,25 @@ test("annotation autosave retries the current API URL after API URL change", asy
   });
 
   const { emitDirtyAnnotationEvent, setApiUrl } = createAutosaveHarness({
-    withTransientHighlightsSuspended: recordTransientSuspension({
-      restoredDocumentIds,
-      suspendedDocumentIds,
-    }),
+    exportApi: {
+      forDocument: (documentId) => ({
+        saveAsCopy: () => ({
+          toPromise: async () => {
+            exportedDocumentIds.push(documentId);
+            return new ArrayBuffer(4);
+          },
+        }),
+      }),
+      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
+    },
+    withTransientHighlightsSuspended:
+      suspension.withTransientHighlightsSuspended,
   });
 
   emitDirtyAnnotationEvent();
   assert.equal(timers.flushNextAutosaveTimer(), true);
   await waitFor(() => assert.equal(uploadUrls.length, 1));
-  assert.deepEqual(suspendedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.suspendedDocumentIds, ["doc-1"]);
 
   await act(async () => {
     setApiUrl("http://api.next");
@@ -387,7 +444,7 @@ test("annotation autosave retries the current API URL after API URL change", asy
     staleUpload.reject(new Error("Stale upload failed"));
     await Promise.resolve();
   });
-  assert.deepEqual(restoredDocumentIds, []);
+  assert.deepEqual(suspension.restoredDocumentIds, []);
 
   await flushPendingAutosaveTimer(timers);
 
@@ -402,7 +459,10 @@ test("annotation autosave retries the current API URL after API URL change", asy
     uploadUrls[1],
     "http://api.next/api/v1/documents/backend-doc-1/pdf/annotated",
   );
-  await waitFor(() => assert.deepEqual(restoredDocumentIds, ["doc-1"]));
+  await waitFor(() =>
+    assert.deepEqual(suspension.restoredDocumentIds, ["doc-1"]),
+  );
+  assert.deepEqual(exportedDocumentIds, ["doc-1", "doc-1"]);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -413,28 +473,33 @@ test("closing a viewer document suppresses stale autosave completion side effect
   const commit = createDeferred();
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const toastCount = toast.getToasts().length;
-  const suspendedDocumentIds: string[] = [];
-  const restoredDocumentIds: string[] = [];
+  const suspension = createTransientSuspensionProbe();
+  const committedDocumentIds: string[] = [];
   const { closeViewerDocument, emitDirtyAnnotationEvent } =
     createAutosaveHarness({
       annotation: {
-        forDocument: () => ({
-          commit: () => ({ toPromise: () => commit.promise }),
+        forDocument: (documentId) => ({
+          commit: () => ({
+            toPromise: () => {
+              committedDocumentIds.push(documentId);
+              return commit.promise;
+            },
+          }),
           createAnnotation: () => ({}),
         }),
       },
       exportApi: {
         saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(4) }),
       },
-      withTransientHighlightsSuspended: recordTransientSuspension({
-        restoredDocumentIds,
-        suspendedDocumentIds,
-      }),
+      withTransientHighlightsSuspended:
+        suspension.withTransientHighlightsSuspended,
     });
 
   emitDirtyAnnotationEvent();
   assert.equal(timers.flushNextAutosaveTimer(), true);
-  await waitFor(() => assert.deepEqual(suspendedDocumentIds, ["doc-1"]));
+  await waitFor(() =>
+    assert.deepEqual(suspension.suspendedDocumentIds, ["doc-1"]),
+  );
 
   await act(async () => {
     closeViewerDocument("doc-1");
@@ -444,7 +509,8 @@ test("closing a viewer document suppresses stale autosave completion side effect
 
   await Promise.resolve();
   assert.equal(calls.length, 0);
-  assert.deepEqual(restoredDocumentIds, []);
+  assert.deepEqual(committedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.restoredDocumentIds, []);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -486,20 +552,30 @@ test("unmounting autosave aborts uploads without completion side effects", async
 
 test("annotation autosave restores transient highlights after a current save", async (t) => {
   const timers = installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  const suspendedDocumentIds: string[] = [];
-  const restoredDocumentIds: string[] = [];
+  const suspension = createTransientSuspensionProbe();
+  const calls = installAnnotationSaveFetch(t, annotatedPdfUploadResponse);
+  const exportedDocumentIds: string[] = [];
   const { emitDirtyAnnotationEvent } = createAutosaveHarness({
-    withTransientHighlightsSuspended: recordTransientSuspension({
-      restoredDocumentIds,
-      suspendedDocumentIds,
-    }),
+    exportApi: {
+      forDocument: (documentId) => ({
+        saveAsCopy: () => ({
+          toPromise: async () => {
+            exportedDocumentIds.push(documentId);
+            return new ArrayBuffer(4);
+          },
+        }),
+      }),
+      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
+    },
+    withTransientHighlightsSuspended:
+      suspension.withTransientHighlightsSuspended,
   });
 
   emitDirtyAnnotationEvent();
   assert.equal(timers.flushNextAutosaveTimer(), true);
 
   await waitFor(() => assert.equal(calls.length, 1));
-  assert.deepEqual(suspendedDocumentIds, ["doc-1"]);
-  assert.deepEqual(restoredDocumentIds, ["doc-1"]);
+  assert.deepEqual(exportedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.suspendedDocumentIds, ["doc-1"]);
+  assert.deepEqual(suspension.restoredDocumentIds, ["doc-1"]);
 });

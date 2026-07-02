@@ -70,9 +70,9 @@ export interface DocumentManagerCapability {
 
 export interface AnnotationDocumentScope {
   commit?: () => TaskLike<unknown>;
-  createAnnotation: (pageIndex: number, annotation: unknown) => unknown;
-  deleteAnnotation?: (pageIndex: number, annotationId: string) => unknown;
-  purgeAnnotation?: (pageIndex: number, annotationId: string) => unknown;
+  createAnnotation: (pageIndex: number, annotation: unknown) => void;
+  deleteAnnotation?: (pageIndex: number, annotationId: string) => void;
+  purgeAnnotation?: (pageIndex: number, annotationId: string) => void;
 }
 
 export interface AnnotationCapability {
@@ -84,7 +84,7 @@ export interface AnnotationCapability {
     pageIndex: number,
     annotationId: string,
     documentId?: string,
-  ) => unknown;
+  ) => void;
   setActiveTool?: (tool: string | null) => void;
 }
 

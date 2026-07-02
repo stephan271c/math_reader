@@ -60,26 +60,25 @@ export interface AnnotationAutosaveAdapterPort {
   getAutosaveHandle: () => AnnotationAutosaveHandle | null;
 }
 
+// true means an available viewer capability accepted the synchronous
+// create/purge command; false means the viewer could not perform it now.
+export type TransientHighlightMutationAccepted = boolean;
+
 export interface TransientAnnotationAdapterPort {
   createAnnotation: (
     viewerDocumentId: string,
     pageIndex: number,
     annotation: unknown,
-  ) => void;
+  ) => TransientHighlightMutationAccepted;
   purgeAnnotation: (
     viewerDocumentId: string,
     pageIndex: number,
     annotationId: string,
-  ) => void;
+  ) => TransientHighlightMutationAccepted;
 }
 
 export interface CitationHighlightAdapterPort {
   activateViewerDocument: (viewerDocumentId: string) => boolean;
-  createAnnotation: (
-    viewerDocumentId: string,
-    pageIndex: number,
-    annotation: unknown,
-  ) => boolean;
   isViewerDocumentAvailable: (viewerDocumentId: string) => boolean;
   scrollToPage: (
     viewerDocumentId: string,

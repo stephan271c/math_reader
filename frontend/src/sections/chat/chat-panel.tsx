@@ -28,6 +28,7 @@ import {
 import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-transforms";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useActiveProject } from "@/hooks/use-active-project";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
@@ -36,7 +37,7 @@ const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 export function ChatPanel() {
-  const [threadId, setThreadId] = useQueryState("threadId");
+  const { setThreadId, threadId } = useWorkspaceRouteState();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -56,6 +57,7 @@ export function ChatPanel() {
   const { clearDocumentHighlights } = usePdfViewerHighlights();
   const chatActions = useChatActions({
     apiUrl,
+    onRestoreSubmittedText: setInput,
     projectId,
     setThreadId,
     threadId: threadId ?? null,
@@ -105,48 +107,50 @@ export function ChatPanel() {
       ? hasAssistantTextOutput(messages.slice(latestHumanIndex + 1))
       : false;
   const showLoadingAssistantMessage =
-    isLoading &&
-    (!assistantTextAfterLatestHuman || showStalledStreamIndicator);
+    isLoading && (!assistantTextAfterLatestHuman || showStalledStreamIndicator);
 
-  const handleSubmit = useCallback((event: FormEvent) => {
-    event.preventDefault();
+  const handleSubmit = useCallback(
+    (event: FormEvent) => {
+      event.preventDefault();
 
-    if (!input.trim() || isLoading) {
-      return;
-    }
+      if (!input.trim() || isLoading) {
+        return;
+      }
 
-    if (!projectId) {
-      toast.error(MISSING_PROJECT_MESSAGE);
-      return;
-    }
+      if (!projectId) {
+        toast.error(MISSING_PROJECT_MESSAGE);
+        return;
+      }
 
-    const humanMessageId = uuidv4();
-    const newHumanMessage = buildHumanMessage(
-      humanMessageId,
-      input,
-      backendSelectionForChat(pendingSelection),
-    );
-    const context = buildRunContextForSelection(pendingSelection);
-
-    chatActions.submit(newHumanMessage, context);
-
-    setInput("");
-    if (pendingSelection) {
-      clearDocumentHighlights(
-        highlightTargetForPendingSelection(pendingSelection),
+      const humanMessageId = uuidv4();
+      const newHumanMessage = buildHumanMessage(
+        humanMessageId,
+        input,
+        backendSelectionForChat(pendingSelection),
       );
-    }
-    clearPendingSelection();
-  }, [
-    buildRunContextForSelection,
-    clearPendingSelection,
-    clearDocumentHighlights,
-    input,
-    isLoading,
-    pendingSelection,
-    projectId,
-    chatActions.submit,
-  ]);
+      const context = buildRunContextForSelection(pendingSelection);
+
+      chatActions.submit(newHumanMessage, context);
+
+      setInput("");
+      if (pendingSelection) {
+        clearDocumentHighlights(
+          highlightTargetForPendingSelection(pendingSelection),
+        );
+      }
+      clearPendingSelection();
+    },
+    [
+      buildRunContextForSelection,
+      clearPendingSelection,
+      clearDocumentHighlights,
+      input,
+      isLoading,
+      pendingSelection,
+      projectId,
+      chatActions.submit,
+    ],
+  );
 
   const handleRegenerate = useCallback(() => {
     if (!latestAssistantMessageId || isLoading) return;
@@ -158,10 +162,13 @@ export function ChatPanel() {
     chatActions.rerun,
   ]);
 
-  const handleSubmitEdit = useCallback((messageId: string, content: string) => {
-    if (isLoading) return;
-    chatActions.edit(messageId, content, buildCurrentRunContext());
-  }, [buildCurrentRunContext, chatActions.edit, isLoading]);
+  const handleSubmitEdit = useCallback(
+    (messageId: string, content: string) => {
+      if (isLoading) return;
+      chatActions.edit(messageId, content, buildCurrentRunContext());
+    },
+    [buildCurrentRunContext, chatActions.edit, isLoading],
+  );
 
   const handleHideToolCallsChange = useCallback(
     (nextHideToolCalls: boolean) => {

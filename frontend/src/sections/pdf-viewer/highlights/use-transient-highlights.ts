@@ -33,6 +33,12 @@ export type WithTransientHighlightsSuspended = <T>({
   viewerDocumentId: string;
 }) => Promise<T>;
 
+export type ReplaceDocumentHighlights = (
+  viewerDocumentId: string,
+  regions: DrawableHighlightRegion[],
+  options: { contents: string },
+) => boolean;
+
 function isTrackedHighlightRef(
   refsByDocument: Record<string, ViewerHighlightAnnotationRef[]>,
   documentId: string,
@@ -79,11 +85,45 @@ export function useTransientHighlights({
     {},
   );
 
-  const setDocumentHighlightRefs = useCallback(
-    (documentId: string, refs: ViewerHighlightAnnotationRef[]) => {
-      highlightRefs.current[documentId] = refs;
+  const createTrackedTransientHighlight = useCallback(
+    (
+      viewerDocumentId: string,
+      pageIndex: number,
+      annotation: unknown,
+      ref: ViewerHighlightAnnotationRef,
+    ) => {
+      const created = annotationPort.createAnnotation(
+        viewerDocumentId,
+        pageIndex,
+        annotation,
+      );
+      if (!created) {
+        return false;
+      }
+      addTrackedHighlightRef(highlightRefs.current, viewerDocumentId, ref);
+      return true;
     },
-    [],
+    [annotationPort],
+  );
+
+  const purgeAndUntrackHighlightRef = useCallback(
+    (viewerDocumentId: string, ref: ViewerHighlightAnnotationRef) => {
+      const purged = annotationPort.purgeAnnotation(
+        viewerDocumentId,
+        ref.pageIndex,
+        ref.id,
+      );
+      if (!purged) {
+        return false;
+      }
+      removeTrackedHighlightRef(
+        highlightRefs.current,
+        viewerDocumentId,
+        ref.id,
+      );
+      return true;
+    },
+    [annotationPort],
   );
 
   const clearDocumentHighlights = useCallback(
@@ -96,6 +136,10 @@ export function useTransientHighlights({
             : viewerIdentity.viewerDocumentIdsForBackendId(
                 target.backendDocumentId,
               );
+      let firstPurgeError: unknown = null;
+      let hasPurgeError = false;
+      let hasRejectedPurge = false;
+
       for (const id of documentIds) {
         const refs = [...(highlightRefs.current[id] ?? [])];
         if (!refs.length) {
@@ -104,12 +148,26 @@ export function useTransientHighlights({
         }
 
         for (const ref of refs) {
-          annotationPort.purgeAnnotation(id, ref.pageIndex, ref.id);
-          removeTrackedHighlightRef(highlightRefs.current, id, ref.id);
+          try {
+            const purged = purgeAndUntrackHighlightRef(id, ref);
+            if (!purged) {
+              hasRejectedPurge = true;
+            }
+          } catch (error) {
+            if (!hasPurgeError) {
+              firstPurgeError = error;
+              hasPurgeError = true;
+            }
+          }
         }
       }
+
+      if (hasPurgeError) {
+        throw firstPurgeError;
+      }
+      return !hasRejectedPurge;
     },
-    [annotationPort, viewerIdentity],
+    [purgeAndUntrackHighlightRef, viewerIdentity],
   );
 
   const restoreDocumentHighlights = useCallback(
@@ -122,19 +180,18 @@ export function useTransientHighlights({
         }
 
         const highlight = buildRestoredTransientHighlight(ref);
-        annotationPort.createAnnotation(
+        const created = createTrackedTransientHighlight(
           documentId,
           highlight.pageIndex,
           highlight.annotation,
-        );
-        addTrackedHighlightRef(
-          highlightRefs.current,
-          documentId,
           highlight.ref,
         );
+        if (!created) {
+          throw new Error("PDF annotations are still initializing.");
+        }
       }
     },
-    [annotationPort],
+    [createTrackedTransientHighlight],
   );
 
   const withTransientHighlightsSuspended =
@@ -150,10 +207,13 @@ export function useTransientHighlights({
         let hasPrimaryError = false;
         assertCanSuspend?.();
         try {
-          clearDocumentHighlights({
+          const purged = clearDocumentHighlights({
             type: "viewer",
             viewerDocumentId,
           });
+          if (!purged) {
+            throw new Error("PDF annotations are still initializing.");
+          }
           return await run();
         } catch (error) {
           hasPrimaryError = true;
@@ -174,33 +234,49 @@ export function useTransientHighlights({
       [clearDocumentHighlights, restoreDocumentHighlights],
     );
 
-  const highlightOpenDocumentRegions = useCallback(
-    (documentId: string, regions: DrawableHighlightRegion[]) => {
-      clearDocumentHighlights({
+  const replaceDocumentHighlights = useCallback<ReplaceDocumentHighlights>(
+    (documentId, regions, options) => {
+      const cleared = clearDocumentHighlights({
         type: "viewer",
         viewerDocumentId: documentId,
       });
+      if (!cleared) {
+        return false;
+      }
 
       if (!regions.length) {
-        return;
+        return true;
       }
 
       const highlights = buildTransientHighlightsFromRegions(regions, {
-        contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
+        contents: options.contents,
       });
       if (!highlights.length) {
-        return;
+        return true;
       }
 
-      const refs: ViewerHighlightAnnotationRef[] = highlights.map(
-        ({ pageIndex, annotation, ref }) => {
-          annotationPort.createAnnotation(documentId, pageIndex, annotation);
-          return ref;
-        },
-      );
-      setDocumentHighlightRefs(documentId, refs);
+      for (const { pageIndex, annotation, ref } of highlights) {
+        const created = createTrackedTransientHighlight(
+          documentId,
+          pageIndex,
+          annotation,
+          ref,
+        );
+        if (!created) {
+          return false;
+        }
+      }
+      return true;
     },
-    [annotationPort, clearDocumentHighlights, setDocumentHighlightRefs],
+    [clearDocumentHighlights, createTrackedTransientHighlight],
+  );
+
+  const highlightOpenDocumentRegions = useCallback(
+    (documentId: string, regions: DrawableHighlightRegion[]) =>
+      replaceDocumentHighlights(documentId, regions, {
+        contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
+      }),
+    [replaceDocumentHighlights],
   );
 
   const clearHighlightState = useCallback(() => {
@@ -226,8 +302,7 @@ export function useTransientHighlights({
     clearHighlightState,
     highlightOpenDocumentRegions,
     highlightRefs,
-    restoreDocumentHighlights,
-    setDocumentHighlightRefs,
+    replaceDocumentHighlights,
     withTransientHighlightsSuspended,
   };
 }

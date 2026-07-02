@@ -1,7 +1,6 @@
 "use client";
 
 import { MessageCircle } from "lucide-react";
-import { useQueryState } from "nuqs";
 
 import { useDocumentChatAnchors } from "@/hooks/use-server-state";
 import type { DocumentChatAnchorRead } from "@/lib/backend-api";
@@ -17,8 +16,7 @@ import { useChatAnchorPositions } from "./use-chat-anchor-positions";
 const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 
 export function ChatAnchorOverlay() {
-  const [, setThreadId] = useQueryState("threadId");
-  const { apiUrl } = useWorkspaceRouteState();
+  const { apiUrl, setThreadId } = useWorkspaceRouteState();
   const {
     activeViewerDocumentId,
     backendDocumentIdForViewerId,
