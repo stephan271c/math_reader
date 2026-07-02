@@ -228,7 +228,7 @@ def selection_with_trusted_document_title(
     selection: SelectionInput | None,
     baseline: PdfChatContextBaseline,
 ) -> SelectionInput | None:
-    """Prefer the baseline snapshot title over client-provided selection text."""
+    """Prefer the baseline snapshot title over client-provided document title."""
 
     if selection is None:
         return None

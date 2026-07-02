@@ -14,7 +14,7 @@ from app.documents.regions import AppLineRegionPayload, AppPdfRegionPayload
 
 
 class MentionedStatementContext(TypedDict):
-    """Compact statement context persisted in retrieval-result metadata."""
+    """Compact statement context persisted in generated chat metadata."""
 
     document_id: str
     document_title: str

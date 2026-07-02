@@ -1,7 +1,8 @@
 """Current-PDF metadata contract for generated chat context.
 
-The context stores the visible PDF identity plus optional resolved page context;
-when both carry a document id they must agree before the value is replayed.
+The context stores the visible PDF identity plus optional resolved page context.
+The generic metadata parser rejects document-id disagreement; event-specific
+parsers may construct this value from separately validated payload fields.
 """
 
 from __future__ import annotations

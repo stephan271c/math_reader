@@ -37,8 +37,8 @@ class StatementIndexInput:
 class StatementRowDraft:
     """Persistable statement row before ORM construction.
 
-    Markdown offsets are zero-based half-open spans. Markdown line fields are
-    one-based and recomputed from trusted offsets when offsets are present.
+    Markdown offsets are zero-based half-open spans. When offsets are present,
+    markdown line fields are recomputed as one-based values from OCR text.
     """
 
     statement_index: int

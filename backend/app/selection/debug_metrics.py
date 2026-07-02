@@ -60,7 +60,7 @@ _BOOL_FIELDS = {
     "statement_expanded",
 }
 # Metrics are observability data, not source-of-truth selection state, so large
-# index lists are capped before they can be logged or round-tripped.
+# index lists are dropped before they can be logged or round-tripped.
 _MAX_INDEX_LIST_LENGTH = 100
 
 

@@ -216,7 +216,7 @@ class ChatEditRequest(ChatRunRequest):
 
 
 class ChatSseEvent(BaseModel):
-    """Server-sent event envelope emitted by streaming chat endpoints."""
+    """Legacy chat SSE envelope; active streams emit UI message chunks."""
 
     event: Literal[
         "message_start",

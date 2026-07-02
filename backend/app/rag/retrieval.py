@@ -222,7 +222,7 @@ class RetrievalService:
         document_id: UUID | None,
         limit: int,
     ) -> list[retrieval_results.RetrievalResult]:
-        """Mirror the ranking policy in memory for explicit non-Postgres tests."""
+        """Approximate hybrid ranking in memory for explicit non-Postgres tests."""
 
         stmt = (
             select(DocumentChunk)

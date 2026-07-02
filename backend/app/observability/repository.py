@@ -1,7 +1,8 @@
-"""Low-level ORM writer for observability tables.
+"""Low-level ORM persistence boundary for observability tables.
 
-The repository maps already-sanitized values into ORM rows and flushes them.
-Callers own redaction, transaction scope, commits, and failure policy.
+The repository maps already-sanitized values into ORM rows, flushes writes, and
+performs retention deletes. Callers own redaction, transaction scope, commits,
+and failure policy.
 """
 
 from __future__ import annotations

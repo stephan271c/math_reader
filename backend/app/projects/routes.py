@@ -198,7 +198,7 @@ async def upload_project_document(
     extraction_reasoning_effort: str | None = Form(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentRead:
-    """Persist a project-linked upload and enqueue OCR after commit."""
+    """Persist a project-linked upload and auto-enqueue OCR when configured."""
     repository = ProjectsRepository(session)
     await _require_project(repository, project_id)
 
