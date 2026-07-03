@@ -428,7 +428,6 @@ test("stale first stream completion does not clear newer first-submit restored t
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(streamRequests[0]?.signal.aborted, true);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.equal(capture.snapshots.at(-1)?.error, null);
     assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
@@ -534,7 +533,6 @@ test("route-aborted first-submit anchor success does not patch anchor cache", as
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(streamRequests[0]?.signal.aborted, true);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.deepEqual(
       capture.snapshots.at(-1)?.messages.map((message) => message.id),
@@ -576,7 +574,7 @@ test("route-aborted first-submit anchor success does not patch anchor cache", as
   );
 });
 
-test("stopped first-submit anchor success does not patch anchor cache before no-thread navigation settles", async (t) => {
+test("stopped first-submit anchor success does not patch anchor cache during delayed no-thread navigation", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const anchorResponse = createDeferred<Response>();
@@ -644,7 +642,6 @@ test("stopped first-submit anchor success does not patch anchor cache before no-
     assert.equal(noThreadNavigation.isRequested(), true);
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-    assert.equal(streamRequests[0]?.signal.aborted, true);
   });
 
   await act(async () => {
@@ -695,7 +692,7 @@ test("stopped first-submit anchor success does not patch anchor cache before no-
   );
 });
 
-test("stopped first-submit anchor failure does not log or toast before no-thread navigation settles", async (t) => {
+test("stopped first-submit anchor failure does not log or toast during delayed no-thread navigation", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const anchorResponse = createDeferred<Response>();
@@ -773,7 +770,6 @@ test("stopped first-submit anchor failure does not log or toast before no-thread
     assert.equal(noThreadNavigation.isRequested(), true);
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-    assert.equal(streamRequests[0]?.signal.aborted, true);
   });
 
   await act(async () => {

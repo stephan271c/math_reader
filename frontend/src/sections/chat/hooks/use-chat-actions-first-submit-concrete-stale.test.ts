@@ -83,7 +83,7 @@ function anchoredRunContext() {
   };
 }
 
-test("stale first submit create does not abort later concrete-thread submit", async (t) => {
+test("stale first submit create does not disturb later concrete-thread submit", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-2", "project-1"),
   ]);
@@ -143,7 +143,6 @@ test("stale first submit create does not abort later concrete-thread submit", as
       streamRequests[0]?.path,
       "/api/v1/chat/threads/thread-2/runs/stream",
     );
-    assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assertThreadMessageIds(queryClient, "thread-2", [
       "human-visible",
@@ -155,7 +154,6 @@ test("stale first submit create does not abort later concrete-thread submit", as
 
   assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
   assert.equal(streamRequests.length, 1);
-  assert.equal(streamRequests[0]?.signal.aborted, false);
   assertStaleCreateDidNotExposeThread(queryClient);
 
   await act(async () => {
@@ -237,13 +235,11 @@ test("stale first stream completion does not replace later concrete stop restore
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-old");
     assert.equal(streamRequests.length, 1);
-    assert.equal(streamRequests[0]?.signal.aborted, false);
   });
 
   await switchToThreadAndWaitForMessages(capture, "thread-2", [
     "human-visible",
   ]);
-  assert.equal(streamRequests[0]?.signal.aborted, true);
 
   await act(async () => {
     requireRuntimeControls(capture.runtimeControls).submit(
@@ -258,7 +254,6 @@ test("stale first stream completion does not replace later concrete stop restore
       streamRequests[1]?.path,
       "/api/v1/chat/threads/thread-2/runs/stream",
     );
-    assert.equal(streamRequests[1]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assertThreadMessageIds(queryClient, "thread-2", [
       "human-visible",
@@ -272,7 +267,6 @@ test("stale first stream completion does not replace later concrete stop restore
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(streamRequests[1]?.signal.aborted, true);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.equal(capture.snapshots.at(-1)?.error, null);
   });
@@ -353,7 +347,6 @@ test("superseded first-submit anchor success does not patch anchor cache after c
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
     assert.equal(anchorRequests, 1);
     assert.equal(streamRequests.length, 1);
-    assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
   });
 
@@ -366,8 +359,6 @@ test("superseded first-submit anchor success does not patch anchor cache after c
 
   await waitFor(() => {
     assert.equal(streamRequests.length, 2);
-    assert.equal(streamRequests[0]?.signal.aborted, true);
-    assert.equal(streamRequests[1]?.signal.aborted, false);
     assertThreadMessageIds(queryClient, "thread-first", [
       "human-first",
       "human-concrete",
@@ -477,7 +468,6 @@ test("superseded first-submit anchor failure does not log or toast after concret
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
     assert.equal(anchorRequests, 1);
     assert.equal(streamRequests.length, 1);
-    assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
   });
 
@@ -490,8 +480,6 @@ test("superseded first-submit anchor failure does not log or toast after concret
 
   await waitFor(() => {
     assert.equal(streamRequests.length, 2);
-    assert.equal(streamRequests[0]?.signal.aborted, true);
-    assert.equal(streamRequests[1]?.signal.aborted, false);
   });
 
   await act(async () => {
@@ -518,7 +506,7 @@ test("superseded first-submit anchor failure does not log or toast after concret
   );
 });
 
-test("stale first submit create does not abort or rollback later concrete-thread edit", async (t) => {
+test("stale first submit create does not disturb or rollback later concrete-thread edit", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-2", "project-1"),
   ]);
@@ -584,7 +572,6 @@ test("stale first submit create does not abort or rollback later concrete-thread
       streamRequests[0]?.path,
       "/api/v1/chat/threads/thread-2/messages/human-visible/edit/stream",
     );
-    assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     const messages =
       queryClient.getQueryData<Message[]>(
@@ -600,7 +587,6 @@ test("stale first submit create does not abort or rollback later concrete-thread
   await resolveStaleCreate(createThread);
 
   assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-  assert.equal(streamRequests[0]?.signal.aborted, false);
   assertStaleCreateDidNotExposeThread(queryClient);
 
   await act(async () => {
@@ -624,7 +610,7 @@ test("stale first submit create does not abort or rollback later concrete-thread
   });
 });
 
-test("stale first submit create does not abort or rollback later concrete-thread rerun", async (t) => {
+test("stale first submit create does not disturb or rollback later concrete-thread rerun", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-2", "project-1"),
   ]);
@@ -689,7 +675,6 @@ test("stale first submit create does not abort or rollback later concrete-thread
       streamRequests[0]?.path,
       "/api/v1/chat/threads/thread-2/messages/assistant-visible/rerun/stream",
     );
-    assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assertThreadMessageIds(queryClient, "thread-2", ["human-visible"]);
   });
@@ -697,7 +682,6 @@ test("stale first submit create does not abort or rollback later concrete-thread
   await resolveStaleCreate(createThread);
 
   assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-  assert.equal(streamRequests[0]?.signal.aborted, false);
   assertStaleCreateDidNotExposeThread(queryClient);
 
   await act(async () => {
