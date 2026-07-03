@@ -71,15 +71,12 @@ export function useChatActions({
   setThreadId,
   threadId,
 }: UseChatActionsOptions): ChatActions {
-  const visibleScope = useMemo<ChatRunScope>(
+  const routeScope = useMemo<ChatRunScope>(
     () => ({ apiUrl, projectId, threadId: threadId ?? null }),
     [apiUrl, projectId, threadId],
   );
-  const visibleScopeRef = useLatestRef(visibleScope);
+  const routeScopeRef = useLatestRef(routeScope);
   const queryClient = useQueryClient();
-  const messagesQuery = useThreadMessages(apiUrl, threadId ?? "", {
-    enabled: Boolean(threadId),
-  });
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
@@ -91,8 +88,7 @@ export function useChatActions({
     finishRun,
     isRunCurrent,
     startRun,
-    visibleRun,
-  } = useActiveChatRun({ visibleScope });
+  } = useActiveChatRun({ visibleScope: routeScope });
   const { createAnchorForSubmittedMessage } = useChatAnchorActions();
 
   const requestThreadNavigation = useCallback(
@@ -104,12 +100,6 @@ export function useChatActions({
       }
     },
     [setThreadId],
-  );
-
-  const canHandleVisibleAnchorResult = useCallback(
-    (scope: ThreadChatRunScope) => () =>
-      sameChatRunScope(visibleScopeRef.current, scope),
-    [visibleScopeRef],
   );
 
   const runStream = useCallback(
@@ -164,8 +154,8 @@ export function useChatActions({
     requestThreadNavigation,
     runStream,
     startRun,
-    visibleScope,
-    visibleScopeRef,
+    visibleScope: routeScope,
+    visibleScopeRef: routeScopeRef,
   });
   const {
     abandonFailedFirstThreadAttempt,
@@ -174,41 +164,55 @@ export function useChatActions({
     submitFirstThread,
     visibleFirstThreadDraft,
   } = firstThreadSubmit;
-  const firstThreadMessagesQuery = useThreadMessages(
-    apiUrl,
-    visibleFirstThreadDraft?.createdThreadId ?? "",
-    { enabled: false },
+  const displayThreadId =
+    threadId ?? visibleFirstThreadDraft?.createdThreadId ?? null;
+  const displayScope = useMemo<ChatRunScope>(
+    () => ({ apiUrl, projectId, threadId: displayThreadId }),
+    [apiUrl, displayThreadId, projectId],
+  );
+  const displayScopeRef = useLatestRef(displayScope);
+  const messagesQuery = useThreadMessages(apiUrl, displayThreadId ?? "", {
+    enabled: Boolean(threadId),
+  });
+  const visibleRun = useMemo(
+    () =>
+      activeRun && sameChatRunScope(activeRun.scope, displayScope)
+        ? activeRun
+        : null,
+    [activeRun, displayScope],
+  );
+
+  const canHandleVisibleAnchorResult = useCallback(
+    (scope: ThreadChatRunScope) => () =>
+      sameChatRunScope(displayScopeRef.current, scope),
+    [displayScopeRef],
   );
 
   const messages = useMemo(() => {
-    if (threadId) {
-      return messagesQuery.data ?? EMPTY_MESSAGES;
-    }
-    if (visibleFirstThreadDraft?.createdThreadId) {
-      return firstThreadMessagesQuery.data ?? visibleFirstThreadDraft.messages;
+    if (displayThreadId) {
+      return (
+        messagesQuery.data ??
+        visibleFirstThreadDraft?.messages ??
+        EMPTY_MESSAGES
+      );
     }
     return visibleFirstThreadDraft?.messages ?? EMPTY_MESSAGES;
-  }, [
-    firstThreadMessagesQuery.data,
-    messagesQuery.data,
-    threadId,
-    visibleFirstThreadDraft,
-  ]);
+  }, [displayThreadId, messagesQuery.data, visibleFirstThreadDraft]);
 
   const error =
     visibleRun?.error ??
     visibleFirstThreadDraft?.error ??
-    (threadId ? (messagesQuery.error ?? null) : null);
+    (displayThreadId ? (messagesQuery.error ?? null) : null);
   const isLoading =
     (visibleRun !== null && visibleRun.error === null) ||
     (visibleFirstThreadDraft?.isLoading ?? false);
 
   useEffect(() => {
-    const cleanupScope = visibleScope;
+    const cleanupScope = routeScope;
     const pdfContextSnapshots = lastSentPdfContextByThread.current;
 
     return () => {
-      const currentScope = visibleScopeRef.current;
+      const currentScope = routeScopeRef.current;
       if (sameChatRunScope(cleanupScope, currentScope)) {
         return;
       }
@@ -226,19 +230,23 @@ export function useChatActions({
   }, [
     abortCurrentRunUnlessScope,
     cleanupFirstThreadScope,
-    visibleScope,
-    visibleScopeRef,
+    routeScope,
+    routeScopeRef,
   ]);
 
   const stop = useCallback(() => {
-    if (visibleFirstThreadDraft && stopFirstThreadAttempt()) {
+    if (
+      !displayThreadId &&
+      visibleFirstThreadDraft &&
+      stopFirstThreadAttempt()
+    ) {
       return;
     }
 
     const runToStop = visibleRun ?? activeRun;
     if (runToStop) {
-      abortRun(runToStop, { userStop: true });
-      if (visibleRun) {
+      const stoppedRun = abortRun(runToStop, { userStop: true });
+      if (visibleRun && stoppedRun) {
         return;
       }
     }
@@ -247,6 +255,7 @@ export function useChatActions({
   }, [
     activeRun,
     abortRun,
+    displayThreadId,
     stopFirstThreadAttempt,
     visibleFirstThreadDraft,
     visibleRun,
@@ -267,21 +276,33 @@ export function useChatActions({
         context,
       );
 
-      if (threadId) {
+      const concreteThreadId = displayThreadId;
+      if (concreteThreadId && !visibleFirstThreadDraft?.isLoading) {
         abandonFailedFirstThreadAttempt();
-        const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+        const runScope: ThreadChatRunScope = {
+          apiUrl,
+          projectId,
+          threadId: concreteThreadId,
+        };
         const run = startRun(runScope, {
           onUserStop: () => {
             onRestoreSubmittedText?.(submitPlan.trimmedMessage);
           },
         });
-        patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
-          appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
+        patchThreadMessages(
+          queryClient,
+          apiUrl,
+          concreteThreadId,
+          (currentMessages) =>
+            appendOrReplaceHumanMessage(
+              currentMessages,
+              submitPlan.humanMessage,
+            ),
         );
         if (
           submitAnchor &&
           isRunCurrent(run) &&
-          sameChatRunScope(visibleScopeRef.current, run.scope) &&
+          sameChatRunScope(displayScopeRef.current, run.scope) &&
           !run.controller.signal.aborted
         ) {
           createAnchorForSubmittedMessage({
@@ -295,7 +316,7 @@ export function useChatActions({
           request: (nextContext, signal) =>
             streamChatRun(
               apiUrl,
-              threadId,
+              concreteThreadId,
               submitPlan.trimmedMessage,
               nextContext,
               submitPlan.humanMessage.id,
@@ -317,6 +338,8 @@ export function useChatActions({
       apiUrl,
       canHandleVisibleAnchorResult,
       createAnchorForSubmittedMessage,
+      displayScopeRef,
+      displayThreadId,
       isRunCurrent,
       onRestoreSubmittedText,
       projectId,
@@ -324,26 +347,35 @@ export function useChatActions({
       runStream,
       startRun,
       submitFirstThread,
-      threadId,
-      visibleScopeRef,
+      visibleFirstThreadDraft?.isLoading,
     ],
   );
 
   const rerun = useCallback(
     (assistantMessageId: string, context: ChatRunContext) => {
-      if (!threadId || isLoading) return;
+      const concreteThreadId = displayThreadId;
+      if (!concreteThreadId || isLoading) return;
 
       abandonFailedFirstThreadAttempt();
-      const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+      const runScope: ThreadChatRunScope = {
+        apiUrl,
+        projectId,
+        threadId: concreteThreadId,
+      };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
       const run = startRun(runScope);
-      setThreadMessages(queryClient, apiUrl, threadId, rerunPlan.nextMessages);
+      setThreadMessages(
+        queryClient,
+        apiUrl,
+        concreteThreadId,
+        rerunPlan.nextMessages,
+      );
       void runStream({
         context,
         request: (nextContext, signal) =>
           rerunChatMessage(
             apiUrl,
-            threadId,
+            concreteThreadId,
             assistantMessageId,
             nextContext,
             signal,
@@ -355,31 +387,41 @@ export function useChatActions({
     [
       abandonFailedFirstThreadAttempt,
       apiUrl,
+      displayThreadId,
       isLoading,
       messages,
       projectId,
       queryClient,
       runStream,
       startRun,
-      threadId,
     ],
   );
 
   const edit = useCallback(
     (humanMessageId: string, message: string, context: ChatRunContext) => {
-      if (!threadId || isLoading) return;
+      const concreteThreadId = displayThreadId;
+      if (!concreteThreadId || isLoading) return;
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
       abandonFailedFirstThreadAttempt();
-      const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
+      const runScope: ThreadChatRunScope = {
+        apiUrl,
+        projectId,
+        threadId: concreteThreadId,
+      };
       const run = startRun(runScope);
-      setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
+      setThreadMessages(
+        queryClient,
+        apiUrl,
+        concreteThreadId,
+        editPlan.nextMessages,
+      );
       void runStream({
         context,
         request: (nextContext, signal) =>
           editChatMessage(
             apiUrl,
-            threadId,
+            concreteThreadId,
             humanMessageId,
             editPlan.trimmedMessage,
             nextContext,
@@ -392,13 +434,13 @@ export function useChatActions({
     [
       abandonFailedFirstThreadAttempt,
       apiUrl,
+      displayThreadId,
       isLoading,
       messages,
       projectId,
       queryClient,
       runStream,
       startRun,
-      threadId,
     ],
   );
 
