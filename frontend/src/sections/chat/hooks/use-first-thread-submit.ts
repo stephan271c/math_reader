@@ -54,11 +54,6 @@ type FirstThreadRunOwner = {
   run: ActiveThreadChatRun;
 };
 
-type FirstThreadTerminalRun = {
-  reason: Extract<ChatRunReleaseReason, "failure" | "finish">;
-  requestId: string;
-};
-
 type CreateAnchorForSubmittedMessage = (input: {
   canHandleResult: () => boolean;
   scope: ThreadChatRunScope;
@@ -115,7 +110,6 @@ export function useFirstThreadSubmit({
   const firstThreadCreateControllerRef = useRef<AbortController | null>(null);
   const firstThreadAnchorOwnerRef = useRef<FirstThreadAnchorOwner | null>(null);
   const firstThreadRunOwnerRef = useRef<FirstThreadRunOwner | null>(null);
-  const firstThreadTerminalRunRef = useRef<FirstThreadTerminalRun | null>(null);
   const firstThreadRequestSequenceRef = useRef(0);
   const firstThreadSubmittedTextRef = useRef<string | null>(null);
 
@@ -169,9 +163,6 @@ export function useFirstThreadSubmit({
     (requestId: string) => {
       clearFirstThreadRunOwner(requestId);
       clearFirstThreadAnchorOwner(requestId);
-      if (firstThreadTerminalRunRef.current?.requestId === requestId) {
-        firstThreadTerminalRunRef.current = null;
-      }
     },
     [clearFirstThreadAnchorOwner, clearFirstThreadRunOwner],
   );
@@ -180,15 +171,26 @@ export function useFirstThreadSubmit({
     (requestId: string, reason: ChatRunReleaseReason) => {
       clearFirstThreadRunOwner(requestId);
       if (reason === "finish" || reason === "failure") {
-        firstThreadTerminalRunRef.current = { reason, requestId };
         return;
       }
       clearFirstThreadAnchorOwner(requestId);
-      if (firstThreadTerminalRunRef.current?.requestId === requestId) {
-        firstThreadTerminalRunRef.current = null;
-      }
     },
     [clearFirstThreadAnchorOwner, clearFirstThreadRunOwner],
+  );
+
+  const dismissFailedFirstThreadRun = useCallback(
+    (requestId: string) => {
+      clearFirstThreadAnchorOwner(requestId);
+      const clearedRequest = clearFirstThreadRequest(requestId, {
+        clearDraft: true,
+      });
+      if (!clearedRequest) {
+        setFirstThreadDraft((currentDraft) =>
+          currentDraft?.requestId === requestId ? null : currentDraft,
+        );
+      }
+    },
+    [clearFirstThreadAnchorOwner, clearFirstThreadRequest],
   );
 
   const canHandleFirstThreadAnchorResult = useCallback(
@@ -210,17 +212,13 @@ export function useFirstThreadSubmit({
       cleanupScope: ChatRunScope;
     }) => {
       const currentDraft = firstThreadDraftRef.current;
-      const terminalRun = firstThreadTerminalRunRef.current;
       const firstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
       if (
-        !currentDraft &&
-        terminalRun?.reason === "failure" &&
-        firstThreadAnchorOwner?.requestId === terminalRun.requestId &&
+        firstThreadAnchorOwner &&
+        sameChatRunScope(firstThreadAnchorOwner.scope, cleanupScope) &&
         !sameChatRunScope(firstThreadAnchorOwner.scope, visibleScopeRef.current)
       ) {
-        clearFirstThreadRunAndAnchorOwner(terminalRun.requestId);
-        clearFirstThreadRequest(terminalRun.requestId, { clearDraft: true });
-        return;
+        clearFirstThreadAnchorOwner(firstThreadAnchorOwner.requestId);
       }
 
       if (
@@ -232,6 +230,15 @@ export function useFirstThreadSubmit({
 
       if (currentFirstThreadRequestIdRef.current === currentDraft.requestId) {
         const firstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
+        if (
+          firstThreadAnchorOwner?.requestId === currentDraft.requestId &&
+          sameChatRunScope(firstThreadAnchorOwner.scope, visibleScopeRef.current)
+        ) {
+          setFirstThreadDraft((draft) =>
+            draft?.requestId === currentDraft.requestId ? null : draft,
+          );
+          return;
+        }
         if (
           firstThreadAnchorOwner?.requestId === currentDraft.requestId &&
           !sameChatRunScope(
@@ -247,6 +254,17 @@ export function useFirstThreadSubmit({
         return;
       }
 
+      const latestFirstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
+      if (
+        latestFirstThreadAnchorOwner?.requestId === currentDraft.requestId &&
+        !sameChatRunScope(
+          latestFirstThreadAnchorOwner.scope,
+          visibleScopeRef.current,
+        )
+      ) {
+        clearFirstThreadAnchorOwner(currentDraft.requestId);
+      }
+
       setFirstThreadDraft((draft) =>
         draft?.requestId === currentDraft.requestId ? null : draft,
       );
@@ -254,23 +272,12 @@ export function useFirstThreadSubmit({
     [
       clearFirstThreadAnchorOwner,
       clearFirstThreadRequest,
-      clearFirstThreadRunAndAnchorOwner,
       firstThreadDraftRef,
       visibleScopeRef,
     ],
   );
 
   const stopFirstThreadAttempt = useCallback(() => {
-    const terminalRun = firstThreadTerminalRunRef.current;
-    if (terminalRun) {
-      if (terminalRun.reason === "failure") {
-        clearFirstThreadAnchorOwner(terminalRun.requestId);
-        clearFirstThreadRequest(terminalRun.requestId, { clearDraft: true });
-        firstThreadTerminalRunRef.current = null;
-      }
-      return true;
-    }
-
     const requestId = currentFirstThreadRequestIdRef.current;
 
     if (!requestId) {
@@ -325,16 +332,6 @@ export function useFirstThreadSubmit({
     isRunCurrent,
   ]);
 
-  const abandonFailedFirstThreadAttempt = useCallback(() => {
-    const terminalRun = firstThreadTerminalRunRef.current;
-    if (terminalRun?.reason !== "failure") {
-      return false;
-    }
-    clearFirstThreadRunAndAnchorOwner(terminalRun.requestId);
-    clearFirstThreadRequest(terminalRun.requestId, { clearDraft: true });
-    return true;
-  }, [clearFirstThreadRequest, clearFirstThreadRunAndAnchorOwner]);
-
   const submitFirstThread = useCallback(
     ({
       context,
@@ -359,7 +356,6 @@ export function useFirstThreadSubmit({
       currentFirstThreadRequestIdRef.current = requestId;
       firstThreadCreateControllerRef.current = createController;
       firstThreadSubmittedTextRef.current = submitPlan.trimmedMessage;
-      firstThreadTerminalRunRef.current = null;
 
       setFirstThreadDraft({
         createdThreadId: null,
@@ -418,6 +414,9 @@ export function useFirstThreadSubmit({
 
           const submittedText = firstThreadSubmittedTextRef.current;
           const threadRun = startRun(threadScope, {
+            onFailureDismissed: () => {
+              dismissFailedFirstThreadRun(requestId);
+            },
             onRelease: (reason) => {
               releaseFirstThreadRunOwner(requestId, reason);
             },
@@ -466,15 +465,17 @@ export function useFirstThreadSubmit({
               ),
             run: threadRun,
           });
-          if (
-            currentFirstThreadRequestIdRef.current === requestId &&
-            sameChatRunScope(visibleScopeRef.current, runScope)
-          ) {
-            setFirstThreadDraft((currentDraft) =>
-              currentDraft?.requestId === requestId
-                ? { ...currentDraft, error: streamError, isLoading: false }
-                : currentDraft,
-            );
+          if (currentFirstThreadRequestIdRef.current === requestId) {
+            if (sameChatRunScope(visibleScopeRef.current, runScope)) {
+              setFirstThreadDraft((currentDraft) =>
+                currentDraft?.requestId === requestId
+                  ? { ...currentDraft, error: streamError, isLoading: false }
+                  : currentDraft,
+              );
+            }
+            if (streamError === null) {
+              clearFirstThreadRequest(requestId, { clearDraft: false });
+            }
           }
         } catch (error) {
           if (isAbortError(error)) {
@@ -507,6 +508,7 @@ export function useFirstThreadSubmit({
       canHandleFirstThreadAnchorResult,
       clearFirstThreadRequest,
       createAnchorForSubmittedMessage,
+      dismissFailedFirstThreadRun,
       isRunCurrent,
       onRestoreSubmittedText,
       projectId,
@@ -522,14 +524,12 @@ export function useFirstThreadSubmit({
 
   return useMemo(
     () => ({
-      abandonFailedFirstThreadAttempt,
       cleanupFirstThreadScope,
       stopFirstThreadAttempt,
       submitFirstThread,
       visibleFirstThreadDraft,
     }),
     [
-      abandonFailedFirstThreadAttempt,
       cleanupFirstThreadScope,
       stopFirstThreadAttempt,
       submitFirstThread,

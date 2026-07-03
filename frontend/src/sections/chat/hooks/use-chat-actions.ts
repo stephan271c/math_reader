@@ -158,7 +158,6 @@ export function useChatActions({
     visibleScopeRef: routeScopeRef,
   });
   const {
-    abandonFailedFirstThreadAttempt,
     cleanupFirstThreadScope,
     stopFirstThreadAttempt,
     submitFirstThread,
@@ -278,7 +277,6 @@ export function useChatActions({
 
       const concreteThreadId = displayThreadId;
       if (concreteThreadId && !visibleFirstThreadDraft?.isLoading) {
-        abandonFailedFirstThreadAttempt();
         const runScope: ThreadChatRunScope = {
           apiUrl,
           projectId,
@@ -334,7 +332,6 @@ export function useChatActions({
       });
     },
     [
-      abandonFailedFirstThreadAttempt,
       apiUrl,
       canHandleVisibleAnchorResult,
       createAnchorForSubmittedMessage,
@@ -356,7 +353,6 @@ export function useChatActions({
       const concreteThreadId = displayThreadId;
       if (!concreteThreadId || isLoading) return;
 
-      abandonFailedFirstThreadAttempt();
       const runScope: ThreadChatRunScope = {
         apiUrl,
         projectId,
@@ -385,7 +381,6 @@ export function useChatActions({
       });
     },
     [
-      abandonFailedFirstThreadAttempt,
       apiUrl,
       displayThreadId,
       isLoading,
@@ -403,7 +398,6 @@ export function useChatActions({
       if (!concreteThreadId || isLoading) return;
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
-      abandonFailedFirstThreadAttempt();
       const runScope: ThreadChatRunScope = {
         apiUrl,
         projectId,
@@ -432,7 +426,6 @@ export function useChatActions({
       });
     },
     [
-      abandonFailedFirstThreadAttempt,
       apiUrl,
       displayThreadId,
       isLoading,

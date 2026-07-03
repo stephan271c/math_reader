@@ -3,6 +3,7 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { act, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 
 import type { ChatRunContext } from "@/lib/chat-scope";
 import { queryKeys } from "@/lib/query-keys";
@@ -651,7 +652,7 @@ test("route-lagged follow-up submit caches a PDF anchor for the created thread",
   });
 });
 
-test("first-submit anchor resolves after normal stream completion and route away", async (t) => {
+test("first-submit anchor success is stale after normal stream completion and route away", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-2", "project-1"),
   ]);
@@ -757,24 +758,203 @@ test("first-submit anchor resolves after normal stream completion and route away
     await anchorResponse.promise;
   });
 
-  await waitFor(() =>
-    assert.deepEqual(
-      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-      [
-        {
-          created_at: now,
-          document_id: "doc-1",
-          id: "anchor-first-late",
-          message_id: "human-first-late",
-          pages: [],
-          selected_text: "late first selected text",
-          sentence_indices: [6],
-          source_offsets: { start: 20, end: 40 },
-          thread_id: "thread-first",
-          updated_at: now,
-        },
-      ],
-    ),
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+});
+
+test("first-submit anchor success is stale after normal stream completion and project switch", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  let anchorRequests = 0;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 10, rects: [] }],
+      sentence_indices: [13],
+      source_offsets: { start: 80, end: 100 },
+      text: "project-switched selected text",
+    },
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture, { project: true });
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-project-stale", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+
+  await act(async () => {
+    capture.projectControls?.setProjectId("project-2");
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("projectId"), "project-2");
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+  });
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first-project-stale",
+        message_id: "human-first-project-stale",
+        pages: [],
+        selected_text: "project-switched selected text",
+        sentence_indices: [13],
+        source_offsets: { start: 80, end: 100 },
+        thread_id: "thread-first",
+        updated_at: now,
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+});
+
+test("first-submit anchor failure is stale after normal stream completion and API URL switch", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const consoleErrors: unknown[][] = [];
+  const toastCount = toast.getToasts().length;
+  const originalConsoleError = console.error;
+  let anchorRequests = 0;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 11, rects: [] }],
+      sentence_indices: [14],
+      source_offsets: { start: 90, end: 110 },
+      text: "api-switched selected text",
+    },
+  };
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture, { route: true });
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-api-stale", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+
+  await act(async () => {
+    capture.routeControls?.setApiUrl("http://api-next.test");
+  });
+
+  await waitFor(() => {
+    assert.equal(
+      capture.currentSearchParams.get("apiUrl"),
+      "http://api-next.test",
+    );
+  });
+
+  await act(async () => {
+    anchorResponse.reject(new Error("stale first anchor failed"));
+    await anchorResponse.promise.catch(() => {});
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(
+    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+    false,
   );
 });
 

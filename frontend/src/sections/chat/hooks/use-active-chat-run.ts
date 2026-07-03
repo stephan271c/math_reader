@@ -19,6 +19,7 @@ export type ChatRunReleaseReason =
   | "user-stop";
 
 type ChatRunReleaseState = {
+  failureDismissed: boolean;
   released: boolean;
 };
 
@@ -26,6 +27,7 @@ export type ActiveThreadChatRun = {
   scope: ThreadChatRunScope;
   controller: AbortController;
   error: Error | null;
+  onFailureDismissed?: () => void;
   onRelease?: (reason: ChatRunReleaseReason) => void;
   onUserStop?: () => void;
   releaseState: ChatRunReleaseState;
@@ -33,7 +35,7 @@ export type ActiveThreadChatRun = {
 
 export type StartChatRunOptions = Pick<
   ActiveThreadChatRun,
-  "onRelease" | "onUserStop"
+  "onFailureDismissed" | "onRelease" | "onUserStop"
 >;
 
 export type AbortChatRunOptions = {
@@ -95,6 +97,19 @@ export function useActiveChatRun({
     [],
   );
 
+  const dismissFailedRun = useCallback((run: ActiveThreadChatRun) => {
+    if (
+      run.error === null ||
+      !run.releaseState.released ||
+      run.releaseState.failureDismissed
+    ) {
+      return false;
+    }
+    run.releaseState.failureDismissed = true;
+    run.onFailureDismissed?.();
+    return true;
+  }, []);
+
   const abortRunForScope = useCallback(
     (scope: ChatRunScope) => {
       const currentRun = activeRunRef.current;
@@ -106,8 +121,9 @@ export function useActiveChatRun({
       }
       writeActiveRun(null);
       releaseRun(currentRun, "scope-cleanup");
+      dismissFailedRun(currentRun);
     },
-    [releaseRun, writeActiveRun],
+    [dismissFailedRun, releaseRun, writeActiveRun],
   );
 
   const abortRun = useCallback(
@@ -121,6 +137,10 @@ export function useActiveChatRun({
       const releaseReason = options.userStop ? "user-stop" : "abort";
       const released = releaseRun(run, releaseReason);
       if (!released) {
+        if (dismissFailedRun(run)) {
+          writeActiveRun(null);
+          return run;
+        }
         return null;
       }
       run.controller.abort();
@@ -130,7 +150,7 @@ export function useActiveChatRun({
       }
       return run;
     },
-    [isRunCurrent, releaseRun, writeActiveRun],
+    [dismissFailedRun, isRunCurrent, releaseRun, writeActiveRun],
   );
 
   const abortCurrentRunUnlessScope = useCallback(
@@ -144,9 +164,10 @@ export function useActiveChatRun({
       }
       writeActiveRun(null);
       releaseRun(currentRun, "scope-cleanup");
+      dismissFailedRun(currentRun);
       return currentRun;
     },
-    [releaseRun, writeActiveRun],
+    [dismissFailedRun, releaseRun, writeActiveRun],
   );
 
   const startRun = useCallback(
@@ -160,20 +181,22 @@ export function useActiveChatRun({
           previousRun.controller.abort();
         }
         releaseRun(previousRun, "supersede");
+        dismissFailedRun(previousRun);
       }
 
       const run: ActiveThreadChatRun = {
         controller: new AbortController(),
         error: null,
+        onFailureDismissed: options.onFailureDismissed,
         onRelease: options.onRelease,
         onUserStop: options.onUserStop,
-        releaseState: { released: false },
+        releaseState: { failureDismissed: false, released: false },
         scope,
       };
       writeActiveRun(run);
       return run;
     },
-    [releaseRun, writeActiveRun],
+    [dismissFailedRun, releaseRun, writeActiveRun],
   );
 
   const finishRun = useCallback(
