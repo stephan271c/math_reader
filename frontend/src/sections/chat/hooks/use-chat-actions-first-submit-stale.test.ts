@@ -23,6 +23,7 @@ import {
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
+  now,
   renderCapturedRuntime,
   requireRuntimeControls,
   runContext,

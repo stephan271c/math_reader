@@ -24,6 +24,7 @@ import {
   initialWorkspaceData,
   installFetchMock,
   messageText,
+  now,
   renderCapturedRuntime,
   requireRuntimeControls,
   runContext,
@@ -698,4 +699,243 @@ test("stale first submit create does not disturb or rollback later concrete-thre
       "assistant-rerun",
     ]);
   });
+});
+
+test("concrete submit after failed first-submit stream clears pending first anchor", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
+  const originalConsoleError = console.error;
+  let anchorRequests = 0;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 8, rects: [] }],
+      sentence_indices: [11],
+      source_offsets: { start: 60, end: 80 },
+      text: "superseded failed selected text",
+    },
+  };
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = () => {};
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(streamRequestRecord(request));
+      return streamRequests.length === 1
+        ? new Response("stream failed", { status: 500 })
+        : emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-failed-concrete", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(streamRequests.length, 1);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.match(
+      capture.snapshots.at(-1)?.error?.message ?? "",
+      /Chat stream request failed|stream failed/,
+    );
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-concrete", "concrete prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(streamRequests.length, 2);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
+  });
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first-failed-concrete",
+        message_id: "human-first-failed-concrete",
+        pages: [],
+        selected_text: "superseded failed selected text",
+        sentence_indices: [11],
+        source_offsets: { start: 60, end: 80 },
+        thread_id: "thread-first",
+        updated_at: now,
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+});
+
+test("first-submit anchor resolves after later concrete submit when first stream completed", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: string[] = [];
+  let anchorRequests = 0;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 4, rects: [] }],
+      sentence_indices: [7],
+      source_offsets: { start: 25, end: 45 },
+      text: "pending first selected text",
+    },
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-pending", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(streamRequests.length, 1);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-concrete", "concrete prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(streamRequests.length, 2);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first-pending", "human-concrete"],
+    );
+  });
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first-pending",
+        message_id: "human-first-pending",
+        pages: [],
+        selected_text: "pending first selected text",
+        sentence_indices: [7],
+        source_offsets: { start: 25, end: 45 },
+        thread_id: "thread-first",
+        updated_at: now,
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+      [
+        {
+          created_at: now,
+          document_id: "doc-1",
+          id: "anchor-first-pending",
+          message_id: "human-first-pending",
+          pages: [],
+          selected_text: "pending first selected text",
+          sentence_indices: [7],
+          source_offsets: { start: 25, end: 45 },
+          thread_id: "thread-first",
+          updated_at: now,
+        },
+      ],
+    ),
+  );
 });
