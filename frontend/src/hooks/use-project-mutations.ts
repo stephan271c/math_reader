@@ -33,10 +33,6 @@ export interface ProjectMutations {
   isRenamingProject: boolean;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
-  upsertProject: (
-    project: ProjectRead,
-    options?: ProjectMutationOptions,
-  ) => void;
 }
 
 interface UseProjectMutationsOptions {
@@ -59,7 +55,7 @@ export function findProjectByName(
   return projects.find((project) => project.name === name) ?? null;
 }
 
-export function upsertProjectAtTop(
+function projectAtTop(
   projects: ProjectRead[] | undefined,
   project: ProjectRead,
 ): ProjectRead[] {
@@ -117,12 +113,12 @@ export function useProjectMutations({
     }) => deleteProjectRequest(apiUrl, projectId),
   });
 
-  const upsertProject = useCallback(
+  const cacheProjectAtTop = useCallback(
     (project: ProjectRead, options?: ProjectMutationOptions) => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
       queryClient.setQueryData<ProjectRead[]>(
         queryKeys.projects(requestApiUrl),
-        (currentProjects) => upsertProjectAtTop(currentProjects, project),
+        (currentProjects) => projectAtTop(currentProjects, project),
       );
     },
     [apiUrl, queryClient],
@@ -139,10 +135,10 @@ export function useProjectMutations({
         apiUrl: requestApiUrl,
         name: trimmedName,
       });
-      upsertProject(project, { apiUrl: requestApiUrl });
+      cacheProjectAtTop(project, { apiUrl: requestApiUrl });
       return project;
     },
-    [apiUrl, createProjectMutation, upsertProject],
+    [apiUrl, cacheProjectAtTop, createProjectMutation],
   );
 
   const ensureProjectByName = useCallback(
@@ -163,7 +159,7 @@ export function useProjectMutations({
 
       const existingProject = findProjectByName(queryProjects, trimmedName);
       if (existingProject) {
-        upsertProject(existingProject, { apiUrl: requestApiUrl });
+        cacheProjectAtTop(existingProject, { apiUrl: requestApiUrl });
         return existingProject;
       }
 
@@ -189,11 +185,11 @@ export function useProjectMutations({
           throw error;
         }
 
-        upsertProject(conflictingProject, { apiUrl: requestApiUrl });
+        cacheProjectAtTop(conflictingProject, { apiUrl: requestApiUrl });
         return conflictingProject;
       }
     },
-    [apiUrl, createProject, queryClient, upsertProject],
+    [apiUrl, cacheProjectAtTop, createProject, queryClient],
   );
 
   const renameProject = useCallback(
@@ -291,7 +287,6 @@ export function useProjectMutations({
       isRenamingProject,
       refreshProjectDocuments,
       renameProject,
-      upsertProject,
     }),
     [
       createProject,
@@ -302,7 +297,6 @@ export function useProjectMutations({
       isRenamingProject,
       refreshProjectDocuments,
       renameProject,
-      upsertProject,
     ],
   );
 }

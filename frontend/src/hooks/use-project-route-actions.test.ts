@@ -145,14 +145,13 @@ test("selectProjectForVisibleScope applies only to the captured visible project 
   }
 });
 
-test("applyProjectDeleteRouteFallback writes workspace preference after fallback route commit", async () => {
+test("applyProjectDeleteRouteFallback selects the fallback project for the visible route", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: "project-a", projects: {} });
   const apiUrl = "http://api.test";
   const routeWrite = createDeferred<void>();
-  let routeWriteStarted = false;
-  const harness = renderProjectRouteActionsHarness(apiUrl, "project-a", {
+  let harness!: ReturnType<typeof renderProjectRouteActionsHarness>;
+  harness = renderProjectRouteActionsHarness(apiUrl, "project-a", {
     onRouteUpdate: async () => {
-      routeWriteStarted = true;
       await routeWrite.promise;
     },
   });
@@ -172,7 +171,7 @@ test("applyProjectDeleteRouteFallback writes workspace preference after fallback
       });
     });
     await waitFor(() => {
-      assert.equal(routeWriteStarted, true);
+      assert.equal(harness.routeUpdates.length, 1);
     });
 
     harness.rerender(apiUrl, "project-b");

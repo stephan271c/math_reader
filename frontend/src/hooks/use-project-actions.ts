@@ -32,10 +32,6 @@ export interface EnsureProjectByNameOptions extends ProjectActionOptions {
 }
 
 export interface ProjectActions {
-  activateProject: (
-    project: ProjectRead,
-    options?: ProjectActionOptions,
-  ) => Promise<void>;
   createProject: (
     name: string,
     options?: CreateProjectOptions,
@@ -70,19 +66,6 @@ export function useProjectActions({
   });
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
-  );
-
-  const activateProject = useCallback(
-    async (project: ProjectRead, options?: ProjectActionOptions) => {
-      const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const requestProjectId = activeProjectId || projectId;
-      mutations.upsertProject(project, { apiUrl: requestApiUrl });
-      await routeActions.selectProjectForVisibleScope(project.id, {
-        apiUrl: requestApiUrl,
-        projectId: requestProjectId,
-      });
-    },
-    [activeProjectId, apiUrl, mutations, projectId, routeActions],
   );
 
   const createProject = useCallback(
@@ -158,7 +141,6 @@ export function useProjectActions({
 
   return useMemo<ProjectActions>(
     () => ({
-      activateProject,
       createProject,
       deleteProject,
       ensureProjectByName,
@@ -170,7 +152,6 @@ export function useProjectActions({
       selectProject: routeActions.selectProject,
     }),
     [
-      activateProject,
       createProject,
       deleteProject,
       ensureProjectByName,
