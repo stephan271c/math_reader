@@ -10,12 +10,25 @@ export type ChatRunScope = {
 
 export type ThreadChatRunScope = ChatRunScope & { threadId: string };
 
+export type ChatRunReleaseReason =
+  | "abort"
+  | "failure"
+  | "finish"
+  | "scope-cleanup"
+  | "supersede"
+  | "user-stop";
+
+type ChatRunReleaseState = {
+  released: boolean;
+};
+
 export type ActiveThreadChatRun = {
   scope: ThreadChatRunScope;
   controller: AbortController;
   error: Error | null;
-  onRelease?: () => void;
+  onRelease?: (reason: ChatRunReleaseReason) => void;
   onUserStop?: () => void;
+  releaseState: ChatRunReleaseState;
 };
 
 export type StartChatRunOptions = Pick<
@@ -70,17 +83,31 @@ export function useActiveChatRun({
     );
   }, []);
 
+  const releaseRun = useCallback(
+    (run: ActiveThreadChatRun, reason: ChatRunReleaseReason) => {
+      if (run.releaseState.released) {
+        return false;
+      }
+      run.releaseState.released = true;
+      run.onRelease?.(reason);
+      return true;
+    },
+    [],
+  );
+
   const abortRunForScope = useCallback(
     (scope: ChatRunScope) => {
       const currentRun = activeRunRef.current;
       if (!currentRun || !sameChatRunScope(currentRun.scope, scope)) {
         return;
       }
-      currentRun.controller.abort();
+      if (!currentRun.releaseState.released) {
+        currentRun.controller.abort();
+      }
       writeActiveRun(null);
-      currentRun.onRelease?.();
+      releaseRun(currentRun, "scope-cleanup");
     },
-    [writeActiveRun],
+    [releaseRun, writeActiveRun],
   );
 
   const abortRun = useCallback(
@@ -91,15 +118,19 @@ export function useActiveChatRun({
       if (!isRunCurrent(run)) {
         return null;
       }
+      const releaseReason = options.userStop ? "user-stop" : "abort";
+      const released = releaseRun(run, releaseReason);
+      if (!released) {
+        return null;
+      }
       run.controller.abort();
       writeActiveRun(null);
       if (options.userStop) {
         run.onUserStop?.();
       }
-      run.onRelease?.();
       return run;
     },
-    [isRunCurrent, writeActiveRun],
+    [isRunCurrent, releaseRun, writeActiveRun],
   );
 
   const abortCurrentRunUnlessScope = useCallback(
@@ -108,12 +139,14 @@ export function useActiveChatRun({
       if (!currentRun || sameChatRunScope(currentRun.scope, scope)) {
         return null;
       }
-      currentRun.controller.abort();
+      if (!currentRun.releaseState.released) {
+        currentRun.controller.abort();
+      }
       writeActiveRun(null);
-      currentRun.onRelease?.();
+      releaseRun(currentRun, "scope-cleanup");
       return currentRun;
     },
-    [writeActiveRun],
+    [releaseRun, writeActiveRun],
   );
 
   const startRun = useCallback(
@@ -123,8 +156,10 @@ export function useActiveChatRun({
     ): ActiveThreadChatRun => {
       const previousRun = activeRunRef.current;
       if (previousRun) {
-        previousRun.controller.abort();
-        previousRun.onRelease?.();
+        if (!previousRun.releaseState.released) {
+          previousRun.controller.abort();
+        }
+        releaseRun(previousRun, "supersede");
       }
 
       const run: ActiveThreadChatRun = {
@@ -132,12 +167,13 @@ export function useActiveChatRun({
         error: null,
         onRelease: options.onRelease,
         onUserStop: options.onUserStop,
+        releaseState: { released: false },
         scope,
       };
       writeActiveRun(run);
       return run;
     },
-    [writeActiveRun],
+    [releaseRun, writeActiveRun],
   );
 
   const finishRun = useCallback(
@@ -145,9 +181,10 @@ export function useActiveChatRun({
       if (!isRunCurrent(run)) {
         return;
       }
+      releaseRun(run, "finish");
       writeActiveRun(null);
     },
-    [isRunCurrent, writeActiveRun],
+    [isRunCurrent, releaseRun, writeActiveRun],
   );
 
   const failRun = useCallback(
@@ -155,9 +192,10 @@ export function useActiveChatRun({
       if (!isRunCurrent(run)) {
         return;
       }
+      releaseRun(run, "failure");
       writeActiveRun({ ...run, error });
     },
-    [isRunCurrent, writeActiveRun],
+    [isRunCurrent, releaseRun, writeActiveRun],
   );
 
   return {

@@ -168,6 +168,7 @@ export function useChatActions({
     visibleScopeRef,
   });
   const {
+    abandonFailedFirstThreadAttempt,
     cleanupFirstThreadScope,
     stopFirstThreadAttempt,
     submitFirstThread,
@@ -254,6 +255,7 @@ export function useChatActions({
       );
 
       if (threadId) {
+        abandonFailedFirstThreadAttempt();
         const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
         const run = startRun(runScope, {
           onUserStop: () => {
@@ -298,6 +300,7 @@ export function useChatActions({
       });
     },
     [
+      abandonFailedFirstThreadAttempt,
       apiUrl,
       canHandleVisibleAnchorResult,
       createAnchorForSubmittedMessage,
@@ -317,6 +320,7 @@ export function useChatActions({
     (assistantMessageId: string, context: ChatRunContext) => {
       if (!threadId || isLoading) return;
 
+      abandonFailedFirstThreadAttempt();
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
       const run = startRun(runScope);
@@ -336,6 +340,7 @@ export function useChatActions({
       });
     },
     [
+      abandonFailedFirstThreadAttempt,
       apiUrl,
       isLoading,
       messages,
@@ -352,6 +357,7 @@ export function useChatActions({
       if (!threadId || isLoading) return;
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
+      abandonFailedFirstThreadAttempt();
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
       const run = startRun(runScope);
       setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
@@ -371,6 +377,7 @@ export function useChatActions({
       });
     },
     [
+      abandonFailedFirstThreadAttempt,
       apiUrl,
       isLoading,
       messages,
