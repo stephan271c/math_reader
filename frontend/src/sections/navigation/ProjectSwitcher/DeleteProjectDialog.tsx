@@ -13,10 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-export interface ProjectSwitcherProject {
-  id: string;
-  name: string;
-}
+import type { ProjectSwitcherProject } from "./types";
 
 interface DeleteProjectDialogProps {
   deleting: boolean;

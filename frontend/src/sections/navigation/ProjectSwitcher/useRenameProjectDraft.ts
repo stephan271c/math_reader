@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 
-import type { ProjectSwitcherProject } from "./DeleteProjectDialog";
+import type { ProjectSwitcherProject } from "./types";
 
 interface UseRenameProjectDraftOptions {
   activeProject: ProjectSwitcherProject | null;

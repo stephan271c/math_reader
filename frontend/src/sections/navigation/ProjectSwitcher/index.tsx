@@ -3,12 +3,10 @@
 import type { ProjectRead } from "@/lib/backend-api";
 
 import { CreateProjectInlineForm } from "./CreateProjectInlineForm";
-import {
-  DeleteProjectDialog,
-  type ProjectSwitcherProject,
-} from "./DeleteProjectDialog";
+import { DeleteProjectDialog } from "./DeleteProjectDialog";
 import { ProjectSelectControl } from "./ProjectSelectControl";
 import { RenameProjectInlineForm } from "./RenameProjectInlineForm";
+import type { ProjectSwitcherProject } from "./types";
 import { useCreateProjectDraft } from "./useCreateProjectDraft";
 import { useDeleteProjectDialog } from "./useDeleteProjectDialog";
 import { useRenameProjectDraft } from "./useRenameProjectDraft";
