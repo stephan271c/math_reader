@@ -45,6 +45,13 @@ type FirstThreadAnchorOwner = {
   scope: ThreadChatRunScope;
 };
 
+type FirstThreadStreamStopOwner = {
+  controller: AbortController;
+  requestId: string;
+  restoreText: string;
+  scope: ThreadChatRunScope;
+};
+
 type CreateAnchorForSubmittedMessage = (input: {
   canHandleResult: () => boolean;
   scope: ThreadChatRunScope;
@@ -62,6 +69,8 @@ type StartRun = (scope: ThreadChatRunScope) => {
   supersededRun: ActiveThreadChatRun | null;
 };
 
+type AbortRun = (run: ActiveThreadChatRun) => ActiveThreadChatRun | null;
+
 export function useFirstThreadSubmit({
   apiUrl,
   createAnchorForSubmittedMessage,
@@ -71,7 +80,6 @@ export function useFirstThreadSubmit({
   queryClient,
   requestThreadNavigation,
   runStream,
-  setFirstSubmitStreamStopDisposition,
   startRun,
   visibleScope,
   visibleScopeRef,
@@ -84,11 +92,6 @@ export function useFirstThreadSubmit({
   queryClient: QueryClient;
   requestThreadNavigation: (threadId: string | null) => void;
   runStream: RunFirstThreadStream;
-  setFirstSubmitStreamStopDisposition: (
-    run: ActiveThreadChatRun,
-    requestId: string,
-    restoreText: string,
-  ) => void;
   startRun: StartRun;
   visibleScope: ChatRunScope;
   visibleScopeRef: RefObject<ChatRunScope>;
@@ -99,6 +102,8 @@ export function useFirstThreadSubmit({
   const currentFirstThreadRequestIdRef = useRef<string | null>(null);
   const firstThreadCreateControllerRef = useRef<AbortController | null>(null);
   const firstThreadAnchorOwnerRef = useRef<FirstThreadAnchorOwner | null>(null);
+  const firstThreadStreamStopOwnerRef =
+    useRef<FirstThreadStreamStopOwner | null>(null);
   const firstThreadRequestSequenceRef = useRef(0);
   const firstThreadSubmittedTextRef = useRef<string | null>(null);
 
@@ -142,6 +147,22 @@ export function useFirstThreadSubmit({
     [],
   );
 
+  const clearFirstThreadRunOwnership = useCallback(
+    (run: ActiveThreadChatRun | null) => {
+      const streamOwner = firstThreadStreamStopOwnerRef.current;
+      if (
+        run &&
+        streamOwner &&
+        streamOwner.controller === run.controller &&
+        sameChatRunScope(streamOwner.scope, run.scope)
+      ) {
+        clearFirstThreadAnchorOwner(streamOwner.requestId);
+        firstThreadStreamStopOwnerRef.current = null;
+      }
+    },
+    [clearFirstThreadAnchorOwner],
+  );
+
   const canHandleFirstThreadAnchorResult = useCallback(
     (requestId: string, scope: ThreadChatRunScope) => () => {
       const firstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
@@ -154,8 +175,16 @@ export function useFirstThreadSubmit({
     [],
   );
 
-  const cleanupFirstThreadForScope = useCallback(
-    (cleanupScope: ChatRunScope) => {
+  const cleanupFirstThreadScope = useCallback(
+    ({
+      cleanupScope,
+      stoppedRun,
+    }: {
+      cleanupScope: ChatRunScope;
+      stoppedRun: ActiveThreadChatRun | null;
+    }) => {
+      clearFirstThreadRunOwnership(stoppedRun);
+
       const currentDraft = firstThreadDraftRef.current;
       if (
         !currentDraft ||
@@ -175,7 +204,49 @@ export function useFirstThreadSubmit({
         draft?.requestId === currentDraft.requestId ? null : draft,
       );
     },
-    [clearFirstThreadRequest, firstThreadDraftRef],
+    [
+      clearFirstThreadRequest,
+      clearFirstThreadRunOwnership,
+      firstThreadDraftRef,
+    ],
+  );
+
+  const releaseFirstThreadRunOwnership = useCallback(
+    (run: ActiveThreadChatRun | null) => {
+      clearFirstThreadRunOwnership(run);
+    },
+    [clearFirstThreadRunOwnership],
+  );
+
+  const stopFirstThreadRun = useCallback(
+    (run: ActiveThreadChatRun, abortRun: AbortRun) => {
+      const streamOwner = firstThreadStreamStopOwnerRef.current;
+      if (
+        !streamOwner ||
+        streamOwner.controller !== run.controller ||
+        !sameChatRunScope(streamOwner.scope, run.scope)
+      ) {
+        return false;
+      }
+
+      const stoppedRun = abortRun(run);
+      if (!stoppedRun) {
+        return true;
+      }
+
+      clearFirstThreadAnchorOwner(streamOwner.requestId);
+      firstThreadStreamStopOwnerRef.current = null;
+      clearFirstThreadRequest(streamOwner.requestId, { clearDraft: true });
+      onRestoreSubmittedText?.(streamOwner.restoreText);
+      requestThreadNavigation(null);
+      return true;
+    },
+    [
+      clearFirstThreadAnchorOwner,
+      clearFirstThreadRequest,
+      onRestoreSubmittedText,
+      requestThreadNavigation,
+    ],
   );
 
   const stopPendingFirstThreadRequest = useCallback(() => {
@@ -286,11 +357,12 @@ export function useFirstThreadSubmit({
 
           requestThreadNavigation(thread.id);
           if (submittedText) {
-            setFirstSubmitStreamStopDisposition(
-              threadRun,
+            firstThreadStreamStopOwnerRef.current = {
+              controller: threadRun.controller,
               requestId,
-              submittedText,
-            );
+              restoreText: submittedText,
+              scope: threadRun.scope,
+            };
           }
           if (
             submitAnchor &&
@@ -365,7 +437,6 @@ export function useFirstThreadSubmit({
       queryClient,
       requestThreadNavigation,
       runStream,
-      setFirstSubmitStreamStopDisposition,
       startRun,
       visibleScopeRef,
     ],
@@ -373,17 +444,17 @@ export function useFirstThreadSubmit({
 
   return useMemo(
     () => ({
-      cleanupFirstThreadForScope,
-      clearFirstThreadAnchorOwner,
-      clearFirstThreadRequest,
+      cleanupFirstThreadScope,
+      releaseFirstThreadRunOwnership,
+      stopFirstThreadRun,
       stopPendingFirstThreadRequest,
       submitFirstThread,
       visibleFirstThreadDraft,
     }),
     [
-      cleanupFirstThreadForScope,
-      clearFirstThreadAnchorOwner,
-      clearFirstThreadRequest,
+      cleanupFirstThreadScope,
+      releaseFirstThreadRunOwnership,
+      stopFirstThreadRun,
       stopPendingFirstThreadRequest,
       submitFirstThread,
       visibleFirstThreadDraft,

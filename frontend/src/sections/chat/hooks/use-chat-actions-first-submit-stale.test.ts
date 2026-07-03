@@ -35,7 +35,6 @@ import {
   type PublicRuntimeCapture,
   type RouteControls,
   type StreamRequestRecord,
-  type ThreadNavigationHandler,
 } from "./use-chat-actions-test-utils";
 
 function anchoredRunContext(): ChatRunContext {
@@ -59,35 +58,6 @@ async function submitAnchoredFirstMessage(
     humanMessage("human-first", "first prompt"),
     anchoredRunContext(),
   );
-}
-
-function createNoThreadNavigationGate(): {
-  handler: ThreadNavigationHandler;
-  isRequested: () => boolean;
-  release: () => Promise<void>;
-} {
-  const releaseNavigation = createDeferred<void>();
-  let navigationRequested = false;
-  let navigationPromise: Promise<unknown> | null = null;
-
-  return {
-    handler: (nextThreadId, commit) => {
-      if (nextThreadId !== null) {
-        return commit(nextThreadId);
-      }
-
-      navigationRequested = true;
-      navigationPromise = releaseNavigation.promise.then(() =>
-        commit(nextThreadId),
-      );
-      return navigationPromise;
-    },
-    isRequested: () => navigationRequested,
-    release: async () => {
-      releaseNavigation.resolve();
-      await navigationPromise;
-    },
-  };
 }
 
 async function resolveStaleThreadCreate(createThread: {
@@ -574,13 +544,12 @@ test("route-aborted first-submit anchor success does not patch anchor cache", as
   );
 });
 
-test("stopped first-submit anchor success does not patch anchor cache during delayed no-thread navigation", async (t) => {
+test("stopped first-submit anchor success does not patch anchor cache", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const anchorResponse = createDeferred<Response>();
   const streamResponse = createDeferred<Response>();
   const capture = createPublicRuntimeCapture();
-  const noThreadNavigation = createNoThreadNavigationGate();
   const streamRequests: StreamRequestRecord[] = [];
   let anchorRequests = 0;
 
@@ -617,12 +586,7 @@ test("stopped first-submit anchor success does not patch anchor cache during del
     return new Response("Unexpected request", { status: 500 });
   });
 
-  renderCapturedRuntime({
-    capture,
-    initialData,
-    onChatThreadNavigation: noThreadNavigation.handler,
-    queryClient,
-  });
+  renderCapturedRuntime({ capture, initialData, queryClient });
 
   await waitForRuntimeControls(capture, { route: true });
   await submitAnchoredFirstMessage(capture);
@@ -639,10 +603,12 @@ test("stopped first-submit anchor success does not patch anchor cache during del
   });
 
   await waitFor(() => {
-    assert.equal(noThreadNavigation.isRequested(), true);
-    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
   });
+  assert.deepEqual(capture.restoredTexts, ["first prompt"]);
+  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
 
   await act(async () => {
     anchorResponse.resolve(
@@ -662,20 +628,7 @@ test("stopped first-submit anchor success does not patch anchor cache during del
     await anchorResponse.promise;
   });
 
-  assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
-
-  await act(async () => {
-    await noThreadNavigation.release();
-  });
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-  });
+  assert.equal(capture.currentSearchParams.get("threadId"), null);
   assert.equal(
     queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
     undefined,
@@ -690,16 +643,16 @@ test("stopped first-submit anchor success does not patch anchor cache during del
     queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
     undefined,
   );
+  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
 });
 
-test("stopped first-submit anchor failure does not log or toast during delayed no-thread navigation", async (t) => {
+test("stopped first-submit anchor failure does not log or toast", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const anchorResponse = createDeferred<Response>();
   const streamResponse = createDeferred<Response>();
   const capture = createPublicRuntimeCapture();
   const consoleErrors: unknown[][] = [];
-  const noThreadNavigation = createNoThreadNavigationGate();
   const streamRequests: StreamRequestRecord[] = [];
   const toastCount = toast.getToasts().length;
   const originalConsoleError = console.error;
@@ -745,12 +698,7 @@ test("stopped first-submit anchor failure does not log or toast during delayed n
     return new Response("Unexpected request", { status: 500 });
   });
 
-  renderCapturedRuntime({
-    capture,
-    initialData,
-    onChatThreadNavigation: noThreadNavigation.handler,
-    queryClient,
-  });
+  renderCapturedRuntime({ capture, initialData, queryClient });
 
   await waitForRuntimeControls(capture, { route: true });
   await submitAnchoredFirstMessage(capture);
@@ -767,36 +715,24 @@ test("stopped first-submit anchor failure does not log or toast during delayed n
   });
 
   await waitFor(() => {
-    assert.equal(noThreadNavigation.isRequested(), true);
-    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
   });
+  assert.deepEqual(capture.restoredTexts, ["first prompt"]);
+  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
 
   await act(async () => {
     anchorResponse.reject(new Error("stopped anchor failed"));
     await anchorResponse.promise.catch(() => {});
   });
 
-  assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+  assert.equal(capture.currentSearchParams.get("threadId"), null);
   assert.equal(toast.getToasts().length, toastCount);
   assert.equal(
     consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
     false,
   );
-
-  await act(async () => {
-    await noThreadNavigation.release();
-  });
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-    assert.equal(toast.getToasts().length, toastCount);
-    assert.equal(
-      consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
-      false,
-    );
-  });
 
   await act(async () => {
     streamResponse.resolve(finishedUiStream("assistant-stopped-late"));
@@ -808,6 +744,7 @@ test("stopped first-submit anchor failure does not log or toast during delayed n
     consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
     false,
   );
+  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
 });
 
 const staleCreateFailureScopes = [
