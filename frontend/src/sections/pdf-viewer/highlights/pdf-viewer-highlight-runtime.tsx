@@ -4,7 +4,7 @@ import { createContext, use, useMemo, type ReactNode } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectDocuments } from "@/hooks/use-server-state";
-import { usePdfViewerAdapter } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterHighlight } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { PdfViewerHighlightProvider } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
@@ -24,7 +24,7 @@ export function PdfViewerHighlightRuntime({
   children: ReactNode;
 }) {
   const { apiUrl, activeProjectId: projectId } = useActiveProject();
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterHighlight();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
@@ -34,7 +34,7 @@ export function PdfViewerHighlightRuntime({
   );
   const highlightController = usePdfViewerHighlightController({
     citationHighlightPort: pdfAdapter.citationHighlightPort,
-    openBackendDocument: pdfAdapter.actions.openBackendDocument,
+    openBackendDocument: pdfAdapter.openBackendDocument,
     projectDocuments,
     transientAnnotationPort: pdfAdapter.transientAnnotationPort,
     viewerIdentity,

@@ -2,7 +2,7 @@
 
 import { createContext, use, useMemo, type ReactNode } from "react";
 
-import { usePdfViewerAdapter } from "./adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterIdentity } from "./adapter/pdf-viewer-adapter-context";
 import { PdfViewerDocumentProvider } from "./pdf-viewer-document-context";
 import { useViewerDocumentIdentityController } from "./pdf-viewer-document-identity";
 import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
@@ -18,11 +18,11 @@ export function PdfViewerIdentityRuntime({
 }: {
   children: ReactNode;
 }) {
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterIdentity();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const uploadRuntime = usePdfViewerUploadRuntime();
   const viewerIdentity = useViewerDocumentIdentityController({
-    getViewerState: pdfAdapter.selectors.getViewerState,
+    getViewerState: pdfAdapter.getViewerState,
     localUploadBackendDocumentIds:
       uploadRuntime.localUploadBackendDocumentIds,
   });

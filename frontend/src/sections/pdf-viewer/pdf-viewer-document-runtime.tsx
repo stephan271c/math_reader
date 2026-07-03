@@ -4,7 +4,7 @@ import { createContext, use, type ReactNode } from "react";
 
 import type { PdfViewerDocumentFacadeValue } from "./pdf-viewer-document-context";
 import { usePdfViewerDocumentController } from "./pdf-viewer-document-controller";
-import { usePdfViewerAdapter } from "./adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterDocument } from "./adapter/pdf-viewer-adapter-context";
 
 const PdfViewerDocumentFacadeContext = createContext<
   PdfViewerDocumentFacadeValue | undefined
@@ -15,7 +15,7 @@ export function PdfViewerDocumentFacadeRuntime({
 }: {
   children: ReactNode;
 }) {
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterDocument();
   const documentFacade = usePdfViewerDocumentController({
     actions: pdfAdapter.actions,
     state: pdfAdapter.state,

@@ -2,7 +2,10 @@
 
 import { type ReactNode } from "react";
 
-import { usePdfViewerAdapter } from "./adapter/pdf-viewer-adapter-context";
+import {
+  usePdfAdapterCurrent,
+  usePdfAdapterGeometry,
+} from "./adapter/pdf-viewer-adapter-context";
 import { PdfCurrentProvider } from "./pdf-current-context";
 import { usePdfCurrentContextController } from "./pdf-current-context-controller";
 import { usePdfViewerDocumentFacadeRuntime } from "./pdf-viewer-document-runtime";
@@ -15,7 +18,7 @@ export function PdfViewerGeometryRuntime({
 }: {
   children: ReactNode;
 }) {
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterGeometry();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const geometryFacade = usePdfViewerGeometryController({
@@ -32,11 +35,11 @@ export function PdfViewerGeometryRuntime({
 }
 
 export function PdfCurrentRuntime({ children }: { children: ReactNode }) {
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterCurrent();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const currentPdfFacade = usePdfCurrentContextController({
-    getCurrentPageByDocument: pdfAdapter.selectors.getCurrentPageByDocument,
-    getViewerState: pdfAdapter.selectors.getViewerState,
+    getCurrentPageByDocument: pdfAdapter.getCurrentPageByDocument,
+    getViewerState: pdfAdapter.getViewerState,
     viewerIdentity,
   });
 

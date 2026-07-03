@@ -4,7 +4,7 @@ import { createContext, use, type ReactNode } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectActions } from "@/hooks/use-project-actions";
-import { usePdfViewerAdapter } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterUpload } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { PdfViewerUploadProvider } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { usePdfViewerUploadController } from "./use-pdf-viewer-upload-controller";
@@ -28,7 +28,7 @@ export function PdfViewerUploadRuntime({
     requestedProjectId,
     setProjectScopedRouteState,
   } = useActiveProject();
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterUpload();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const { ensureProjectByName } = useProjectActions({
     activeProjectId: projectId,
@@ -39,8 +39,8 @@ export function PdfViewerUploadRuntime({
   const uploadController = usePdfViewerUploadController({
     apiUrl,
     ensureProjectByName,
-    getViewerState: pdfAdapter.selectors.getViewerState,
-    openLocalBuffer: pdfAdapter.actions.openLocalBuffer,
+    getViewerState: pdfAdapter.getViewerState,
+    openLocalBuffer: pdfAdapter.openLocalBuffer,
     projectId,
     viewerState: documentFacade.viewerState,
   });

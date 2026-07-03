@@ -1,7 +1,7 @@
 "use client";
 
 import { useActiveProject } from "@/hooks/use-active-project";
-import { usePdfViewerAdapter } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterSelection } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfAdapterEventBridge } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
@@ -10,7 +10,7 @@ import { usePdfViewerSelectionController } from "./use-pdf-viewer-selection-cont
 
 export function PdfViewerSelectionRuntime() {
   const { apiUrl } = useActiveProject();
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterSelection();
   const eventBridge = usePdfAdapterEventBridge();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();
@@ -19,7 +19,7 @@ export function PdfViewerSelectionRuntime() {
   usePdfViewerSelectionController({
     apiUrl,
     clearDocumentHighlights: highlightController.clearDocumentHighlights,
-    getViewerDocuments: pdfAdapter.selectors.getViewerDocuments,
+    getViewerDocuments: pdfAdapter.getViewerDocuments,
     highlightOpenDocumentRegions:
       highlightController.highlightOpenDocumentRegions,
     registerSelectionHandler: eventBridge.registerSelectionHandler,

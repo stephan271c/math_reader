@@ -1,7 +1,7 @@
 "use client";
 
 import { useActiveProject } from "@/hooks/use-active-project";
-import { usePdfViewerAdapter } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { usePdfAdapterAnnotation } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfAdapterEventBridge } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
@@ -10,7 +10,7 @@ import { usePdfViewerAnnotationController } from "./use-pdf-viewer-annotation-co
 
 export function PdfViewerAnnotationRuntime() {
   const { apiUrl } = useActiveProject();
-  const pdfAdapter = usePdfViewerAdapter();
+  const pdfAdapter = usePdfAdapterAnnotation();
   const eventBridge = usePdfAdapterEventBridge();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();

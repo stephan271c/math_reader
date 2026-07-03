@@ -4,6 +4,7 @@ import type {
   OpenDocumentOptions,
   ScrollPageTargetOptions,
 } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { PdfViewerGeometryContextValue } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 
 export interface PdfAnnotationEvent {
   type?: string;
@@ -114,4 +115,54 @@ export interface PdfAdapterActions {
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   openLocalBuffer: (input: LocalBufferOpenInput) => Promise<string>;
+}
+
+export interface PdfAdapterSelectors {
+  getCurrentPageByDocument: () => Record<string, number>;
+  getViewerDocuments: () => ViewerState["documents"];
+  getViewerState: () => ViewerState;
+}
+
+export type PdfAdapterGeometry = Omit<
+  PdfViewerGeometryContextValue,
+  "activeViewerDocumentId" | "backendDocumentIdForViewerId"
+>;
+
+export interface PdfAdapterDocumentSlice {
+  actions: PdfAdapterActions;
+  state: PdfAdapterState;
+}
+
+export interface PdfAdapterGeometrySlice {
+  geometry: PdfAdapterGeometry;
+}
+
+export type PdfAdapterCurrentSlice = Pick<
+  PdfAdapterSelectors,
+  "getCurrentPageByDocument" | "getViewerState"
+>;
+
+export type PdfAdapterIdentitySlice = Pick<
+  PdfAdapterSelectors,
+  "getViewerState"
+>;
+
+export interface PdfAdapterAnnotationSlice {
+  annotationAutosavePort: AnnotationAutosaveAdapterPort;
+}
+
+export interface PdfAdapterHighlightSlice {
+  citationHighlightPort: CitationHighlightAdapterPort;
+  openBackendDocument: PdfAdapterActions["openBackendDocument"];
+  transientAnnotationPort: TransientAnnotationAdapterPort;
+}
+
+export type PdfAdapterSelectionSlice = Pick<
+  PdfAdapterSelectors,
+  "getViewerDocuments"
+>;
+
+export interface PdfAdapterUploadSlice {
+  getViewerState: PdfAdapterSelectors["getViewerState"];
+  openLocalBuffer: PdfAdapterActions["openLocalBuffer"];
 }

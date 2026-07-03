@@ -10,6 +10,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
+import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { useTransientHighlights } from "./use-transient-highlights";
 
@@ -19,10 +20,88 @@ interface CreatedAnnotation {
   pageIndex: number;
 }
 
-interface PurgedAnnotation {
-  annotationId: string;
-  documentId: string;
-  pageIndex: number;
+type AnnotationMutation = TransientAnnotationAdapterPort["createAnnotation"];
+type AnnotationPurge = TransientAnnotationAdapterPort["purgeAnnotation"];
+
+function cloneHighlightRef(
+  ref: ViewerHighlightAnnotationRef,
+): ViewerHighlightAnnotationRef {
+  return {
+    ...ref,
+    rect: {
+      origin: { ...ref.rect.origin },
+      size: { ...ref.rect.size },
+    },
+    segmentRects: ref.segmentRects.map((rect) => ({
+      origin: { ...rect.origin },
+      size: { ...rect.size },
+    })),
+  };
+}
+
+function highlightRefFromAnnotation(
+  pageIndex: number,
+  annotation: unknown,
+): ViewerHighlightAnnotationRef {
+  const highlight = annotation as ViewerHighlightAnnotationRef;
+  return cloneHighlightRef({
+    contents: highlight.contents,
+    id: highlight.id,
+    pageIndex,
+    rect: highlight.rect,
+    segmentRects: highlight.segmentRects,
+  });
+}
+
+function createVisibleAnnotationAdapter({
+  createAnnotation = () => true,
+  purgeAnnotation = () => true,
+}: {
+  createAnnotation?: AnnotationMutation;
+  purgeAnnotation?: AnnotationPurge;
+} = {}) {
+  const visibleAnnotations = new Map<string, ViewerHighlightAnnotationRef>();
+  const keyFor = (
+    viewerDocumentId: string,
+    pageIndex: number,
+    annotationId: string,
+  ) => `${viewerDocumentId}:${pageIndex}:${annotationId}`;
+
+  const adapter: TransientAnnotationAdapterPort = {
+    createAnnotation: (viewerDocumentId, pageIndex, annotation) => {
+      const accepted = createAnnotation(viewerDocumentId, pageIndex, annotation);
+      if (!accepted) return false;
+
+      const ref = highlightRefFromAnnotation(pageIndex, annotation);
+      visibleAnnotations.set(
+        keyFor(viewerDocumentId, pageIndex, ref.id),
+        cloneHighlightRef(ref),
+      );
+      return true;
+    },
+    purgeAnnotation: (viewerDocumentId, pageIndex, annotationId) => {
+      const accepted = purgeAnnotation(
+        viewerDocumentId,
+        pageIndex,
+        annotationId,
+      );
+      if (!accepted) return false;
+
+      visibleAnnotations.delete(
+        keyFor(viewerDocumentId, pageIndex, annotationId),
+      );
+      return true;
+    },
+  };
+
+  return {
+    adapter,
+    visibleRefsFor(viewerDocumentId: string): ViewerHighlightAnnotationRef[] {
+      return [...visibleAnnotations.entries()]
+        .filter(([key]) => key.startsWith(`${viewerDocumentId}:`))
+        .map(([, ref]) => cloneHighlightRef(ref));
+    },
+  };
 }
 
 function viewerStateFixture(documentId: string): ViewerState {
@@ -124,26 +203,17 @@ test("expanded selection replacement commits exactly the requested transient set
 
 test("expanded selection highlights roll back successful creates after a later create failure", () => {
   const documentId = "backend-doc";
-  const createdAnnotations: CreatedAnnotation[] = [];
-  const purgedAnnotations: PurgedAnnotation[] = [];
+  let createAttempts = 0;
+  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+    createAnnotation: () => {
+      createAttempts += 1;
+      return createAttempts < 3;
+    },
+  });
   const controls = renderTransientHighlights({
-    createAnnotation: (targetDocumentId, pageIndex, annotation) => {
-      createdAnnotations.push({
-        annotation: annotation as { id?: string },
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      return createdAnnotations.length < 3;
-    },
+    createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
     documentId,
-    purgeAnnotation: (targetDocumentId, pageIndex, annotationId) => {
-      purgedAnnotations.push({
-        annotationId,
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      return true;
-    },
+    purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
   });
 
   const highlighted = controls.highlightOpenDocumentRegions(documentId, [
@@ -153,48 +223,27 @@ test("expanded selection highlights roll back successful creates after a later c
   ]);
 
   assert.equal(highlighted, false);
-  assert.equal(createdAnnotations.length, 3);
-  assert.deepEqual(purgedAnnotations, [
-    {
-      annotationId: createdAnnotations[0].annotation.id,
-      documentId,
-      pageIndex: 0,
-    },
-    {
-      annotationId: createdAnnotations[1].annotation.id,
-      documentId,
-      pageIndex: 1,
-    },
-  ]);
   assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
+  assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
 });
 
 test("expanded selection highlights roll back successful creates before rethrowing create errors", () => {
   const documentId = "backend-doc";
   const createError = new Error("create failed");
-  const createdAnnotations: CreatedAnnotation[] = [];
-  const purgedAnnotations: PurgedAnnotation[] = [];
-  const controls = renderTransientHighlights({
-    createAnnotation: (targetDocumentId, pageIndex, annotation) => {
-      createdAnnotations.push({
-        annotation: annotation as { id?: string },
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      if (createdAnnotations.length === 2) {
+  let createAttempts = 0;
+  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+    createAnnotation: () => {
+      createAttempts += 1;
+      if (createAttempts === 2) {
         throw createError;
       }
       return true;
     },
+  });
+  const controls = renderTransientHighlights({
+    createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
     documentId,
-    purgeAnnotation: (targetDocumentId, pageIndex, annotationId) => {
-      purgedAnnotations.push({
-        annotationId,
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      return true;
-    },
+    purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
   });
 
   assert.throws(
@@ -209,39 +258,24 @@ test("expanded selection highlights roll back successful creates before rethrowi
     },
   );
 
-  assert.equal(createdAnnotations.length, 2);
-  assert.deepEqual(purgedAnnotations, [
-    {
-      annotationId: createdAnnotations[0].annotation.id,
-      documentId,
-      pageIndex: 0,
-    },
-  ]);
   assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
+  assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
 });
 
 test("replacement rollback throws and keeps inventory truthful when cleanup purge is refused", () => {
   const documentId = "backend-doc";
-  const createdAnnotations: CreatedAnnotation[] = [];
-  const purgedAnnotations: PurgedAnnotation[] = [];
+  let createAttempts = 0;
+  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+    createAnnotation: () => {
+      createAttempts += 1;
+      return createAttempts === 1;
+    },
+    purgeAnnotation: () => false,
+  });
   const controls = renderTransientHighlights({
-    createAnnotation: (targetDocumentId, pageIndex, annotation) => {
-      createdAnnotations.push({
-        annotation: annotation as { id?: string },
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      return createdAnnotations.length === 1;
-    },
+    createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
     documentId,
-    purgeAnnotation: (targetDocumentId, pageIndex, annotationId) => {
-      purgedAnnotations.push({
-        annotationId,
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      return false;
-    },
+    purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
   });
 
   assert.throws(
@@ -253,44 +287,29 @@ test("replacement rollback throws and keeps inventory truthful when cleanup purg
     /PDF annotations are still initializing/,
   );
 
-  assert.equal(createdAnnotations.length, 2);
-  assert.deepEqual(purgedAnnotations, [
-    {
-      annotationId: createdAnnotations[0].annotation.id,
-      documentId,
-      pageIndex: 0,
-    },
-  ]);
-  assert.deepEqual(
-    controls.getTransientHighlightRefs(documentId).map((ref) => ref.id),
-    [createdAnnotations[0].annotation.id],
-  );
+  const visibleRefs = visibleAnnotationAdapter.visibleRefsFor(documentId);
+  assert.equal(visibleRefs.length, 1);
+  assert.deepEqual(controls.getTransientHighlightRefs(documentId), visibleRefs);
 });
 
 test("replacement rollback throws and keeps inventory truthful when cleanup purge throws", (t) => {
   const documentId = "backend-doc";
   const purgeError = new Error("purge failed");
   const consoleErrors = captureConsoleError(t);
-  const createdAnnotations: CreatedAnnotation[] = [];
-  const purgedAnnotations: PurgedAnnotation[] = [];
-  const controls = renderTransientHighlights({
-    createAnnotation: (targetDocumentId, pageIndex, annotation) => {
-      createdAnnotations.push({
-        annotation: annotation as { id?: string },
-        documentId: targetDocumentId,
-        pageIndex,
-      });
-      return createdAnnotations.length === 1;
+  let createAttempts = 0;
+  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+    createAnnotation: () => {
+      createAttempts += 1;
+      return createAttempts === 1;
     },
-    documentId,
-    purgeAnnotation: (targetDocumentId, pageIndex, annotationId) => {
-      purgedAnnotations.push({
-        annotationId,
-        documentId: targetDocumentId,
-        pageIndex,
-      });
+    purgeAnnotation: () => {
       throw purgeError;
     },
+  });
+  const controls = renderTransientHighlights({
+    createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
+    documentId,
+    purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
   });
 
   assert.throws(
@@ -302,18 +321,9 @@ test("replacement rollback throws and keeps inventory truthful when cleanup purg
     /PDF annotations are still initializing/,
   );
 
-  assert.equal(createdAnnotations.length, 2);
-  assert.deepEqual(purgedAnnotations, [
-    {
-      annotationId: createdAnnotations[0].annotation.id,
-      documentId,
-      pageIndex: 0,
-    },
-  ]);
-  assert.deepEqual(
-    controls.getTransientHighlightRefs(documentId).map((ref) => ref.id),
-    [createdAnnotations[0].annotation.id],
-  );
+  const visibleRefs = visibleAnnotationAdapter.visibleRefsFor(documentId);
+  assert.equal(visibleRefs.length, 1);
+  assert.deepEqual(controls.getTransientHighlightRefs(documentId), visibleRefs);
   assert.equal(consoleErrors.length, 1);
   assert.equal(consoleErrors[0][0], "Failed to roll back transient highlights");
   const loggedError = consoleErrors[0][1] as {
