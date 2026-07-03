@@ -14,13 +14,11 @@ export type ActiveThreadChatRun = {
   scope: ThreadChatRunScope;
   controller: AbortController;
   error: Error | null;
-  stopNavigatesToNoThread?: boolean;
-  stopRestoreText?: string;
 };
 
-type StartChatRunOptions = {
-  stopNavigatesToNoThread?: boolean;
-  stopRestoreText?: string;
+export type StartChatRunResult = {
+  run: ActiveThreadChatRun;
+  supersededRun: ActiveThreadChatRun | null;
 };
 
 export function sameChatRunScope(
@@ -78,41 +76,45 @@ export function useActiveChatRun({
     [writeActiveRun],
   );
 
+  const abortRun = useCallback(
+    (run: ActiveThreadChatRun): ActiveThreadChatRun | null => {
+      if (!isRunCurrent(run)) {
+        return null;
+      }
+      run.controller.abort();
+      writeActiveRun(null);
+      return run;
+    },
+    [isRunCurrent, writeActiveRun],
+  );
+
   const abortCurrentRunUnlessScope = useCallback(
-    (scope: ChatRunScope) => {
+    (scope: ChatRunScope): ActiveThreadChatRun | null => {
       const currentRun = activeRunRef.current;
       if (!currentRun || sameChatRunScope(currentRun.scope, scope)) {
-        return;
+        return null;
       }
       currentRun.controller.abort();
       writeActiveRun(null);
+      return currentRun;
     },
     [writeActiveRun],
   );
 
   const startRun = useCallback(
-    (
-      scope: ThreadChatRunScope,
-      options: StartChatRunOptions = {},
-    ): ActiveThreadChatRun => {
-      const currentRun = activeRunRef.current;
-      if (currentRun) {
-        currentRun.controller.abort();
+    (scope: ThreadChatRunScope): StartChatRunResult => {
+      const supersededRun = activeRunRef.current;
+      if (supersededRun) {
+        supersededRun.controller.abort();
       }
 
       const run: ActiveThreadChatRun = {
         controller: new AbortController(),
         error: null,
         scope,
-        ...(options.stopNavigatesToNoThread !== undefined
-          ? { stopNavigatesToNoThread: options.stopNavigatesToNoThread }
-          : {}),
-        ...(options.stopRestoreText !== undefined
-          ? { stopRestoreText: options.stopRestoreText }
-          : {}),
       };
       writeActiveRun(run);
-      return run;
+      return { run, supersededRun };
     },
     [writeActiveRun],
   );
@@ -140,6 +142,7 @@ export function useActiveChatRun({
   return {
     activeRun,
     abortCurrentRunUnlessScope,
+    abortRun,
     abortRunForScope,
     failRun,
     finishRun,

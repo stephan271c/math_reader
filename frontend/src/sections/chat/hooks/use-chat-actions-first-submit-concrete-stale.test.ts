@@ -3,13 +3,19 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { act, waitFor } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
+  assertProjectThreadAbsent,
+  assertThreadCacheMissing,
+  assertThreadMessageIds,
   assistantMessage,
   createDeferred,
+  createPublicRuntimeCapture,
   createQueryClient,
   defaultFetchResponse,
   emptyUiStream,
@@ -18,13 +24,64 @@ import {
   initialWorkspaceData,
   installFetchMock,
   messageText,
-  renderRuntime,
+  renderCapturedRuntime,
+  requireRuntimeControls,
   runContext,
+  streamRequestRecord,
+  submitFirstMessageAndWaitForPending,
+  switchToThreadAndWaitForMessages,
   threadFixture,
-  type RouteControls,
-  type RuntimeControls,
-  type RuntimeSnapshot,
+  waitForRuntimeControls,
+  type PublicRuntimeCapture,
+  type StreamRequestRecord,
 } from "./use-chat-actions-test-utils";
+
+async function startStaleFirstSubmitThenShowConcreteThread(
+  capture: PublicRuntimeCapture,
+  expectedVisibleMessageIds: string[],
+): Promise<void> {
+  await waitForRuntimeControls(capture, { route: true });
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    runContext("project-1"),
+  );
+  await switchToThreadAndWaitForMessages(
+    capture,
+    "thread-2",
+    expectedVisibleMessageIds,
+  );
+}
+
+async function resolveStaleCreate(createThread: {
+  promise: Promise<Response>;
+  resolve: (value: Response) => void;
+}): Promise<void> {
+  await act(async () => {
+    createThread.resolve(
+      Response.json(threadFixture("thread-stale", "project-1")),
+    );
+    await createThread.promise;
+  });
+}
+
+function assertStaleCreateDidNotExposeThread(queryClient: QueryClient): void {
+  assertThreadCacheMissing(queryClient, "thread-stale");
+  assertProjectThreadAbsent(queryClient, "project-1", "thread-stale");
+}
+
+function anchoredRunContext() {
+  return {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 0, rects: [] }],
+      sentence_indices: [2],
+      source_offsets: { start: 5, end: 18 },
+      text: "selected first prompt",
+    },
+  };
+}
 
 test("stale first submit create does not abort later concrete-thread submit", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
@@ -36,15 +93,8 @@ test("stale first submit create does not abort later concrete-thread submit", as
   ]);
   const createThread = createDeferred<Response>();
   const concreteStream = createDeferred<Response>();
-  const snapshots: RuntimeSnapshot[] = [];
-  const streamRequests: Array<{ path: string; signal: AbortSignal }> = [];
-  let currentSearchParams = new URLSearchParams({
-    apiUrl,
-    assistantId: "assistant-1",
-    projectId: "project-1",
-  });
-  let routeControls: RouteControls | null = null;
-  let runtimeControls: RuntimeControls | null = null;
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -60,12 +110,12 @@ test("stale first submit create does not abort later concrete-thread submit", as
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-2/runs/stream"
     ) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return concreteStream.promise;
     }
 
     if (request.method === "POST" && url.pathname.includes("/runs/stream")) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return emptyUiStream();
     }
 
@@ -76,64 +126,12 @@ test("stale first submit create does not abort later concrete-thread submit", as
     return new Response("Unexpected request", { status: 500 });
   });
 
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-    }).toString(),
-    onRouteControls: (controls) => {
-      routeControls = controls;
-    },
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    onUrlUpdate: (event) => {
-      currentSearchParams = new URLSearchParams(event.searchParams);
-    },
-    queryClient,
-  });
+  renderCapturedRuntime({ capture, initialData, queryClient });
 
-  await waitFor(() => {
-    assert.ok(routeControls);
-    assert.ok(runtimeControls);
-  });
+  await startStaleFirstSubmitThenShowConcreteThread(capture, ["human-visible"]);
 
   await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-first", "first prompt"),
-      runContext("project-1"),
-    );
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-first"],
-    );
-  });
-
-  await act(async () => {
-    routeControls?.setThreadId("thread-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-visible"],
-    );
-  });
-
-  await act(async () => {
-    runtimeControls?.submit(
+    requireRuntimeControls(capture.runtimeControls).submit(
       humanMessage("human-concrete", "concrete prompt"),
       runContext("project-1"),
     );
@@ -146,34 +144,19 @@ test("stale first submit create does not abort later concrete-thread submit", as
       "/api/v1/chat/threads/thread-2/runs/stream",
     );
     assert.equal(streamRequests[0]?.signal.aborted, false);
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
-        ?.map((message) => message.id),
-      ["human-visible", "human-concrete"],
-    );
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+    assertThreadMessageIds(queryClient, "thread-2", [
+      "human-visible",
+      "human-concrete",
+    ]);
   });
 
-  const staleThread = threadFixture("thread-stale", "project-1");
-  await act(async () => {
-    createThread.resolve(Response.json(staleThread));
-    await createThread.promise;
-  });
+  await resolveStaleCreate(createThread);
 
-  assert.equal(currentSearchParams.get("threadId"), "thread-2");
+  assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
   assert.equal(streamRequests.length, 1);
   assert.equal(streamRequests[0]?.signal.aborted, false);
-  assert.equal(
-    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-stale")),
-    undefined,
-  );
-  assert.equal(
-    queryClient
-      .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
-      ?.some((thread) => thread.id === "thread-stale"),
-    false,
-  );
+  assertStaleCreateDidNotExposeThread(queryClient);
 
   await act(async () => {
     concreteStream.resolve(finishedUiStream("assistant-concrete"));
@@ -181,17 +164,16 @@ test("stale first submit create does not abort later concrete-thread submit", as
   });
 
   await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
+    assertThreadMessageIds(queryClient, "thread-2", [
+      "human-visible",
+      "human-concrete",
+      "assistant-concrete",
+    ]);
     assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
-        ?.map((message) => message.id),
-      ["human-visible", "human-concrete", "assistant-concrete"],
-    );
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
       ["human-visible", "human-concrete", "assistant-concrete"],
     );
   });
@@ -207,16 +189,8 @@ test("stale first stream completion does not replace later concrete stop restore
   ]);
   const oldStream = createDeferred<Response>();
   const concreteStream = createDeferred<Response>();
-  const restoredTexts: string[] = [];
-  const snapshots: RuntimeSnapshot[] = [];
-  const streamRequests: Array<{ path: string; signal: AbortSignal }> = [];
-  let currentSearchParams = new URLSearchParams({
-    apiUrl,
-    assistantId: "assistant-1",
-    projectId: "project-1",
-  });
-  let routeControls: RouteControls | null = null;
-  let runtimeControls: RuntimeControls | null = null;
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -232,7 +206,7 @@ test("stale first stream completion does not replace later concrete stop restore
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-old/runs/stream"
     ) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return oldStream.promise;
     }
 
@@ -240,7 +214,7 @@ test("stale first stream completion does not replace later concrete stop restore
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-2/runs/stream"
     ) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return concreteStream.promise;
     }
 
@@ -251,66 +225,28 @@ test("stale first stream completion does not replace later concrete stop restore
     return new Response("Unexpected request", { status: 500 });
   });
 
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-    }).toString(),
-    onRestoreSubmittedText: (text) => {
-      restoredTexts.push(text);
-    },
-    onRouteControls: (controls) => {
-      routeControls = controls;
-    },
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    onUrlUpdate: (event) => {
-      currentSearchParams = new URLSearchParams(event.searchParams);
-    },
-    queryClient,
-  });
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture, { route: true });
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    runContext("project-1"),
+  );
 
   await waitFor(() => {
-    assert.ok(routeControls);
-    assert.ok(runtimeControls);
-  });
-
-  await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-first", "first prompt"),
-      runContext("project-1"),
-    );
-  });
-
-  await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-old");
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-old");
     assert.equal(streamRequests.length, 1);
     assert.equal(streamRequests[0]?.signal.aborted, false);
   });
 
-  await act(async () => {
-    routeControls?.setThreadId("thread-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(streamRequests[0]?.signal.aborted, true);
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-visible"],
-    );
-  });
+  await switchToThreadAndWaitForMessages(capture, "thread-2", [
+    "human-visible",
+  ]);
+  assert.equal(streamRequests[0]?.signal.aborted, true);
 
   await act(async () => {
-    runtimeControls?.submit(
+    requireRuntimeControls(capture.runtimeControls).submit(
       humanMessage("human-concrete", "concrete prompt"),
       runContext("project-1"),
     );
@@ -323,26 +259,24 @@ test("stale first stream completion does not replace later concrete stop restore
       "/api/v1/chat/threads/thread-2/runs/stream",
     );
     assert.equal(streamRequests[1]?.signal.aborted, false);
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
-        ?.map((message) => message.id),
-      ["human-visible", "human-concrete"],
-    );
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+    assertThreadMessageIds(queryClient, "thread-2", [
+      "human-visible",
+      "human-concrete",
+    ]);
   });
 
   await act(async () => {
-    runtimeControls?.stop();
+    requireRuntimeControls(capture.runtimeControls).stop();
   });
 
   await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
     assert.equal(streamRequests[1]?.signal.aborted, true);
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
   });
-  assert.deepEqual(restoredTexts, ["concrete prompt"]);
+  assert.deepEqual(capture.restoredTexts, ["concrete prompt"]);
 
   await act(async () => {
     oldStream.resolve(finishedUiStream("assistant-old-late"));
@@ -351,21 +285,237 @@ test("stale first stream completion does not replace later concrete stop restore
   });
 
   await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.deepEqual(restoredTexts, ["concrete prompt"]);
-    assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-old"))
-        ?.map((message) => message.id),
-      ["human-first"],
-    );
-    assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
-        ?.map((message) => message.id),
-      ["human-visible", "human-concrete"],
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
+    assert.deepEqual(capture.restoredTexts, ["concrete prompt"]);
+    assertThreadMessageIds(queryClient, "thread-old", ["human-first"]);
+    assertThreadMessageIds(queryClient, "thread-2", [
+      "human-visible",
+      "human-concrete",
+    ]);
+  });
+});
+
+test("superseded first-submit anchor success does not patch anchor cache after concrete submit", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const firstStream = createDeferred<Response>();
+  const concreteStream = createDeferred<Response>();
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
+  let anchorRequests = 0;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(streamRequestRecord(request));
+      return streamRequests.length === 1
+        ? firstStream.promise
+        : concreteStream.promise;
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture, { route: true });
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    anchoredRunContext(),
+  );
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(streamRequests.length, 1);
+    assert.equal(streamRequests[0]?.signal.aborted, false);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-concrete", "concrete prompt"),
+      runContext("project-1"),
     );
   });
+
+  await waitFor(() => {
+    assert.equal(streamRequests.length, 2);
+    assert.equal(streamRequests[0]?.signal.aborted, true);
+    assert.equal(streamRequests[1]?.signal.aborted, false);
+    assertThreadMessageIds(queryClient, "thread-first", [
+      "human-first",
+      "human-concrete",
+    ]);
+  });
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: "2026-01-01T00:00:00.000Z",
+        document_id: "doc-1",
+        id: "anchor-superseded",
+        message_id: "human-first",
+        pages: [],
+        selected_text: "selected first prompt",
+        sentence_indices: [2],
+        source_offsets: { start: 5, end: 18 },
+        thread_id: "thread-first",
+        updated_at: "2026-01-01T00:00:00.000Z",
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+
+  await act(async () => {
+    firstStream.resolve(finishedUiStream("assistant-first-late"));
+    concreteStream.resolve(finishedUiStream("assistant-concrete"));
+    await Promise.all([firstStream.promise, concreteStream.promise]);
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+});
+
+test("superseded first-submit anchor failure does not log or toast after concrete submit", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const firstStream = createDeferred<Response>();
+  const concreteStream = createDeferred<Response>();
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const consoleErrors: unknown[][] = [];
+  const streamRequests: StreamRequestRecord[] = [];
+  const toastCount = toast.getToasts().length;
+  const originalConsoleError = console.error;
+  let anchorRequests = 0;
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(streamRequestRecord(request));
+      return streamRequests.length === 1
+        ? firstStream.promise
+        : concreteStream.promise;
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture, { route: true });
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    anchoredRunContext(),
+  );
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(streamRequests.length, 1);
+    assert.equal(streamRequests[0]?.signal.aborted, false);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-concrete", "concrete prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(streamRequests.length, 2);
+    assert.equal(streamRequests[0]?.signal.aborted, true);
+    assert.equal(streamRequests[1]?.signal.aborted, false);
+  });
+
+  await act(async () => {
+    anchorResponse.reject(new Error("superseded anchor failed"));
+    await anchorResponse.promise.catch(() => {});
+  });
+
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(
+    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+    false,
+  );
+
+  await act(async () => {
+    firstStream.resolve(finishedUiStream("assistant-first-late"));
+    concreteStream.resolve(finishedUiStream("assistant-concrete"));
+    await Promise.all([firstStream.promise, concreteStream.promise]);
+  });
+
+  assert.equal(toast.getToasts().length, toastCount);
+  assert.equal(
+    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+    false,
+  );
 });
 
 test("stale first submit create does not abort or rollback later concrete-thread edit", async (t) => {
@@ -379,15 +529,8 @@ test("stale first submit create does not abort or rollback later concrete-thread
   ]);
   const createThread = createDeferred<Response>();
   const editStream = createDeferred<Response>();
-  const snapshots: RuntimeSnapshot[] = [];
-  const streamRequests: Array<{ path: string; signal: AbortSignal }> = [];
-  let currentSearchParams = new URLSearchParams({
-    apiUrl,
-    assistantId: "assistant-1",
-    projectId: "project-1",
-  });
-  let routeControls: RouteControls | null = null;
-  let runtimeControls: RuntimeControls | null = null;
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -404,12 +547,12 @@ test("stale first submit create does not abort or rollback later concrete-thread
       url.pathname ===
         "/api/v1/chat/threads/thread-2/messages/human-visible/edit/stream"
     ) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return editStream.promise;
     }
 
     if (request.method === "POST" && url.pathname.includes("/runs/stream")) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return emptyUiStream();
     }
 
@@ -420,64 +563,15 @@ test("stale first submit create does not abort or rollback later concrete-thread
     return new Response("Unexpected request", { status: 500 });
   });
 
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-    }).toString(),
-    onRouteControls: (controls) => {
-      routeControls = controls;
-    },
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    onUrlUpdate: (event) => {
-      currentSearchParams = new URLSearchParams(event.searchParams);
-    },
-    queryClient,
-  });
+  renderCapturedRuntime({ capture, initialData, queryClient });
 
-  await waitFor(() => {
-    assert.ok(routeControls);
-    assert.ok(runtimeControls);
-  });
+  await startStaleFirstSubmitThenShowConcreteThread(capture, [
+    "human-visible",
+    "assistant-visible",
+  ]);
 
   await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-first", "first prompt"),
-      runContext("project-1"),
-    );
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-first"],
-    );
-  });
-
-  await act(async () => {
-    routeControls?.setThreadId("thread-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-visible", "assistant-visible"],
-    );
-  });
-
-  await act(async () => {
-    runtimeControls?.edit(
+    requireRuntimeControls(capture.runtimeControls).edit(
       "human-visible",
       "edited concrete prompt",
       runContext("project-1"),
@@ -491,7 +585,7 @@ test("stale first submit create does not abort or rollback later concrete-thread
       "/api/v1/chat/threads/thread-2/messages/human-visible/edit/stream",
     );
     assert.equal(streamRequests[0]?.signal.aborted, false);
-    assert.equal(snapshots.at(-1)?.isLoading, true);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     const messages =
       queryClient.getQueryData<Message[]>(
         queryKeys.threadMessages(apiUrl, "thread-2"),
@@ -503,24 +597,11 @@ test("stale first submit create does not abort or rollback later concrete-thread
     assert.equal(messageText(messages[0]), "edited concrete prompt");
   });
 
-  const staleThread = threadFixture("thread-stale", "project-1");
-  await act(async () => {
-    createThread.resolve(Response.json(staleThread));
-    await createThread.promise;
-  });
+  await resolveStaleCreate(createThread);
 
-  assert.equal(currentSearchParams.get("threadId"), "thread-2");
+  assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
   assert.equal(streamRequests[0]?.signal.aborted, false);
-  assert.equal(
-    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-stale")),
-    undefined,
-  );
-  assert.equal(
-    queryClient
-      .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
-      ?.some((thread) => thread.id === "thread-stale"),
-    false,
-  );
+  assertStaleCreateDidNotExposeThread(queryClient);
 
   await act(async () => {
     editStream.resolve(finishedUiStream("assistant-edited"));
@@ -528,9 +609,9 @@ test("stale first submit create does not abort or rollback later concrete-thread
   });
 
   await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
     const messages =
       queryClient.getQueryData<Message[]>(
         queryKeys.threadMessages(apiUrl, "thread-2"),
@@ -554,15 +635,8 @@ test("stale first submit create does not abort or rollback later concrete-thread
   ]);
   const createThread = createDeferred<Response>();
   const rerunStream = createDeferred<Response>();
-  const snapshots: RuntimeSnapshot[] = [];
-  const streamRequests: Array<{ path: string; signal: AbortSignal }> = [];
-  let currentSearchParams = new URLSearchParams({
-    apiUrl,
-    assistantId: "assistant-1",
-    projectId: "project-1",
-  });
-  let routeControls: RouteControls | null = null;
-  let runtimeControls: RuntimeControls | null = null;
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -579,12 +653,12 @@ test("stale first submit create does not abort or rollback later concrete-thread
       url.pathname ===
         "/api/v1/chat/threads/thread-2/messages/assistant-visible/rerun/stream"
     ) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return rerunStream.promise;
     }
 
     if (request.method === "POST" && url.pathname.includes("/runs/stream")) {
-      streamRequests.push({ path: url.pathname, signal: request.signal });
+      streamRequests.push(streamRequestRecord(request));
       return emptyUiStream();
     }
 
@@ -595,64 +669,18 @@ test("stale first submit create does not abort or rollback later concrete-thread
     return new Response("Unexpected request", { status: 500 });
   });
 
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-    }).toString(),
-    onRouteControls: (controls) => {
-      routeControls = controls;
-    },
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    onUrlUpdate: (event) => {
-      currentSearchParams = new URLSearchParams(event.searchParams);
-    },
-    queryClient,
-  });
+  renderCapturedRuntime({ capture, initialData, queryClient });
 
-  await waitFor(() => {
-    assert.ok(routeControls);
-    assert.ok(runtimeControls);
-  });
+  await startStaleFirstSubmitThenShowConcreteThread(capture, [
+    "human-visible",
+    "assistant-visible",
+  ]);
 
   await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-first", "first prompt"),
+    requireRuntimeControls(capture.runtimeControls).rerun(
+      "assistant-visible",
       runContext("project-1"),
     );
-  });
-
-  await waitFor(() => {
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-first"],
-    );
-  });
-
-  await act(async () => {
-    routeControls?.setThreadId("thread-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-visible", "assistant-visible"],
-    );
-  });
-
-  await act(async () => {
-    runtimeControls?.rerun("assistant-visible", runContext("project-1"));
   });
 
   await waitFor(() => {
@@ -662,33 +690,15 @@ test("stale first submit create does not abort or rollback later concrete-thread
       "/api/v1/chat/threads/thread-2/messages/assistant-visible/rerun/stream",
     );
     assert.equal(streamRequests[0]?.signal.aborted, false);
-    assert.equal(snapshots.at(-1)?.isLoading, true);
-    assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
-        ?.map((message) => message.id),
-      ["human-visible"],
-    );
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+    assertThreadMessageIds(queryClient, "thread-2", ["human-visible"]);
   });
 
-  const staleThread = threadFixture("thread-stale", "project-1");
-  await act(async () => {
-    createThread.resolve(Response.json(staleThread));
-    await createThread.promise;
-  });
+  await resolveStaleCreate(createThread);
 
-  assert.equal(currentSearchParams.get("threadId"), "thread-2");
+  assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
   assert.equal(streamRequests[0]?.signal.aborted, false);
-  assert.equal(
-    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-stale")),
-    undefined,
-  );
-  assert.equal(
-    queryClient
-      .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
-      ?.some((thread) => thread.id === "thread-stale"),
-    false,
-  );
+  assertStaleCreateDidNotExposeThread(queryClient);
 
   await act(async () => {
     rerunStream.resolve(finishedUiStream("assistant-rerun"));
@@ -696,14 +706,12 @@ test("stale first submit create does not abort or rollback later concrete-thread
   });
 
   await waitFor(() => {
-    assert.equal(currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
-    assert.deepEqual(
-      queryClient
-        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
-        ?.map((message) => message.id),
-      ["human-visible", "assistant-rerun"],
-    );
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
+    assertThreadMessageIds(queryClient, "thread-2", [
+      "human-visible",
+      "assistant-rerun",
+    ]);
   });
 });

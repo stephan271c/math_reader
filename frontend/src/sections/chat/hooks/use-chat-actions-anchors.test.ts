@@ -10,6 +10,7 @@ import {
   apiUrl,
   assistantMessage,
   createDeferred,
+  createPublicRuntimeCapture,
   createQueryClient,
   defaultFetchResponse,
   emptyUiStream,
@@ -17,12 +18,14 @@ import {
   initialWorkspaceData,
   installFetchMock,
   now,
+  renderCapturedRuntime,
   renderRuntime,
   requireRuntimeControls,
   runContext,
   threadFixture,
   type RuntimeControls,
   type RuntimeSnapshot,
+  waitForRuntimeControls,
 } from "./use-chat-actions-test-utils";
 
 test("submit without selection, edit, and rerun do not create chat anchors", async (t) => {
@@ -492,6 +495,401 @@ test("first submit caches a PDF anchor for the created thread", async (t) => {
       thread_id: "thread-first",
     },
   ]);
+});
+
+test("first-submit anchor resolves after normal stream completion and route away", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-2", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-2"), [
+    humanMessage("human-visible", "visible prompt"),
+  ]);
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: string[] = [];
+  let anchorRequests = 0;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 3, rects: [] }],
+      sentence_indices: [6],
+      source_offsets: { start: 20, end: 40 },
+      text: "late first selected text",
+    },
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture, { route: true });
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-late", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.deepEqual(streamRequests, [
+      "/api/v1/chat/threads/thread-first/runs/stream",
+    ]);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+
+  await act(async () => {
+    capture.routeControls?.setThreadId("thread-2");
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-visible"],
+    );
+  });
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first-late",
+        message_id: "human-first-late",
+        pages: [],
+        selected_text: "late first selected text",
+        sentence_indices: [6],
+        source_offsets: { start: 20, end: 40 },
+        thread_id: "thread-first",
+        updated_at: now,
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+      [
+        {
+          created_at: now,
+          document_id: "doc-1",
+          id: "anchor-first-late",
+          message_id: "human-first-late",
+          pages: [],
+          selected_text: "late first selected text",
+          sentence_indices: [6],
+          source_offsets: { start: 20, end: 40 },
+          thread_id: "thread-first",
+          updated_at: now,
+        },
+      ],
+    ),
+  );
+});
+
+test("first-submit anchor remains authorized when stop is called after stream completion before route commit", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
+  const releaseThreadNavigation = createDeferred<void>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: string[] = [];
+  let anchorRequests = 0;
+  let threadNavigationPromise: Promise<unknown> | null = null;
+  let threadNavigationRequested = false;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 5, rects: [] }],
+      sentence_indices: [8],
+      source_offsets: { start: 30, end: 50 },
+      text: "post-stream pending selected text",
+    },
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({
+    capture,
+    initialData,
+    onChatThreadNavigation: (nextThreadId, commit) => {
+      if (nextThreadId !== "thread-first") {
+        return commit(nextThreadId);
+      }
+
+      threadNavigationRequested = true;
+      threadNavigationPromise = releaseThreadNavigation.promise.then(() =>
+        commit(nextThreadId),
+      );
+      return threadNavigationPromise;
+    },
+    queryClient,
+  });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-post-stream-stop", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(threadNavigationRequested, true);
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(anchorRequests, 1);
+    assert.deepEqual(streamRequests, [
+      "/api/v1/chat/threads/thread-first/runs/stream",
+    ]);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+
+  await act(async () => {
+    capture.runtimeControls?.stop();
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first-post-stream-stop",
+        message_id: "human-first-post-stream-stop",
+        pages: [],
+        selected_text: "post-stream pending selected text",
+        sentence_indices: [8],
+        source_offsets: { start: 30, end: 50 },
+        thread_id: "thread-first",
+        updated_at: now,
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+      [
+        {
+          created_at: now,
+          document_id: "doc-1",
+          id: "anchor-first-post-stream-stop",
+          message_id: "human-first-post-stream-stop",
+          pages: [],
+          selected_text: "post-stream pending selected text",
+          sentence_indices: [8],
+          source_offsets: { start: 30, end: 50 },
+          thread_id: "thread-first",
+          updated_at: now,
+        },
+      ],
+    ),
+  );
+
+  await act(async () => {
+    releaseThreadNavigation.resolve();
+    await threadNavigationPromise;
+  });
+});
+
+test("first-submit anchor resolves after later concrete submit when first stream completed", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: string[] = [];
+  let anchorRequests = 0;
+  const context: ChatRunContext = {
+    ...runContext("project-1"),
+    selection: {
+      document_id: "doc-1",
+      pages: [{ page_index: 4, rects: [] }],
+      sentence_indices: [7],
+      source_offsets: { start: 25, end: 45 },
+      text: "pending first selected text",
+    },
+  };
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return emptyUiStream();
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({ capture, initialData, queryClient });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-first-pending", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(anchorRequests, 1);
+    assert.equal(streamRequests.length, 1);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+
+  await act(async () => {
+    capture.runtimeControls?.submit(
+      humanMessage("human-concrete", "concrete prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(streamRequests.length, 2);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first-pending", "human-concrete"],
+    );
+  });
+  assert.equal(
+    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+    undefined,
+  );
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json({
+        created_at: now,
+        document_id: "doc-1",
+        id: "anchor-first-pending",
+        message_id: "human-first-pending",
+        pages: [],
+        selected_text: "pending first selected text",
+        sentence_indices: [7],
+        source_offsets: { start: 25, end: 45 },
+        thread_id: "thread-first",
+        updated_at: now,
+      }),
+    );
+    await anchorResponse.promise;
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
+      [
+        {
+          created_at: now,
+          document_id: "doc-1",
+          id: "anchor-first-pending",
+          message_id: "human-first-pending",
+          pages: [],
+          selected_text: "pending first selected text",
+          sentence_indices: [7],
+          source_offsets: { start: 25, end: 45 },
+          thread_id: "thread-first",
+          updated_at: now,
+        },
+      ],
+    ),
+  );
 });
 
 test("submit with a PDF selection caches a chat anchor that resolves after the stream finishes", async (t) => {

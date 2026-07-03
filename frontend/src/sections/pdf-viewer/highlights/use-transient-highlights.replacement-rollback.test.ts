@@ -1,7 +1,7 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createElement } from "react";
 import { render } from "@testing-library/react";
 
@@ -38,6 +38,18 @@ function viewerStateFixture(documentId: string): ViewerState {
       }),
     },
   };
+}
+
+function captureConsoleError(t: TestContext): unknown[][] {
+  const originalConsoleError = console.error;
+  const calls: unknown[][] = [];
+  console.error = (...args: unknown[]) => {
+    calls.push(args);
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  return calls;
 }
 
 function renderTransientHighlights({
@@ -105,7 +117,7 @@ test("expanded selection replacement commits exactly the requested transient set
     ],
   );
   assert.deepEqual(
-    controls.highlightRefs.current[documentId]?.map((ref) => ref.id),
+    controls.getTransientHighlightRefs(documentId).map((ref) => ref.id),
     createdAnnotations.map((entry) => entry.annotation.id),
   );
 });
@@ -154,7 +166,7 @@ test("expanded selection highlights roll back successful creates after a later c
       pageIndex: 1,
     },
   ]);
-  assert.equal(controls.highlightRefs.current[documentId], undefined);
+  assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
 });
 
 test("expanded selection highlights roll back successful creates before rethrowing create errors", () => {
@@ -205,7 +217,7 @@ test("expanded selection highlights roll back successful creates before rethrowi
       pageIndex: 0,
     },
   ]);
-  assert.equal(controls.highlightRefs.current[documentId], undefined);
+  assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
 });
 
 test("replacement rollback throws and keeps inventory truthful when cleanup purge is refused", () => {
@@ -250,7 +262,64 @@ test("replacement rollback throws and keeps inventory truthful when cleanup purg
     },
   ]);
   assert.deepEqual(
-    controls.highlightRefs.current[documentId]?.map((ref) => ref.id),
+    controls.getTransientHighlightRefs(documentId).map((ref) => ref.id),
     [createdAnnotations[0].annotation.id],
   );
+});
+
+test("replacement rollback throws and keeps inventory truthful when cleanup purge throws", (t) => {
+  const documentId = "backend-doc";
+  const purgeError = new Error("purge failed");
+  const consoleErrors = captureConsoleError(t);
+  const createdAnnotations: CreatedAnnotation[] = [];
+  const purgedAnnotations: PurgedAnnotation[] = [];
+  const controls = renderTransientHighlights({
+    createAnnotation: (targetDocumentId, pageIndex, annotation) => {
+      createdAnnotations.push({
+        annotation: annotation as { id?: string },
+        documentId: targetDocumentId,
+        pageIndex,
+      });
+      return createdAnnotations.length === 1;
+    },
+    documentId,
+    purgeAnnotation: (targetDocumentId, pageIndex, annotationId) => {
+      purgedAnnotations.push({
+        annotationId,
+        documentId: targetDocumentId,
+        pageIndex,
+      });
+      throw purgeError;
+    },
+  });
+
+  assert.throws(
+    () =>
+      controls.highlightOpenDocumentRegions(documentId, [
+        { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+      ]),
+    /PDF annotations are still initializing/,
+  );
+
+  assert.equal(createdAnnotations.length, 2);
+  assert.deepEqual(purgedAnnotations, [
+    {
+      annotationId: createdAnnotations[0].annotation.id,
+      documentId,
+      pageIndex: 0,
+    },
+  ]);
+  assert.deepEqual(
+    controls.getTransientHighlightRefs(documentId).map((ref) => ref.id),
+    [createdAnnotations[0].annotation.id],
+  );
+  assert.equal(consoleErrors.length, 1);
+  assert.equal(consoleErrors[0][0], "Failed to roll back transient highlights");
+  const loggedError = consoleErrors[0][1] as {
+    error_message?: string;
+    error_name?: string;
+  };
+  assert.equal(loggedError.error_message, purgeError.message);
+  assert.equal(loggedError.error_name, purgeError.name);
 });

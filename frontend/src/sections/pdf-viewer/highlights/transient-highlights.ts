@@ -32,10 +32,9 @@ export interface TransientHighlightAnnotation {
   };
 }
 
-export interface TransientHighlightBuildResult {
+export interface DesiredTransientHighlight {
   pageIndex: number;
   annotation: TransientHighlightAnnotation;
-  ref: ViewerHighlightAnnotationRef;
 }
 
 interface BuildTransientHighlightOptions {
@@ -65,7 +64,7 @@ function buildTransientHighlightAnnotation({
   pageIndex,
   rect,
   segmentRects,
-}: TransientHighlightAnnotationInput): TransientHighlightBuildResult {
+}: TransientHighlightAnnotationInput): DesiredTransientHighlight {
   const id = createTransientHighlightId(idFactory);
   const annotation: TransientHighlightAnnotation = {
     id,
@@ -86,20 +85,13 @@ function buildTransientHighlightAnnotation({
   return {
     pageIndex,
     annotation,
-    ref: {
-      id,
-      pageIndex,
-      rect,
-      segmentRects,
-      contents,
-    },
   };
 }
 
 export function buildTransientHighlightsFromRegions(
   regions: readonly DrawableHighlightRegion[],
   options: BuildTransientHighlightOptions,
-): TransientHighlightBuildResult[] {
+): DesiredTransientHighlight[] {
   const grouped = new Map<number, HighlightRect[]>();
   regions.forEach((region) => {
     const existing = grouped.get(region.page_index) ?? [];
@@ -107,7 +99,7 @@ export function buildTransientHighlightsFromRegions(
     grouped.set(region.page_index, existing);
   });
 
-  const highlights: TransientHighlightBuildResult[] = [];
+  const highlights: DesiredTransientHighlight[] = [];
   grouped.forEach((segmentRects, pageIndex) => {
     const rect = unionHighlightRects(segmentRects);
     if (!rect) {
@@ -126,15 +118,14 @@ export function buildTransientHighlightsFromRegions(
   return highlights;
 }
 
-export function buildRestoredTransientHighlight(
-  ref: ViewerHighlightAnnotationRef,
-  options: { idFactory?: () => string } = {},
-): TransientHighlightBuildResult {
-  return buildTransientHighlightAnnotation({
-    contents: ref.contents,
-    idFactory: options.idFactory,
-    pageIndex: ref.pageIndex,
-    rect: ref.rect,
-    segmentRects: ref.segmentRects,
-  });
+export function transientHighlightRefFor(
+  highlight: DesiredTransientHighlight,
+): ViewerHighlightAnnotationRef {
+  return {
+    id: highlight.annotation.id,
+    pageIndex: highlight.pageIndex,
+    rect: highlight.annotation.rect,
+    segmentRects: highlight.annotation.segmentRects,
+    contents: highlight.annotation.contents,
+  };
 }

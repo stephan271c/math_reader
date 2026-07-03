@@ -4,11 +4,9 @@ import { PdfAnnotationSubtype } from "@embedpdf/models";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
 import {
-  buildRestoredTransientHighlight,
   buildTransientHighlightsFromRegions,
   TRANSIENT_HIGHLIGHT_CONTENTS,
 } from "@/sections/pdf-viewer/highlights/transient-highlights";
-import type { ViewerHighlightAnnotationRef } from "./types";
 
 function sequenceIdFactory(...ids: string[]): () => string {
   let index = 0;
@@ -56,16 +54,6 @@ test("transient region highlights group by first-seen page order and build the f
         transient: true,
       },
     },
-    ref: {
-      id: "math-reader-highlight-first",
-      pageIndex: 2,
-      rect: { origin: { x: 10, y: 5 }, size: { width: 20, height: 30 } },
-      segmentRects: [
-        { origin: { x: 10, y: 10 }, size: { width: 10, height: 20 } },
-        { origin: { x: 15, y: 5 }, size: { width: 15, height: 30 } },
-      ],
-      contents: "Math Reader highlight",
-    },
   });
   assert.deepEqual(highlights[1]?.annotation.custom, {
     source: "math-reader-highlight",
@@ -80,40 +68,4 @@ test("transient region highlights return empty results for no drawable regions",
   });
 
   assert.deepEqual(highlights, []);
-});
-
-test("restored transient highlights preserve contents while generating fresh ids", () => {
-  const ref: ViewerHighlightAnnotationRef = {
-    id: "math-reader-highlight-old",
-    pageIndex: 3,
-    rect: { origin: { x: 1, y: 2 }, size: { width: 30, height: 40 } },
-    segmentRects: [
-      { origin: { x: 1, y: 2 }, size: { width: 10, height: 12 } },
-      { origin: { x: 20, y: 22 }, size: { width: 11, height: 20 } },
-    ],
-    contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
-  };
-
-  const restored = buildRestoredTransientHighlight(ref, {
-    idFactory: sequenceIdFactory("new"),
-  });
-
-  assert.notEqual(restored.ref.id, ref.id);
-  assert.equal(restored.ref.id, "math-reader-highlight-new");
-  assert.equal(restored.ref.contents, "Math Reader expanded selection");
-  assert.deepEqual(restored.annotation, {
-    id: "math-reader-highlight-new",
-    type: PdfAnnotationSubtype.HIGHLIGHT,
-    pageIndex: 3,
-    rect: ref.rect,
-    segmentRects: ref.segmentRects,
-    opacity: 0.32,
-    strokeColor: "#f59e0b",
-    contents: "Math Reader expanded selection",
-    author: "Math Reader",
-    custom: {
-      source: "math-reader-highlight",
-      transient: true,
-    },
-  });
 });

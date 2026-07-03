@@ -6,10 +6,10 @@ import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import {
-  buildRestoredTransientHighlight,
   buildTransientHighlightsFromRegions,
   TRANSIENT_HIGHLIGHT_CONTENTS,
-  type TransientHighlightBuildResult,
+  transientHighlightRefFor,
+  type DesiredTransientHighlight,
 } from "./transient-highlights";
 import type {
   ClearDocumentHighlightsTarget,
@@ -39,7 +39,7 @@ export type ReplaceDocumentHighlights = (
 ) => boolean;
 
 type DocumentTransientHighlightState = {
-  desired: TransientHighlightBuildResult[];
+  desired: DesiredTransientHighlight[];
   appliedRefs: ViewerHighlightAnnotationRef[];
 };
 
@@ -47,33 +47,28 @@ function pdfAnnotationsInitializingError(): Error {
   return new Error("PDF annotations are still initializing.");
 }
 
-function isTrackedHighlightRef(
-  refsByDocument: Record<string, ViewerHighlightAnnotationRef[]>,
-  documentId: string,
-  annotationId: string,
-): boolean {
-  return Boolean(
-    refsByDocument[documentId]?.some((ref) => ref.id === annotationId),
-  );
+function desiredHighlightsForRefs(
+  desired: DesiredTransientHighlight[],
+  refs: ViewerHighlightAnnotationRef[],
+): DesiredTransientHighlight[] {
+  const refIds = new Set(refs.map((ref) => ref.id));
+  return desired.filter((highlight) => refIds.has(highlight.annotation.id));
 }
 
-function removeTrackedHighlightRef(
-  refsByDocument: Record<string, ViewerHighlightAnnotationRef[]>,
-  documentId: string,
-  annotationId: string,
-): void {
-  const refs = refsByDocument[documentId];
-  if (!refs?.length) {
-    delete refsByDocument[documentId];
-    return;
-  }
-
-  const remainingRefs = refs.filter((ref) => ref.id !== annotationId);
-  if (remainingRefs.length) {
-    refsByDocument[documentId] = remainingRefs;
-  } else {
-    delete refsByDocument[documentId];
-  }
+function cloneHighlightRef(
+  ref: ViewerHighlightAnnotationRef,
+): ViewerHighlightAnnotationRef {
+  return {
+    ...ref,
+    rect: {
+      origin: { ...ref.rect.origin },
+      size: { ...ref.rect.size },
+    },
+    segmentRects: ref.segmentRects.map((rect) => ({
+      origin: { ...rect.origin },
+      size: { ...rect.size },
+    })),
+  };
 }
 
 export function useTransientHighlights({
@@ -84,32 +79,18 @@ export function useTransientHighlights({
   const documentHighlightStates = useRef<
     Record<string, DocumentTransientHighlightState>
   >({});
-  const highlightRefs = useRef<Record<string, ViewerHighlightAnnotationRef[]>>(
-    {},
-  );
 
   const commitDocumentHighlightState = useCallback(
-    (
-      documentId: string,
-      state: DocumentTransientHighlightState | null,
-    ) => {
+    (documentId: string, state: DocumentTransientHighlightState | null) => {
       if (!state || (!state.desired.length && !state.appliedRefs.length)) {
         delete documentHighlightStates.current[documentId];
-        delete highlightRefs.current[documentId];
         return;
       }
 
-      const appliedRefs = [...state.appliedRefs];
       documentHighlightStates.current[documentId] = {
         desired: [...state.desired],
-        appliedRefs,
+        appliedRefs: state.appliedRefs.map(cloneHighlightRef),
       };
-
-      if (appliedRefs.length) {
-        highlightRefs.current[documentId] = appliedRefs;
-      } else {
-        delete highlightRefs.current[documentId];
-      }
     },
     [],
   );
@@ -117,64 +98,38 @@ export function useTransientHighlights({
   const documentHighlightStateFor = useCallback(
     (documentId: string): DocumentTransientHighlightState => {
       const existingState = documentHighlightStates.current[documentId];
-      const appliedRefs =
-        highlightRefs.current[documentId] ?? existingState?.appliedRefs ?? [];
       return {
         desired: [...(existingState?.desired ?? [])],
-        appliedRefs: [...appliedRefs],
+        appliedRefs: existingState?.appliedRefs.map(cloneHighlightRef) ?? [],
       };
     },
     [],
   );
 
-  const addAppliedHighlightRef = useCallback(
-    (documentId: string, ref: ViewerHighlightAnnotationRef) => {
-      const currentState = documentHighlightStateFor(documentId);
-      commitDocumentHighlightState(documentId, {
-        desired: currentState.desired,
-        appliedRefs: [...currentState.appliedRefs, ref],
-      });
-    },
-    [commitDocumentHighlightState, documentHighlightStateFor],
+  const getTransientHighlightRefs = useCallback(
+    (viewerDocumentId: string): ViewerHighlightAnnotationRef[] =>
+      documentHighlightStateFor(viewerDocumentId).appliedRefs.map(
+        cloneHighlightRef,
+      ),
+    [documentHighlightStateFor],
   );
 
-  const removeAppliedHighlightRef = useCallback(
-    (documentId: string, annotationId: string) => {
-      const currentState = documentHighlightStateFor(documentId);
-      removeTrackedHighlightRef(highlightRefs.current, documentId, annotationId);
-
-      commitDocumentHighlightState(documentId, {
-        desired: currentState.desired,
-        appliedRefs: currentState.appliedRefs.filter(
-          (ref) => ref.id !== annotationId,
-        ),
-      });
-    },
-    [commitDocumentHighlightState, documentHighlightStateFor],
-  );
-
-  const createTrackedTransientHighlight = useCallback(
-    (
-      viewerDocumentId: string,
-      pageIndex: number,
-      annotation: unknown,
-      ref: ViewerHighlightAnnotationRef,
-    ) => {
+  const createTransientHighlight = useCallback(
+    (viewerDocumentId: string, highlight: DesiredTransientHighlight) => {
       const created = annotationPort.createAnnotation(
         viewerDocumentId,
-        pageIndex,
-        annotation,
+        highlight.pageIndex,
+        highlight.annotation,
       );
       if (!created) {
-        return false;
+        return null;
       }
-      addAppliedHighlightRef(viewerDocumentId, ref);
-      return true;
+      return transientHighlightRefFor(highlight);
     },
-    [addAppliedHighlightRef, annotationPort],
+    [annotationPort],
   );
 
-  const purgeAndUntrackHighlightRef = useCallback(
+  const purgeHighlightRef = useCallback(
     (viewerDocumentId: string, ref: ViewerHighlightAnnotationRef) => {
       const purged = annotationPort.purgeAnnotation(
         viewerDocumentId,
@@ -184,17 +139,15 @@ export function useTransientHighlights({
       if (!purged) {
         return false;
       }
-      removeAppliedHighlightRef(viewerDocumentId, ref.id);
       return true;
     },
-    [annotationPort, removeAppliedHighlightRef],
+    [annotationPort],
   );
 
   const clearDocumentHighlights = useCallback(
     (target: ClearDocumentHighlightsTarget) => {
       const allDocumentIds = new Set([
         ...Object.keys(documentHighlightStates.current),
-        ...Object.keys(highlightRefs.current),
       ]);
       const documentIds =
         target.type === "all"
@@ -209,7 +162,9 @@ export function useTransientHighlights({
       let hasRejectedPurge = false;
 
       for (const id of documentIds) {
-        const refs = documentHighlightStateFor(id).appliedRefs;
+        const currentState = documentHighlightStateFor(id);
+        let remainingRefs = currentState.appliedRefs;
+        const refs = currentState.appliedRefs;
         if (!refs.length) {
           commitDocumentHighlightState(id, null);
           continue;
@@ -217,10 +172,14 @@ export function useTransientHighlights({
 
         for (const ref of refs) {
           try {
-            const purged = purgeAndUntrackHighlightRef(id, ref);
+            const purged = purgeHighlightRef(id, ref);
             if (!purged) {
               hasRejectedPurge = true;
+              continue;
             }
+            remainingRefs = remainingRefs.filter(
+              (remainingRef) => remainingRef.id !== ref.id,
+            );
           } catch (error) {
             if (!hasPurgeError) {
               firstPurgeError = error;
@@ -229,8 +188,16 @@ export function useTransientHighlights({
           }
         }
 
-        if (!documentHighlightStateFor(id).appliedRefs.length) {
+        if (!remainingRefs.length) {
           commitDocumentHighlightState(id, null);
+        } else {
+          commitDocumentHighlightState(id, {
+            desired: desiredHighlightsForRefs(
+              currentState.desired,
+              remainingRefs,
+            ),
+            appliedRefs: remainingRefs,
+          });
         }
       }
 
@@ -242,41 +209,74 @@ export function useTransientHighlights({
     [
       commitDocumentHighlightState,
       documentHighlightStateFor,
-      purgeAndUntrackHighlightRef,
+      purgeHighlightRef,
       viewerIdentity,
     ],
   );
 
   const restoreDocumentHighlights = useCallback(
-    (documentId: string, refs: ViewerHighlightAnnotationRef[]) => {
-      if (!refs.length) return;
+    (documentId: string, suspendedState: DocumentTransientHighlightState) => {
+      if (!suspendedState.desired.length) return;
 
-      for (const ref of refs) {
-        if (isTrackedHighlightRef(highlightRefs.current, documentId, ref.id)) {
+      const currentState = documentHighlightStateFor(documentId);
+      const suspendedDesiredIds = new Set(
+        suspendedState.desired.map((highlight) => highlight.annotation.id),
+      );
+      const restoredRefsById = new Map<string, ViewerHighlightAnnotationRef>(
+        currentState.appliedRefs
+          .filter((ref) => suspendedDesiredIds.has(ref.id))
+          .map((ref): [string, ViewerHighlightAnnotationRef] => [ref.id, ref]),
+      );
+      const restoredRefs = () =>
+        suspendedState.desired.flatMap((highlight) => {
+          const ref = restoredRefsById.get(highlight.annotation.id);
+          return ref ? [ref] : [];
+        });
+      const commitRestoredRefs = () => {
+        const refs = restoredRefs();
+        commitDocumentHighlightState(documentId, {
+          desired: desiredHighlightsForRefs(suspendedState.desired, refs),
+          appliedRefs: refs,
+        });
+      };
+
+      for (const highlight of suspendedState.desired) {
+        const existingRef = restoredRefsById.get(highlight.annotation.id);
+        if (existingRef) {
           continue;
         }
 
-        const highlight = buildRestoredTransientHighlight(ref);
-        const created = createTrackedTransientHighlight(
-          documentId,
-          highlight.pageIndex,
-          highlight.annotation,
-          highlight.ref,
-        );
+        let created: ViewerHighlightAnnotationRef | null;
+        try {
+          created = createTransientHighlight(documentId, highlight);
+        } catch (error) {
+          commitRestoredRefs();
+          throw error;
+        }
         if (!created) {
+          commitRestoredRefs();
           throw pdfAnnotationsInitializingError();
         }
+        restoredRefsById.set(created.id, created);
       }
+
+      commitDocumentHighlightState(documentId, {
+        desired: suspendedState.desired,
+        appliedRefs: restoredRefs(),
+      });
     },
-    [createTrackedTransientHighlight],
+    [
+      commitDocumentHighlightState,
+      createTransientHighlight,
+      documentHighlightStateFor,
+    ],
   );
 
   const withTransientHighlightsSuspended =
     useCallback<WithTransientHighlightsSuspended>(
       async ({ isCurrent, run, viewerDocumentId }) => {
         const suspendedState = documentHighlightStateFor(viewerDocumentId);
-        const transientRefs = suspendedState.appliedRefs;
-        if (!transientRefs.length) {
+        if (!suspendedState.appliedRefs.length) {
           return await run();
         }
 
@@ -296,7 +296,7 @@ export function useTransientHighlights({
         } finally {
           if (isCurrent()) {
             try {
-              restoreDocumentHighlights(viewerDocumentId, transientRefs);
+              restoreDocumentHighlights(viewerDocumentId, suspendedState);
             } catch (error) {
               if (!hasPrimaryError) {
                 throw error;
@@ -318,13 +318,18 @@ export function useTransientHighlights({
       let firstPurgeError: unknown = null;
       let hasPurgeError = false;
       let hasRejectedPurge = false;
+      let remainingRefs = refs;
 
       for (const ref of refs) {
         try {
-          const purged = purgeAndUntrackHighlightRef(documentId, ref);
+          const purged = purgeHighlightRef(documentId, ref);
           if (!purged) {
             hasRejectedPurge = true;
+            continue;
           }
+          remainingRefs = remainingRefs.filter(
+            (remainingRef) => remainingRef.id !== ref.id,
+          );
         } catch (error) {
           if (!hasPurgeError) {
             firstPurgeError = error;
@@ -334,69 +339,84 @@ export function useTransientHighlights({
       }
 
       if (hasPurgeError) {
-        throw firstPurgeError;
+        return {
+          error: firstPurgeError,
+          remainingRefs,
+          rolledBack: false,
+        };
       }
-      return !hasRejectedPurge;
+      return {
+        error: null,
+        remainingRefs,
+        rolledBack: !hasRejectedPurge,
+      };
     },
-    [purgeAndUntrackHighlightRef],
+    [purgeHighlightRef],
   );
 
   const applyDesiredDocumentHighlights = useCallback(
-    (documentId: string, desired: TransientHighlightBuildResult[]) => {
+    (documentId: string, desired: DesiredTransientHighlight[]) => {
       const createdRefs: ViewerHighlightAnnotationRef[] = [];
-      for (const { pageIndex, annotation, ref } of desired) {
-        let created: boolean;
+      const commitRemainingCreatedRefs = (
+        remainingRefs: ViewerHighlightAnnotationRef[],
+      ) => {
+        commitDocumentHighlightState(documentId, {
+          desired: desiredHighlightsForRefs(desired, remainingRefs),
+          appliedRefs: remainingRefs,
+        });
+      };
+
+      for (const highlight of desired) {
+        let created: ViewerHighlightAnnotationRef | null;
         try {
-          created = createTrackedTransientHighlight(
-            documentId,
-            pageIndex,
-            annotation,
-            ref,
-          );
+          created = createTransientHighlight(documentId, highlight);
         } catch (error) {
-          try {
-            const rolledBack = rollbackCreatedReplacementHighlights(
-              documentId,
-              createdRefs,
-            );
-            if (!rolledBack) {
-              logApiError(
-                "Failed to roll back transient highlights",
-                pdfAnnotationsInitializingError(),
-              );
-            }
-          } catch (rollbackError) {
+          const rollback = rollbackCreatedReplacementHighlights(
+            documentId,
+            createdRefs,
+          );
+          if (!rollback.rolledBack) {
+            commitRemainingCreatedRefs(rollback.remainingRefs);
             logApiError(
               "Failed to roll back transient highlights",
-              rollbackError,
+              rollback.error ?? pdfAnnotationsInitializingError(),
             );
+          } else {
+            commitDocumentHighlightState(documentId, null);
           }
           throw error;
         }
 
         if (!created) {
-          const rolledBack = rollbackCreatedReplacementHighlights(
+          const rollback = rollbackCreatedReplacementHighlights(
             documentId,
             createdRefs,
           );
-          if (!rolledBack) {
+          if (!rollback.rolledBack) {
+            commitRemainingCreatedRefs(rollback.remainingRefs);
+            if (rollback.error) {
+              logApiError(
+                "Failed to roll back transient highlights",
+                rollback.error,
+              );
+            }
             throw pdfAnnotationsInitializingError();
           }
           commitDocumentHighlightState(documentId, null);
           return false;
         }
-        createdRefs.push(ref);
+        createdRefs.push(created);
       }
 
       commitDocumentHighlightState(documentId, {
         desired,
-        appliedRefs: desired.map((highlight) => highlight.ref),
+        appliedRefs: createdRefs,
       });
       return true;
     },
     [
       commitDocumentHighlightState,
-      createTrackedTransientHighlight,
+      createTransientHighlight,
       rollbackCreatedReplacementHighlights,
     ],
   );
@@ -438,12 +458,13 @@ export function useTransientHighlights({
 
   const clearHighlightState = useCallback(() => {
     documentHighlightStates.current = {};
-    highlightRefs.current = {};
   }, []);
 
   useEffect(() => {
     const openDocumentIds = new Set(viewerState.openDocumentIds);
-    for (const viewerDocumentId of Object.keys(highlightRefs.current)) {
+    for (const viewerDocumentId of Object.keys(
+      documentHighlightStates.current,
+    )) {
       if (!openDocumentIds.has(viewerDocumentId)) {
         clearDocumentHighlights({
           type: "viewer",
@@ -458,8 +479,8 @@ export function useTransientHighlights({
   return {
     clearDocumentHighlights,
     clearHighlightState,
+    getTransientHighlightRefs,
     highlightOpenDocumentRegions,
-    highlightRefs,
     replaceDocumentHighlights,
     withTransientHighlightsSuspended,
   };

@@ -74,10 +74,25 @@ type FirstThreadDraft = {
   scope: NoThreadChatRunScope;
 };
 
-type CurrentFirstThreadConcreteScope = {
+type FirstThreadAnchorOwner = {
   requestId: string;
   scope: ThreadChatRunScope;
 };
+
+type ChatRunStopDisposition =
+  | {
+      controller: AbortController;
+      kind: "first-submit-stream";
+      requestId: string;
+      restoreText: string;
+      scope: ThreadChatRunScope;
+    }
+  | {
+      controller: AbortController;
+      kind: "concrete-thread-submit";
+      restoreText: string;
+      scope: ThreadChatRunScope;
+    };
 
 const EMPTY_MESSAGES: Message[] = [];
 
@@ -102,39 +117,26 @@ export function useChatActions({
   const firstThreadDraftRef = useLatestRef(firstThreadDraft);
   const currentFirstThreadRequestIdRef = useRef<string | null>(null);
   const firstThreadCreateControllerRef = useRef<AbortController | null>(null);
-  const currentFirstThreadConcreteScopeRef =
-    useRef<CurrentFirstThreadConcreteScope | null>(null);
+  const firstThreadAnchorOwnerRef = useRef<FirstThreadAnchorOwner | null>(null);
   const firstThreadRequestSequenceRef = useRef(0);
   const firstThreadSubmittedTextRef = useRef<string | null>(null);
+  const activeRunStopDispositionRef = useRef<ChatRunStopDisposition | null>(
+    null,
+  );
   const lastSentPdfContextByThread = useRef<
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
   const {
     activeRun,
+    abortRun,
     abortCurrentRunUnlessScope,
-    abortRunForScope,
     failRun,
     finishRun,
     isRunCurrent,
     startRun,
     visibleRun,
   } = useActiveChatRun({ visibleScope });
-  const { createAnchorForSubmittedMessage } = useChatAnchorActions({
-    isSubmittedScopeCurrent: (scope) => {
-      if (sameChatRunScope(visibleScopeRef.current, scope)) {
-        return true;
-      }
-
-      const currentFirstThreadScope = currentFirstThreadConcreteScopeRef.current;
-      return (
-        currentFirstThreadScope !== null &&
-        currentFirstThreadRequestIdRef.current ===
-          currentFirstThreadScope.requestId &&
-        sameChatRunScope(currentFirstThreadScope.scope, scope)
-      );
-    },
-    visibleScope,
-  });
+  const { createAnchorForSubmittedMessage } = useChatAnchorActions();
 
   const messages = useMemo(() => {
     if (threadId) {
@@ -165,17 +167,44 @@ export function useChatActions({
     (visibleRun !== null && visibleRun.error === null) ||
     (visibleFirstThreadDraft?.isLoading ?? false);
 
+  const clearFirstThreadAnchorOwner = useCallback((requestId: string) => {
+    if (firstThreadAnchorOwnerRef.current?.requestId === requestId) {
+      firstThreadAnchorOwnerRef.current = null;
+    }
+  }, []);
+
+  const clearFirstSubmitRunOwnership = useCallback(
+    (stoppedRun: ActiveThreadChatRun | null) => {
+      const stopDisposition = activeRunStopDispositionRef.current;
+
+      if (
+        stoppedRun &&
+        stopDisposition?.kind === "first-submit-stream" &&
+        stopDisposition.controller === stoppedRun.controller &&
+        sameChatRunScope(stopDisposition.scope, stoppedRun.scope)
+      ) {
+        clearFirstThreadAnchorOwner(stopDisposition.requestId);
+        activeRunStopDispositionRef.current = null;
+      }
+    },
+    [clearFirstThreadAnchorOwner],
+  );
+
   const clearFirstThreadRequest = useCallback(
-    (requestId: string, { clearDraft }: { clearDraft: boolean }) => {
+    (
+      requestId: string,
+      {
+        clearDraft,
+      }: {
+        clearDraft: boolean;
+      },
+    ) => {
       if (currentFirstThreadRequestIdRef.current !== requestId) {
         return false;
       }
       currentFirstThreadRequestIdRef.current = null;
       firstThreadCreateControllerRef.current?.abort();
       firstThreadCreateControllerRef.current = null;
-      if (currentFirstThreadConcreteScopeRef.current?.requestId === requestId) {
-        currentFirstThreadConcreteScopeRef.current = null;
-      }
       firstThreadSubmittedTextRef.current = null;
       if (clearDraft) {
         setFirstThreadDraft((currentDraft) =>
@@ -197,6 +226,53 @@ export function useChatActions({
     },
     [setThreadId],
   );
+
+  const canHandleVisibleAnchorResult = useCallback(
+    (scope: ThreadChatRunScope) => () =>
+      sameChatRunScope(visibleScopeRef.current, scope),
+    [visibleScopeRef],
+  );
+
+  const canHandleFirstThreadAnchorResult = useCallback(
+    (requestId: string, scope: ThreadChatRunScope) => () => {
+      const firstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
+      return (
+        firstThreadAnchorOwner !== null &&
+        firstThreadAnchorOwner.requestId === requestId &&
+        sameChatRunScope(firstThreadAnchorOwner.scope, scope)
+      );
+    },
+    [],
+  );
+
+  const setConcreteSubmitStopDisposition = useCallback(
+    (run: ActiveThreadChatRun, restoreText: string) => {
+      activeRunStopDispositionRef.current = {
+        controller: run.controller,
+        kind: "concrete-thread-submit",
+        restoreText,
+        scope: run.scope,
+      };
+    },
+    [],
+  );
+
+  const setFirstSubmitStreamStopDisposition = useCallback(
+    (run: ActiveThreadChatRun, requestId: string, restoreText: string) => {
+      activeRunStopDispositionRef.current = {
+        controller: run.controller,
+        kind: "first-submit-stream",
+        requestId,
+        restoreText,
+        scope: run.scope,
+      };
+    },
+    [],
+  );
+
+  const clearActiveRunStopDisposition = useCallback(() => {
+    activeRunStopDispositionRef.current = null;
+  }, []);
 
   const runStream = useCallback(
     async (options: {
@@ -256,15 +332,21 @@ export function useChatActions({
         pdfContextSnapshots.clear();
       }
 
-      abortCurrentRunUnlessScope(currentScope);
+      const stoppedRun = abortCurrentRunUnlessScope(currentScope);
+      clearFirstSubmitRunOwnership(stoppedRun);
 
       const currentDraft = firstThreadDraftRef.current;
-      if (!currentDraft || !sameChatRunScope(currentDraft.scope, cleanupScope)) {
+      if (
+        !currentDraft ||
+        !sameChatRunScope(currentDraft.scope, cleanupScope)
+      ) {
         return;
       }
 
       if (currentFirstThreadRequestIdRef.current === currentDraft.requestId) {
-        clearFirstThreadRequest(currentDraft.requestId, { clearDraft: true });
+        clearFirstThreadRequest(currentDraft.requestId, {
+          clearDraft: true,
+        });
         return;
       }
 
@@ -274,6 +356,7 @@ export function useChatActions({
     };
   }, [
     abortCurrentRunUnlessScope,
+    clearFirstSubmitRunOwnership,
     clearFirstThreadRequest,
     firstThreadDraftRef,
     visibleScope,
@@ -282,21 +365,50 @@ export function useChatActions({
 
   const stop = useCallback(() => {
     const runToStop = visibleRun ?? activeRun;
-    const requestId = currentFirstThreadRequestIdRef.current;
+    if (runToStop) {
+      const stopDisposition = activeRunStopDispositionRef.current;
+      const ownsStopDisposition =
+        stopDisposition?.controller === runToStop.controller &&
+        sameChatRunScope(stopDisposition.scope, runToStop.scope);
 
-    if (runToStop?.stopRestoreText !== undefined) {
-      abortRunForScope(runToStop.scope);
-      if (requestId) {
-        clearFirstThreadRequest(requestId, { clearDraft: true });
-      }
-      onRestoreSubmittedText?.(runToStop.stopRestoreText);
-      if (runToStop.stopNavigatesToNoThread) {
+      if (
+        ownsStopDisposition &&
+        stopDisposition.kind === "first-submit-stream"
+      ) {
+        const stoppedRun = abortRun(runToStop);
+        if (!stoppedRun) {
+          return;
+        }
+        clearFirstSubmitRunOwnership(stoppedRun);
+        clearFirstThreadRequest(stopDisposition.requestId, {
+          clearDraft: true,
+        });
+        onRestoreSubmittedText?.(stopDisposition.restoreText);
         requestThreadNavigation(null);
+        return;
       }
-      return;
+
+      if (
+        ownsStopDisposition &&
+        stopDisposition.kind === "concrete-thread-submit"
+      ) {
+        const stoppedRun = abortRun(runToStop);
+        if (!stoppedRun) {
+          return;
+        }
+        activeRunStopDispositionRef.current = null;
+        onRestoreSubmittedText?.(stopDisposition.restoreText);
+        return;
+      }
+
+      const stoppedRun = abortRun(runToStop);
+      clearFirstSubmitRunOwnership(stoppedRun);
+      if (visibleRun) {
+        return;
+      }
     }
 
-    abortRunForScope(visibleScope);
+    const requestId = currentFirstThreadRequestIdRef.current;
 
     if (!requestId) {
       return;
@@ -312,12 +424,12 @@ export function useChatActions({
     requestThreadNavigation(null);
   }, [
     activeRun,
-    abortRunForScope,
+    abortRun,
+    clearFirstSubmitRunOwnership,
     clearFirstThreadRequest,
     onRestoreSubmittedText,
     requestThreadNavigation,
     visibleRun,
-    visibleScope,
   ]);
 
   const submit = useCallback(
@@ -337,9 +449,9 @@ export function useChatActions({
 
       if (threadId) {
         const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
-        const run = startRun(runScope, {
-          stopRestoreText: submitPlan.trimmedMessage,
-        });
+        const { run, supersededRun } = startRun(runScope);
+        clearFirstSubmitRunOwnership(supersededRun);
+        setConcreteSubmitStopDisposition(run, submitPlan.trimmedMessage);
         patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
           appendOrReplaceHumanMessage(currentMessages, submitPlan.humanMessage),
         );
@@ -350,6 +462,7 @@ export function useChatActions({
           !run.controller.signal.aborted
         ) {
           createAnchorForSubmittedMessage({
+            canHandleResult: canHandleVisibleAnchorResult(run.scope),
             scope: run.scope,
             submitAnchor,
           });
@@ -376,7 +489,9 @@ export function useChatActions({
         threadId: null,
       };
 
-      if (currentFirstThreadRequestIdRef.current !== null) {
+      const previousFirstThreadRequestId =
+        currentFirstThreadRequestIdRef.current;
+      if (previousFirstThreadRequestId !== null) {
         requestThreadNavigation(null);
       }
       firstThreadCreateControllerRef.current?.abort();
@@ -434,24 +549,33 @@ export function useChatActions({
             projectId,
             threadId: thread.id,
           };
-          currentFirstThreadConcreteScopeRef.current = {
+
+          const submittedText = firstThreadSubmittedTextRef.current;
+          const { run: threadRun, supersededRun } = startRun(threadScope);
+          clearFirstSubmitRunOwnership(supersededRun);
+          firstThreadAnchorOwnerRef.current = {
             requestId,
             scope: threadScope,
           };
 
           requestThreadNavigation(thread.id);
-
-          const submittedText = firstThreadSubmittedTextRef.current;
-          const threadRun = startRun(threadScope, {
-            stopNavigatesToNoThread: true,
-            ...(submittedText ? { stopRestoreText: submittedText } : {}),
-          });
+          if (submittedText) {
+            setFirstSubmitStreamStopDisposition(
+              threadRun,
+              requestId,
+              submittedText,
+            );
+          }
           if (
             submitAnchor &&
             isRunCurrent(threadRun) &&
             !threadRun.controller.signal.aborted
           ) {
             createAnchorForSubmittedMessage({
+              canHandleResult: canHandleFirstThreadAnchorResult(
+                requestId,
+                threadScope,
+              ),
               scope: threadScope,
               submitAnchor,
             });
@@ -507,6 +631,9 @@ export function useChatActions({
     },
     [
       apiUrl,
+      canHandleFirstThreadAnchorResult,
+      canHandleVisibleAnchorResult,
+      clearFirstSubmitRunOwnership,
       clearFirstThreadRequest,
       createAnchorForSubmittedMessage,
       isRunCurrent,
@@ -514,6 +641,8 @@ export function useChatActions({
       queryClient,
       requestThreadNavigation,
       runStream,
+      setConcreteSubmitStopDisposition,
+      setFirstSubmitStreamStopDisposition,
       startRun,
       threadId,
       visibleScopeRef,
@@ -526,7 +655,9 @@ export function useChatActions({
 
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
-      const run = startRun(runScope);
+      const { run, supersededRun } = startRun(runScope);
+      clearFirstSubmitRunOwnership(supersededRun);
+      clearActiveRunStopDisposition();
       setThreadMessages(queryClient, apiUrl, threadId, rerunPlan.nextMessages);
       void runStream({
         context,
@@ -548,6 +679,8 @@ export function useChatActions({
       messages,
       projectId,
       queryClient,
+      clearActiveRunStopDisposition,
+      clearFirstSubmitRunOwnership,
       runStream,
       startRun,
       threadId,
@@ -560,7 +693,9 @@ export function useChatActions({
       const editPlan = planEditMessages(messages, humanMessageId, message);
       if (!editPlan) return;
       const runScope: ThreadChatRunScope = { apiUrl, projectId, threadId };
-      const run = startRun(runScope);
+      const { run, supersededRun } = startRun(runScope);
+      clearFirstSubmitRunOwnership(supersededRun);
+      clearActiveRunStopDisposition();
       setThreadMessages(queryClient, apiUrl, threadId, editPlan.nextMessages);
       void runStream({
         context,
@@ -583,6 +718,8 @@ export function useChatActions({
       messages,
       projectId,
       queryClient,
+      clearActiveRunStopDisposition,
+      clearFirstSubmitRunOwnership,
       runStream,
       startRun,
       threadId,

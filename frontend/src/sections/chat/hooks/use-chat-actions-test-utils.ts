@@ -1,12 +1,14 @@
 import { type TestContext } from "node:test";
+import assert from "node:assert/strict";
 import {
   createElement,
+  useCallback,
   useEffect,
   useState,
   type ReactNode,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { useQueryState } from "nuqs";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
@@ -32,6 +34,7 @@ import {
   useChatActions,
   type ChatActions,
 } from "@/sections/chat/hooks/use-chat-actions";
+import { queryKeys } from "@/lib/query-keys";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
@@ -51,6 +54,11 @@ export type RouteControls = {
   setThreadId: (nextThreadId: string | null) => void;
 };
 
+export type ThreadNavigationHandler = (
+  nextThreadId: string | null,
+  commit: (nextThreadId: string | null) => Promise<unknown>,
+) => Promise<unknown>;
+
 export type RuntimeControls = {
   edit: ChatActions["edit"];
   rerun: ChatActions["rerun"];
@@ -62,6 +70,20 @@ export type RuntimeSnapshot = {
   error: Error | null;
   isLoading: boolean;
   messages: Message[];
+};
+
+export type StreamRequestRecord = {
+  path: string;
+  signal: AbortSignal;
+};
+
+export type PublicRuntimeCapture = {
+  currentSearchParams: URLSearchParams;
+  projectControls: ProjectControls | null;
+  restoredTexts: string[];
+  routeControls: RouteControls | null;
+  runtimeControls: RuntimeControls | null;
+  snapshots: RuntimeSnapshot[];
 };
 
 export function createDeferred<T>(): Deferred<T> {
@@ -187,6 +209,39 @@ export function initialWorkspaceData(
   };
 }
 
+function defaultChatSearchParams(
+  overrides: Record<string, string | null | undefined> = {},
+): URLSearchParams {
+  const searchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
+
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value == null) {
+      searchParams.delete(key);
+    } else {
+      searchParams.set(key, value);
+    }
+  }
+
+  return searchParams;
+}
+
+export function createPublicRuntimeCapture(
+  initialSearchParams: URLSearchParams = defaultChatSearchParams(),
+): PublicRuntimeCapture {
+  return {
+    currentSearchParams: new URLSearchParams(initialSearchParams),
+    projectControls: null,
+    restoredTexts: [],
+    routeControls: null,
+    runtimeControls: null,
+    snapshots: [],
+  };
+}
+
 export const currentPdfContextValue: PdfCurrentContextValue = {
   getCurrentPdfContext: () => ({
     currentPdfDocumentId: null,
@@ -234,6 +289,13 @@ export function installFetchMock(
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     return handler(request);
+  };
+}
+
+export function streamRequestRecord(request: Request): StreamRequestRecord {
+  return {
+    path: new URL(request.url).pathname,
+    signal: request.signal,
   };
 }
 
@@ -290,20 +352,29 @@ function RouteProbe({
 
 function ChatActionsProbe({
   onControls,
+  onThreadNavigation,
   onRestoreSubmittedText,
   onSnapshot = () => {},
 }: {
   onControls: (controls: RuntimeControls) => void;
+  onThreadNavigation?: ThreadNavigationHandler;
   onRestoreSubmittedText?: (text: string) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
   const { activeProjectId, apiUrl } = useActiveProject();
   const { setThreadId, threadId } = useWorkspaceRouteState();
+  const setChatThreadId = useCallback(
+    (nextThreadId: string | null) =>
+      onThreadNavigation
+        ? onThreadNavigation(nextThreadId, setThreadId)
+        : setThreadId(nextThreadId),
+    [onThreadNavigation, setThreadId],
+  );
   const chatActions = useChatActions({
     apiUrl,
     onRestoreSubmittedText,
     projectId: activeProjectId,
-    setThreadId,
+    setThreadId: setChatThreadId,
     threadId,
   });
 
@@ -423,10 +494,175 @@ export function createQueryClient(
   return queryClient;
 }
 
+export function renderCapturedRuntime({
+  capture,
+  currentPdfContext = currentPdfContextValue,
+  initialData,
+  initialSearchParams = defaultChatSearchParams(),
+  onChatThreadNavigation,
+  pdfHighlights = pdfHighlightContextValue,
+  queryClient,
+}: {
+  capture: PublicRuntimeCapture;
+  currentPdfContext?: PdfCurrentContextValue;
+  initialData: InitialWorkspaceData;
+  initialSearchParams?: URLSearchParams;
+  onChatThreadNavigation?: ThreadNavigationHandler;
+  pdfHighlights?: PdfViewerHighlightContextValue;
+  queryClient: QueryClient;
+}) {
+  return renderRuntime({
+    currentPdfContext,
+    initialData,
+    initialSearchParams: initialSearchParams.toString(),
+    onProjectControls: (controls) => {
+      capture.projectControls = controls;
+    },
+    onRestoreSubmittedText: (text) => {
+      capture.restoredTexts.push(text);
+    },
+    onRouteControls: (controls) => {
+      capture.routeControls = controls;
+    },
+    onRuntimeControls: (controls) => {
+      capture.runtimeControls = controls;
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      capture.snapshots.push(snapshot);
+    },
+    onChatThreadNavigation,
+    onUrlUpdate: (event) => {
+      capture.currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    pdfHighlights,
+    queryClient,
+  });
+}
+
+export async function waitForRuntimeControls(
+  capture: PublicRuntimeCapture,
+  options: { project?: boolean; route?: boolean } = {},
+): Promise<void> {
+  await waitFor(() => {
+    assert.ok(capture.runtimeControls);
+    if (options.project) {
+      assert.ok(capture.projectControls);
+    }
+    if (options.route) {
+      assert.ok(capture.routeControls);
+    }
+  });
+}
+
+export async function submitFirstMessageAndWaitForPending(
+  capture: PublicRuntimeCapture,
+  message: Message,
+  context: ChatRunContext,
+): Promise<void> {
+  await act(async () => {
+    capture.runtimeControls?.submit(message, context);
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+    assert.deepEqual(
+      capture.snapshots
+        .at(-1)
+        ?.messages.map((snapshotMessage) => snapshotMessage.id),
+      [message.id],
+    );
+  });
+}
+
+export async function switchToThreadAndWaitForMessages(
+  capture: PublicRuntimeCapture,
+  threadId: string,
+  expectedMessageIds: string[],
+): Promise<void> {
+  await act(async () => {
+    capture.routeControls?.setThreadId(threadId);
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), threadId);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      expectedMessageIds,
+    );
+  });
+}
+
+function threadMessageIds(
+  queryClient: QueryClient,
+  threadId: string,
+  cacheApiUrl = apiUrl,
+): string[] | undefined {
+  return queryClient
+    .getQueryData<Message[]>(queryKeys.threadMessages(cacheApiUrl, threadId))
+    ?.map((message) => message.id);
+}
+
+export function assertThreadMessageIds(
+  queryClient: QueryClient,
+  threadId: string,
+  expectedMessageIds: string[],
+  cacheApiUrl = apiUrl,
+): void {
+  assert.deepEqual(
+    threadMessageIds(queryClient, threadId, cacheApiUrl),
+    expectedMessageIds,
+  );
+}
+
+export function assertThreadCacheMissing(
+  queryClient: QueryClient,
+  threadId: string,
+  cacheApiUrl = apiUrl,
+): void {
+  assert.equal(
+    queryClient.getQueryData(queryKeys.threadMessages(cacheApiUrl, threadId)),
+    undefined,
+  );
+}
+
+export function assertProjectThreadAbsent(
+  queryClient: QueryClient,
+  projectId: string,
+  threadId: string,
+  cacheApiUrl = apiUrl,
+): void {
+  const projectThreads = queryClient.getQueryData<ChatThread[]>(
+    queryKeys.projectThreads(cacheApiUrl, projectId),
+  );
+  assert.ok(projectThreads);
+  assert.equal(
+    projectThreads.some((thread) => thread.id === threadId),
+    false,
+  );
+}
+
+export function assertProjectThreadAbsentIfCacheExists(
+  queryClient: QueryClient,
+  projectId: string,
+  threadId: string,
+  cacheApiUrl = apiUrl,
+): void {
+  const projectThreads = queryClient.getQueryData<ChatThread[]>(
+    queryKeys.projectThreads(cacheApiUrl, projectId),
+  );
+  assert.equal(
+    projectThreads?.some((thread) => thread.id === threadId) ?? false,
+    false,
+  );
+}
+
 export function renderRuntime({
   currentPdfContext = currentPdfContextValue,
   initialData,
   initialSearchParams,
+  onChatThreadNavigation,
   onRuntimeControls,
   onRestoreSubmittedText,
   onRuntimeSnapshot,
@@ -439,6 +675,7 @@ export function renderRuntime({
   currentPdfContext?: PdfCurrentContextValue;
   initialData: InitialWorkspaceData;
   initialSearchParams: string;
+  onChatThreadNavigation?: ThreadNavigationHandler;
   onRuntimeControls: (controls: RuntimeControls) => void;
   onRestoreSubmittedText?: (text: string) => void;
   onRuntimeSnapshot?: (snapshot: RuntimeSnapshot) => void;
@@ -465,6 +702,7 @@ export function renderRuntime({
         createElement(RouteProbe, { onControls: onRouteControls }),
         createElement(ChatActionsProbe, {
           onControls: onRuntimeControls,
+          onThreadNavigation: onChatThreadNavigation,
           onRestoreSubmittedText,
           onSnapshot: onRuntimeSnapshot,
         }),
