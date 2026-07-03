@@ -7,7 +7,10 @@ import { ThreadNavigationPane } from "@/sections/navigation/ThreadNavigationPane
 
 type SidebarMode = "threads" | "projects";
 
-export function NavigationSidebar(props: { onNavigate?: () => void }) {
+export function NavigationSidebar(props: {
+  onNavigate?: () => void;
+  onNewThread?: (() => void) | null;
+}) {
   const [mode, setMode] = useState<SidebarMode>("threads");
 
   return (
@@ -15,6 +18,7 @@ export function NavigationSidebar(props: { onNavigate?: () => void }) {
       {mode === "threads" ? (
         <ThreadNavigationPane
           onNavigate={props.onNavigate}
+          onNewThread={props.onNewThread}
           onShowProjects={() => setMode("projects")}
         />
       ) : (

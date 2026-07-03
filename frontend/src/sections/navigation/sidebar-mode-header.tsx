@@ -6,7 +6,7 @@ import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import { Button } from "@/components/ui/button";
 
 interface ThreadsHeaderProps {
-  onNewThread: () => void;
+  onNewThread?: (() => void) | null;
   onShowProjects: () => void;
 }
 
@@ -28,7 +28,8 @@ export function ThreadsHeader(props: ThreadsHeaderProps) {
             variant="ghost"
             size="icon"
             title="New Thread"
-            onClick={props.onNewThread}
+            disabled={!props.onNewThread}
+            onClick={props.onNewThread ?? undefined}
           >
             <SquarePen className="size-4" />
           </Button>

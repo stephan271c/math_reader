@@ -4,7 +4,6 @@ import dynamic from "next/dynamic";
 import { useCallback, useState } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
-import { ChatCommandProvider } from "@/sections/chat/chat-command-context";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
@@ -33,9 +32,13 @@ function PdfViewerCenterLoading() {
   );
 }
 
+type StartNewChatCommand = () => void;
+
 export function ReaderWorkspace() {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
+  const [startNewChatCommand, setStartNewChatCommand] =
+    useState<StartNewChatCommand | null>(null);
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -51,6 +54,13 @@ export function ReaderWorkspace() {
     setOverlayPortalContainer(element);
   }, []);
 
+  const handleStartNewChatCommandChange = useCallback(
+    (command: StartNewChatCommand | null) => {
+      setStartNewChatCommand(() => command);
+    },
+    [],
+  );
+
   return (
     <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
       <div
@@ -62,20 +72,22 @@ export function ReaderWorkspace() {
         )}
         style={workspaceStyle}
       >
-        <ChatCommandProvider>
-          <ReaderWorkspaceShell
-            center={<PdfViewerCenter />}
-            chat={<ChatPanel />}
-            leftPanelCollapsed={leftPanelCollapsed}
-            navigation={<NavigationSidebar />}
-            resizingTarget={resizingTarget}
-            onAdjustLeftPanelWidth={adjustLeftPanelWidth}
-            onAdjustRightPanelWidth={adjustRightPanelWidth}
-            onCollapseNavigation={() => setLeftPanelCollapsed(true)}
-            onExpandNavigation={() => setLeftPanelCollapsed(false)}
-            onStartResize={startResize}
-          />
-        </ChatCommandProvider>
+        <ReaderWorkspaceShell
+          center={<PdfViewerCenter />}
+          chat={
+            <ChatPanel
+              onStartNewChatCommandChange={handleStartNewChatCommandChange}
+            />
+          }
+          leftPanelCollapsed={leftPanelCollapsed}
+          navigation={<NavigationSidebar onNewThread={startNewChatCommand} />}
+          resizingTarget={resizingTarget}
+          onAdjustLeftPanelWidth={adjustLeftPanelWidth}
+          onAdjustRightPanelWidth={adjustRightPanelWidth}
+          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
+          onExpandNavigation={() => setLeftPanelCollapsed(false)}
+          onStartResize={startResize}
+        />
 
         <div ref={setOverlayPortalRef} className="contents" />
       </div>

@@ -12,7 +12,6 @@ import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
 import { ChatComposer } from "@/sections/chat/chat-composer";
-import { useChatCommands } from "@/sections/chat/chat-command-context";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast";
 import { MessageList, ScrollToBottom } from "@/sections/chat/message-list";
@@ -31,15 +30,21 @@ import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlig
 import { useActiveProject } from "@/hooks/use-active-project";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useProjectDocuments } from "@/hooks/use-server-state";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
-export function ChatPanel() {
+interface ChatPanelProps {
+  onStartNewChatCommandChange?: (command: (() => void) | null) => void;
+}
+
+export function ChatPanel({
+  onStartNewChatCommandChange,
+}: ChatPanelProps = {}) {
   const { setThreadId, threadId } = useWorkspaceRouteState();
-  const { registerStartNewChatHandler, startNewChat } = useChatCommands();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -66,12 +71,20 @@ export function ChatPanel() {
   });
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
+  const startNewChatRef = useLatestRef(chatActions.startNewChat);
+  const startNewChatCommand = useCallback(() => {
+    startNewChatRef.current();
+  }, [startNewChatRef]);
   const lastError = useRef<string | undefined>(undefined);
 
-  useEffect(
-    () => registerStartNewChatHandler(chatActions.startNewChat),
-    [chatActions.startNewChat, registerStartNewChatHandler],
-  );
+  useEffect(() => {
+    if (!onStartNewChatCommandChange) {
+      return;
+    }
+
+    onStartNewChatCommandChange(startNewChatCommand);
+    return () => onStartNewChatCommandChange(null);
+  }, [onStartNewChatCommandChange, startNewChatCommand]);
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
     useChatRunContext({ projectId });
@@ -195,7 +208,7 @@ export function ChatPanel() {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
-      <ChatHeader onNewThread={startNewChat} />
+      <ChatHeader onNewThread={startNewChatCommand} />
 
       <MessageList
         chatStarted={chatStarted}

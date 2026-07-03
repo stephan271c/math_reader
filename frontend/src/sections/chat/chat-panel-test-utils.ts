@@ -6,7 +6,6 @@ import NextImage from "next/image";
 import type { DocumentRead } from "@/lib/backend-api";
 import type { PendingSelection } from "@/lib/chat-scope";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import { ChatCommandProvider } from "@/sections/chat/chat-command-context";
 import type { PdfCurrentContextValue } from "@/sections/pdf-viewer/pdf-current-context";
 import type { PdfViewerHighlightContextValue } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { SelectionProvider, useSelection } from "@/providers/selection";
@@ -42,7 +41,7 @@ export function ChatPanelHarness({
       SelectionProvider,
       null,
       createElement(PendingSelectionSeed, { pendingSelection }),
-      createElement(ChatCommandProvider, null, children),
+      children,
     ),
     currentPdfContext,
     initialSearchParams,

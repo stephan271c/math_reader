@@ -17,10 +17,6 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import {
-  ChatCommandProvider,
-  useChatCommands,
-} from "@/sections/chat/chat-command-context";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
@@ -107,18 +103,13 @@ function SidebarHarness({
           null,
           createElement(WorkspaceSyncProbe),
           createElement(
-            ChatCommandProvider,
+            SelectionProvider,
             null,
-            onNewChatCommand
-              ? createElement(NewChatCommandProbe, { onNewChatCommand })
-              : null,
-            createElement(
-              SelectionProvider,
-              null,
-              createElement(PdfViewerProvider, {
-                children: createElement(NavigationSidebar),
+            createElement(PdfViewerProvider, {
+              children: createElement(NavigationSidebar, {
+                onNewThread: onNewChatCommand ?? null,
               }),
-            ),
+            }),
           ),
         ),
         value: searchParams,
@@ -131,22 +122,7 @@ function SidebarHarness({
   });
 }
 
-function NewChatCommandProbe({
-  onNewChatCommand,
-}: {
-  onNewChatCommand: () => void;
-}) {
-  const { registerStartNewChatHandler } = useChatCommands();
-
-  useEffect(
-    () => registerStartNewChatHandler(onNewChatCommand),
-    [onNewChatCommand, registerStartNewChatHandler],
-  );
-
-  return null;
-}
-
-test("sidebar New Thread uses the shared chat command when route is already no-thread", async () => {
+test("sidebar New Thread uses the explicit chat command when route is already no-thread", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData();
   let newChatCommandCount = 0;
@@ -198,6 +174,62 @@ test("sidebar New Thread uses the shared chat command when route is already no-t
     await user.click(await view.findByTitle("New Thread"));
 
     assert.equal(newChatCommandCount, 1);
+    assert.equal(urlUpdateCount, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("sidebar New Thread is disabled when no chat command is available", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const data = initialData();
+  let urlUpdateCount = 0;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json(data.projects);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/documents$/)
+    ) {
+      return Response.json([]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/chat\/threads$/)
+    ) {
+      return Response.json(data.threads);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    const user = userEvent.setup();
+    const view = render(
+      createElement(SidebarHarness, {
+        initialData: data,
+        initialSearchParams: new URLSearchParams({
+          apiUrl: data.apiUrl,
+          assistantId: data.assistantId,
+          projectId: "project-1",
+        }).toString(),
+        onUrlUpdate: () => {
+          urlUpdateCount += 1;
+        },
+      }),
+    );
+
+    const newThreadButton = await view.findByTitle("New Thread");
+    assert.equal(newThreadButton.hasAttribute("disabled"), true);
+
+    await user.click(newThreadButton);
+
     assert.equal(urlUpdateCount, 0);
   } finally {
     globalThis.fetch = originalFetch;
