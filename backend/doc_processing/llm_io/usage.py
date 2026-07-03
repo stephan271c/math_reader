@@ -1,8 +1,8 @@
 """Normalize provider usage and cost metadata for app observability.
 
 The functions in this module accept raw SDK/provider objects at the LLM
-boundary and return JSON-safe telemetry shapes. They preserve unavailable token
-or cost fields as ``None`` rather than inventing estimates.
+boundary and return JSON-safe telemetry shapes. They keep fields as ``None``
+when no provider value or supported derived/calculated value is available.
 """
 
 from __future__ import annotations

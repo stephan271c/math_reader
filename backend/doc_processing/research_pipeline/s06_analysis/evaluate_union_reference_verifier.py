@@ -199,7 +199,7 @@ def _reference_signatures(refs: list[dict[str, Any]], *, origin: str) -> set[str
 def _union_references_for_statement(
     statement: dict[str, Any],
 ) -> tuple[list[Any], int, int, int]:
-    """Append programmatic refs whose comparable signatures are not structured refs."""
+    """Append non-duplicate and no-signature programmatic refs to structured refs."""
 
     structured_refs = [
         deepcopy(ref)

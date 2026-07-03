@@ -1,8 +1,9 @@
 """Validate the statement/reference payloads exchanged with resolution code.
 
 This module owns the resolver-facing shape after extraction has flattened a
-document. It projects only fields the resolver understands and fails loudly for
-malformed reference identities instead of repairing ambiguous upstream payloads.
+document. It projects statement fields to the resolver contract while preserving
+reference provenance/extension fields after validating supported identities.
+Malformed reference identities fail loudly instead of being repaired.
 """
 
 from __future__ import annotations

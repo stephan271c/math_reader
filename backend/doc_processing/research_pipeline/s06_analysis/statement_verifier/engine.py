@@ -1,9 +1,9 @@
 """Orchestrate statement verification and persist the report contract.
 
-The engine reads one gold ``statements.json`` payload plus one model's
-``llm_output`` part files, compares normalized statements in extraction order,
-and writes a JSON report whose status fields distinguish strict pass/fail from
-coverage-only acceptance.
+The engine reads one gold ``statements.json`` payload plus selected
+``llm_output`` part files. When no model is specified, candidate loading recurses
+through all model directories under ``llm_output``. Reports distinguish strict
+pass/fail from coverage-only acceptance.
 """
 
 from __future__ import annotations

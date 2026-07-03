@@ -54,7 +54,7 @@ async def resolve_and_persist_current_pdf_for_payload(
     document_loader: ProjectDocumentLoader,
     fallback: CurrentPdfContext | None = None,
 ) -> CurrentPdfContext:
-    """Apply only explicitly supplied payload fields over prior current-PDF state."""
+    """Apply explicit payload fields and normalize document/page consistency."""
 
     previous = current_pdf_state_from_thread(thread) or fallback or CurrentPdfContext()
     current_page = previous.page

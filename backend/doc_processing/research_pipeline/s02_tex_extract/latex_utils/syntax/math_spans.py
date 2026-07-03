@@ -1,8 +1,8 @@
 """Discover math regions that should be treated as opaque TeX content.
 
-The scanners return merged half-open source spans. They deliberately ignore
-macro definitions and verbatim-like environments so statement discovery does
-not mistake math delimiters inside definitions or literal code for structure.
+High-level scanning returns merged half-open source spans and ignores macro
+definitions and verbatim-like environments. Lower-level scanners honor the
+``ignored_spans`` supplied by their caller.
 """
 
 from __future__ import annotations

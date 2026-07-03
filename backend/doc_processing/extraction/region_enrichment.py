@@ -1,9 +1,9 @@
 """Attach reference resolution and source regions to extracted statements.
 
 Reference resolution owns statement-to-statement and equation target links. This
-module coordinates that resolver with canonical markdown offsets and PDF/line
-regions for statement and proof text after span validation accepts the
-underlying offsets.
+module coordinates that resolver with validation-gated statement offsets and
+best-effort proof offsets/regions derived after a statement boundary is
+accepted.
 """
 
 from __future__ import annotations

@@ -155,7 +155,7 @@ class StatementIndexService:
         document_id: UUID,
         query: str,
     ) -> StatementSearchResult | None:
-        """Search by canonical statement name and return the model-facing shape."""
+        """Search by normalized exact-label lookup and return the model shape."""
 
         record = await self._search_document_statement_record(
             document_id=document_id,

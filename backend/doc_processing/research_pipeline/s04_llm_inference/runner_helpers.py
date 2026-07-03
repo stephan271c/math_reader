@@ -51,7 +51,7 @@ def find_split_files(input_path: Path) -> Iterator[Path]:
 
 
 def find_source_part_files(input_path: Path, source_model: str) -> Iterator[Path]:
-    """Yield extraction part JSON files belonging to the requested source model."""
+    """Yield explicit part JSON files or scanned files for the source model."""
     if input_path.is_file():
         if input_path.suffix.lower() == ".json" and PART_FILE_RE.fullmatch(
             input_path.name

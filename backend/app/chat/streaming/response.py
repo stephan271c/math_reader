@@ -58,7 +58,10 @@ async def stream_chat_response(
     prepared: PreparedChatRun,
     turn_lock: ThreadTurnLock | None = None,
 ) -> AsyncIterator[str]:
-    """Run the agent and emit the complete UI Message Stream lifecycle."""
+    """Run the agent and emit the successful UI Message Stream lifecycle.
+
+    Failures and cancellations propagate after cleanup and observability.
+    """
 
     state = AssistantStreamState()
     correlation: CorrelationSnapshot | None = None

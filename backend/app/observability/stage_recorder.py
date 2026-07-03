@@ -197,10 +197,10 @@ async def run_observed_stage(
     failed_payload: Mapping[str, Any] | None = None,
     exception_statuses: Sequence[ObservedStageExceptionStatus] = (),
 ) -> T:
-    """Emit started/completed/failed events around one pipeline operation.
+    """Emit lifecycle events around one pipeline operation.
 
     The returned value and raised exception are the operation's domain contract;
-    stage statuses are observability labels only.
+    exception policies may record configured statuses instead of ``failed``.
     """
 
     await recorder.record(

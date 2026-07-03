@@ -3,8 +3,9 @@
 
 The policy checked here is deliberately narrow: references like ``Theorem 2.1``
 should target the local statement with that numeric label when exactly one such
-statement exists, and should otherwise keep a null target. Repair mode only
-applies that policy to tracked numeric statement types.
+statement exists, and should otherwise keep a null target. Reference-target
+repairs are scoped to tracked numeric statement types; optional system-number
+canonicalization applies to any numeric author label.
 """
 
 from __future__ import annotations
@@ -161,7 +162,7 @@ def repair_response(
     rewrite_resolvable_targets: bool = False,
     null_unresolvable_targets: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Return a repaired copy, limited to explicitly enabled numeric fixes."""
+    """Return a repaired copy with only explicitly enabled numeric fixes."""
 
     repaired = copy.deepcopy(statements)
     counts: Counter[str] = Counter()

@@ -1,7 +1,8 @@
 """Semantic enrichment helpers for extracted reference dictionaries.
 
-Enrichment annotates copies in place with citation/equation details but does not
-resolve labels to statements; resolution remains a later pipeline boundary.
+Enrichment mutates the supplied reference dictionaries with citation/equation
+details but does not resolve labels to statements; resolution remains a later
+pipeline boundary.
 """
 
 from __future__ import annotations

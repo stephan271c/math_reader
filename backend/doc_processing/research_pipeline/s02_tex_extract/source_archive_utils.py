@@ -4,8 +4,8 @@
 The extractor treats Kaggle/arXiv source submissions as either tarballs or a
 single gzipped payload named with a ``_source.tar.gz`` suffix. Decompressed
 single-file payloads are written as TeX inputs for later filtering. Auxiliary
-compilation is best effort metadata recovery only; statement extraction must be
-able to proceed without compiled labels or bibliography markers.
+compilation subprocesses are best-effort metadata recovery only; callers should
+not depend on compiled labels or bibliography markers.
 """
 
 from __future__ import annotations
@@ -161,7 +161,7 @@ def compile_aux_mappings(
     source_dir: Path,
     tex_files: list[Path],
 ) -> tuple[dict[str, str], dict[str, str], bool, dict[str, Any]]:
-    """Best-effort aux extraction in /tmp; never fails the pipeline."""
+    """Best-effort TeX compilation in /tmp for aux label and citation maps."""
     compile_info: dict[str, Any] = {
         "available": False,
         "engine": None,

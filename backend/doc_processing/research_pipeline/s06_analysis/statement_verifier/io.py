@@ -287,11 +287,11 @@ def load_resolved_reference_data(
     candidates: list[Candidate],
     resolved_report_name: str,
 ) -> tuple[ResolvedReferenceData | None, str | None]:
-    """Load resolved reference artifacts for one model directory.
+    """Load resolved reference artifacts beside one candidate input root.
 
     Returns ``(data, reason)`` where ``data`` is ``None`` when unavailable.
-    Reference analysis intentionally requires a single model directory so
-    resolved statement indices cannot collide across model outputs.
+    Reference analysis intentionally accepts one input root so resolved
+    statement indices cannot collide across separately loaded roots.
     """
     if len(llm_output_dirs) != 1:
         return None, "reference_analysis_requires_single_model_directory"

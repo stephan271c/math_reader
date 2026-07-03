@@ -12,7 +12,11 @@ class Base(DeclarativeBase):
 
 
 class TimestampMixin:
-    """Server-managed creation and update timestamps for mutable ORM records."""
+    """Creation and update timestamps for mutable ORM records.
+
+    ``created_at`` is database-defaulted; ``updated_at`` is initialized by the
+    database and advanced by SQLAlchemy/app writes.
+    """
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
