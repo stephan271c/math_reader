@@ -89,7 +89,7 @@ export function useChatActions({
     finishRun,
     isRunCurrent,
     startRun,
-  } = useActiveChatRun({ visibleScope: routeScope });
+  } = useActiveChatRun();
   const { createAnchorForSubmittedMessage } = useChatAnchorActions();
 
   const requestThreadNavigation = useCallback(
@@ -172,8 +172,9 @@ export function useChatActions({
     [apiUrl, displayThreadId, projectId],
   );
   const displayScopeRef = useLatestRef(displayScope);
+  const shouldFetchMessagesForRoute = Boolean(threadId);
   const messagesQuery = useThreadMessages(apiUrl, displayThreadId ?? "", {
-    enabled: Boolean(displayThreadId),
+    enabled: shouldFetchMessagesForRoute,
   });
   const visibleRun = useMemo(
     () =>
@@ -203,7 +204,7 @@ export function useChatActions({
   const error =
     visibleRun?.error ??
     visibleFirstThreadDraft?.error ??
-    (displayThreadId ? (messagesQuery.error ?? null) : null);
+    (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
   const isLoading =
     (visibleRun !== null && visibleRun.error === null) ||
     (visibleFirstThreadDraft?.isLoading ?? false);

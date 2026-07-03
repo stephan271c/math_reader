@@ -9,6 +9,7 @@ import type { ChatThread } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
+  assistantMessage,
   assertThreadCacheMissing,
   assertThreadMessageIds,
   createDeferred,
@@ -53,6 +54,7 @@ test("first submit streams against created thread while URL still shows no threa
   const requestedThreadIds: (string | null)[] = [];
   const streamRequests: StreamRequestRecord[] = [];
   let createRequestCount = 0;
+  let messageFetchCount = 0;
 
   installFetchMock(t, (request) => {
     const url = new URL(request.url);
@@ -73,6 +75,17 @@ test("first submit streams against created thread while URL still shows no threa
       return requestCount === 1
         ? streamResponse.promise
         : followUpStreamResponse.promise;
+    }
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/messages"
+    ) {
+      messageFetchCount += 1;
+      return Response.json([
+        humanMessage("human-first", "first prompt"),
+        assistantMessage("assistant-first", "Hello stream"),
+      ]);
     }
 
     const defaultResponse = defaultFetchResponse(request);
@@ -147,6 +160,18 @@ test("first submit streams against created thread while URL still shows no threa
       "assistant-first",
     ]);
   });
+
+  await act(async () => {
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.threadMessages(apiUrl, "thread-first"),
+    });
+  });
+
+  assert.equal(messageFetchCount, 0);
+  assert.deepEqual(
+    capture.snapshots.at(-1)?.messages.map((message) => message.id),
+    ["human-first", "assistant-first"],
+  );
 
   await act(async () => {
     requireRuntimeControls(capture.runtimeControls).submit(

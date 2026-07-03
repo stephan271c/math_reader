@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 export type ChatRunScope = {
   apiUrl: string;
@@ -53,11 +53,7 @@ export function sameChatRunScope(
   );
 }
 
-export function useActiveChatRun({
-  visibleScope,
-}: {
-  visibleScope: ChatRunScope;
-}) {
+export function useActiveChatRun() {
   const [activeRun, setActiveRun] = useState<ActiveThreadChatRun | null>(null);
   const activeRunRef = useRef<ActiveThreadChatRun | null>(null);
 
@@ -65,14 +61,6 @@ export function useActiveChatRun({
     activeRunRef.current = nextRun;
     setActiveRun(nextRun);
   }, []);
-
-  const visibleRun = useMemo(
-    () =>
-      activeRun && sameChatRunScope(activeRun.scope, visibleScope)
-        ? activeRun
-        : null,
-    [activeRun, visibleScope],
-  );
 
   const isRunCurrent = useCallback((run: ActiveThreadChatRun) => {
     const currentRun = activeRunRef.current;
@@ -230,6 +218,5 @@ export function useActiveChatRun({
     finishRun,
     isRunCurrent,
     startRun,
-    visibleRun,
   };
 }
