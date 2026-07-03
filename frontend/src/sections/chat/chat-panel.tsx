@@ -17,8 +17,8 @@ import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast
 import { MessageList, ScrollToBottom } from "@/sections/chat/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
 import { latestRenderableMessageId } from "@/sections/chat/renderable-message-id";
-import { useChatRunContext } from "@/sections/chat/use-chat-run-context";
-import { useStatementCitationTargets } from "@/sections/chat/use-statement-citation-targets";
+import { useChatRunContext } from "@/sections/chat/hooks/use-chat-run-context";
+import { useStatementCitationTargets } from "@/sections/chat/hooks/use-statement-citation-targets";
 import {
   backendSelectionForChat,
   buildHumanMessage,
