@@ -174,13 +174,26 @@ export function useChatActions({
     submitFirstThread,
     visibleFirstThreadDraft,
   } = firstThreadSubmit;
+  const firstThreadMessagesQuery = useThreadMessages(
+    apiUrl,
+    visibleFirstThreadDraft?.createdThreadId ?? "",
+    { enabled: false },
+  );
 
   const messages = useMemo(() => {
     if (threadId) {
       return messagesQuery.data ?? EMPTY_MESSAGES;
     }
+    if (visibleFirstThreadDraft?.createdThreadId) {
+      return firstThreadMessagesQuery.data ?? visibleFirstThreadDraft.messages;
+    }
     return visibleFirstThreadDraft?.messages ?? EMPTY_MESSAGES;
-  }, [messagesQuery.data, threadId, visibleFirstThreadDraft]);
+  }, [
+    firstThreadMessagesQuery.data,
+    messagesQuery.data,
+    threadId,
+    visibleFirstThreadDraft,
+  ]);
 
   const error =
     visibleRun?.error ??

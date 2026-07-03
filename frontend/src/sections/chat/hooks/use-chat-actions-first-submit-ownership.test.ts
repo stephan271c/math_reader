@@ -19,6 +19,7 @@ import {
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
+  messageText,
   now,
   renderCapturedRuntime,
   requireRuntimeControls,
@@ -127,6 +128,14 @@ test("first submit streams against created thread while URL still shows no threa
     assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.equal(capture.snapshots.at(-1)?.error, null);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first", "assistant-first"],
+    );
+    assert.equal(
+      messageText(capture.snapshots.at(-1)?.messages[1]),
+      "Hello stream",
+    );
     assertThreadMessageIds(queryClient, "thread-first", [
       "human-first",
       "assistant-first",

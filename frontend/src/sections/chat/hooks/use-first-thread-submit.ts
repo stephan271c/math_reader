@@ -36,6 +36,7 @@ import type { SubmittedHumanMessage } from "@/sections/chat/transforms/chat-mess
 type NoThreadChatRunScope = ChatRunScope & { threadId: null };
 
 export type FirstThreadDraft = {
+  createdThreadId: string | null;
   error: Error | null;
   isLoading: boolean;
   messages: Message[];
@@ -361,6 +362,7 @@ export function useFirstThreadSubmit({
       firstThreadTerminalRunRef.current = null;
 
       setFirstThreadDraft({
+        createdThreadId: null,
         error: null,
         isLoading: true,
         messages: submitPlan.pendingMessages,
@@ -401,6 +403,11 @@ export function useFirstThreadSubmit({
             apiUrl,
             thread.id,
             submitPlan.pendingMessages,
+          );
+          setFirstThreadDraft((currentDraft) =>
+            currentDraft?.requestId === requestId
+              ? { ...currentDraft, createdThreadId: thread.id }
+              : currentDraft,
           );
 
           const threadScope: ThreadChatRunScope = {
