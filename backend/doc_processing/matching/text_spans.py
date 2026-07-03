@@ -1,3 +1,5 @@
+"""Strict full-text span lookup that preserves markdown character offsets."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,6 +8,8 @@ import re
 
 @dataclass(frozen=True, slots=True)
 class StrictFullTextSpanMatch:
+    """A half-open markdown span plus the strict strategy that found it."""
+
     span: tuple[int, int]
     strategy: str
 
@@ -53,6 +57,8 @@ def find_strict_full_text_span_match(
     start_at: int = 0,
     end_at: int | None = None,
 ) -> StrictFullTextSpanMatch | None:
+    """Find a whole-token, half-open span for text within a clamped search window."""
+
     if not text.strip():
         return None
 
@@ -92,6 +98,8 @@ def find_strict_full_text_span_match(
     if not tokens:
         return None
 
+    # Whitespace-compacted matching tolerates line wrapping but still requires
+    # whole-token boundaries, so it cannot match inside a longer markdown token.
     pattern = r"\s+".join(tokens)
     window = markdown_text[clamped_start:clamped_end]
     for match in re.finditer(pattern, window, flags=re.IGNORECASE):

@@ -1,4 +1,10 @@
-"""Reference mention extraction for the TeX extraction research stage."""
+"""Extract structured and textual reference mentions from TeX-derived text.
+
+Mention extraction keeps command references, semantic citations, equation
+mentions, and prose references separate until the final legacy payload step.
+Textual absolute references are policy-gated because short numeric labels can
+look like ordinary prose.
+"""
 
 from __future__ import annotations
 
@@ -75,6 +81,7 @@ def _split_label_list(raw_labels: str) -> list[str]:
 
 
 def _textual_confidence_tier(raw_match: str, parsed_label: str) -> str:
+    """Classify prose references by locator shape rather than parser success."""
     raw = raw_match.strip()
     if not raw or not parsed_label:
         return "low"
@@ -131,6 +138,7 @@ def _find_absolute_references(
     normalize_type_fn: NormalizeTypeFn,
     normalize_reference_label_fn: NormalizeReferenceLabelFn,
 ) -> list[dict[str, str]]:
+    """Find prose references under the configured textual-reference policy."""
     if not isinstance(raw_text, str):
         return []
     if mode not in {"legacy", "guarded", "off"}:
@@ -153,6 +161,8 @@ def _find_absolute_references(
             continue
 
         if mode == "guarded":
+            # Guarded mode rejects weak prose matches that commonly arise from
+            # bracket fragments or words adjacent to numbers in non-reference text.
             has_decimal = "." in parsed_label
             is_integer_like = bool(
                 re.fullmatch(r"[A-Za-z]?\d+", parsed_label, re.IGNORECASE)
@@ -295,6 +305,7 @@ def _string_detail(details: dict[str, str], key: str) -> str | None:
 
 
 def _semantic_citation_group_mentions_from_text(text: str) -> list[ReferenceMention]:
+    """Extract references whose citation bracket carries statement semantics."""
     mentions: list[ReferenceMention] = []
     for match in BRACKET_GROUP_RE.finditer(text):
         raw_group = match.group(0)
@@ -379,6 +390,7 @@ def parse_reference_mention(
     citation: object = None,
     reference_policy: ReferencePolicy | None = None,
 ) -> ReferenceMention | None:
+    """Parse one already-isolated mention into the canonical mention contract."""
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None
     effective_policy = reference_policy or ReferencePolicy()
@@ -454,6 +466,7 @@ def extract_reference_mentions_from_text(
     *,
     reference_policy: ReferencePolicy,
 ) -> list[ReferenceMention]:
+    """Extract mentions from free text and deduplicate by visible mention key."""
     mentions: list[ReferenceMention] = []
     semantic_group_mentions = _semantic_citation_group_mentions_from_text(text)
     mentions.extend(semantic_group_mentions)
@@ -572,6 +585,7 @@ def extract_references_from_text(
 
 
 def _payloads_from_mention(mention: ReferenceMention) -> list[dict[str, Any]]:
+    """Expand multi-item semantic citations for the legacy reference payload."""
     payload = mention.to_legacy_payload()
     if (
         mention.kind != "semantic"

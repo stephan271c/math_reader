@@ -1,3 +1,10 @@
+"""Normalize provider usage and cost metadata for app observability.
+
+The functions in this module accept raw SDK/provider objects at the LLM
+boundary and return JSON-safe telemetry shapes. They preserve unavailable token
+or cost fields as ``None`` rather than inventing estimates.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -19,6 +26,8 @@ class LlmUsageTokenRecordKwargs(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class NormalizedLlmUsage:
+    """Provider-neutral token counts recorded by observability adapters."""
+
     input_tokens: int | None
     cached_input_tokens: int | None
     output_tokens: int | None
@@ -36,6 +45,8 @@ class NormalizedLlmUsage:
 
 
 def normalize_llm_usage(usage: Any | None) -> NormalizedLlmUsage:
+    """Read known OpenAI/LangChain/LiteLLM usage shapes into one token contract."""
+
     input_tokens = _int_value(_first_present(usage, ("prompt_tokens", "input_tokens")))
     output_tokens = _int_value(
         _first_present(usage, ("completion_tokens", "output_tokens"))
@@ -120,6 +131,8 @@ def json_safe(value: Any) -> Any:
 def safe_litellm_response_metadata(
     completion_dump: Mapping[str, Any],
 ) -> dict[str, Any]:
+    """Keep LiteLLM response metadata that is useful and safe to serialize."""
+
     metadata: dict[str, Any] = {}
     for key in ("id", "object", "created", "model", "system_fingerprint"):
         if key in completion_dump:
@@ -142,6 +155,8 @@ def safe_litellm_response_metadata(
 
 
 def safe_chat_response_metadata(metadata: Any) -> dict[str, Any] | None:
+    """Keep LangChain chat metadata in the same JSON-safe observability shape."""
+
     if not isinstance(metadata, Mapping):
         return None
     safe: dict[str, Any] = {}
@@ -174,6 +189,8 @@ def safe_chat_response_metadata(metadata: Any) -> dict[str, Any] | None:
 
 
 def safe_zai_response_metadata(response: Any, *, usage: Any) -> dict[str, Any]:
+    """Serialize Z.AI response metadata without depending on a specific SDK type."""
+
     metadata: dict[str, Any] = {}
     for key in ("id", "object", "created", "model", "system_fingerprint"):
         value = _attr(response, key)
@@ -194,6 +211,8 @@ def safe_zai_response_metadata(response: Any, *, usage: Any) -> dict[str, Any]:
 def response_metadata_cost(
     metadata: Mapping[str, Any] | None,
 ) -> tuple[Decimal | None, str]:
+    """Return an explicit provider-reported cost when response metadata has one."""
+
     if metadata is None:
         return None, "unavailable"
     for path in (
@@ -222,6 +241,8 @@ def litellm_completion_cost(
     *,
     normalized_usage: NormalizedLlmUsage | None = None,
 ) -> tuple[Decimal | None, str]:
+    """Prefer provider-reported LiteLLM cost, then fall back to LiteLLM calculation."""
+
     response_cost = _decimal_value(
         _first_present(
             completion_dump,
@@ -257,6 +278,8 @@ def litellm_completion_cost(
 
 
 def langchain_usage_metadata_from_raw_usage(usage: Any) -> UsageMetadata | None:
+    """Build LangChain ``UsageMetadata`` only when required token totals exist."""
+
     normalized = normalize_llm_usage(usage)
     if (
         normalized.input_tokens is None

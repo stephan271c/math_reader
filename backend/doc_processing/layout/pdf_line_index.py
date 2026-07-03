@@ -1,3 +1,5 @@
+"""Build and validate zero-based PDF page/line geometry used by layout matching."""
+
 from __future__ import annotations
 
 import unicodedata
@@ -102,6 +104,8 @@ def _strict_int(value: Any, *, field_name: str) -> int:
 
 @dataclass(frozen=True, slots=True)
 class PdfPageMeta:
+    """PDF page dimensions keyed by the zero-based PyMuPDF page index."""
+
     page_index: int
     width: float
     height: float
@@ -158,6 +162,8 @@ class PdfLineIndexPayload(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class PdfLine:
+    """One rendered PDF text line in finite PDF page coordinates."""
+
     page_index: int
     block_index: int
     line_index: int
@@ -256,6 +262,8 @@ def _validate_pdf_line_index_parts(
 
 @dataclass(frozen=True, slots=True)
 class PdfLineIndex:
+    """Validated full-document line index grouped by zero-based page index."""
+
     pages: list[PdfPageMeta]
     lines: list[PdfLine]
     page_to_lines: dict[int, list[int]] = field(init=False)
@@ -297,6 +305,7 @@ class PdfLineIndex:
 
 
 def normalize_geometry_match_text(text: Any) -> str:
+    """Normalize rendered PDF/OCR text into the comparison form used for geometry."""
     normalized = unicodedata.normalize("NFKC", str(text or ""))
     normalized = normalized.translate(_RENDERED_CHAR_TRANSLATIONS)
     normalized = normalized.replace("\r", "\n")
@@ -311,6 +320,8 @@ def _line_bbox(line: dict[str, Any], spans: list[dict[str, Any]]) -> PdfRect:
     except ValueError:
         pass
 
+    # PyMuPDF can omit or mangle a line bbox even when span boxes are usable;
+    # the union preserves the same PDF page coordinate space.
     boxes: list[PdfRect] = []
     for span in spans:
         span_bbox = span.get("bbox")

@@ -1,3 +1,10 @@
+"""Plan markdown chunks around protected math, code, and theorem-like blocks.
+
+Chunk plans use zero-based half-open source spans. The planner prefers semantic
+boundaries, but it emits oversized chunks when every legal cut would split a
+protected span or theorem/proof unit.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -81,6 +88,8 @@ PROOF_END_RE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class LogicalBlockSpan:
+    """Markdown block span after theorem/proof protection has been applied."""
+
     text: str
     start: int
     end: int
@@ -92,6 +101,8 @@ class LogicalBlockSpan:
 
 @dataclass(frozen=True, slots=True)
 class ChunkSpan:
+    """Planned output span over the original markdown text."""
+
     start: int
     end: int
     oversized: bool = False
@@ -99,6 +110,8 @@ class ChunkSpan:
 
 @dataclass(frozen=True, slots=True)
 class ChunkPlan:
+    """Chunk spans plus the boundary and protected-span context used to build them."""
+
     spans: list[ChunkSpan]
     boundary_positions: dict[str, list[int]]
     protected_spans: list[ProtectedSpan]
@@ -290,6 +303,13 @@ def build_logical_block_spans(
     end: int | None = None,
     log: logging.Logger | None = None,
 ) -> list[LogicalBlockSpan]:
+    """Protect theorem-like statements with their proofs when limits allow.
+
+    The policy is intentionally conservative: once a theorem/proof block starts,
+    following paragraphs stay attached until a new protected block, structural
+    boundary, proof terminator, or configured overflow guard ends the group.
+    """
+
     paragraphs = logical_blocks_from_markdown_blocks(
         text,
         structure=structure,
@@ -446,6 +466,8 @@ def split_text_with_protected_block_spans(
     end: int | None = None,
     log: logging.Logger | None = None,
 ) -> list[LogicalBlockSpan]:
+    """Split a source range into chunks without cutting protected block spans."""
+
     span_end = len(text) if end is None else end
     if start < 0 or span_end < start or span_end > len(text):
         raise ValueError("invalid split span bounds")
@@ -687,6 +709,8 @@ def plan_chunk_spans(
     boundary_priority: Sequence[str] = DEFAULT_BOUNDARY_PRIORITY,
     min_chunk_chars: int = 0,
 ) -> list[ChunkSpan]:
+    """Plan chunks by recursively cutting at legal source boundary offsets."""
+
     if max_chars <= 0:
         raise ValueError("max_chars must be positive")
     if min_chunk_chars < 0:

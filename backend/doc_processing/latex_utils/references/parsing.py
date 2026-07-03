@@ -1,4 +1,9 @@
-"""Low-level LaTeX reference and citation parsing primitives."""
+"""Low-level LaTeX reference and citation parsing primitives.
+
+These helpers parse common rendered-prose and command forms without building a
+LaTeX AST. Callers should treat empty results as "unsupported syntax", not as a
+guarantee that the source contains no reference.
+"""
 
 from __future__ import annotations
 
@@ -111,6 +116,7 @@ def parse_absolute_reference(
     normalize_type_fn: NormalizeTypeFn,
     normalize_reference_label_fn: NormalizeReferenceLabelFn,
 ) -> tuple[str | None, str | None]:
+    """Parse an explicit statement-type reference such as ``Theorem 2.1``."""
     if not isinstance(raw_text, str):
         return None, None
     match = ABSOLUTE_REFERENCE_RE.search(raw_text)
@@ -126,6 +132,7 @@ def parse_equation_labels(
     *,
     normalize_reference_label_fn: NormalizeReferenceLabelFn,
 ) -> list[str]:
+    """Extract equation labels only from text that looks equation-reference-like."""
     if not isinstance(raw_text, str):
         return []
     text = raw_text.strip()
@@ -178,6 +185,7 @@ def parse_sub_locator(raw_text: Any) -> str | None:
 
 
 def parse_citation_groups(raw_text: Any) -> list[dict[str, Any]]:
+    """Parse bracket citation groups into citation ids and locator prose."""
     if not isinstance(raw_text, str):
         return []
 
@@ -270,6 +278,7 @@ def parse_citation_command_items(raw_text: Any) -> list[str]:
 
 
 def extract_citation_items(raw_text: Any, citation: Any = None) -> list[str]:
+    """Return citation keys from bracket groups and LaTeX cite commands."""
     items: list[str] = []
     seen: set[str] = set()
 
@@ -291,6 +300,7 @@ def extract_citation_items(raw_text: Any, citation: Any = None) -> list[str]:
 
 
 def parse_assumption_labels(raw_text: Any) -> list[str]:
+    """Extract assumption labels, including bounded numeric ranges."""
     if not isinstance(raw_text, str):
         return []
     match = ASSUMPTION_BLOCK_RE.match(raw_text)
@@ -328,6 +338,7 @@ def should_skip_semantic_citation_parse(
     citation: Any,
     parsed_label: str | None,
 ) -> bool:
+    """Avoid treating numeric citation ids as statement numbers."""
     if not isinstance(raw_text, str) or not parsed_label:
         return False
     if not re.fullmatch(r"\d+", parsed_label):

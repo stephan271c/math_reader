@@ -1,3 +1,5 @@
+"""Build the stable summary payload emitted by directory resolution."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -42,6 +44,7 @@ def build_reference_resolution_summary(
     bbox_index_loaded: bool,
     extra_fields: dict[str, Any],
 ) -> dict[str, Any]:
+    """Combine raw counters with caller-provided run metadata."""
     absolute_total = stats["absolute_references_total"]
     references_total = stats["references_total"]
 

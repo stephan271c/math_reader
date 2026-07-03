@@ -1,3 +1,5 @@
+"""Token windows with raw-text span provenance for matching algorithms."""
+
 from __future__ import annotations
 
 import re
@@ -10,6 +12,8 @@ TokenVariantMode = Literal["full", "prefix", "suffix"]
 
 @dataclass(frozen=True, slots=True)
 class NormalizedToken:
+    """Normalized token value plus its half-open span in the original string."""
+
     value: str
     raw_start: int
     raw_end: int
@@ -17,6 +21,8 @@ class NormalizedToken:
 
 @dataclass(frozen=True, slots=True)
 class TokenRange:
+    """Half-open absolute token range: ``start`` is included, ``end`` is excluded."""
+
     start: int
     end: int
 
@@ -32,6 +38,8 @@ class TokenRange:
 
 @dataclass(frozen=True, slots=True)
 class TokenizedText:
+    """Text normalized into tokens while preserving raw character offsets."""
+
     text: str
     tokens: tuple[NormalizedToken, ...]
     values: tuple[str, ...]
@@ -59,6 +67,8 @@ class TokenizedText:
 
 @dataclass(frozen=True, slots=True)
 class TokenWindow:
+    """A clamped view over absolute token indexes from one tokenized source."""
+
     source: TokenizedText
     token_range: TokenRange
 
@@ -146,6 +156,8 @@ def normalize_tokens_with_spans(
     text: str,
     normalizer: Callable[[str], str],
 ) -> list[NormalizedToken]:
+    """Normalize non-whitespace runs without losing their raw half-open spans."""
+
     tokens: list[NormalizedToken] = []
     for match in re.finditer(r"\S+", text):
         raw = match.group(0)
@@ -188,6 +200,8 @@ def find_token_sequence_matches(
     start_token: int = 0,
     end_token: int | None = None,
 ) -> list[tuple[int, int]]:
+    """Return exact token-sequence matches as half-open absolute token ranges."""
+
     if not needle:
         return []
     if end_token is None:
@@ -213,6 +227,8 @@ def prefix_suffix_token_variants(
     normalizer: Callable[[str], str] | None = None,
     counts: Sequence[int] = (8, 6, 4, 3),
 ) -> list[tuple[TokenVariantMode, list[str], int]]:
+    """Build conservative edge-token fallbacks for truncated line matching."""
+
     if isinstance(value, str):
         full_tokens = (normalizer(value) if normalizer is not None else value).split()
     else:

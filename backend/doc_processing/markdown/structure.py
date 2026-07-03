@@ -1,3 +1,9 @@
+"""Build markdown structure from scanned lines using source offset contracts.
+
+Blocks, sections, protected spans, and boundary positions all use zero-based
+half-open offsets into the original markdown text.
+"""
+
 from __future__ import annotations
 
 from bisect import bisect_right
@@ -14,6 +20,8 @@ from doc_processing.markdown.scanning import (
 
 @dataclass(frozen=True, slots=True)
 class MarkdownBlock:
+    """Canonical markdown block span classified from the scanner."""
+
     start: int
     end: int
     kind: str
@@ -23,6 +31,8 @@ class MarkdownBlock:
 
 @dataclass(frozen=True, slots=True)
 class ProtectedSpan:
+    """Source span that chunk planning must not split through."""
+
     start: int
     end: int
     kind: str
@@ -31,6 +41,8 @@ class ProtectedSpan:
 
 @dataclass(slots=True)
 class Section:
+    """Heading-scoped markdown section with exact source text coordinates."""
+
     heading: str
     level: int
     text: str
@@ -89,6 +101,8 @@ class Section:
 
 @dataclass(frozen=True, slots=True)
 class MarkdownStructure:
+    """Parsed markdown shape shared by section splitting and chunk planning."""
+
     text: str
     lines: list[SourceLine]
     blocks: list[MarkdownBlock]
@@ -234,6 +248,8 @@ def parse_markdown_sections(text: str) -> list[Section]:
 
 
 def parse_markdown_sections_from_scan(scan: MarkdownScan) -> list[Section]:
+    """Group scanned lines into heading sections while preserving source slices."""
+
     sections: list[Section] = []
     current_heading: str | None = None
     current_level = 1
@@ -307,6 +323,12 @@ def collect_boundary_positions(text: str) -> dict[str, list[int]]:
 
 
 def collect_boundary_positions_from_scan(scan: MarkdownScan) -> dict[str, list[int]]:
+    """Collect legal chunk cut positions by priority kind.
+
+    Positions are source offsets, not line numbers; sentence boundaries inside
+    front matter and fenced code are excluded from the cut set.
+    """
+
     headings: set[int] = set()
     paragraphs: set[int] = set()
     lines: set[int] = set()

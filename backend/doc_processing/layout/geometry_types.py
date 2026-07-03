@@ -8,6 +8,7 @@ BBox2D = tuple[float, float, float, float]
 
 
 def parse_strict_bbox_2d(value: Any, *, field_path: str) -> BBox2D:
+    """Validate stored rectangle coordinates without reordering malformed input."""
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         raise ValueError(
             f"{field_path} must be a list or tuple with exactly four numeric values."
@@ -31,6 +32,8 @@ def parse_strict_bbox_2d(value: Any, *, field_path: str) -> BBox2D:
 
 @dataclass(frozen=True, slots=True)
 class PdfRect:
+    """Finite PDF page-space rectangle satisfying ``x0 <= x1`` and ``y0 <= y1``."""
+
     x0: float
     y0: float
     x1: float
@@ -45,6 +48,7 @@ class PdfRect:
         page_height: float | None = None,
         field_name: str = "bbox_2d",
     ) -> PdfRect:
+        """Parse finite bbox values, accepting normalized 0..1 boxes at boundaries."""
         if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
             raise ValueError(f"{field_name} must contain exactly four values.")
 

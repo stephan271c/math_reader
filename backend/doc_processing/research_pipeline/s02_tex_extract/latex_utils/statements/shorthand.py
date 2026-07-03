@@ -1,4 +1,9 @@
-"""Normalization of legacy theorem-ending shorthand commands."""
+r"""Normalize legacy shorthand theorem endings when they behave structurally.
+
+Commands such as ``\et`` are rewritten only outside definitions and math. If a
+document defines the command before use, the definition must look like the
+expected environment end before normalization proceeds.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +27,8 @@ END_COMMAND_TO_ENV = {
 
 @dataclass(frozen=True)
 class ShorthandCommandUse:
+    """Source slice for a candidate legacy environment-ending command."""
+
     start: int
     end: int
     command: str
@@ -76,6 +83,7 @@ def _should_normalize_shorthand_use(
 
 
 def normalize_shorthand_env_endings(tex_content: str) -> str:
+    """Rewrite recognized shorthand endings without changing unrelated TeX."""
     definitions = collect_latex_definitions(tex_content)
     definition_spans = merge_spans(
         [(definition.start, definition.end) for definition in definitions]

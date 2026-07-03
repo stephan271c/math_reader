@@ -69,6 +69,7 @@ _ResolverStatementT = TypeVar(
 def load_flattened_statements(
     part_files: list[Path],
 ) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
+    """Read part files and return flattened statements plus ingestion counts."""
     skipped = 0
     payloads: list[tuple[str, dict[str, Any]]] = []
 
@@ -98,6 +99,7 @@ def load_flattened_statements(
 def build_statement_registry(
     statements: Sequence[InternalReferenceResolverStatementPayload],
 ) -> dict[tuple[str, str], list[int]]:
+    """Index resolvable statements by normalized type and author/system label."""
     registry: dict[tuple[str, str], list[int]] = defaultdict(list)
 
     for statement in statements:
@@ -120,6 +122,7 @@ def build_statement_registry(
 def build_equation_statement_registry(
     statements: Sequence[InternalReferenceResolverStatementPayload],
 ) -> dict[str, list[int]]:
+    """Index statement-declared equation labels for explicit fallback linking."""
     eq_registry: dict[str, list[int]] = defaultdict(list)
     for statement in statements:
         statement_index = statement.get("index")
@@ -181,7 +184,7 @@ def attach_used_by_links(
         ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload
     ],
 ) -> None:
-    """Attach reverse statement-use links derived from resolved references."""
+    """Attach reverse statement-use links derived from resolved non-citation refs."""
     statement_by_index: dict[
         int,
         ReferenceResolverStatementPayload | InternalReferenceResolverStatementPayload,
@@ -336,6 +339,7 @@ def resolve_references(
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
 ) -> ReferenceResolutionResult:
+    """Resolve references in validated traversal order and return mutable payloads."""
     stats = ResolutionStats()
     unresolved: list[UnresolvedReferenceRecord] = []
     resolver_statements = build_internal_reference_resolver_statements(statements)
@@ -385,6 +389,7 @@ def resolve_directory(
     bbox_global_fallback: bool = True,
     bbox_anchor_topk: int = 3,
 ) -> dict[str, Any]:
+    """Resolve a directory of part files into statements plus summary metadata."""
     part_files = sorted(path for path in input_dir.glob(PART_PATTERN) if path.is_file())
     if not part_files:
         raise FileNotFoundError(

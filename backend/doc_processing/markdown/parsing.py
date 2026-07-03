@@ -1,3 +1,9 @@
+"""Low-level markdown line, fence, and sentence span parsing.
+
+All offsets produced here are zero-based character offsets into the original
+markdown string, and spans are half-open ``[start, end)`` ranges.
+"""
+
 from __future__ import annotations
 
 import re
@@ -9,6 +15,8 @@ SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])(?:[\"')\]]*)\s+")
 
 @dataclass(frozen=True, slots=True)
 class MarkdownSentenceSpan:
+    """Sentence-like markdown span backed by source offsets, not line numbers."""
+
     sentence_index: int
     start: int
     end: int
@@ -17,6 +25,8 @@ class MarkdownSentenceSpan:
 
 @dataclass(frozen=True, slots=True)
 class SourceLine:
+    """One physical source line with raw text and a half-open offset span."""
+
     text: str
     raw: str
     start: int
@@ -33,7 +43,7 @@ def iter_lines(text: str) -> list[tuple[str, int, int]]:
 
 
 def iter_source_lines(text: str) -> list[SourceLine]:
-    """Return source lines with both stripped and raw text plus offsets."""
+    """Return source lines with stripped text, raw text, and source offsets."""
     lines: list[SourceLine] = []
     offset = 0
     for raw_line in text.splitlines(keepends=True):
@@ -149,7 +159,7 @@ def split_sentence_text(text: str) -> list[str]:
 
 
 def split_markdown_sentences(markdown_text: str) -> list[MarkdownSentenceSpan]:
-    """Split markdown into sentence spans without splitting fences or display math."""
+    """Split markdown into source-backed spans without splitting fences or math."""
     if not markdown_text:
         return []
 

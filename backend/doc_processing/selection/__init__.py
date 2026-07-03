@@ -1,1 +1,1 @@
-"""PDF alignment package."""
+"""Selection alignment contracts shared by build and resolution code."""

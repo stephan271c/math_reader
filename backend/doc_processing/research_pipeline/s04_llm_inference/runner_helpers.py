@@ -1,4 +1,9 @@
-"""Shared helpers for the research LLM inference command-line runners."""
+"""Shared filesystem and CLI policies for the LLM inference runners.
+
+These helpers define how runners discover input artifacts, skip existing
+outputs, present dry runs, and share cooperative shutdown behavior. They do not
+parse or mutate extraction/audit payload contents.
+"""
 
 from __future__ import annotations
 
@@ -46,7 +51,7 @@ def find_split_files(input_path: Path) -> Iterator[Path]:
 
 
 def find_source_part_files(input_path: Path, source_model: str) -> Iterator[Path]:
-    """Yield source part JSON files from explicit files or scanned directories."""
+    """Yield extraction part JSON files belonging to the requested source model."""
     if input_path.is_file():
         if input_path.suffix.lower() == ".json" and PART_FILE_RE.fullmatch(
             input_path.name
@@ -81,7 +86,7 @@ def partition_existing_outputs(
     logger: logging.Logger,
     skip_log_message: str,
 ) -> tuple[list[PathOutputJob], int]:
-    """Partition source files into output jobs and existing-output skips."""
+    """Build indexed jobs while treating existing outputs as completed artifacts."""
     jobs: list[PathOutputJob] = []
     skipped = 0
 

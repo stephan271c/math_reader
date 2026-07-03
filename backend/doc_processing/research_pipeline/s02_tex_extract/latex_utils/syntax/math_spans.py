@@ -1,4 +1,9 @@
-"""Math span discovery for LaTeX source."""
+"""Discover math regions that should be treated as opaque TeX content.
+
+The scanners return merged half-open source spans. They deliberately ignore
+macro definitions and verbatim-like environments so statement discovery does
+not mistake math delimiters inside definitions or literal code for structure.
+"""
 
 from __future__ import annotations
 
@@ -100,7 +105,7 @@ def collect_latex_environment_math_spans(
     *,
     ignored_spans: Iterable[tuple[int, int]] | None = None,
 ) -> list[tuple[int, int]]:
-    """Collect equation-like environment spans using matching begin/end tokens."""
+    """Collect equation-like environment spans using nested begin/end tokens."""
     ignored = merge_spans(ignored_spans or [])
     spans: list[tuple[int, int]] = []
     stack: list[tuple[str, int]] = []
@@ -136,6 +141,7 @@ def collect_latex_delimited_math_spans(
     *,
     ignored_spans: Iterable[tuple[int, int]] | None = None,
 ) -> list[tuple[int, int]]:
+    """Collect ``$``, ``$$``, ``\\(...)``, and ``\\[...]`` math spans."""
     ignored = (
         merge_spans(ignored_spans)
         if ignored_spans is not None
@@ -150,6 +156,8 @@ def collect_latex_delimited_math_spans(
             continue
 
         if is_position_commented(tex_content, pos):
+            # A comment masks the rest of the TeX line; scanning resumes on the
+            # next line so delimiters in comments do not capture real content.
             line_end = tex_content.find("\n", pos)
             pos = len(tex_content) if line_end < 0 else line_end + 1
             continue

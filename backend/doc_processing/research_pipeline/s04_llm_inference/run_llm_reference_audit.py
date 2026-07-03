@@ -1,9 +1,11 @@
-"""Audit statement reference objects with LiteLLM against an OpenAI-compatible API.
+"""Audit extracted statement reference objects with an LLM.
 
 This script reads normalized statement extraction payloads from
 ``llm_output/<source-model>/*_part_*.json``, sends one request per statement or
 per statement batch, and writes one aggregate audit report per source part into
-a sibling model directory.
+a sibling model directory. Audit results are separate artifacts: they assess
+references and equation tags from extraction output without mutating the source
+extraction JSON.
 """
 
 from __future__ import annotations
@@ -64,6 +66,13 @@ Do not omit statements. Do not wrap the response in markdown fences.
 
 @dataclass(slots=True)
 class StatementJob:
+    """One extracted statement projected into the reference-audit request shape.
+
+    The request intentionally includes statement, proof, equations, and existing
+    references because the audit stage checks extraction output; it does not
+    redact or regenerate the source extraction artifact.
+    """
+
     source_part_path: Path
     output_path: Path
     part_file: str
@@ -119,6 +128,7 @@ class StatementJob:
 
     @property
     def request_payload(self) -> dict[str, Any]:
+        """Return the JSON object sent to the LLM for this statement."""
         return {
             "paper_id": self.paper_id,
             "part_file": self.part_file,
@@ -144,6 +154,7 @@ class StatementJob:
         raw_response_chars: int | None,
         error: str | None,
     ) -> dict[str, Any]:
+        """Build the per-statement row stored inside the part-level audit file."""
         return {
             "source_part_path": str(self.source_part_path),
             "statement_index": self.statement_index,
@@ -164,6 +175,12 @@ class StatementJob:
 
 @dataclass(slots=True)
 class StatementBatchJob:
+    """Scheduler unit for one or more statements from the same source part.
+
+    Batches never cross source-part boundaries because the writer emits one
+    complete audit report per part and validates results by statement index.
+    """
+
     source_part_path: Path
     output_path: Path
     part_file: str
@@ -219,6 +236,7 @@ class StatementBatchJob:
 
     @property
     def request_payload(self) -> dict[str, Any]:
+        """Return either a single-statement payload or a batched payload wrapper."""
         if not self.batched_request:
             return self.statement_jobs[0].request_payload
         return {"statements": [job.request_payload for job in self.statement_jobs]}
@@ -230,6 +248,7 @@ class StatementBatchJob:
     def parse_response_items(
         self, parsed_response: list[dict[str, Any]]
     ) -> tuple[dict[int, dict[str, Any]] | None, str | None]:
+        """Map a batched model response back to scheduled statement indices."""
         expected_indices = self.statement_indices
         expected_index_set = set(expected_indices)
 
@@ -275,6 +294,8 @@ class StatementBatchJob:
 
 @dataclass(slots=True)
 class PartAuditState:
+    """In-memory accumulator for the single audit artifact written per part."""
+
     source_part_path: Path
     output_path: Path
     prompt_file: Path
@@ -291,6 +312,8 @@ class PartAuditState:
 
 @dataclass(slots=True)
 class RunStats:
+    """Counters reported by the CLI without becoming part of persisted output."""
+
     parts_processed: int = 0
     parts_skipped: int = 0
     parts_errors: int = 0
@@ -340,6 +363,7 @@ def warning_for_statement_entry(item: object) -> tuple[str, bool]:
 def parse_reference_response(
     source_file: str, completion: dict[str, Any]
 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None, str | None]:
+    """Normalize the raw completion and require the audit response list shape."""
     try:
         normalized = normalize_llm_payload(
             {"source_file": source_file, "raw_completion": completion}
@@ -377,6 +401,7 @@ def extract_completion_metadata(
 
 
 def build_system_prompt(prompt_text: str, batch_char_limit: int | None) -> str:
+    """Append the batch response contract only when batch mode is enabled."""
     if batch_char_limit is None:
         return prompt_text
     return f"{prompt_text.rstrip()}\n{BATCH_PROMPT_SUFFIX}"
@@ -389,6 +414,7 @@ def request_payload_char_count(payload: dict[str, Any]) -> int:
 def build_statement_batch_jobs(
     statement_jobs: list[StatementJob], batch_char_limit: int | None
 ) -> list[StatementBatchJob]:
+    """Group statements by serialized request size without splitting a statement."""
     if batch_char_limit is not None and batch_char_limit < 1:
         raise ValueError("batch_char_limit must be a positive integer")
 
@@ -410,6 +436,8 @@ def build_statement_batch_jobs(
         candidate_batch = StatementBatchJob.from_jobs(
             candidate_jobs, batched_request=True
         )
+        # Character count is a provider-agnostic guardrail for prompt size; an
+        # oversized single statement still runs alone so the audit can report it.
         if candidate_batch.request_char_count <= batch_char_limit:
             current_batch = candidate_jobs
             continue
@@ -488,6 +516,7 @@ def _build_part_jobs(
     source_model: str,
     api_model: str,
 ) -> tuple[PartAuditState | None, list[StatementJob], str | None]:
+    """Load one extraction part and create auditable statement jobs from it."""
     try:
         payload = json.loads(part_file.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001
@@ -540,6 +569,7 @@ async def _process_statement_batch_job_body(
     idx: int,
     total: int,
 ) -> list[dict[str, Any]]:
+    """Run one reference-audit API request and return per-statement result rows."""
     statement_indices = batch_job.statement_indices
     logger.info(
         "[%d/%d] Processing: %s statements=%s batch_size=%d chars=%d",
@@ -552,6 +582,8 @@ async def _process_statement_batch_job_body(
     )
     content = json.dumps(batch_job.request_payload, indent=2, ensure_ascii=False)
 
+    # The audit payload is sent as structured JSON so downstream validation can
+    # route every response back to the exact extraction statement it assessed.
     start_time = time.monotonic()
     completion = await send_llm_request(
         client,
@@ -681,6 +713,7 @@ def _batch_error_results(
 
 
 def write_part_audit(state: PartAuditState) -> tuple[int, int]:
+    """Persist one complete audit report for a source part."""
     ordered_results = [
         state.results_by_index[idx] for idx in sorted(state.results_by_index)
     ]
@@ -720,6 +753,7 @@ async def process_files_async(
     skip_existing: bool = True,
     api_key: str | None = None,
 ) -> RunStats:
+    """Run reference audit jobs and write only complete part-level artifacts."""
     prompt_text = load_prompt_file(prompt_file)
     system_prompt = build_system_prompt(prompt_text, batch_char_limit=batch_char_limit)
 
@@ -863,6 +897,8 @@ async def process_files_async(
         expected_count = state.total_statements - state.invalid_source_entries
         if len(state.results_by_index) != expected_count:
             stats.parts_errors += 1
+            # A shutdown or failed batch can leave a part partially audited. The
+            # writer skips it instead of publishing a report that looks complete.
             logger.warning(
                 "Skipping incomplete audit write for %s (%d/%d completed)",
                 state.source_part_path.name,

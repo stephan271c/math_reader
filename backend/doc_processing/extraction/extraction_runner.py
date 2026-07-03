@@ -1,3 +1,10 @@
+"""Run chunk-level statement extraction and normalize cacheable parts.
+
+The cache boundary stores normalized provider payloads per source chunk. It does
+not store enriched statements, canonical offsets, or resolved references because
+those depend on whole-document ordering and layout context.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -70,6 +77,8 @@ class StatementExtractionCache(Protocol):
 
 @dataclass(slots=True, frozen=True)
 class ExtractionPart:
+    """Normalized extraction payload plus the source chunk needed for span lookup."""
+
     part_name: str
     source_chunk_id: str
     source_text: str
@@ -99,6 +108,8 @@ def build_extraction_run_key(
     system_prompt: str,
     config: ExtractionConfig,
 ) -> str:
+    """Hash extraction inputs that would change cached chunk payload semantics."""
+
     return _canonical_json_sha256(
         {
             "schema_version": EXTRACTION_CACHE_SCHEMA_VERSION,
@@ -166,6 +177,8 @@ def _chunk_observability_payload(
     idx: int,
     total: int,
 ) -> dict[str, Any]:
+    """Small telemetry payload that avoids storing chunk text in events."""
+
     return {
         "chunk_id": chunk.chunk_id,
         "chunk_index": idx,

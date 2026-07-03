@@ -1,3 +1,10 @@
+"""Classify markdown source lines while preserving source coordinate metadata.
+
+Scan records carry zero-based character offsets through ``SourceLine``. Any
+user-facing citation line numbers derived from scan order are one-based and are
+not stored on these records.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -38,6 +45,8 @@ class MarkdownLineRole(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class MarkdownLineRecord:
+    """A scanned line role plus markdown state needed by structure builders."""
+
     line: SourceLine
     role: MarkdownLineRole
     in_fence: bool = False
@@ -50,6 +59,8 @@ class MarkdownLineRecord:
 
 @dataclass(frozen=True, slots=True)
 class MarkdownScan:
+    """Single-pass markdown scan over the original text and physical lines."""
+
     text: str
     lines: list[SourceLine]
     records: list[MarkdownLineRecord]
@@ -102,6 +113,8 @@ def _record(
 
 
 def scan_markdown(text: str) -> MarkdownScan:
+    """Classify markdown lines without rewriting text or repairing offsets."""
+
     lines = iter_source_lines(text)
     records: list[MarkdownLineRecord] = []
 

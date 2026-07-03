@@ -20,6 +20,8 @@ async def report_required_progress(
     completed: int,
     total: int,
 ) -> None:
+    """Run required progress callbacks and surface callback failures as telemetry."""
+
     try:
         maybe_awaitable = progress_callback(completed, total)
         if inspect.isawaitable(maybe_awaitable):

@@ -1,4 +1,9 @@
-"""Proof marker detection and statement/proof splitting."""
+"""Proof marker detection and statement/proof splitting heuristics.
+
+Proof extraction is intentionally conservative: a marker only splits content
+when non-empty statement text remains before it, and ignored spans let callers
+mask math or structural regions before looking for proof-like words.
+"""
 
 from __future__ import annotations
 
@@ -47,6 +52,7 @@ def split_statement_and_proof_with_offset(
     text: str,
     ignored_spans: list[tuple[int, int]] | None = None,
 ) -> tuple[str, str | None, int | None]:
+    """Split text and return the proof marker offset in the original segment."""
     searchable = mask_spans(text, ignored_spans or [])
     cut = find_first_proof_marker(searchable)
     if cut is None:
@@ -62,6 +68,7 @@ def split_statement_and_proof_with_offset(
 def extract_trailing_proof(
     segment: str, ignored_spans: list[tuple[int, int]] | None = None
 ) -> str | None:
+    """Return a proof only when it is preceded by whitespace or comments."""
     searchable = mask_spans(segment, ignored_spans or [])
     cut = find_first_proof_marker(searchable)
     if cut is None:

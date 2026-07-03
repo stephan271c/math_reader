@@ -1,3 +1,11 @@
+"""Match gold statements to extracted candidates under ordered scan policy.
+
+The verifier treats extraction order as meaningful: each accepted same-type
+match advances a cursor, while diagnostics may still scan forward for better
+same-type or cross-type evidence. Optional recovery can repair out-of-order
+strict matches after the ordered pass.
+"""
+
 from __future__ import annotations
 
 from bisect import bisect_left
@@ -50,6 +58,7 @@ def _should_skip_expensive_score(
     include_diagnostics: bool,
     composite_weights: CompositeWeights | None,
 ) -> bool:
+    """Use quick scores only when they cannot change acceptance or diagnostics."""
     if allow_truncation and quick_scores.len_ratio < cfg.min_len_ratio:
         return False
 
@@ -226,6 +235,8 @@ def _match_one_statement(
         and same_scan.covered_window is not None
         and same_scan.covered_window.index < same_scan.strict_window.index
     ):
+        # When coverage is accepted, preserve the earliest extraction-aligned
+        # candidate instead of skipping forward to a later strict duplicate.
         matched = same_scan.covered_window
         quality = "covered"
     else:
@@ -300,6 +311,7 @@ def compare_paper(
     include_diagnostics: bool = True,
     composite_weights: CompositeWeights | None = None,
 ) -> list[MatchResult]:
+    """Compare one paper's gold statements against one ordered candidate stream."""
     mode: ScanMode = "earliest" if selection == "earliest_acceptable" else "best"
     cursor = 0
     used: set[int] = set()

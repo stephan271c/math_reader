@@ -47,6 +47,7 @@ def candidate_line_groups(
     pdf_line_index: PdfLineIndex,
     bbox_regions: Sequence[PdfRegion],
 ) -> list[list[CandidateLine]]:
+    """Return contiguous PDF line runs whose page-space geometry matches regions."""
     if not bbox_regions:
         return []
 
@@ -71,6 +72,8 @@ def candidate_line_groups(
             page_height=page["height"],
         )
         region_boxes_by_page.setdefault(page_index, []).append(raw_bbox)
+        # OCR-derived regions are block boxes, so a small page-relative margin
+        # catches rendered PDF lines that sit just outside the OCR rectangle.
         expanded_region_boxes_by_page.setdefault(page_index, []).append(
             expand_rect(raw_bbox, page_width=page["width"], page_height=page["height"])
         )

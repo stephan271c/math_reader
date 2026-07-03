@@ -1,4 +1,8 @@
-"""Shared helpers for classifying LaTeX labels by structure and scope."""
+"""Classify LaTeX labels that should not resolve as math statements.
+
+Context markers win over prefixes because labels such as ``fig:main`` can be
+ambiguous outside their surrounding figure, table, section, or list source.
+"""
 
 from __future__ import annotations
 
@@ -55,6 +59,7 @@ def _has_prefix_boundary(label: str, prefix: str) -> bool:
 
 
 def infer_non_math_label_reason(label: str, context: str) -> str | None:
+    """Return the non-math scope reason for a label, if one is evident."""
     normalized_label = normalize_reference_label_canonical(label)
     if not normalized_label:
         return None
@@ -75,6 +80,7 @@ def infer_non_math_label_reason(label: str, context: str) -> str | None:
 
 
 def parse_typed_label_suffix(label_key: str) -> tuple[str, str] | None:
+    """Parse labels like ``thm:2.1`` into canonical type and numeric suffix."""
     match = TYPE_LABEL_PREFIX_RE.match(label_key)
     if not match:
         return None

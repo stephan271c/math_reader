@@ -31,6 +31,7 @@ def pdf_region_list_from_payload(
     field_name: str,
     context: str,
 ) -> list[PdfRegion]:
+    """Validate API-supplied regions that must already be in PDF page space."""
     regions: list[PdfRegion] = []
     for index, region in enumerate(
         _region_payload_list(value, field_name=field_name, context=context)

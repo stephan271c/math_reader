@@ -1,3 +1,10 @@
+"""Compare gold reference expectations against resolved LLM references.
+
+Reference analysis attaches to statement matches by verifier candidate identity.
+Unmatched source statements still contribute missing gold reference evidence so
+statement-level failures remain visible in aggregate reference metrics.
+"""
+
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -43,6 +50,8 @@ _METRIC_KEYS = (
 
 @dataclass(frozen=True, slots=True)
 class GoldReferencePayload:
+    """Gold reference evidence split into mention signatures and link targets."""
+
     mention_signatures: list[ReferenceSignature]
     link_entries: list[tuple[str, str]]
     mention_unavailable: int
@@ -105,6 +114,7 @@ def _gold_reference_payload(
     gold_paper: GoldPaper,
     ref: dict[str, Any],
 ) -> GoldReferencePayload:
+    """Translate one gold reference annotation into comparable signatures."""
     kind = _normalize_kind(ref.get("kind"))
     target_collection = str(ref.get("target_collection") or "").strip().lower()
 
@@ -222,6 +232,7 @@ def _predicted_reference_payload(
     resolved_index_to_candidate_global: dict[int, int],
     llm_candidate_to_gold_target: dict[int, int],
 ) -> tuple[list[ReferenceSignature], list[tuple[str, str]]]:
+    """Translate one resolved predicted reference into comparable signatures."""
     kind = _normalize_kind(ref.get("kind"))
 
     if _is_predicted_equation_ref(ref):
@@ -429,6 +440,7 @@ def analyze_references(
     unavailable_reason: str | None,
     include_diagnostics: bool,
 ) -> tuple[ReferenceAnalysisReport, dict[int, ReferenceStatementDiff]]:
+    """Build report-level and per-statement reference comparison payloads."""
     _validate_match_contracts(gold_paper, matches)
 
     if resolved_data is None:
@@ -454,6 +466,8 @@ def analyze_references(
         if match.result not in ("matched", "covered") or candidate is None:
             continue
         gold_to_llm_candidate[match.gold_index] = candidate.global_index
+        # Resolved statement indices are predicted-output indices; convert them
+        # back to zero-based gold statement targets through accepted matches.
         llm_candidate_to_gold_target[candidate.global_index] = match.gold_index - 1
 
     per_statement: dict[int, ReferenceStatementDiff] = {}

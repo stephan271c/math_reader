@@ -1,3 +1,5 @@
+"""Geometry conversion helpers for OCR 0-1000 and PDF page coordinate spaces."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -52,6 +54,7 @@ def scale_ocr_1000_bbox_to_page(
     page_width: float,
     page_height: float,
 ) -> PdfRect | None:
+    """Convert canonical OCR 0-1000 bbox coordinates into PDF page-space points."""
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
         return None
     try:
@@ -121,6 +124,7 @@ def block_to_pdf_region(
     block: IndexedOcrBlock,
     page_meta: dict[int, dict[str, float]],
 ) -> PdfBlockRegion | None:
+    """Translate one indexed OCR block into a PDF-space region payload."""
     page = page_meta.get(block["page_index"])
     if page is None:
         return None
@@ -156,6 +160,7 @@ def expand_rect(
     page_height: float,
     margin_ratio: float = LINE_REGION_MARGIN_RATIO,
 ) -> PdfRect:
+    """Expand a candidate region enough to catch nearby PDF line boxes."""
     margin_x = max(1.0, page_width * margin_ratio)
     margin_y = max(1.0, page_height * margin_ratio)
     return PdfRect(
@@ -319,6 +324,7 @@ def line_spatial_score(
     line_bbox: PdfRect,
     region_bbox: PdfRect,
 ) -> float:
+    """Score line-region overlap, treating a contained line center as a full hit."""
     line_area = max((line_bbox.x1 - line_bbox.x0) * (line_bbox.y1 - line_bbox.y0), 1e-6)
     overlap = _rect_intersection_area(line_bbox, region_bbox)
     overlap_ratio = overlap / line_area

@@ -1,4 +1,8 @@
-"""Shared semantic enrichment helpers for extracted references."""
+"""Semantic enrichment helpers for extracted reference dictionaries.
+
+Enrichment annotates copies in place with citation/equation details but does not
+resolve labels to statements; resolution remains a later pipeline boundary.
+"""
 
 from __future__ import annotations
 
@@ -42,6 +46,7 @@ def parse_citation_statement_details(
     citation_token: str | None,
     citation_groups: list[dict[str, Any]],
 ) -> dict[str, str]:
+    """Infer statement metadata attached to a citation token."""
     details: dict[str, str] = {}
     if not isinstance(raw_text, str) or not citation_token:
         return details
@@ -112,6 +117,7 @@ def merge_citation_items(
 
 
 def enrich_reference_classification(ref_copy: dict[str, Any]) -> None:
+    """Attach derived citation and equation classification fields to ``ref_copy``."""
     raw_text = ref_copy.get("group_member_raw") or ref_copy.get("raw")
 
     equation_labels = parse_equation_labels(
@@ -166,6 +172,7 @@ def _should_expand_multi_citation(raw_text: Any) -> bool:
 
 
 def expand_reference_variants(ref: dict[str, Any]) -> list[dict[str, Any]]:
+    """Split independent bracket citations while preserving the source payload."""
     raw_text = ref.get("raw")
     if not _should_expand_multi_citation(raw_text):
         return [ref]

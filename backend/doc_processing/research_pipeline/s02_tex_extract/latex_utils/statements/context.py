@@ -1,4 +1,8 @@
-"""Line-position helpers for extracted LaTeX statements."""
+"""Line-position and neighbor-context helpers for statement snippets.
+
+Line numbers returned here are one-based for downstream citation/context
+payloads, while positions passed in remain zero-based source offsets.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ def _sanitize_line_context(line: str | None) -> str:
 
 
 def extract_line_context(lines: list[str], line_number: int) -> dict[str, str]:
+    """Return nearby text without bleeding across statement/proof delimiters."""
     idx = line_number - 1
     prev_line = lines[idx - 1] if idx - 1 >= 0 else None
     curr_line = lines[idx] if 0 <= idx < len(lines) else ""

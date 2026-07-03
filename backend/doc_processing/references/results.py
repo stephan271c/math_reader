@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True, frozen=True)
 class UnresolvedReferenceRecord:
+    """Small diagnostic shape for unresolved absolute references."""
+
     index: int | None
     raw: str | None
     target: str | None
@@ -43,6 +45,8 @@ class UnresolvedReferenceRecord:
 
 @dataclass(slots=True, frozen=True)
 class ReferenceResolutionResult:
+    """In-memory result returned by resolver entry points before summary rendering."""
+
     stats: dict[str, Any]
     unresolved: list[UnresolvedReferenceRecord]
     statements: list[InternalReferenceResolverStatementPayload]

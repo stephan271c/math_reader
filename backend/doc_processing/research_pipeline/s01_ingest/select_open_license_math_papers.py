@@ -1,13 +1,8 @@
-"""
-Extract math papers with open licenses from arXiv metadata.
+"""Build the open-license math manifest from the arXiv metadata snapshot.
 
-Filters for papers where:
-- Category starts with 'math.'
-- License is CC Zero, CC BY 4.0, or CC BY-SA 4.0
-
-Outputs:
-- CSV file with id, title, doi, license
-- Console statistics on license distribution
+This stage is the ingest license boundary. It exports only arXiv records whose
+metadata declares a math category and one of the accepted Creative Commons
+licenses, preserving the original license URL as the auditable contract.
 """
 
 import csv
@@ -15,13 +10,12 @@ import json
 import os
 from collections import Counter
 
-# Input file path
 INPUT_FILE = "/home/omni/.cache/kagglehub/datasets/Cornell-University/arxiv/versions/270/arxiv-metadata-oai-snapshot.json"
 
-# Output file path
 OUTPUT_CSV = "math_papers_open_license.csv"
 
-# Target licenses (URL patterns used by arXiv)
+# Match arXiv's canonical license URL strings exactly; downstream provenance
+# needs the original URL, not only the friendly label.
 TARGET_LICENSES = {
     "http://creativecommons.org/publicdomain/zero/1.0/": "CC Zero",
     "http://creativecommons.org/licenses/by/4.0/": "CC BY 4.0",
@@ -30,10 +24,11 @@ TARGET_LICENSES = {
 
 
 def is_math_paper(categories: str) -> bool:
-    """Check if paper belongs to a math category."""
+    """Return whether arXiv category metadata includes a math namespace."""
     if not categories:
         return False
-    # Categories are space-separated
+    # arXiv stores the primary and secondary categories as a space-separated
+    # string, so secondary math membership is accepted here.
     cats = categories.split()
     return any(cat.startswith("math.") for cat in cats)
 
@@ -47,10 +42,9 @@ def main():
     print(f"Output will be saved to: {OUTPUT_CSV}")
     print("-" * 60)
 
-    # Counters for statistics
     total_papers = 0
     math_papers = 0
-    math_license_counts = Counter()  # All licenses found in math papers
+    math_license_counts = Counter()
     exported_count = 0
 
     with (
@@ -63,7 +57,6 @@ def main():
         for line_num, line in enumerate(infile, 1):
             total_papers += 1
 
-            # Progress indicator every 100k lines
             if total_papers % 100000 == 0:
                 print(f"  Processed {total_papers:,} papers...")
 
@@ -82,7 +75,6 @@ def main():
             license_url = paper.get("license", "") or "No license specified"
             math_license_counts[license_url] += 1
 
-            # Check if this is a target license
             if license_url in TARGET_LICENSES:
                 exported_count += 1
                 writer.writerow(

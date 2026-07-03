@@ -1,3 +1,10 @@
+"""Train/evaluate reference fuzzy composite weights using labeled review cases.
+
+The default mode keeps recommended thresholds fixed and varies only composite
+weights. Large full threshold grids are opt-in because they can be expensive and
+make comparisons harder to attribute.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -218,6 +225,8 @@ _WORKER_BASELINE_LOOKUP: AcceptedLookup = {}
 
 @dataclass(frozen=True, slots=True)
 class WeightedReferenceProfile:
+    """Reference fuzzy thresholds plus a composite weight vector."""
+
     weight_name: str
     weights: ReferenceFuzzyWeights
     ambig_min_composite: float
@@ -406,6 +415,8 @@ def _weight_profile_name(weights: ReferenceFuzzyWeights) -> str:
 def iter_simplex_weights(
     *, step: float = DEFAULT_WEIGHT_STEP, min_weight: float = DEFAULT_MIN_WEIGHT
 ) -> list[ReferenceFuzzyWeights]:
+    """Generate normalized reference composite weights on a discrete simplex."""
+
     units = round(1.0 / step)
     min_units = round(min_weight / step)
     if step <= 0:
@@ -534,6 +545,8 @@ def validate_profile_count(
     allow_large_grid: bool,
     max_profiles_without_allow: int = MAX_PROFILES_WITHOUT_ALLOW,
 ) -> None:
+    """Fail fast before accidentally launching an expensive reference grid."""
+
     if allow_large_grid or profile_count <= max_profiles_without_allow:
         return
     raise ValueError(

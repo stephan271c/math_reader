@@ -1,1 +1,1 @@
-"""Document-processing and research pipeline packages."""
+"""Document-processing contracts shared by ingestion and research pipelines."""

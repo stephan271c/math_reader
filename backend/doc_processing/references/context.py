@@ -11,6 +11,12 @@ from .contracts import InternalReferenceResolverStatementPayload
 
 @dataclass(slots=True)
 class ResolutionContext:
+    """Shared resolver state built once per document traversal.
+
+    Registries are keyed by normalized labels, while ``anchor_cache`` is a
+    per-statement memo for expensive bbox anchor searches during equation linking.
+    """
+
     statements: Sequence[InternalReferenceResolverStatementPayload]
     statement_by_index: dict[int, InternalReferenceResolverStatementPayload]
     registry: dict[tuple[str, str], list[int]]

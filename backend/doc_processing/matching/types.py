@@ -5,6 +5,8 @@ from dataclasses import dataclass, fields
 
 @dataclass(frozen=True, slots=True)
 class MatchScores:
+    """Comparable fuzzy-match metrics shared by layout and statement matching."""
+
     token_set_ratio: float
     token_ratio: float
     partial_ratio: float

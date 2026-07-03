@@ -1,4 +1,9 @@
-"""Shared helpers for LaTeX-oriented text cleanup."""
+"""Shared helpers for LaTeX-oriented text cleanup.
+
+The normalized text is a comparison key, not a reversible representation:
+LaTeX commands, citations, references, delimiters, and punctuation are collapsed
+to lowercase ASCII-ish tokens where possible.
+"""
 
 from __future__ import annotations
 
@@ -85,6 +90,7 @@ def join_spaced_letters(match: re.Match[str]) -> str:
 
 
 def strip_latex_comments(text: str) -> str:
+    """Remove percent comments line-by-line using the package regex policy."""
     return "\n".join(RE["latex_comment"].sub(" ", line) for line in text.splitlines())
 
 
@@ -140,6 +146,7 @@ def normalize_latex_text(
     *,
     preprocess: Callable[[str], str] | None = None,
 ) -> str:
+    """Return a lossy canonical text key for LaTeX-derived content."""
     normalized = unicodedata.normalize("NFKC", str(text or ""))
     if preprocess is not None:
         normalized = preprocess(normalized)

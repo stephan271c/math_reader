@@ -1,3 +1,11 @@
+"""Pipeline-owned payload contracts for statement extraction.
+
+These shapes are the handoff between chunk-level LLM output, enrichment, and
+app ingestion. Statement identity becomes canonical only after flattening; proof
+text and references remain separate fields so later stages can resolve their
+own spans and reference targets without reparsing the statement body.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -18,6 +26,8 @@ ReferenceKind = Literal["absolute", "relative", "semantic"]
 
 
 class ExtractedReferencePayload(TypedDict):
+    """Reference mention emitted by extraction before target resolution."""
+
     raw: str
     kind: ReferenceKind
     citation: str | None
@@ -25,6 +35,8 @@ class ExtractedReferencePayload(TypedDict):
 
 
 class ExtractedStatementPayload(TypedDict):
+    """Chunk-local statement payload accepted from LLM output and fixtures."""
+
     type: str
     author_label: str | None
     system_number: str | None
@@ -36,12 +48,16 @@ class ExtractedStatementPayload(TypedDict):
 
 
 class FlattenedStatementPayload(ExtractedStatementPayload):
+    """Pipeline statement after assigning a document-order identity."""
+
     index: int
     part_file: str
     part_statement_index: int
 
 
 class EnrichedStatementPayload(ExtractedStatementPayload, total=False):
+    """Resolved statement payload with optional canonical markdown/PDF locations."""
+
     index: int
     used_by: list[dict[str, object]]
     markdown_start_offset: int | None
@@ -59,6 +75,8 @@ class EnrichedStatementPayload(ExtractedStatementPayload, total=False):
 
 
 class NormalizedExtractionPayload(TypedDict):
+    """Cached per-chunk provider output after normalization and validation."""
+
     source_file: str
     model: str
     usage: dict[str, object]

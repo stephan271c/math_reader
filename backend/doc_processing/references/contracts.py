@@ -1,3 +1,10 @@
+"""Validate the statement/reference payloads exchanged with resolution code.
+
+This module owns the resolver-facing shape after extraction has flattened a
+document. It projects only fields the resolver understands and fails loudly for
+malformed reference identities instead of repairing ambiguous upstream payloads.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -60,7 +67,7 @@ _RESOLVER_REFERENCE_STRING_LIST_FIELDS = frozenset(
 
 
 class ReferenceResolverStatementPayload(TypedDict, total=False):
-    """Statement payload shape owned by the shared reference resolver."""
+    """Projected statement shape accepted at the resolver boundary."""
 
     type: str
     author_label: str | None
@@ -87,7 +94,7 @@ class ReferenceResolverStatementPayload(TypedDict, total=False):
 
 
 class InternalReferenceResolverStatementPayload(TypedDict):
-    """Validated resolver-internal statement shape."""
+    """Validated resolver-internal statement shape with required core fields."""
 
     type: str
     author_label: str | None
@@ -323,6 +330,7 @@ def _has_resolver_reference_scalar_identity(reference: Mapping[str, Any]) -> boo
 def resolver_semantic_locator_components_from_payload(
     reference: Mapping[str, Any],
 ) -> ResolverSemanticLocatorComponents | None:
+    """Return normalized semantic citation identity when the payload is complete."""
     if reference.get("kind") != "semantic":
         return None
 
@@ -349,6 +357,7 @@ def _has_equation_reference_payload(reference: Mapping[str, Any]) -> bool:
 
 
 def _has_meaningful_resolver_reference_field(reference: Mapping[str, Any]) -> bool:
+    """Require an identity source that a later traversal stage can classify."""
     if _has_resolver_reference_scalar_identity(reference):
         return True
 
@@ -503,7 +512,7 @@ def build_reference_resolver_statements(
 def build_internal_reference_resolver_statements(
     statements: Sequence[Mapping[str, Any]],
 ) -> list[InternalReferenceResolverStatementPayload]:
-    """Project and validate inputs for resolver-internal processing."""
+    """Project and validate inputs before mutable resolver traversal begins."""
     projected_statements = build_reference_resolver_statements(statements)
     return [
         _validate_internal_reference_resolver_statement(

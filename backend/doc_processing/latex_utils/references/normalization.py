@@ -1,4 +1,9 @@
-"""Label and type normalization helpers for LaTeX references."""
+"""Label and type normalization contracts for LaTeX references.
+
+Canonical labels are lowercased, outer delimiters are stripped, whitespace is
+removed, and trailing sub-item locators are dropped before cross-reference
+matching. Verbatim labels keep case for callers that need display fidelity.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ SUBITEM_TRAILING_RE = re.compile(
 
 
 def normalize_type(raw_type: Any) -> str | None:
+    """Map a textual statement type or alias to its canonical type name."""
     if not isinstance(raw_type, str):
         return None
     compact = re.sub(r"[^a-z]", "", raw_type.lower())
@@ -57,10 +63,12 @@ def _normalize_label(raw_label: Any, *, lowercase: bool) -> str | None:
 
 
 def normalize_label_canonical(raw_label: Any) -> str | None:
+    """Normalize a raw label key without applying reference-specific trimming."""
     return _normalize_label(raw_label, lowercase=True)
 
 
 def normalize_label_verbatim(raw_label: Any) -> str | None:
+    """Normalize a raw label key while preserving case."""
     return _normalize_label(raw_label, lowercase=False)
 
 
@@ -80,8 +88,10 @@ def _normalize_reference_label(raw_label: Any, *, lowercase: bool) -> str | None
 
 
 def normalize_reference_label_canonical(raw_label: Any) -> str | None:
+    """Normalize a label for semantic reference matching."""
     return _normalize_reference_label(raw_label, lowercase=True)
 
 
 def normalize_reference_label_verbatim(raw_label: Any) -> str | None:
+    """Normalize a reference label while preserving case."""
     return _normalize_reference_label(raw_label, lowercase=False)

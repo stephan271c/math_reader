@@ -1,3 +1,9 @@
+"""Read and write the resolved-reference fields on mutable reference payloads.
+
+``resolved_index`` is the primary target for legacy consumers; ``resolved_indices``
+is present only when a reference resolves to multiple statement indices.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -17,6 +23,8 @@ def _dedupe_indices(indices: tuple[int, ...]) -> tuple[int, ...]:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceResolutionState:
+    """Normalized in-memory view of a reference payload's resolution fields."""
+
     indices: tuple[int, ...]
     primary_index: int | None
     resolved_type: str | None
@@ -83,6 +91,7 @@ class ReferenceResolutionState:
         )
 
     def apply_to_payload(self, ref: dict[str, Any]) -> None:
+        """Write the compact resolver result shape expected by downstream stages."""
         ref["resolved_index"] = self.primary_index
         ref["resolved_type"] = self.resolved_type if self.is_resolved else None
         if len(self.indices) > 1:

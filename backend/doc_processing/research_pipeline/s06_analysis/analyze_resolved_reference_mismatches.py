@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Aggregate mismatch patterns from resolved reference reports."""
+"""Aggregate structured/programmatic reference mismatch reports.
+
+Resolved statement reports are treated as immutable analysis artifacts. This
+script only totals their summary counters and mismatch records; it does not
+re-resolve references or reinterpret comparable signatures.
+"""
 
 from __future__ import annotations
 
@@ -46,6 +51,8 @@ def _identity_category(signature: Any) -> str | None:
 def analyze(
     processed_dir: Path, *, model: str, report_name: str, top_n: int
 ) -> dict[str, Any]:
+    """Summarize mismatch counters for one model's resolved reports."""
+
     reports = _discover_resolved_reports(processed_dir, model, report_name)
 
     totals: Counter[str] = Counter()

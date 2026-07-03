@@ -5,6 +5,8 @@ Treats LLM 1's statements as the reference set and measures how well
 LLM 2 captures, misses, or adds extra statements relative to LLM 1.
 
 Reuses the fuzzy-matching engine from the ``statement_verifier`` package.
+Because LLM 1 is used as the gold-like side, the report measures relative
+agreement between runs, not correctness against the TeX gold set.
 
 Usage
 -----
@@ -78,7 +80,7 @@ def compare_llms_for_paper(
     lookahead: int = 120,
     strictness: str = "balanced",
 ) -> ComparisonResult:
-    """Compare two LLMs' extracted statements for a single paper."""
+    """Compare one paper using LLM 1 output as the reference statement set."""
 
     llm1_dir = find_llm_model_dir(processed_dir, paper_id, llm1_name)
     llm2_dir = find_llm_model_dir(processed_dir, paper_id, llm2_name)
@@ -111,7 +113,8 @@ def compare_llms_for_paper(
     # Convert LLM 1 candidates to gold statements
     gold_from_llm1 = candidates_to_gold_statements(llm1_candidates)
 
-    # Run the matching engine: which LLM 1 statements are captured by LLM 2?
+    # Lenient mode accepts coverage/reorder recovery because this is a relative
+    # recall comparison, not the stricter gold-set verification contract.
     accept_covered = strictness == "lenient"
     reorder_recovery = strictness == "lenient"
 

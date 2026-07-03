@@ -1,3 +1,5 @@
+"""Fuzzy statement scoring policy shared by extraction and verification."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,6 +13,8 @@ from doc_processing.matching.types import MatchScores
 
 @dataclass(frozen=True, slots=True)
 class CompositeWeights:
+    """Normalized weights for combining RapidFuzz token and partial scores."""
+
     token_set: float = 0.50
     token_ratio: float = 0.25
     partial: float = 0.25
@@ -75,6 +79,8 @@ def score_statements(
     include_partial: bool = True,
     composite_weights: CompositeWeights | None = None,
 ) -> MatchScores:
+    """Score normalized statements with recall/precision diagnostics."""
+
     weights = composite_weights or DEFAULT_COMPOSITE_WEIGHTS
     if not gold_norm and not pred_norm:
         return MatchScores.perfect()

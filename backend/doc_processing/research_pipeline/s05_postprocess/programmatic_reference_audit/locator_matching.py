@@ -1,3 +1,11 @@
+"""Match comparable reference entries whose locator strings nearly agree.
+
+Fuzzy matching is intentionally partitioned by comparable identity category:
+statement references must share type, semantic locators must share citation
+items, and equations only compare to equations. Ambiguous candidates are
+reported instead of forced into a single mismatch.
+"""
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -30,6 +38,8 @@ __all__ = [
 
 
 class LocatorSimilarityScore(TypedDict):
+    """Locator-only score features recorded in audit mismatch payloads."""
+
     edit_ratio: float
     partial_ratio: float
     effective_edit_ratio: float
@@ -118,6 +128,7 @@ def locator_similarity(
     right: str,
     composite_weights: ReferenceFuzzyWeights | None = None,
 ) -> LocatorSimilarityScore:
+    """Score locator proximity using edit distance, partial overlap, and prefix."""
     composite_weights = composite_weights or ReferenceFuzzyWeights()
     left_text = _required_locator(left, context="left")
     right_text = _required_locator(right, context="right")
@@ -172,6 +183,7 @@ def locator_similarity(
 def compatible_partition_key(
     entry: ComparableReferenceEntryPayload,
 ) -> tuple[Any, ...] | None:
+    """Return the fuzzy-match partition for entries that are safe to compare."""
     category = entry.get("category")
     if category == "statement":
         return ("statement", entry.get("statement_type"))
@@ -293,6 +305,7 @@ def build_locator_candidate_edges(
     *,
     score_is_eligible: LocatorScorePredicate | None = None,
 ) -> list[LocatorCandidateEdge]:
+    """Build eligible fuzzy edges and annotate one-sided alternative margins."""
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     if score_is_eligible is None:
 
@@ -430,6 +443,7 @@ def _run_ordered_match_dp(
     programmatic_entries: list[ComparableReferenceEntryPayload],
     edge_lookup: dict[tuple[int, int], LocatorCandidateEdge],
 ) -> set[tuple[int, int]]:
+    """Choose high-confidence pairs while preserving reference order on both sides."""
     rows = len(structured_entries)
     cols = len(programmatic_entries)
     dp = [[0.0] * (cols + 1) for _ in range(rows + 1)]
@@ -806,6 +820,7 @@ def ordered_fuzzy_match(
     list[ReferenceMismatchRecordPayload],
     list[ReferenceMismatchRecordPayload],
 ]:
+    """Pair high-confidence wrong locators and return ambiguous leftovers."""
     return _ordered_fuzzy_match(
         structured_entries,
         programmatic_entries,
@@ -821,6 +836,7 @@ def consume_exact_matches(
     list[ComparableReferenceEntryPayload],
     int,
 ]:
+    """Remove one programmatic entry for each exact normalized signature match."""
     remaining_programmatic = list(programmatic_entries)
     exact_matches = 0
     remaining_structured: list[ComparableReferenceEntryPayload] = []

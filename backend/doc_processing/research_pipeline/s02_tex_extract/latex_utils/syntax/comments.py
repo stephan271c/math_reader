@@ -1,4 +1,9 @@
-"""Comment detection helpers for LaTeX source scanners."""
+"""Recognize TeX comment starts without tokenizing a whole document.
+
+Percent signs start comments only when preceded by an even number of
+backslashes; callers use this line-local contract to suppress matches inside
+commented source while preserving offsets in the original text.
+"""
 
 from __future__ import annotations
 

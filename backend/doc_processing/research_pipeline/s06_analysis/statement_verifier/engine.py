@@ -1,3 +1,11 @@
+"""Orchestrate statement verification and persist the report contract.
+
+The engine reads one gold ``statements.json`` payload plus one model's
+``llm_output`` part files, compares normalized statements in extraction order,
+and writes a JSON report whose status fields distinguish strict pass/fail from
+coverage-only acceptance.
+"""
+
 from __future__ import annotations
 
 import json
@@ -53,6 +61,7 @@ def verify_paper(
     reference_analysis: bool = False,
     resolved_report_name: str = "resolved_statements.json",
 ) -> dict[str, Any]:
+    """Verify one paper and write the stable per-paper report payload."""
     accept_cov = (strictness == "lenient") if accept_covered is None else accept_covered
     do_reorder = (
         (strictness == "lenient") if reorder_recovery is None else reorder_recovery
@@ -109,6 +118,8 @@ def verify_paper(
         llm_output_dirs
     )
 
+    # Invalid files make the run non-comparable, while malformed response items
+    # are counted as skipped candidates and kept visible in the report.
     if parse_errors:
         raise ParseabilityError([issue.to_dict() for issue in parse_errors])
 

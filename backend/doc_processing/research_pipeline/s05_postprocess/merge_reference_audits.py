@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""Merge reference-audit part outputs back into resolver input payloads.
+
+The merge writes GLM-compatible part JSON. Audit references are either treated
+as authoritative, with text-supported citation extras preserved, or used only to
+replace GLM internal references that are not supported by the statement surface.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -78,6 +85,8 @@ def _text_for_statement(statement: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class InternalRefMatch:
+    """Comparable internal reference surface used by the GLM validation policy."""
+
     category: str
     labels: tuple[str, ...]
     ref_type: str | None
@@ -132,6 +141,7 @@ def _classify_internal_ref(
 
 
 def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
+    """Extract the statement/proof surface forms that GLM internal refs must match."""
     text = _text_for_statement(statement)
     if not text:
         return []
@@ -227,6 +237,7 @@ def _pick_best_prompt2_candidate(
     failed_ref: InternalRefMatch,
     candidates: list[InternalRefMatch],
 ) -> InternalRefMatch | None:
+    """Return a unique nearby audit candidate, leaving ties unresolved."""
     if not candidates:
         return None
 
@@ -255,6 +266,12 @@ def merge_statement_references_glm_validate_internal(
     audit_model: str,
     audit_status: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Validate GLM internal refs against text and use audit refs only as repairs.
+
+    This policy intentionally keeps GLM citation refs untouched. Internal
+    statement/equation refs are accepted only when their normalized target is
+    supported by text extracted from the statement/proof surface.
+    """
     original_refs = statement.get("references")
     merged_refs = (
         [dict(ref) for ref in original_refs if isinstance(ref, dict)]
@@ -388,6 +405,12 @@ def merge_statement_references(
     *,
     include_citation_extras: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Use audit references as the primary list and append safe citation extras.
+
+    Citation extras are a narrow compatibility bridge: original citation-bearing
+    refs are retained only when their raw/citation text still appears in the
+    statement and they are not duplicate citation items from the audit output.
+    """
     merged_refs = [dict(ref) for ref in audited_references if isinstance(ref, dict)]
     seen = {_canonical_ref(ref) for ref in merged_refs}
     seen_citation_keys = {

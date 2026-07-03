@@ -1,3 +1,10 @@
+"""Sweep reference fuzzy thresholds and produce reviewable mismatch queues.
+
+Inputs are resolved statement reports with structured and programmatic reference
+entries. Outputs are CSV summaries plus stable review queues whose case IDs are
+derived from paper, statement index, and comparable reference identities.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -168,6 +175,8 @@ REVIEW_LABEL_FIELDS = [
 
 @dataclass(frozen=True, slots=True)
 class SweepProfile:
+    """Threshold bundle for one structured/programmatic reference pairing run."""
+
     ambig_min_composite: float
     ambig_min_edit: float
     high_min_composite: float
@@ -213,6 +222,8 @@ class ResolvedReport:
 
 @dataclass(frozen=True, slots=True)
 class LabelRecord:
+    """Human review label keyed by a stable reference-pair case id."""
+
     case_id: str
     paper_id: str
     statement_index: int
@@ -264,6 +275,8 @@ def build_case_id(
     structured_identity: str,
     programmatic_identity: str,
 ) -> str:
+    """Create a stable ID for one structured/programmatic reference pair."""
+
     raw = f"reference_fuzzy|{paper_id}|{statement_index}|{structured_identity}|{programmatic_identity}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -479,6 +492,8 @@ def _evaluate_statement_for_review(
 
 
 def _is_meaningful_score(score: LocatorSimilarityScore) -> bool:
+    """Keep review queues focused on near-miss locator pairs worth labeling."""
+
     if float(score.get("composite") or 0.0) >= MEANINGFUL_COMPOSITE_MIN:
         return True
     if float(score.get("effective_edit_ratio") or 0.0) >= MEANINGFUL_EFFECTIVE_EDIT_MIN:

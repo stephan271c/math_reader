@@ -1,3 +1,12 @@
+"""Reference target and resolution result contracts for extracted TeX links.
+
+Linked statements use the zero-based statement index, which downstream analysis
+currently treats as a direct statement-list position.
+Every other linked target is serialized through ``ref_objects`` after registry
+interning, so its ``target_index`` is a ref-object index rather than a source
+candidate position.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -98,12 +107,21 @@ def _first_value(candidate: Mapping[str, Any], field_name: str) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class _ReferenceObjectSpec:
+    """Stable registry identity plus serialized ``ref_objects`` payload."""
+
     key: tuple[Any, ...]
     payload: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
 class ReferenceTarget:
+    """A resolver candidate before final statement/ref-object serialization.
+
+    ``index`` starts as the candidate's local source index. For non-statement
+    targets, ``ReferenceObjectRegistry`` replaces it with the interned
+    ``ref_objects`` index before legacy payload serialization.
+    """
+
     target_kind: ReferenceTargetKind
     index: int
     statement_index: int | None = None
@@ -113,6 +131,7 @@ class ReferenceTarget:
     payload: Mapping[str, Any] = field(default_factory=dict)
 
     def ref_object_payload(self) -> dict[str, Any] | None:
+        """Return the persisted ``ref_objects`` shape for non-statement targets."""
         if self.target_kind == "statement":
             return None
         spec = self._ref_object_spec()
@@ -123,6 +142,7 @@ class ReferenceTarget:
         return spec.payload
 
     def ref_object_key(self) -> tuple[Any, ...] | None:
+        """Return the identity tuple used to intern duplicate ref objects."""
         if self.target_kind == "statement":
             return None
         spec = self._ref_object_spec()
@@ -146,6 +166,7 @@ class ReferenceTarget:
         raise ValueError(f"unknown reference target kind: {self.target_kind!r}")
 
     def with_ref_object_index(self, index: int) -> ReferenceTarget:
+        """Attach the registry index used by legacy ``target_index`` fields."""
         if self.target_kind == "statement":
             raise ValueError("statement reference targets do not use ref_objects")
         return replace(self, index=index, statement_index=None)
@@ -292,6 +313,8 @@ class ReferenceTarget:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceResolutionResult:
+    """Resolved mention plus the legacy status fields derived from it."""
+
     mention: ReferenceMention
     status: ReferenceResolutionStatus
     target: ReferenceTarget | None = None
@@ -386,6 +409,7 @@ class ReferenceResolutionResult:
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> ReferenceResolutionResult | None:
+        """Resolve only singleton candidate sets; ambiguity stays unlinked."""
         if len(candidates) == 1:
             return cls.linked(
                 mention,
@@ -402,6 +426,7 @@ class ReferenceResolutionResult:
         *,
         base_payload: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Merge resolution into the legacy reference dict contract."""
         payload = dict(base_payload)
         target = self.target
 

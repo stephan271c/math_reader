@@ -1,3 +1,11 @@
+"""Locate canonical statement and proof offsets in OCR markdown.
+
+Chunk-local spans are resolved first, then translated to zero-based half-open
+document offsets. Region enrichment only consumes spans accepted by
+statement-span validation; partial and prefix matches are recovery anchors, not
+canonical locations until suffix recovery and validation accept them.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -48,6 +56,8 @@ class _NextStatementBoundary:
 
 @dataclass(slots=True, frozen=True)
 class LocatedSpan:
+    """Source-chunk and document spans for one extracted text fragment."""
+
     source_span: tuple[int, int] | None
     document_span: tuple[int, int] | None
     is_prefix_fallback: bool = False
@@ -99,6 +109,8 @@ def _locate_text_span(
     source_start_at: int = 0,
     document_start_at: int = 0,
 ) -> LocatedSpan:
+    """Resolve text within its extraction chunk before falling back to document search."""
+
     if not text.strip():
         return LocatedSpan(source_span=None, document_span=None)
 
@@ -587,6 +599,8 @@ def recover_partial_statement_span(
     next_statement_boundary: _NextStatementBoundary,
     layout_context: PdfBackedDocumentLayoutContext,
 ) -> LocatedSpan:
+    """Extend a prefix statement match to a validated canonical statement span."""
+
     document_span = statement_span.document_span
     if not _is_partial_statement_span(
         document_markdown=document_markdown,
@@ -648,6 +662,8 @@ def recover_partial_statement_span(
     if recovered_span is not None:
         return recovered_span
 
+    # Tolerant suffix matching is a last step for OCR/LLM normalization drift and
+    # still must pass proof, next-statement, page-span, and canonical validation.
     tolerant_candidates = _tolerant_suffix_anchor_candidates(
         document_markdown=document_markdown,
         statement_text=statement_text,

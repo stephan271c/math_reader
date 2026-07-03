@@ -1,4 +1,9 @@
-"""Extraction of standalone equation reference candidates."""
+"""Extraction of standalone equation reference candidates.
+
+Candidates are potential reference targets outside extracted statement/proof
+spans. They preserve source offsets and TeX labels so the reference resolver can
+choose between statement targets, equation targets, and unresolved mentions.
+"""
 
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ def extract_equation_candidates(
     blocked_spans: list[tuple[int, int]],
     aux_label_to_number: dict[str, str],
 ) -> list[dict[str, Any]]:
+    """Collect labelled or numbered equation environments outside blocked spans."""
     lines, line_positions_index = line_positions(tex_content)
 
     candidates: list[dict[str, Any]] = []
@@ -63,6 +69,8 @@ def extract_equation_candidates(
             if mapped and mapped not in display_numbers:
                 display_numbers.append(mapped)
 
+        # Prefer author-visible tags and compiled aux numbers; parsed numeric
+        # labels are a fallback for source that cannot be compiled.
         if not display_numbers:
             for eq_label in parse_equation_labels(
                 body,

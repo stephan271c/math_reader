@@ -1,3 +1,11 @@
+"""Classify whether stored statement offsets still match OCR markdown.
+
+The validator is intentionally conservative: exact and whitespace-normalized
+matches pass, fuzzy matches must satisfy length, character, and token gates, and
+invalid offsets fail instead of being repaired. Reported offsets and lengths are
+character counts in the markdown buffer supplied by the caller.
+"""
+
 from __future__ import annotations
 
 from collections import Counter
@@ -36,6 +44,8 @@ StatementSpanMatchKind = Literal[
 
 @dataclass(frozen=True, slots=True)
 class StatementSpanValidation:
+    """Validation result for a statement text against a candidate markdown span."""
+
     kind: StatementSpanMatchKind
     accepted: bool
     span_length: int | None
@@ -104,6 +114,7 @@ def classify_statement_span_text(
     ocr_slice: str,
     statement_text: str,
 ) -> StatementSpanValidation:
+    """Classify a pre-sliced markdown span against its expected statement text."""
     span_compact = _compact_whitespace(ocr_slice)
     statement_compact = _compact_whitespace(statement_text)
     span_length = len(ocr_slice)
@@ -144,6 +155,8 @@ def classify_statement_span_text(
             token_recall=1.0,
         )
 
+    # Short spans are treated as partial matches before expensive similarity
+    # scoring because missing statement text is not a recoverable fuzzy match.
     if len_ratio < _FUZZY_MIN_LEN_RATIO:
         return StatementSpanValidation(
             kind="partial",
@@ -217,6 +230,7 @@ def classify_statement_span_offsets(
     start: object,
     end: object,
 ) -> StatementSpanValidation:
+    """Validate external offsets, then classify the referenced markdown slice."""
     span = TextSpan.try_from_offsets(start, end, text_length=len(document_markdown))
     if span is None:
         return _invalid_statement_span_validation(

@@ -85,6 +85,8 @@ class LineMatchKind(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class DocumentFragmentSpan:
+    """Markdown character span with OCR/PDF regions that explain its page geometry."""
+
     start: int
     end: int
     pdf_block_region: PdfBlockRegion | None
@@ -108,6 +110,8 @@ class MarkdownBlockSpan:
 
 @dataclass(frozen=True, slots=True)
 class CandidateLine:
+    """PDF line plus spatial score used while aligning OCR blocks to rendered lines."""
+
     line: PdfLine
     group_index: int
     line_index_in_group: int

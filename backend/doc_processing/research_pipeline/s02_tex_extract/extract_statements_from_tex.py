@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Extract mathematical statements and link references from arXiv LaTeX source files."""
+"""Extract mathematical statements and link references from arXiv LaTeX source.
+
+This stage owns the ``statements.json`` contract: statement rows are parsed from
+normalized TeX, reference objects are projected into legacy JSON payloads, and
+private extraction metadata is stripped before persistence.
+"""
 
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from .source_archive_utils import (
 
 
 def _statement_dedupe_key(stmt: dict[str, Any]) -> tuple[Any, ...]:
+    """Build a stable key from extraction spans before private metadata is removed."""
     source_file_rel = str(stmt.get("source_file_rel") or stmt.get("source_file") or "")
     statement_type = str(stmt.get("type") or "")
     label = stmt.get("label")
@@ -75,6 +81,7 @@ def _statement_dedupe_key(stmt: dict[str, Any]) -> tuple[Any, ...]:
 def _dedupe_statement_rows(
     statements: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], int]:
+    """Remove duplicate statement rows introduced by multi-file source trees."""
     seen: set[tuple[Any, ...]] = set()
     unique: list[dict[str, Any]] = []
     duplicate_rows = 0
@@ -96,6 +103,7 @@ def process_paper(
     compile_aux: bool = True,
     reference_policy: ReferencePolicy | None = None,
 ) -> dict | None:
+    """Extract statements and reference objects for one paper directory."""
     print(f"Processing paper: {paper_id}")
     effective_policy = reference_policy or ReferencePolicy()
 
@@ -170,6 +178,9 @@ def process_paper(
     for idx, stmt in enumerate(all_statements):
         stmt["index"] = idx
 
+    # Aux data enriches display numbers and citation markers, but it is not part
+    # of the extraction boundary: missing or failed compilation must leave a
+    # usable statements.json with unresolved references where needed.
     aux_label_to_number: dict[str, str] = {}
     aux_bib_key_to_marker: dict[str, str] = {}
     aux_compile_available = False
@@ -190,6 +201,8 @@ def process_paper(
     blocked_spans = _collect_blocked_spans(all_statements)
     equation_candidates: list[dict[str, Any]] = []
     for source_file_rel, content in tex_contents.items():
+        # Standalone equations are indexed only outside statement/proof spans so
+        # references inside theorems continue to target the statement row first.
         equation_candidates.extend(
             extract_equation_candidates(
                 content,
@@ -203,6 +216,8 @@ def process_paper(
     bibliography_registry = extract_bibliography_registry(
         source_dir, tex_contents, aux_bib_key_to_marker
     )
+    # Non-math labels are collected separately from the raw global label index.
+    # The reference policy decides whether those objects can be linked.
     non_math_label_scopes = collect_non_math_label_scopes(tex_contents)
     non_math_label_objects = collect_non_math_label_objects(tex_contents)
     global_label_index = build_global_label_index(tex_contents)

@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""
-ArXiv Paper Downloader
+"""Download original arXiv PDFs and source bundles for an ingest manifest.
 
-Downloads PDFs and source files from arXiv for papers listed in a CSV file.
-Respects rate limits, is resumable, and organizes files by paper ID.
-
-Rate limit guidelines from arXiv:
-- Bursts of 4 requests per second with 1 second sleep between bursts
-- Uses export.arxiv.org for programmatic access
+The input CSV row order is provenance: its 1-indexed positions determine stable
+bucket paths for downloaded artifacts. Files are written as bytes returned by
+arXiv without decompression or normalization so later stages can reason about
+the original source artifacts.
 """
 
 import argparse
@@ -21,24 +18,22 @@ import requests
 
 from project_paths import DATA_ROOT
 
-# URLs for arXiv export server
 PDF_URL_TEMPLATE = "https://export.arxiv.org/pdf/{paper_id}"
 SRC_URL_TEMPLATE = "https://export.arxiv.org/src/{paper_id}"
 
-# Rate limiting configuration
+# Keep requests conservative for the export server while still allowing
+# resumable bulk ingest.
 BURST_SIZE = 4  # Number of requests per burst
 BURST_SLEEP = 1.0  # Seconds to sleep between bursts
 REQUEST_TIMEOUT = 60  # Timeout for each request in seconds
 
-# Directory structure
 BUCKET_SIZE = 100  # Number of papers per bucket folder
 
-# File names
 PROGRESS_FILE = "download_progress.json"
 
 
 def load_papers_from_csv(csv_path: str) -> list[dict]:
-    """Load papers from CSV file with their original 1-indexed positions."""
+    """Load manifest rows while preserving their 1-indexed provenance position."""
     papers = []
     with open(csv_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
@@ -56,11 +51,11 @@ def load_papers_from_csv(csv_path: str) -> list[dict]:
 
 
 def load_progress(progress_path: str) -> dict:
-    """Load download progress from JSON file."""
+    """Load resumable download state stored beside the artifact tree."""
     if os.path.exists(progress_path):
         with open(progress_path, "r", encoding="utf-8") as f:
             data = json.load(f)
-            # Ensure skipped list exists for backwards compatibility
+            # Older progress files predate permanent-skip tracking.
             if "skipped" not in data:
                 data["skipped"] = []
             return data
@@ -68,7 +63,7 @@ def load_progress(progress_path: str) -> dict:
 
 
 def save_progress(progress_path: str, progress: dict):
-    """Save download progress to JSON file."""
+    """Persist resumable ingest state after each batch of source artifacts."""
     with open(progress_path, "w", encoding="utf-8") as f:
         json.dump(progress, f, indent=2)
 
@@ -76,21 +71,20 @@ def save_progress(progress_path: str, progress: dict):
 def download_file(
     url: str, output_path: str, session: requests.Session
 ) -> tuple[bool, str, bool]:
-    """
-    Download a file from a URL.
+    """Download one original arXiv artifact without transforming response bytes.
 
-    Returns:
-        Tuple of (success: bool, message: str, is_permanent_failure: bool)
-        is_permanent_failure is True for 404 errors (retracted/unavailable papers)
+    Returns ``(success, message, permanent)``; ``permanent`` is reserved for
+    unavailable artifacts such as 404s that should not be retried indefinitely.
     """
     try:
         response = session.get(url, timeout=REQUEST_TIMEOUT, stream=True)
 
         if response.status_code == 200:
-            # Check content type to determine what we got
             content_type = response.headers.get("Content-Type", "")
 
-            # Check for withdrawal/error pages (HTML content when expecting binary)
+            # arXiv can return an HTML withdrawal/error page at a successful
+            # endpoint; treating that as an artifact would break raw-byte
+            # provenance for downstream processing.
             if "text/html" in content_type.lower():
                 return (
                     False,
@@ -107,7 +101,7 @@ def download_file(
                 False,
                 "Not found (404)",
                 True,
-            )  # Permanent failure - paper retracted/unavailable
+            )
         else:
             return False, f"HTTP {response.status_code}", False
     except requests.exceptions.Timeout:
@@ -117,8 +111,7 @@ def download_file(
 
 
 def get_bucket_name(paper_index: int) -> str:
-    """
-    Get the bucket folder name for a paper based on its 1-indexed position.
+    """Return the stable bucket folder for a manifest row position.
 
     Examples:
         paper_index=1   -> "1-100"
@@ -138,8 +131,11 @@ def download_paper(
     session: requests.Session,
     src_only: bool = False,
 ) -> tuple[bool, dict, bool, int]:
-    """
-    Download PDF and source files for a paper.
+    """Download the raw PDF/source artifact pair for one manifest row.
+
+    The source endpoint may return tar, gzip, or plain TeX bytes. The file keeps
+    the historical ``_source.tar.gz`` suffix as a storage convention only; this
+    stage intentionally does not inspect or rewrite the payload.
 
     Args:
         paper_id: The arXiv paper ID
@@ -158,7 +154,6 @@ def download_paper(
         - in default mode: 404/permanent failure on BOTH PDF and source
         - in --src-only mode: 404/permanent failure on source
     """
-    # Create nested folder structure: data_dir/bucket/paper_id
     bucket_name = get_bucket_name(paper_index)
     paper_dir = Path(data_dir) / bucket_name / paper_id.replace("/", "_")
     paper_dir.mkdir(parents=True, exist_ok=True)
@@ -170,7 +165,6 @@ def download_paper(
     }
     requests_made = 0
 
-    # Download PDF unless running in source-only mode
     if src_only:
         result["pdf"] = {
             "success": True,
@@ -198,10 +192,10 @@ def download_paper(
                 "permanent": is_permanent,
             }
             if not success and pdf_path.exists():
-                # Remove partially downloaded file
+                # Avoid leaving corrupt bytes at a provenance path that later
+                # stages treat as an original arXiv artifact.
                 pdf_path.unlink()
 
-    # Download source (usually .tar.gz but sometimes .gz or plain .tex)
     src_url = SRC_URL_TEMPLATE.format(paper_id=paper_id)
     src_path = paper_dir / f"{paper_id.replace('/', '_')}_source.tar.gz"
 
@@ -220,12 +214,13 @@ def download_paper(
             "permanent": is_permanent,
         }
         if not success and src_path.exists():
-            # Remove partially downloaded file
+            # The extension is only conventional, so existence alone cannot
+            # distinguish a valid arXiv payload from an interrupted write.
             src_path.unlink()
 
-    # Completion criteria depends on mode:
-    # - default: both PDF and source must be available
-    # - src-only: source must be available
+    # Source-only mode supports backfilling source bundles for papers whose PDFs
+    # were already handled elsewhere; otherwise this stage requires both raw
+    # artifacts before marking the paper complete.
     if src_only:
         overall_success = result["src"]["success"]
         is_permanent_failure = (
@@ -233,8 +228,8 @@ def download_paper(
         )
     else:
         overall_success = result["pdf"]["success"] and result["src"]["success"]
-        # Paper is permanently unavailable if BOTH PDF and source failed with permanent errors
-        # (e.g., both returned 404 - paper was retracted)
+        # A single permanent miss can be endpoint-specific; only skip the whole
+        # paper when both original artifact endpoints are permanently missing.
         is_permanent_failure = (
             not result["pdf"]["success"]
             and result["pdf"]["permanent"]
@@ -270,15 +265,12 @@ def main():
     )
     args = parser.parse_args()
 
-    # Setup paths
     csv_path = Path(args.csv_file)
     data_dir = Path(args.data_dir)
     progress_path = data_dir / PROGRESS_FILE
 
-    # Create data directory
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load papers and progress
     print(f"Loading papers from {csv_path}...")
     papers = load_papers_from_csv(str(csv_path))
     print(f"Found {len(papers)} papers in CSV")
@@ -287,14 +279,14 @@ def main():
 
     progress = load_progress(str(progress_path))
     completed_ids = set(progress["completed"])
-    skipped_ids = set(progress["skipped"])  # Permanently unavailable papers
-    # Failed papers are always retried automatically
+    skipped_ids = set(progress["skipped"])
 
     print(f"Previously completed: {len(completed_ids)}")
     print(f"Previously skipped (unavailable/retracted): {len(skipped_ids)}")
     print(f"Previously failed (will retry): {len(progress['failed'])}")
 
-    # Filter papers to download (completed and skipped papers are not retried, failed papers are)
+    # Failed entries remain eligible because transient network and server errors
+    # are common during bulk arXiv ingest.
     papers_to_download = []
     for paper in papers:
         paper_id = paper["id"]
@@ -310,13 +302,11 @@ def main():
         print("No papers to download. All papers have been successfully downloaded.")
         return
 
-    # Create session for connection pooling
     session = requests.Session()
     session.headers.update(
         {"User-Agent": "ArXiv Research Paper Downloader (https://arxiv.org/)"}
     )
 
-    # Download papers with rate limiting
     request_count = 0
     successful = 0
     failed = 0
@@ -324,7 +314,6 @@ def main():
     try:
         for i, paper in enumerate(papers_to_download):
             paper_id = paper["id"]
-            # Use the original index from the CSV (1-indexed) for bucket calculation
             paper_index = paper["original_index"]
             bucket_name = get_bucket_name(paper_index)
             print(
@@ -339,10 +328,8 @@ def main():
                 src_only=args.src_only,
             )
 
-            # Count only actual HTTP requests (skip existing files)
             request_count += requests_made
 
-            # Update progress (remove from failed list if retrying)
             if paper_id in progress["failed"]:
                 progress["failed"].remove(paper_id)
 
@@ -350,14 +337,12 @@ def main():
                 progress["completed"].append(paper_id)
                 successful += 1
             elif is_permanent_failure:
-                # Paper is permanently unavailable (retracted/removed) - skip it
                 progress["skipped"].append(paper_id)
                 failed += 1
             else:
                 progress["failed"].append(paper_id)
                 failed += 1
 
-            # Print result
             if args.src_only:
                 pdf_status = f"- ({result['pdf']['message']})"
             else:
@@ -374,11 +359,11 @@ def main():
             if is_permanent_failure:
                 print("  → Paper marked as skipped (will not retry)")
 
-            # Save progress periodically
+            # Progress is intentionally saved before process exit so a stopped
+            # run does not lose many successful raw artifact downloads.
             if (i + 1) % 10 == 0:
                 save_progress(str(progress_path), progress)
 
-            # Rate limiting: sleep after each burst
             while request_count >= BURST_SIZE:
                 print(
                     f"  [Rate limit: sleeping {BURST_SLEEP}s after {BURST_SIZE} requests...]"
@@ -389,7 +374,6 @@ def main():
     except KeyboardInterrupt:
         print("\n\nInterrupted by user. Saving progress...")
     finally:
-        # Save final progress
         save_progress(str(progress_path), progress)
         print("\n--- Summary ---")
         print(f"Successful: {successful}")

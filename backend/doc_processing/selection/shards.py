@@ -1,3 +1,10 @@
+"""Validate persisted selection-alignment page shards.
+
+Shard JSON is the durable boundary between the alignment builder, database rows,
+and runtime selection resolution. Read models fail loudly for malformed stored
+data and preserve markdown offsets exactly.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -60,6 +67,12 @@ class AlignmentPageShardJson(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class AlignmentFragmentReadModel:
+    """Validated markdown fragment reference stored on an alignment line.
+
+    Markdown offsets are zero-based half-open spans into OCR markdown; missing
+    offsets mean the line is available only as raw PDF text.
+    """
+
     text: str | None
     markdown_start: int | None
     markdown_end: int | None
@@ -97,6 +110,12 @@ class AlignmentFragmentReadModel:
 
 @dataclass(frozen=True, slots=True)
 class AlignmentLineReadModel:
+    """Validated line record consumed by selection resolution.
+
+    Coordinates remain in PDF page space, while markdown fragments refer to the
+    source OCR markdown by stable character offsets.
+    """
+
     global_line_index: int
     page_index: int
     block_index: int
@@ -157,6 +176,8 @@ class AlignmentLineReadModel:
 
 @dataclass(frozen=True, slots=True)
 class SelectionAlignmentIndex:
+    """Runtime index of validated alignment lines from one or more page shards."""
+
     lines: tuple[AlignmentLineReadModel, ...]
 
     def __post_init__(self) -> None:
@@ -312,6 +333,12 @@ class AlignmentPageSummary:
 
 @dataclass(frozen=True, slots=True)
 class AlignmentPageShard:
+    """Current persisted page shard plus row-level summary columns.
+
+    Row fields and JSON payload must agree on page, source hashes, alignment
+    version, and mapped-line counts before the shard is exposed to callers.
+    """
+
     page_index: int
     alignment_json: AlignmentPageShardJson
     source_hashes: AlignmentSourceHashes

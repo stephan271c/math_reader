@@ -1,3 +1,10 @@
+"""Project raw reference payloads into the identities used by the audit.
+
+The audit compares a deliberately narrowed view of LLM/resolver output:
+statement type plus locator, equation locator, or semantic citation locator.
+Other fields are validated only when they are needed to build that view.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -40,6 +47,8 @@ PROGRAMMATIC_REFERENCE_SOURCE_FIELDS: set[ProgrammaticReferenceSourceField] = {
 
 
 class ReferenceIdentityPayload(TypedDict, total=False):
+    """Serialized normalized identity shared by structured and programmatic refs."""
+
     category: Required[ReferenceIdentityCategory]
     signature: Required[str]
     statement_type: str
@@ -48,6 +57,8 @@ class ReferenceIdentityPayload(TypedDict, total=False):
 
 
 class ProgrammaticReferencePayload(TypedDict, total=False):
+    """Validated text-extracted reference payload kept on resolved statements."""
+
     raw: Required[str]
     kind: Required[ProgrammaticReferenceKind]
     citation: Required[str | None]
@@ -82,6 +93,8 @@ class ReferenceIdentityCarrierPayload(TypedDict, total=False):
 
 
 class ComparableReferenceEntryPayload(TypedDict, total=False):
+    """Single normalized comparison key derived from a structured or text ref."""
+
     origin: Required[ReferenceOrigin]
     raw: Required[str]
     category: Required[str]
@@ -183,6 +196,11 @@ def _statement_identity_from_comparable_ref(
 
 
 def comparable_reference_identities(ref: dict[str, Any]) -> list[ReferenceIdentity]:
+    """Return normalized identities comparable across resolver and text extraction.
+
+    Grouped references are expanded into atomic identities before comparison so
+    one multi-reference surface can match several structured resolver targets.
+    """
     expanded_refs = expand_grouped_reference(ref)
     if len(expanded_refs) > 1:
         identities: list[ReferenceIdentity] = []
@@ -273,6 +291,7 @@ def validate_programmatic_reference_payload(
     *,
     context: str,
 ) -> ProgrammaticReferencePayload:
+    """Validate only the programmatic fields consumed or persisted by the audit."""
     raw = ref.get("raw")
     if not isinstance(raw, str):
         raise ValueError(f"{context} raw must be a string")
@@ -547,6 +566,11 @@ def validate_structured_reference_for_audit(
     *,
     context: str,
 ) -> StructuredReferenceValidationPayload:
+    """Validate a resolver reference as comparable or explicitly non-comparable.
+
+    Citation, out-of-scope, unlinked, analysis-failure, and ref-object links are
+    accepted as audit states, but they do not become comparable entries.
+    """
     ref_copy = dict(ref)
     if "comparison_identities" in ref_copy:
         identities = validate_reference_identity_payloads(
@@ -606,6 +630,7 @@ def structured_comparable_entries_from_validations(
 def to_programmatic_comparable_entries(
     refs: list[ProgrammaticReferencePayload],
 ) -> list[ComparableReferenceEntryPayload]:
+    """Project text-extracted references to sorted comparable audit entries."""
     carriers: list[ReferenceIdentityCarrierPayload] = []
     for ref_index, ref in enumerate(refs):
         ref_payload = validate_programmatic_reference_payload(

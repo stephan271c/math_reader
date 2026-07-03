@@ -1,4 +1,9 @@
-"""Retrieval-specific normalization for RAG keyword search."""
+"""Normalize math-heavy text for retrieval keyword fields and queries.
+
+This module owns only lexical normalization. PostgreSQL FTS and any in-memory
+dev/test keyword fallback consume these strings without changing the citation
+offsets carried by chunk payloads.
+"""
 
 from __future__ import annotations
 
@@ -211,7 +216,7 @@ _STRUCTURAL_QUOTE_TRANSLATIONS = str.maketrans(
 
 
 def normalize_search_text(text: object) -> str:
-    """Normalize OCR/LaTeX markdown for keyword indexing."""
+    """Normalize OCR/LaTeX markdown before storing chunk keyword text."""
 
     normalized = _normalize_search_value(
         text,
@@ -222,7 +227,7 @@ def normalize_search_text(text: object) -> str:
 
 
 def normalize_search_query(query: object) -> str:
-    """Normalize user retrieval query before FTS / fallback matching."""
+    """Normalize user query text shared by PostgreSQL FTS and fallbacks."""
 
     normalized = _normalize_search_value(
         query,
@@ -233,7 +238,7 @@ def normalize_search_query(query: object) -> str:
 
 
 def normalize_websearch_query(query: object) -> str:
-    """Normalize a query while preserving PostgreSQL websearch operators."""
+    """Normalize text while preserving PostgreSQL websearch operators."""
 
     text = str(query or "").translate(_STRUCTURAL_QUOTE_TRANSLATIONS)
     parts: list[str] = []
@@ -284,6 +289,8 @@ def _normalize_search_value(
     rendered_char_translations: Mapping[int, str | int | None],
     mathbb_expansions: dict[str, str],
 ) -> str:
+    """Collapse rendered math and LaTeX commands into comparable tokens."""
+
     normalized = str(value or "").translate(rendered_char_translations)
     normalized = unicodedata.normalize("NFKC", normalized)
     normalized = normalized.translate(rendered_char_translations)

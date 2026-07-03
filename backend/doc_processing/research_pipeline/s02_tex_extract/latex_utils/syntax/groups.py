@@ -1,4 +1,10 @@
-"""Balanced group and command-name readers for LaTeX-ish source."""
+"""Small TeX token readers that preserve source offsets.
+
+The readers are intentionally LaTeX-ish rather than full TeX parsers: command
+names follow the alphabetic-control-word rule, groups are balanced by literal
+delimiters, and escaped characters are skipped so syntax scanners can continue
+using half-open spans in the original source.
+"""
 
 from __future__ import annotations
 
@@ -35,6 +41,7 @@ def read_command_name(text: str, pos: int) -> tuple[str, int] | None:
 def balanced_group_span(
     text: str, pos: int, opener: str, closer: str
 ) -> tuple[int, int] | None:
+    """Return the half-open span of a balanced group at ``pos`` if present."""
     if pos >= len(text) or text[pos] != opener:
         return None
     depth = 0

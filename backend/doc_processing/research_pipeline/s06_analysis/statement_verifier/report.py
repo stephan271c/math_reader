@@ -1,3 +1,5 @@
+"""Build report DTOs, summaries, thresholds, and pass/fail statuses."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -37,6 +39,7 @@ def scored_to_candidate_report(
 
 
 def classify_match(scored: ScoredCandidate | None, cfg: ThresholdConfig) -> str:
+    """Classify the scored candidate by the tier that would accept it."""
     if scored is None:
         return "none"
     if is_full_match(scored.scores, cfg):
@@ -66,6 +69,7 @@ def summarize_matches(
     parse_errors: int = 0,
     skipped_candidates: int = 0,
 ) -> VerificationSummary:
+    """Aggregate per-statement buckets into the JSON report summary."""
     summary = VerificationSummary(
         gold_total=len(matches),
         output_total=output_total,
@@ -94,6 +98,12 @@ def summarize_matches(
 def compute_verification_statuses(
     summary: VerificationSummary, *, accept_covered: bool
 ) -> tuple[str, str]:
+    """Return ``(status_strict, status_coverage)`` for one report summary.
+
+    Strict status fails on unresolved issues and, unless configured otherwise,
+    on coverage-only matches. Coverage status ignores the strict/covered split
+    but still fails for missing, truncated, or type-mismatch evidence.
+    """
     has_issues = summary.missing or summary.truncated_like or summary.type_mismatch_only
     status_strict = (
         "fail"

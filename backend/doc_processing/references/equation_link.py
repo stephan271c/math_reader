@@ -1,3 +1,10 @@
+"""Structured equation-link payloads attached to resolved references.
+
+Equation links can succeed by finding a statement target or by preserving bbox
+evidence only. Bbox-only success is useful for analysis, but statement resolution
+may still reject it when an explicit statement target was requested.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -31,6 +38,8 @@ EQUATION_LINK_STATUSES = frozenset(
 
 @dataclass(slots=True)
 class EquationLabelMatch:
+    """Per-label evidence produced while searching OCR bbox indexes."""
+
     equation_label: str
     source: str
     bbox_refs: list[dict[str, Any]] = field(default_factory=list)
@@ -47,6 +56,8 @@ class EquationLabelMatch:
 
 @dataclass(slots=True)
 class EquationLink:
+    """Serializable equation-link result stored under ``reference["equation_link"]``."""
+
     status: EquationLinkStatus
     equation_labels: list[str] = field(default_factory=list)
     search_mode: str = ""

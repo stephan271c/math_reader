@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Audit and conservatively repair numeric theorem/example reference targets."""
+"""Audit and conservatively repair numeric theorem/example reference targets.
+
+The policy checked here is deliberately narrow: references like ``Theorem 2.1``
+should target the local statement with that numeric label when exactly one such
+statement exists, and should otherwise keep a null target. Repair mode only
+applies that policy to tracked numeric statement types.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +35,8 @@ def normalize_optional_str(value: Any) -> str | None:
 def extract_numeric_reference(
     raw: Any, tracked_types: tuple[str, ...] = DEFAULT_TRACKED_TYPES
 ) -> tuple[str, str] | None:
+    """Parse only bare numeric references for the tracked statement types."""
+
     raw_text = normalize_optional_str(raw)
     if raw_text is None:
         return None
@@ -52,6 +60,8 @@ def iter_model_part_files(input_path: Path, model: str) -> list[Path]:
 def _statement_identity_map(
     statements: list[dict[str, Any]], tracked_types: tuple[str, ...]
 ) -> dict[tuple[str, str], list[int]]:
+    """Index numeric author labels and system numbers by local statement type."""
+
     index: dict[tuple[str, str], list[int]] = defaultdict(list)
     for statement_index, statement in enumerate(statements):
         statement_type = normalize_optional_str(statement.get("type"))
@@ -74,6 +84,8 @@ def audit_response(
     statements: list[dict[str, Any]],
     tracked_types: tuple[str, ...] = DEFAULT_TRACKED_TYPES,
 ) -> dict[str, Any]:
+    """Check one response against the numeric-target policy without mutating it."""
+
     counts: Counter[str] = Counter()
     examples: dict[str, list[dict[str, Any]]] = defaultdict(list)
     identity_map = _statement_identity_map(statements, tracked_types)
@@ -149,6 +161,8 @@ def repair_response(
     rewrite_resolvable_targets: bool = False,
     null_unresolvable_targets: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Return a repaired copy, limited to explicitly enabled numeric fixes."""
+
     repaired = copy.deepcopy(statements)
     counts: Counter[str] = Counter()
 
@@ -294,6 +308,8 @@ def repair_path(
     in_place: bool,
     output_dir: Path | None,
 ) -> dict[str, int]:
+    """Apply enabled repairs to matching model part files and optionally write them."""
+
     counts: Counter[str] = Counter()
     files = iter_model_part_files(input_path, model)
 

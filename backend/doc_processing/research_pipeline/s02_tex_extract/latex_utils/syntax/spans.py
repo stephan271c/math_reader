@@ -1,4 +1,9 @@
-"""Span utilities for LaTeX source scanners."""
+"""Half-open source-span utilities for LaTeX scanners.
+
+All spans are zero-based ``(start, end)`` character offsets into the original
+source, with ``end`` excluded. Masking keeps newlines intact so later line
+number calculations still refer to the same TeX lines.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +33,7 @@ def is_position_in_spans(spans: Iterable[tuple[int, int]], pos: int) -> bool:
 
 
 def mask_spans(text: str, spans: Iterable[tuple[int, int]]) -> str:
+    """Blank covered characters while preserving offsets and line breaks."""
     chars = list(text)
     for raw_start, raw_end in spans:
         start = max(raw_start, 0)

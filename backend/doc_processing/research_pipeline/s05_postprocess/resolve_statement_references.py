@@ -32,6 +32,12 @@ def resolve_directory(
     bbox_global_fallback: bool = True,
     bbox_anchor_topk: int = 3,
 ) -> dict:
+    """Resolve references, then attach programmatic audit fields to statements.
+
+    Resolution remains owned by the shared resolver. This postprocess facade
+    adds audit payloads after resolution so audit mismatches cannot affect link
+    selection or equation bbox linking.
+    """
     result = resolve_shared_directory(
         input_dir,
         print_unresolved=print_unresolved,

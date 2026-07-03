@@ -1,3 +1,10 @@
+"""Normalize geometry attached to RAG chunks and statement citations.
+
+RAG payloads expose zero-based page indices, derived one-based page numbers,
+and strict PDF-page bounding boxes. Invalid geometry fails at this boundary
+instead of being repaired before persistence or retrieval ranking.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -33,6 +40,8 @@ def normalize_region(
     *,
     source: str,
 ) -> dict[str, Any]:
+    """Validate and flatten one PDF or line region for chunk JSON."""
+
     region_mapping = _strict_region_mapping(
         region,
         field_path=f"{source} region",
@@ -80,6 +89,8 @@ def normalize_regions(
     *,
     source: str,
 ) -> list[dict[str, Any]]:
+    """Normalize a region list while preserving the failing item path."""
+
     normalized_regions: list[dict[str, Any]] = []
     for index, region in enumerate(regions):
         try:
@@ -92,6 +103,8 @@ def normalize_regions(
 def page_indices_from_regions(
     *region_groups: Sequence[Mapping[str, Any]],
 ) -> list[int]:
+    """Return sorted zero-based page indices represented by chunk regions."""
+
     page_indices: set[int] = set()
     for group_index, regions in enumerate(region_groups):
         for region_index, region in enumerate(regions):

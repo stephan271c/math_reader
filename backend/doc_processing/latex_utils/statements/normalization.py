@@ -1,4 +1,8 @@
-"""Statement-specific LaTeX text normalization helpers."""
+"""Statement text normalization used for matching extracted LaTeX statements.
+
+Normalization is intentionally lossy: comments, citations, references, LaTeX
+formatting, and leading printed statement labels are removed before comparison.
+"""
 
 from __future__ import annotations
 
@@ -16,11 +20,13 @@ LEADING_STATEMENT_LABEL_RE = re.compile(
 
 
 def strip_comments_and_labels(text: str) -> str:
+    """Remove source-only comments and printed statement headings from text."""
     text = strip_latex_comments(text)
     return LEADING_STATEMENT_LABEL_RE.sub("", text)
 
 
 def normalize_statement_text(text: Any) -> str:
+    """Return the canonical comparison key for statement body text."""
     return normalize_latex_text(text, preprocess=strip_comments_and_labels)
 
 

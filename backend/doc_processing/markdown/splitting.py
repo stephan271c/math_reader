@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SplitChunk:
+    """Output markdown chunk with a half-open source span and section metadata."""
+
     source_text: str
     source_start: int
     source_end: int
@@ -47,6 +49,8 @@ def parse_markdown(file_path: Union[str, Path]) -> List[Section]:
 
 
 def _section_metadata(section: Section, *, split_from_section: bool) -> dict[str, Any]:
+    """Build chunk metadata from section coordinates without line-number coercion."""
+
     metadata: dict[str, Any] = {
         "section_heading": section.heading or None,
         "section_level": section.level if section.heading else None,
@@ -99,6 +103,8 @@ def _merge_chunk_metadata(
 def split_markdown_structure_to_chunks(
     structure: MarkdownStructure, limit: int = DEFAULT_CHUNK_LIMIT
 ) -> List[SplitChunk]:
+    """Split parsed markdown into chunks while preserving source offsets."""
+
     if limit <= 0:
         raise ValueError("limit must be positive")
 

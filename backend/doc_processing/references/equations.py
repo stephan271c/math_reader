@@ -1,3 +1,10 @@
+"""Link equation references to statements or OCR bbox evidence.
+
+The policy is conservative: nearby bbox matches are preferred, global bbox
+fallback is gated by caller configuration, and statement fallback only runs when
+the caller allows an equation label to stand in for normal statement resolution.
+"""
+
 from __future__ import annotations
 
 import json
@@ -40,6 +47,7 @@ ASSOC_COMPOSITE_MIN = 75.0
 
 
 def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
+    """Locate the OCR bbox artifact implied by known extraction layouts."""
     for raw_source in source_files:
         source_path = Path(raw_source)
         if not source_path.exists():
@@ -62,6 +70,7 @@ def derive_bbox_file(source_files: list[str]) -> tuple[str | None, Path | None]:
 
 
 def load_bbox_index(source_files: list[str]) -> DocumentBboxIndex | None:
+    """Load bbox evidence if available; malformed or absent OCR data is non-fatal."""
     paper_id, bbox_file = derive_bbox_file(source_files)
     if not paper_id or not bbox_file:
         return None
@@ -172,6 +181,8 @@ def _build_anchor_candidates(
         and best_fallback
         and best_fallback["match_score"]["composite"] >= ANCHOR_FALLBACK_COMPOSITE_MIN
     ):
+        # Anchor fallback keeps equation linking available when OCR text is noisy,
+        # but still requires enough statement similarity to bound bbox searches.
         candidates = [best_fallback]
 
     candidates.sort(
@@ -220,6 +231,8 @@ def _match_equation_label_to_bboxes(
                 source = near_source
 
         if not selected_positions and global_fallback:
+            # Global bbox search is deliberately explicit because repeated equation
+            # labels across pages can otherwise look like high-confidence matches.
             selected_positions = usable_positions
             source = global_source
 
@@ -347,6 +360,7 @@ def _link_equation_reference(
     bbox_anchor_topk: int,
     allow_statement_links: bool,
 ) -> list[int]:
+    """Attach equation-link payload and return statement indices, if any."""
     stats.record_equation_reference()
 
     raw_labels = ref_copy.get("equation_labels")

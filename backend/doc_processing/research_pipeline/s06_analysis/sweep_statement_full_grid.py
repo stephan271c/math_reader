@@ -1,3 +1,10 @@
+"""Run the larger statement verifier threshold/weight grid.
+
+The intended default is a weight-only sweep at fixed recommended thresholds.
+Full threshold grids are legacy diagnostics and require an explicit allow flag
+because profile counts grow quickly.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -163,6 +170,8 @@ _WORKER_INCLUDE_DIAGNOSTICS = True
 
 @dataclass(frozen=True, slots=True)
 class ProfileResult:
+    """Worker result for one statement verifier grid profile."""
+
     index: int
     row: dict[str, Any]
     review_rows: list[dict[str, Any]]
@@ -203,6 +212,8 @@ def current_baseline_profile(
 def iter_simplex_weights(
     *, step: float = DEFAULT_WEIGHT_STEP, min_weight: float = DEFAULT_MIN_WEIGHT
 ) -> list[CompositeWeights]:
+    """Generate normalized composite weights on a discrete simplex."""
+
     units = round(1.0 / step)
     min_units = round(min_weight / step)
     if abs(units * step - 1.0) > 1e-9:
@@ -296,6 +307,8 @@ def validate_profile_count(
     allow_large_grid: bool,
     max_profiles_without_allow: int = MAX_PROFILES_WITHOUT_ALLOW,
 ) -> None:
+    """Fail fast before accidentally launching an expensive legacy grid."""
+
     if allow_large_grid or profile_count <= max_profiles_without_allow:
         return
     raise ValueError(

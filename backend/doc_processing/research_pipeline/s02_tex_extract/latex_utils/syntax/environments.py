@@ -1,4 +1,10 @@
-"""Best-effort structural scanning for LaTeX source."""
+"""Best-effort structural scanning for statement-like LaTeX environments.
+
+The scan reports source spans for real begin/end pairs while treating
+definitions, protected environments, and math as blocked regions. It is a
+heuristic extractor, not a TeX expansion engine, so ambiguous or malformed
+structure is skipped rather than repaired.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +28,8 @@ from .spans import is_position_in_spans, merge_spans
 
 @dataclass(frozen=True)
 class LatexEnvironmentSpan:
+    """Half-open source span for a matched environment and its body."""
+
     name: str
     start: int
     end: int
@@ -42,6 +50,8 @@ class LatexEnvironmentSpan:
 
 @dataclass(frozen=True)
 class LatexDocumentScan:
+    """Shared structural index used by statement and proof extractors."""
+
     environments: list[LatexEnvironmentSpan]
     definition_spans: list[tuple[int, int]]
     math_spans: list[tuple[int, int]]
@@ -62,6 +72,7 @@ def first_unmasked_proof_marker(
     start: int = 0,
     end: int | None = None,
 ) -> int | None:
+    """Find the first proof marker outside comments and caller-supplied masks."""
     ignored = list(ignored_spans)
     end_pos = len(text) if end is None else end
     first_pos: int | None = None
@@ -259,6 +270,7 @@ def scan_latex_document(
     tex_content: str,
     environment_names: Iterable[str] | None = None,
 ) -> LatexDocumentScan:
+    """Build a structural scan without expanding arbitrary TeX macros."""
     names = _normalized_environment_names(environment_names or EQUATION_ENV_NAMES)
     definition_spans = merge_spans(collect_latex_definition_spans(tex_content))
     protected_spans = merge_spans(collect_latex_protected_spans(tex_content))

@@ -1,3 +1,11 @@
+"""Build persisted RAG chunk payloads from markdown, statements, and layout.
+
+Chunk dictionaries are the handoff to the app retrieval layer. They preserve
+zero-based half-open markdown offsets for citations, expose one-based markdown
+line numbers for UI citation metadata, and carry normalized text used by
+PostgreSQL FTS or explicit dev/test fallbacks downstream.
+"""
+
 from __future__ import annotations
 
 import re
@@ -40,6 +48,8 @@ _SKIPPED_EXAMPLE_LIMIT = 10
 
 @dataclass(frozen=True, slots=True)
 class StatementInterval:
+    """Accepted statement/proof span protected from chunk boundary splitting."""
+
     statement_index: int
     statement_span: TextSpan
     proof_span: TextSpan | None
@@ -48,6 +58,8 @@ class StatementInterval:
 
 @dataclass(frozen=True, slots=True)
 class RAGChunkBuildResult:
+    """Chunks plus diagnostics that are recorded in the RAG manifest."""
+
     chunks: list[dict[str, Any]]
     statement_span_validation: dict[str, Any]
 
@@ -57,6 +69,8 @@ def _statement_context_from_payload(
     *,
     line_starts: list[int] | None = None,
 ) -> dict[str, Any]:
+    """Return the citation metadata embedded in each overlapping chunk."""
+
     statement_span = metadata.statement_span
     proof_span = metadata.proof_span
     statement_start_line = metadata.markdown_start_line
@@ -119,6 +133,8 @@ def _line_number_for_offset(line_starts: list[int], offset: int) -> int:
 def _span_line_numbers(
     line_starts: list[int], span: SupportsSpanBounds
 ) -> tuple[int, int]:
+    """Convert half-open character offsets into inclusive citation lines."""
+
     start_line = _line_number_for_offset(line_starts, span.start)
     end_line = _line_number_for_offset(line_starts, max(span.start, span.end - 1))
     return start_line, end_line
@@ -182,6 +198,7 @@ def _statement_intervals(
         proof_span = metadata.proof_span
         protected_span = statement_span
         if proof_span is not None:
+            # The chunker may split around a statement/proof pair, but not inside it.
             protected_span = TextSpan(
                 min(statement_span.start, proof_span.start),
                 max(statement_span.end, proof_span.end),
@@ -212,6 +229,8 @@ def _build_rag_chunks_with_diagnostics(
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> RAGChunkBuildResult:
+    """Build chunk payloads and manifest diagnostics from validated inputs."""
+
     statement_metadata = parse_statement_metadata_from_records(
         statement_records,
         document_markdown=text,
@@ -293,6 +312,8 @@ def _build_rag_chunks_with_diagnostics(
         )
         pdf_region_source = "ocr_block"
         if not bbox_regions:
+            # Statement highlights are an explicit geometry fallback for chunks
+            # that cannot be resolved through OCR block/alignment span lookup.
             fallback_region_groups: list[list[PdfRegion]] = []
             for interval in overlapping_statement_intervals:
                 if spans_overlap(interval.statement_span, span):
@@ -373,7 +394,12 @@ def build_rag_chunks(
     max_chars: int,
     min_chunk_chars: int = 0,
 ) -> list[dict[str, Any]]:
-    """Build chunk payloads without the run manifest or persistence identity."""
+    """Build chunk payloads without the run manifest or persistence identity.
+
+    This is the lightweight contract used by callers that do not persist a
+    chunking run. Ranking is intentionally absent; database search and fallback
+    ranking operate on the emitted payloads later.
+    """
     config = RAGChunkingConfig(max_chars=max_chars, min_chunk_chars=min_chunk_chars)
     return _build_rag_chunks_with_diagnostics(
         text,
@@ -400,6 +426,8 @@ def run_rag_chunking(
     source_pdf_sha256: str | None = None,
     config: RAGChunkingConfig,
 ) -> dict[str, Any]:
+    """Build chunks and the manifest persisted with a document RAG index."""
+
     chunker_config = config.to_manifest_config()
     chunking_result = _build_rag_chunks_with_diagnostics(
         markdown_text,

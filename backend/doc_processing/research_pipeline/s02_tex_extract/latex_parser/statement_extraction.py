@@ -1,4 +1,9 @@
-"""Statement extraction from normalized LaTeX content."""
+"""Statement extraction from normalized LaTeX content.
+
+This parser owns statement/proof boundaries, not reference resolution. It emits
+private spans and labels for later equation blocking and linking, then the
+pipeline removes those fields before writing statements.json.
+"""
 
 from __future__ import annotations
 
@@ -42,7 +47,7 @@ def parse_statements(
     statement_env_names: list[str] | None = None,
     statement_env_to_type: dict[str, str] | None = None,
 ) -> list[dict]:
-    """Parse all mathematical statements from LaTeX content."""
+    """Parse statement environments from raw TeX and normalized TeX aliases."""
     statements: list[dict[str, Any]] = []
     active_env_names = (
         statement_env_names if statement_env_names is not None else ALL_ENV_NAMES
@@ -144,6 +149,8 @@ def parse_statements(
             for raw_label in LABEL_RE.findall(statement_text)
             if (label := normalize_reference_label_verbatim(raw_label)) is not None
         ]
+        # The public label follows the statement text itself; labels discovered
+        # only in proof or nested equation content remain private linking facts.
         label = statement_labels[0] if statement_labels else None
 
         all_labels: list[str] = []
@@ -209,6 +216,7 @@ def parse_statements(
 def _collect_blocked_spans(
     statements: list[dict[str, Any]],
 ) -> dict[str, list[tuple[int, int]]]:
+    """Group statement/proof spans that standalone equation extraction must skip."""
     blocked: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for stmt in statements:
         source_file = (

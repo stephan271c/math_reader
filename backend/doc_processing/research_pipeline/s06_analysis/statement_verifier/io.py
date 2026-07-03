@@ -1,3 +1,11 @@
+"""Read verifier input artifacts and normalize their boundary payloads.
+
+Gold files must be mappings with ``statements`` and optional ``ref_objects``.
+LLM part files must expose a ``response`` list of objects with ``statement`` and
+``type``; invalid items are skipped as warnings, but invalid files are parse
+errors because they make the model output set ambiguous.
+"""
+
 from __future__ import annotations
 
 import json
@@ -96,6 +104,7 @@ def _load_optional_mapping_list(
 
 
 def load_gold_paper(path: Path) -> GoldPaper:
+    """Validate the gold statement payload before matching or reference checks."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, Mapping):
         raise _gold_schema_error(path, "top-level payload must be a mapping")
@@ -180,9 +189,11 @@ def _warning_for_item(item: object) -> tuple[str, bool]:
 def load_candidates(
     llm_output_dirs: list[Path],
 ) -> tuple[list[Candidate], list[ParseIssue], int, list[ParseWarning]]:
-    """Load and sort all candidates.
+    """Load candidate statements in deterministic part/index order.
 
-    Returns `(candidates, parse_errors, file_count, parse_warnings)`.
+    Returns ``(candidates, parse_errors, file_count, parse_warnings)``. Candidate
+    ``global_index`` values are assigned after sorting and are the report-local
+    identity used by matching and resolved-reference analysis.
     """
     parse_errors: list[ParseIssue] = []
     parse_warnings: list[ParseWarning] = []
@@ -278,8 +289,9 @@ def load_resolved_reference_data(
 ) -> tuple[ResolvedReferenceData | None, str | None]:
     """Load resolved reference artifacts for one model directory.
 
-    Returns ``(data, reason)`` where ``data`` is ``None`` when unavailable and
-    ``reason`` describes why.
+    Returns ``(data, reason)`` where ``data`` is ``None`` when unavailable.
+    Reference analysis intentionally requires a single model directory so
+    resolved statement indices cannot collide across model outputs.
     """
     if len(llm_output_dirs) != 1:
         return None, "reference_analysis_requires_single_model_directory"
@@ -314,7 +326,12 @@ def build_resolved_reference_data(
     candidates: list[Candidate],
     report_path: Path,
 ) -> ResolvedReferenceData:
-    """Build reference lookup maps from resolved statement payloads."""
+    """Build lookup maps from resolved statements to verifier candidates.
+
+    The resolved report is matched to candidates by ``part_file`` and
+    ``part_statement_index`` rather than by text so reference checks keep the
+    same identity as the statement verifier.
+    """
     position_to_candidate_global: dict[CandidatePosition, int] = {
         CandidatePosition(
             part_file=candidate.part_file,

@@ -1,3 +1,11 @@
+"""Extract text-surface references used by the programmatic audit.
+
+This module does not try to reproduce the resolver. It builds a conservative
+comparison set from statement/proof text, including semantic citation locators
+only when the surrounding text supplies a statement type and local-looking
+citation item.
+"""
+
 from __future__ import annotations
 
 import re
@@ -142,6 +150,7 @@ def _build_semantic_candidate_raw(text: str, match: re.Match[str]) -> str | None
 
 
 def _extract_semantic_locator_references_from_text(text: str) -> list[dict[str, Any]]:
+    """Extract citation-backed semantic locators that can become audit identities."""
     if not isinstance(text, str) or not text.strip():
         return []
 
@@ -204,6 +213,12 @@ def _statement_self_equations(statement: dict[str, Any]) -> set[str]:
 def extract_programmatic_references(
     statement: dict[str, Any],
 ) -> list[ProgrammaticReferencePayload]:
+    """Extract comparable references from statement text while dropping self refs.
+
+    The persisted programmatic payload is intentionally narrower than the raw
+    extractor output: only validated fields plus comparison identities survive,
+    and references to the current statement/equations are not audit evidence.
+    """
     own_type, own_labels = _statement_self_identity(statement)
     own_equations = _statement_self_equations(statement)
 

@@ -62,6 +62,7 @@ def interpolated_fragment_spans(
     token_window: TokenWindow,
     pdf_region_for_block: Callable[[IndexedOcrBlock], PdfBlockRegion],
 ) -> list[DocumentFragmentSpan]:
+    """Assign unresolved PDF lines to bounded markdown spans between anchors."""
     if not unresolved_line_indices:
         return []
 
@@ -145,6 +146,7 @@ def resolve_unanchored_segment(
     left_boundary: int,
     right_boundary: int,
 ) -> list[LineSpanCandidate | None]:
+    """Retry unmatched lines inside the token interval fenced by neighboring anchors."""
     if not segment_indices or left_boundary >= right_boundary:
         return [None] * len(segment_indices)
 

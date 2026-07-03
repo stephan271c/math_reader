@@ -1,4 +1,10 @@
-"""Validate statement batch audit results before they are written."""
+"""Validate statement batch audit results before they are written.
+
+The audit runner persists whole per-part reports, so every scheduled statement
+in a batch must return exactly one result routed back to the expected source
+part and statement index. This validation treats missing, duplicate, and
+cross-part results as runner contract failures rather than model parse errors.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ def validate_statement_batch_results(
     batch_results: Any,
     states: dict[Path, PartAuditState],
 ) -> list[tuple[Path, int, dict[str, Any]]]:
+    """Return validated ``(part_path, statement_index, result)`` audit rows."""
     if not isinstance(batch_results, list):
         raise TypeError(
             f"Statement batch job for {batch_job.source_part_path} returned "

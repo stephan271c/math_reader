@@ -1,4 +1,10 @@
-"""Shared expansion helpers for grouped textual references."""
+"""Expansion helpers for grouped textual references.
+
+Expanded references preserve the original reference payload and mark derived
+atomic members with ``grouped_atomic`` and ``derived_from_raw``. Expansion is
+conservative: a single ambiguous unit is left unchanged, while multi-unit input
+keeps independently derived unit refs for later validation.
+"""
 
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ def _trim_unit_text(text: str) -> str:
 
 
 def split_grouped_reference_units(raw_text: Any) -> list[str]:
+    """Split grouped prose at repeated statement-type tokens."""
     if not isinstance(raw_text, str) or not raw_text.strip():
         return []
 
@@ -71,6 +78,7 @@ def split_grouped_reference_units(raw_text: Any) -> list[str]:
 
 
 def _expand_numeric_range(left: str, right: str) -> list[str] | None:
+    """Expand same-prefix numeric label ranges without guessing new prefixes."""
     left_segments = [segment for segment in left.split(".") if segment]
     right_segments = [segment for segment in right.split(".") if segment]
     if not left_segments or left_segments[:-1] != right_segments[:-1]:
@@ -209,6 +217,7 @@ def _expand_unit(base_ref: dict[str, Any], unit_raw: str) -> list[dict[str, Any]
 
 
 def expand_grouped_reference(ref: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand one absolute reference into atomic references when parsing is safe."""
     if not isinstance(ref, dict):
         return []
     if ref.get("grouped_atomic"):

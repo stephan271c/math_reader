@@ -1,4 +1,9 @@
-"""Macro and environment definition scanning for LaTeX source."""
+"""Scan TeX macro/environment definitions that should not be parsed as content.
+
+Definition spans are used as blocked regions by math and structure discovery.
+The parser records only the definition shape needed by later conservative
+normalizers; malformed or parameter-heavy definitions stay opaque.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +23,8 @@ from .spans import merge_spans
 
 @dataclass(frozen=True)
 class LatexDefinition:
+    """Definition slice with optional macro body semantics for alias checks."""
+
     start: int
     end: int
     macro_name: str | None
@@ -125,6 +132,7 @@ def _parse_environment_definition(
 
 
 def collect_latex_definitions(tex_content: str) -> list[LatexDefinition]:
+    """Collect recognized definitions outside commented source."""
     definitions: list[LatexDefinition] = []
     pos = 0
     while pos < len(tex_content):

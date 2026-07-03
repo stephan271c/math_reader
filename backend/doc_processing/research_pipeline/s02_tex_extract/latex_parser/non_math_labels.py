@@ -1,4 +1,10 @@
-"""Detection of non-math label scopes and objects."""
+"""Detection of non-math label scopes and objects.
+
+Labels that look like sections, figures, tables, or bibliography-adjacent
+objects are classified separately from math targets. They are still indexed so
+reference policies can either suppress them in math-only mode or expose them as
+explicit non-math reference objects.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +30,7 @@ from ..latex_utils.statements.context import (
 
 
 def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str]:
+    """Classify canonical labels that should not resolve as math by default."""
     scopes: dict[str, str] = {}
     for content in tex_contents.values():
         for match in LABEL_RE.finditer(content):
@@ -44,6 +51,8 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
                 scopes[normalized_label] = reason
                 continue
 
+            # The same label can appear in generated or included files; keep the
+            # most specific non-math reason so policy checks stay deterministic.
             if NON_MATH_REASON_PRIORITY[reason] < NON_MATH_REASON_PRIORITY[current]:
                 scopes[normalized_label] = reason
 
@@ -53,6 +62,7 @@ def collect_non_math_label_scopes(tex_contents: dict[str, str]) -> dict[str, str
 def collect_non_math_label_objects(
     tex_contents: dict[str, str],
 ) -> dict[str, list[dict[str, Any]]]:
+    """Collect non-math label targets with source context for optional linking."""
     objects: dict[str, list[dict[str, Any]]] = defaultdict(list)
     seen: set[tuple[str, str, int, str]] = set()
 

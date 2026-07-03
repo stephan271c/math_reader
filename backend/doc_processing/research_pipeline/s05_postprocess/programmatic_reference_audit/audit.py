@@ -1,3 +1,10 @@
+"""Compare structured resolver references with references re-extracted from text.
+
+The audit is diagnostic post-processing. It projects both sides to normalized
+comparison identities and reports exact matches, likely locator/type mistakes,
+ambiguous candidates, and one-sided references without changing resolution.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -51,6 +58,7 @@ def audit_comparable_reference_entries(
     programmatic_entries: list[ComparableReferenceEntryPayload],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> ReferenceAuditPayload:
+    """Audit already-projected comparable entries from structured and text sources."""
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
         structured_entries,
@@ -84,6 +92,7 @@ def _build_reference_audit_from_remaining_entries(
     fuzzy_config: ReferenceFuzzyConfig | None = None,
     candidate_edges: list[LocatorCandidateEdge] | None = None,
 ) -> ReferenceAuditPayload:
+    """Classify non-exact leftovers after deterministic pairings are consumed."""
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
     remaining_structured, remaining_programmatic, wrong_locator, ambiguities = (
         _ordered_fuzzy_match(
@@ -183,6 +192,7 @@ def audit_references_for_statement(
     structured_refs: list[Mapping[str, Any]],
     fuzzy_config: ReferenceFuzzyConfig | None = None,
 ) -> tuple[list[ProgrammaticReferencePayload], ReferenceAuditPayload]:
+    """Extract text references and compare them to resolver structured refs."""
     validations = validate_structured_references_for_audit(
         structured_refs,
         context="structured_refs",
@@ -264,6 +274,7 @@ def _validated_structured_references(
 def attach_reference_audits_to_statements(
     statements: list[dict[str, Any]],
 ) -> dict[str, int]:
+    """Mutate resolved statement payloads with audit attachments and folded totals."""
     totals = new_reference_audit_totals()
     for statement_position, statement in enumerate(statements):
         structured_refs = _validated_structured_references(

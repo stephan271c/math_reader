@@ -1,3 +1,10 @@
+"""Build LiteLLM client configuration from frontend-provided provider settings.
+
+The config object is a request contract consumed by ``send_llm_request``. It
+keeps provider routing and reasoning controls explicit so callers do not need
+to know which options belong in LiteLLM ``extra_body`` versus model kwargs.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,6 +18,8 @@ _DISABLED_REASONING_EFFORTS = {"default", "none"}
 
 @dataclass(slots=True)
 class LiteLLMClientConfig:
+    """Resolved LiteLLM request settings for one provider configuration."""
+
     api_key: str
     base_url: str | None
     extra_headers: dict[str, str] | None
@@ -30,6 +39,8 @@ def get_client(
     custom_llm_provider: str | None = None,
     reasoning_effort: str | None = None,
 ) -> LiteLLMClientConfig:
+    """Validate runtime credentials and return provider-specific LiteLLM options."""
+
     if not api_key:
         raise ValueError(
             "An API key must be dynamically provided from the frontend configuration."
@@ -62,6 +73,8 @@ def _extra_body(
     base_url: str | None,
     reasoning_effort: str | None,
 ) -> dict[str, Any] | None:
+    """Map Z.AI thinking controls to the provider-specific request body."""
+
     if not _is_zai_route(custom_llm_provider, base_url):
         return None
     thinking = (
@@ -78,6 +91,8 @@ def _model_kwargs(
     base_url: str | None,
     reasoning_effort: str | None,
 ) -> dict[str, Any] | None:
+    """Map non-Z.AI reasoning effort to LiteLLM model kwargs."""
+
     if _is_zai_route(custom_llm_provider, base_url):
         return None
     if not reasoning_effort or reasoning_effort in _DISABLED_REASONING_EFFORTS:

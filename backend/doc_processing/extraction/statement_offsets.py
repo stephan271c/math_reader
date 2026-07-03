@@ -1,3 +1,10 @@
+"""Recover markdown spans for extracted statement text.
+
+Returned spans are zero-based, half-open character offsets into the supplied
+markdown text. Prefix fallbacks are intentionally marked because they are useful
+for recovery but are not canonical statement boundaries on their own.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,6 +15,8 @@ from doc_processing.matching.text_spans import find_strict_full_text_span_match
 
 @dataclass(frozen=True, slots=True)
 class StatementRecoverySpanMatch:
+    """A candidate markdown span and whether it came from lossy prefix recovery."""
+
     span: tuple[int, int]
     strategy: str
     is_prefix_fallback: bool
@@ -30,6 +39,8 @@ def _statement_recovery_candidates(text: str) -> list[_StatementRecoveryCandidat
         return []
 
     candidates: list[_StatementRecoveryCandidate] = []
+    # Long LLM statement strings often include proof-adjacent prose. Prefix
+    # candidates let enrichment find an anchor without pretending it is final.
     words = compact.split()
     for count in (24, 16, 12, 8):
         if len(words) > count:

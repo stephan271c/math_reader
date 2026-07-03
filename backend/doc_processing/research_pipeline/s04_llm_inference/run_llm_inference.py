@@ -1,7 +1,9 @@
-"""Process split markdown files with LiteLLM against an OpenAI-compatible API.
+"""Extract statements from split markdown files with an LLM.
 
-This script reads split markdown chunks from arXiv papers and sends them
-to the configured LLM endpoint for statement extraction.
+Each request sends the full split markdown chunk plus the extraction prompt and
+writes the normalized completion payload to the corresponding ``llm_output``
+part JSON. This stage owns extraction only; reference-audit runners read these
+payloads later and must not change the extraction artifact in place.
 
 Features:
     - Concurrent requests for faster processing
@@ -64,12 +66,11 @@ async def _process_single_file_body(
     idx: int,
     total: int,
 ) -> tuple[bool, Optional[str]]:
+    """Run one extraction request and persist the normalized completion payload."""
     logger.info("[%d/%d] Processing: %s", idx, total, split_file)
 
-    # Read input
     content = split_file.read_text(encoding="utf-8")
 
-    # Send to API and track time
     start_time = time.monotonic()
     completion = await send_llm_request(
         client,
@@ -79,7 +80,8 @@ async def _process_single_file_body(
     )
     normalized_output = normalize_extraction_completion(split_file, completion)
 
-    # Save normalized completion payload directly.
+    # The normalization layer is the redaction/safety boundary for persisted
+    # completions; this runner does not inspect or rewrite model text.
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         json.dumps(normalized_output, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -112,9 +114,10 @@ async def process_files_async(
     api_key: str | None = None,
     base_url: str | None = None,
 ) -> tuple[int, int, int]:
-    """Process all split markdown files with concurrency.
+    """Process split markdown files through the extraction job contract.
 
-    Returns (processed_count, skipped_count, error_count).
+    Existing output files are treated as completed artifacts unless ``force`` is
+    passed by the CLI. Returns ``(processed_count, skipped_count, error_count)``.
     """
     system_prompt = load_prompt_file(prompt_file)
 

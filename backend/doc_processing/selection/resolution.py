@@ -1,3 +1,10 @@
+"""Resolve PDF selection geometry to OCR markdown when alignment allows it.
+
+The resolver treats alignment-backed markdown as the preferred source, raw PDF
+line text as an explicit fallback, and statement expansion as later
+post-processing outside this module.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -73,6 +80,8 @@ class SelectionGeometryError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class SelectionOffsets:
+    """Zero-based half-open OCR markdown span for a resolved selection."""
+
     start: int | None
     end: int | None
 
@@ -99,6 +108,12 @@ class SelectionOffsets:
 
 @dataclass(frozen=True, slots=True)
 class SelectionLineRegion:
+    """Line metadata returned for selected PDF lines.
+
+    Region coordinates remain in PDF page space and excerpts are diagnostic;
+    they are not a replacement for source offsets.
+    """
+
     page_index: int
     block_index: int | None
     line_index: int | None
@@ -149,6 +164,8 @@ class MatchedBlocksByPage:
 
 @dataclass(frozen=True, slots=True)
 class SelectionResolutionDebugMetrics:
+    """Observable policy decisions made during selection resolution."""
+
     resolution_method: SelectionResolutionMethod
     final_resolution_method: SelectionResolutionMethod
     text_match_score: float
@@ -168,6 +185,8 @@ class SelectionResolutionDebugMetrics:
 
 @dataclass(frozen=True, slots=True)
 class SelectionResolutionResult:
+    """Resolved selection payload returned to application layers."""
+
     text: str
     raw_pdf_text: str
     sentence_indices: tuple[int, ...]
@@ -182,6 +201,8 @@ class SelectionResolutionResult:
 
 @dataclass(frozen=True, slots=True)
 class SelectionRectGeometry:
+    """Canonical selection rectangle in PDF page coordinates."""
+
     x0: float
     y0: float
     x1: float
@@ -208,6 +229,8 @@ _SelectionRect = SelectionRectGeometry
 
 @dataclass(frozen=True, slots=True)
 class SelectionPageGeometry:
+    """Selection rectangles grouped under one zero-based PDF page index."""
+
     page_index: int
     rects: tuple[SelectionRectGeometry, ...]
 
@@ -232,6 +255,8 @@ class SelectionPageGeometry:
 
 @dataclass(frozen=True, slots=True)
 class SelectionGeometry:
+    """Canonical user selection grouped by page without duplicate entries."""
+
     pages: tuple[SelectionPageGeometry, ...]
 
     def __post_init__(self) -> None:
@@ -533,6 +558,8 @@ def _select_alignment_lines(
         bbox = list(line.bbox_2d)
         for sel_rect in rects:
             rect = sel_rect.as_tuple
+            # EmbedPDF selections can clip line ascenders or descenders, so the
+            # center-point test is paired with a small overlap threshold.
             if (
                 _center_inside_rect(bbox, rect)
                 or _line_overlap_ratio(bbox, rect) > _LINE_OVERLAP_THRESHOLD
@@ -567,6 +594,8 @@ def _resolve_selection_parts(
         markdown_text=markdown_text,
     )
     if partial_expansion is not None:
+        # A single partial-line raw selection should resolve to its full mapped
+        # markdown fragment when the raw text uniquely identifies that fragment.
         line, fragment = partial_expansion
         accumulator.add_line_metadata(line)
         accumulator.mapped_line_count += 1

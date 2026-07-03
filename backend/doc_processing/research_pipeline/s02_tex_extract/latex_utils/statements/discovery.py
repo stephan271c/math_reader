@@ -1,4 +1,10 @@
-"""Discovery of theorem-like environments from LaTeX sources."""
+r"""Discover theorem-like environments declared by common LaTeX packages.
+
+Discovery augments the built-in statement environment map with project-local
+``\newtheorem``-style declarations. Titles are normalized to statement types
+when possible; otherwise the environment name becomes the type so extraction
+can still preserve a stable label.
+"""
 
 from __future__ import annotations
 
@@ -70,6 +76,7 @@ def _register_discovered_env(
 def discover_statement_environments(
     tex_contents: dict[str, str],
 ) -> tuple[list[str], dict[str, str]]:
+    """Return environment names and type mapping discovered outside comments."""
     env_names = list(ALL_ENV_NAMES)
     env_to_type = dict(ENV_TO_TYPE)
     seen = set(env_names)

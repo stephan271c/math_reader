@@ -1,3 +1,10 @@
+"""Validate normalized statement-extraction payloads at the pipeline boundary.
+
+This module owns the accepted LLM/fixture statement schema. It fails loudly on
+legacy wrappers or extra keys so downstream enrichment can treat statement,
+proof, equation, and reference fields as distinct contracts.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -86,6 +93,8 @@ def _validate_statement_item(item: Any, *, statement_index: int) -> None:
             f"expected {sorted(expected_keys)}, got {sorted(actual_keys)}"
         )
 
+    # Statement types use the title-cased canonical labels exposed to the
+    # app layer; accepting ad hoc labels here would fork statement identity.
     if item.get("type") not in EXTRACTION_STATEMENT_TYPES:
         raise ValueError(
             f"Statement {statement_index} has invalid type: {item.get('type')!r}"
@@ -123,6 +132,8 @@ def as_extracted_statement_payload(
     *,
     statement_index: int,
 ) -> ExtractedStatementPayload:
+    """Validate one pipeline-owned statement payload without repairing it."""
+
     _validate_statement_item(item, statement_index=statement_index)
     return cast(ExtractedStatementPayload, item)
 
@@ -176,6 +187,8 @@ def _normalized_payload_from_completion(
 def normalize_extraction_completion(
     source_file: Path, completion: dict[str, Any]
 ) -> NormalizedExtractionPayload:
+    """Convert one provider completion into the cached per-chunk payload shape."""
+
     normalized = _normalized_payload_from_completion(source_file, completion)
     raw_items = _normalize_response_data(
         normalized.get("response"), allow_response_object=True
@@ -191,6 +204,8 @@ def normalize_extraction_completion(
 def as_normalized_extraction_payload(
     payload: Mapping[str, Any],
 ) -> NormalizedExtractionPayload:
+    """Validate a cached or fixture extraction payload before enrichment."""
+
     if "raw_completion" in payload or "choices" in payload:
         raise ValueError("Raw provider completions are not cached extraction payloads")
 

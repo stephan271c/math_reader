@@ -132,6 +132,7 @@ def _split_sentence_like_units(line: str) -> list[str]:
 
 
 def _split_query_units(text: str) -> list[QueryUnit]:
+    """Split query text into geometry-match units while keeping display math intact."""
     if not text.strip():
         return []
 
@@ -294,6 +295,7 @@ def _sequence_sort_key(
 def _select_anchor_sequence(
     group: list[CandidateLine], query_units: list[QueryUnit]
 ) -> list[AnchorCandidate]:
+    """Pick monotonic query-to-line anchors inside one contiguous candidate group."""
     if not group or not query_units:
         return []
 
@@ -368,6 +370,8 @@ def _regions_for_anchor_sequence(
     if len(anchors) >= 2:
         start_index = min(anchor.start_index for anchor in anchors)
         end_index = max(anchor.end_index for anchor in anchors)
+        # Multiple anchors imply the intervening rendered lines belong to the
+        # same selected passage even when their text did not independently match.
         regions = [
             line_to_region(
                 item.line,
@@ -472,6 +476,7 @@ def match_text_to_line_regions(
     bbox_regions: Sequence[PdfRegion],
     topk: int,
 ) -> list[LineRegion]:
+    """Resolve text to PDF line regions using page geometry before fuzzy text score."""
     if not bbox_regions:
         return []
 

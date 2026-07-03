@@ -1,3 +1,10 @@
+"""Path contracts for research-pipeline LLM artifacts.
+
+Split inputs and JSON outputs are paired by the persisted
+``<paper_id>_part_<n>`` stem. Model names are stored as directory names after
+slash replacement, so producers and discovery code must share that sanitizer.
+"""
+
 from __future__ import annotations
 
 import re
@@ -7,12 +14,16 @@ PART_FILE_RE = re.compile(r"^(?P<paper_id>.+)_part_\d+$", re.IGNORECASE)
 
 
 def sanitize_model_name(model: str) -> str:
-    """Convert a model identifier to a filesystem-safe directory name."""
+    """Convert the provider/model id into the persisted model directory name."""
     return model.replace("/", "_")
 
 
 def extract_paper_id_from_part(part: str | Path) -> str:
-    """Extract the paper id from a split/output part stem or path."""
+    """Extract the paper id from a persisted part stem or path.
+
+    The stem contract is shared by split markdown files and generated JSON
+    outputs; unsupported names fail instead of guessing at paper ids.
+    """
     part_stem = part.stem if isinstance(part, Path) else part
     match = PART_FILE_RE.fullmatch(part_stem)
     if match is None:
@@ -35,7 +46,11 @@ def find_paper_dir(processed_dir: Path, paper_id: str) -> Path | None:
 
 
 def find_llm_output_dir(processed_dir: Path, paper_id: str) -> Path | None:
-    """Find the llm_output directory for a paper from a processed root or bucket."""
+    """Find the persisted llm_output directory for a paper.
+
+    Discovery accepts both bucketed processed roots and older nested OCR
+    layouts because existing artifacts were written under both shapes.
+    """
     paper_dir = find_paper_dir(processed_dir, paper_id)
     if paper_dir is not None:
         # Some OCR engine outputs repeated the paper id in nested directories.
@@ -59,7 +74,7 @@ def find_llm_output_dir(processed_dir: Path, paper_id: str) -> Path | None:
 
 
 def find_llm_model_dir(processed_dir: Path, paper_id: str, model: str) -> Path | None:
-    """Find a model directory for a paper from a processed root or bucket."""
+    """Find the sanitized model artifact directory for a paper."""
     llm_output_dir = find_llm_output_dir(processed_dir, paper_id)
     if llm_output_dir is None:
         return None
@@ -73,7 +88,7 @@ def default_report_path(
     report_name: str,
     bucket: str | None = None,
 ) -> Path:
-    """Build a default report path under the paper's llm_output directory."""
+    """Build the conventional report path under the paper's llm_output directory."""
     paper_dir = find_paper_dir(processed_dir, paper_id)
     if paper_dir is None:
         if bucket and processed_dir.name != bucket:
@@ -86,7 +101,7 @@ def default_report_path(
 def llm_output_path_for_split(
     split_file: Path, model: str, output_model: str | None = None
 ) -> Path:
-    """Build the output JSON path for a flat-layout split markdown file and model."""
+    """Build the JSON output path paired with a flat-layout split markdown file."""
     split_dir = split_file.parent
     if split_dir.name != "split":
         raise ValueError(f"Split file must live under a split/ directory: {split_file}")
@@ -106,7 +121,11 @@ def llm_output_path_for_split(
 def llm_output_path_for_reference_audit(
     source_part_file: Path, output_model: str
 ) -> Path:
-    """Build the audit output path for a source part JSON file."""
+    """Build the reference-audit path beside model outputs.
+
+    Audit files retain the source part stem and append ``.reference_audit`` so
+    they can coexist with the original LLM response JSON for the same part.
+    """
     llm_output_dir = source_part_file.parent.parent
     output_dir = llm_output_dir / sanitize_model_name(output_model)
     return output_dir / f"{source_part_file.stem}.reference_audit.json"

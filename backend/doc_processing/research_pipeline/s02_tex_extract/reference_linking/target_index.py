@@ -1,3 +1,11 @@
+"""Build resolver lookup indexes from statement and TeX reference artifacts.
+
+Statement lookups use the extracted statement index that current downstream
+analysis also treats as the zero-based statement-list position, so those values
+must stay aligned. Enriched TeX objects keep local candidate indices here; only
+the reference object registry assigns serialized ``ref_objects`` indices.
+"""
+
 from __future__ import annotations
 
 from collections import defaultdict
@@ -21,6 +29,8 @@ StatementEquationFactProvider = Callable[
 
 @dataclass(frozen=True, slots=True)
 class StatementReferenceFacts:
+    """Normalized statement identity used to populate resolver lookup tables."""
+
     statement_index: int
     statement_type: str | None = None
     locator: str | None = None
@@ -38,6 +48,7 @@ class StatementReferenceFacts:
         equation_labels: Sequence[str] | None = None,
         equation_numbers: Sequence[str] | None = None,
     ) -> StatementReferenceFacts:
+        """Validate one extracted statement row before indexing references."""
         row = _ExtractedStatementRow.from_payload(payload, position=position)
         return row.to_reference_facts(
             aux_label_to_number=_normalized_aux_label_map(aux_label_to_number or {}),
@@ -53,6 +64,7 @@ class StatementReferenceFacts:
         aux_label_to_number: Mapping[str, str] | None = None,
         equation_fact_provider: StatementEquationFactProvider | None = None,
     ) -> list[StatementReferenceFacts]:
+        """Build normalized facts while preserving statement-owned indices."""
         return _StatementReferenceBatch.from_payloads(
             statements,
             aux_label_to_number=aux_label_to_number or {},
@@ -187,6 +199,8 @@ class _StatementReferenceBatch:
 
 @dataclass(slots=True)
 class ReferenceTargetIndex:
+    """Resolver lookup tables keyed by normalized labels, numbers, and bib keys."""
+
     statements: list[dict[str, Any]]
     by_label: dict[str, list[ReferenceTarget]]
     by_type_number: dict[tuple[str, str], list[ReferenceTarget]]
@@ -247,6 +261,7 @@ def _dedupe_normalized(values: Sequence[str]) -> list[str]:
 
 
 def _coerce_statement_index(statement: Mapping[str, Any], *, position: int) -> int:
+    """Validate the persisted statement identity used in legacy target links."""
     if "index" not in statement:
         raise ValueError(
             f"statement target index is missing statement index at position {position}"
@@ -282,6 +297,7 @@ def _statement_target(
     *,
     locator: str | None = None,
 ) -> ReferenceTarget:
+    """Create a target whose serialized index remains the statement index."""
     statement_index = _coerce_statement_index(statement, position=-1)
     return ReferenceTarget(
         target_kind="statement",
@@ -300,6 +316,7 @@ def build_statement_reference_target_index_from_facts(
     *,
     aux_label_to_number: Mapping[str, str] | None = None,
 ) -> ReferenceTargetIndex:
+    """Index statements from precomputed facts and normalized aux references."""
     aux_map = _normalized_aux_label_map(aux_label_to_number or {})
     return _build_statement_reference_target_index_from_normalized_facts(
         statements,
@@ -422,6 +439,7 @@ def build_statement_reference_target_index_from_payloads(
     aux_label_to_number: Mapping[str, str] | None = None,
     equation_fact_provider: StatementEquationFactProvider | None = None,
 ) -> ReferenceTargetIndex:
+    """Validate extracted statement payloads before building resolver indexes."""
     batch = _StatementReferenceBatch.from_payloads(
         statements,
         aux_label_to_number=aux_label_to_number or {},
@@ -495,6 +513,7 @@ def enrich_tex_reference_target_index(
     global_label_index: Mapping[str, Sequence[Mapping[str, Any]]],
     aux_bib_key_to_marker: Mapping[str, str],
 ) -> ReferenceTargetIndex:
+    """Add equation, label, non-math, and bibliography candidate indexes."""
     equation_by_label: dict[str, list[ReferenceTarget]] = defaultdict(list)
     equation_by_number: dict[str, list[ReferenceTarget]] = defaultdict(list)
     for eq_idx, candidate in enumerate(equation_candidates):

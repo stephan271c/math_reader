@@ -1,3 +1,10 @@
+"""Resolve normalized reference mentions against a prepared target index.
+
+Resolution is intentionally conservative: a mention links only when a lookup
+produces exactly one candidate, ambiguous matches remain unlinked, and non-math
+labels are reported as out of scope unless policy explicitly permits them.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -17,12 +24,15 @@ from .target_index import ReferenceTargetIndex
 
 @dataclass(frozen=True, slots=True)
 class ReferenceResolutionPolicy:
+    """Scope switches that affect out-of-scope and aux fallback outcomes."""
+
     reference_scope: str = "math"
     aux_compile_available: bool = True
     allow_non_math_targets: bool = False
 
 
 def _dedupe_targets(candidates: list[ReferenceTarget]) -> list[ReferenceTarget]:
+    """Collapse equivalent lookup hits before applying singleton resolution."""
     seen: set[tuple[str, int, str | None, str | None]] = set()
     deduped: list[ReferenceTarget] = []
     for candidate in candidates:
@@ -73,6 +83,7 @@ def _resolve_non_math_label(
 
 
 def _aux_equation_target(label_key: str, display_number: str) -> ReferenceTarget:
+    """Create an equation target backed only by aux label-number data."""
     candidate = {
         "display_numbers": [display_number],
         "latex_labels": [label_key],
@@ -118,6 +129,7 @@ def _resolve_semantic(
     mention: ReferenceMention,
     targets: ReferenceTargetIndex,
 ) -> ReferenceResolutionResult:
+    """Resolve citation-style mentions against source bibliography before aux."""
     citation_item = mention.citation_items[0] if mention.citation_items else None
     if not citation_item:
         return ReferenceResolutionResult.unlinked(mention, reason="not_found")
@@ -224,6 +236,7 @@ def resolve_reference_mention(
     *,
     policy: ReferenceResolutionPolicy | None = None,
 ) -> ReferenceResolutionResult:
+    """Resolve one mention without mutating the target index or mention payload."""
     effective_policy = policy if policy is not None else ReferenceResolutionPolicy()
 
     if mention.kind == "semantic":
@@ -234,6 +247,8 @@ def resolve_reference_mention(
     command_label_key = normalize_reference_label_canonical(mention.label)
     is_command_ref = bool(mention.command and command_label_key)
     if is_command_ref and command_label_key:
+        # Command refs prefer in-scope statement/equation hits before generic
+        # label objects; non-math labels preserve scope diagnostics.
         for candidates in (
             targets.by_label.get(command_label_key, []),
             targets.by_equation_label.get(command_label_key, []),
@@ -287,6 +302,8 @@ def resolve_reference_mention(
     if equation_labels:
         eq_label = normalize_reference_label_canonical(equation_labels[0])
         if eq_label:
+            # Equation-number mentions first try statement-owned equations, then
+            # standalone TeX equation candidates, then aux number-to-label links.
             for candidates in (
                 targets.by_equation_number.get(eq_label, []),
                 targets.equation_by_number.get(eq_label, []),

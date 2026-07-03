@@ -1,3 +1,11 @@
+"""Policy for preserving reliable raw PDF selection edges.
+
+Alignment text is preferred, but user selections may start or end inside a PDF
+line. This module widens aligned text to include trustworthy raw edges, and
+falls back to raw text when no edge match is available and the aligned result is
+unrelated or very low confidence.
+"""
+
 from __future__ import annotations
 
 import re
@@ -16,6 +24,8 @@ _RELATED_RAW_SELECTION_MIN_SCORE = 0.55
 
 @dataclass(frozen=True, slots=True)
 class RawEdgePolicyResult:
+    """Resolved text plus debug flags for raw-edge preservation decisions."""
+
     text: str
     text_match_score: float
     preserved_raw_edges: bool
@@ -27,6 +37,8 @@ def _compact_normalized_text(value: str) -> str:
 
 
 def apply_raw_edge_policy(*, raw_text: str, result_text: str) -> RawEdgePolicyResult:
+    """Apply the final raw-selection guardrail after alignment assembly."""
+
     best_text_score = 0.0
     if raw_text.strip():
         best_text_score = SequenceMatcher(
@@ -166,6 +178,8 @@ def _preserve_raw_selection_edges(
             suffix = raw_text[raw_tokens[raw_end - 1].raw_end :]
 
     if prefix or suffix:
+        # Prefix and suffix are raw PDF edge text around an aligned core; keeping
+        # them makes partial-line user selections no narrower than the source.
         return (
             " ".join(
                 part.strip() for part in [prefix, result_text, suffix] if part.strip()

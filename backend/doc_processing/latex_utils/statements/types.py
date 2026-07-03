@@ -1,4 +1,4 @@
-"""Statement environment and type aliases."""
+"""Canonical statement type names and their LaTeX environment aliases."""
 
 from __future__ import annotations
 

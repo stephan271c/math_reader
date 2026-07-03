@@ -1,3 +1,10 @@
+"""Shared scheduling helpers for batches of independent LLM jobs.
+
+The runner reports worker failures as ``LLMJobResult`` values so batch callers
+can keep partial results. Required result callbacks are orchestration-critical:
+their failures abort pending work and propagate to the caller.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -30,6 +37,8 @@ class LLMJobResult(Generic[InputT, ResultT]):
 
 
 def load_prompt_file(prompt_file: Path) -> str:
+    """Load a required prompt file and reject missing or blank prompt text."""
+
     if not prompt_file.exists():
         raise FileNotFoundError(f"Prompt file not found: {prompt_file}")
 

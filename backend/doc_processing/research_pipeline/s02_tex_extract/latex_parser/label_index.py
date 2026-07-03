@@ -1,4 +1,9 @@
-"""Global raw label index helpers."""
+"""Global raw label index helpers.
+
+This index is intentionally broad: every uncommented label is recorded as a
+fallback target, while typed math and non-math objects are built by narrower
+collectors before reference resolution.
+"""
 
 from __future__ import annotations
 

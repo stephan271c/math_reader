@@ -1,4 +1,9 @@
-"""Shared bibliography discovery and registry helpers for LaTeX sources."""
+r"""Build a bibliography-key registry from TeX, BBL, and BibTeX sources.
+
+Inline ``\bibitem`` entries win first, generated ``.bbl`` output fills in what
+TeX did not expose, and ``.bib`` files provide key-only fallback records. The
+registry preserves source-file provenance for later reference-linking payloads.
+"""
 
 from __future__ import annotations
 
@@ -60,6 +65,7 @@ def _parse_biblatex_entries_from_text(
 def _citation_marker_for_key(
     key: str, aux_bib_key_to_marker: dict[str, str]
 ) -> str | None:
+    """Resolve AUX citation markers, allowing one unambiguous case-only match."""
     direct = aux_bib_key_to_marker.get(key)
     if direct:
         return direct
@@ -133,6 +139,7 @@ def _extract_referenced_bib_paths(
 def _iter_fallback_bib_files(
     source_dir: Path, tex_contents: dict[str, str]
 ) -> list[Path]:
+    """Prefer explicitly referenced ``.bib`` files, then scan extras."""
     explicit = _extract_referenced_bib_paths(source_dir, tex_contents)
     all_bib = sorted(source_dir.rglob("*.bib"))
     if not explicit:
@@ -160,6 +167,7 @@ def extract_bibliography_registry(
     tex_contents: dict[str, str],
     aux_bib_key_to_marker: dict[str, str],
 ) -> dict[str, dict[str, str]]:
+    """Return first-seen bibliography records keyed by citation key."""
     registry: dict[str, dict[str, str]] = {}
 
     for source_file_rel, content in tex_contents.items():

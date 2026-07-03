@@ -1,3 +1,9 @@
+"""Source digest contracts for alignment cache invalidation.
+
+Alignment source hashes identify the exact OCR markdown, OCR block payload, and
+source PDF bytes used to build persisted page shards.
+"""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -19,6 +25,8 @@ class AlignmentSourceHashesJson(TypedDict):
 
 @dataclass(frozen=True, slots=True)
 class AlignmentSourceHashes:
+    """Required SHA-256 inputs for a fully buildable alignment snapshot."""
+
     ocr_markdown_sha256: str
     ocr_blocks_sha256: str
     source_pdf_sha256: str
@@ -79,6 +87,12 @@ class ArtifactSourceDigests:
 
 @dataclass(frozen=True, slots=True, init=False)
 class AlignmentSourceSnapshot:
+    """Owned source material and digests for building alignment shards.
+
+    The OCR blocks payload is defensively copied so later caller mutations
+    cannot change the source material after hashes have been computed.
+    """
+
     markdown_text: str
     _ocr_blocks: OcrBlocksPayload = field(repr=False)
     source_pdf: bytes

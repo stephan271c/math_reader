@@ -1,3 +1,5 @@
+"""Recovery pass for strict matches displaced by extraction order."""
+
 from __future__ import annotations
 
 from dataclasses import replace
@@ -69,7 +71,12 @@ def reorder_recovery(
     *,
     composite_weights: CompositeWeights | None = None,
 ) -> list[MatchResult]:
-    """Second pass: bipartite matching for remaining missing statements."""
+    """Recover missing statements with unused same-type strict candidates.
+
+    This pass does not create coverage-tier matches. It assumes the ordered
+    scan has already claimed reliable candidates and only repairs residual
+    strict matches that were stranded by local ordering mistakes.
+    """
     updated_results = list(results)
     missing_positions = [
         idx for idx, result in enumerate(results) if result.result == "missing"

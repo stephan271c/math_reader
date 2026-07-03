@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Source-archive and aux-compilation helpers for statement extraction."""
+"""Source-archive and aux-compilation helpers for statement extraction.
+
+The extractor treats Kaggle/arXiv source submissions as either tarballs or a
+single gzipped payload named with a ``_source.tar.gz`` suffix. Decompressed
+single-file payloads are written as TeX inputs for later filtering. Auxiliary
+compilation is best effort metadata recovery only; statement extraction must be
+able to proceed without compiled labels or bibliography markers.
+"""
 
 from __future__ import annotations
 
@@ -57,6 +64,7 @@ def get_paper_directory(paper_id: str, data_dir: Path) -> Path | None:
 
 
 def extract_source(paper_dir: Path, paper_id: str) -> Path | None:
+    """Materialize a source directory for the paper when TeX source is available."""
     source_file = paper_dir / f"{paper_id}_source.tar.gz"
     source_dir = paper_dir / f"{paper_id}_source"
 
@@ -105,6 +113,7 @@ def extract_source(paper_dir: Path, paper_id: str) -> Path | None:
 
 
 def _parse_aux_files(work_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Read compiled label and citation markers from aux files without repair."""
     label_to_number: dict[str, str] = {}
     bib_key_to_marker: dict[str, str] = {}
 
@@ -152,7 +161,7 @@ def compile_aux_mappings(
     source_dir: Path,
     tex_files: list[Path],
 ) -> tuple[dict[str, str], dict[str, str], bool, dict[str, Any]]:
-    """Best-effort .aux extraction in /tmp; never fails the pipeline."""
+    """Best-effort aux extraction in /tmp; never fails the pipeline."""
     compile_info: dict[str, Any] = {
         "available": False,
         "engine": None,
@@ -173,6 +182,8 @@ def compile_aux_mappings(
     engines = ("pdflatex", "lualatex")
     try:
         for target in compile_targets[:3]:
+            # Source trees often contain examples, response letters, or generated
+            # fragments; trying only likely roots keeps aux recovery bounded.
             rel_target = target.relative_to(source_dir)
             target_in_tmp = work_dir / rel_target
             if not target_in_tmp.exists():

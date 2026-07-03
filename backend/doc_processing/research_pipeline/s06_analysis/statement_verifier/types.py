@@ -1,3 +1,5 @@
+"""Verifier DTOs and serialized report invariants."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
@@ -71,6 +73,8 @@ def tokenize_norm(text: str) -> frozenset[str]:
 
 @dataclass(frozen=True, slots=True)
 class ThresholdConfig:
+    """Strict and coverage-tier thresholds used by match status policy."""
+
     min_composite: float
     min_token_set: float
     min_partial: float
@@ -124,6 +128,8 @@ class VerifierConfig:
 
 @dataclass(frozen=True, slots=True)
 class GoldStatement:
+    """Verifier-local one-based row number for a statement from ``statements.json``."""
+
     index: int
     statement_type: str
     content_raw: str
@@ -143,6 +149,8 @@ class GoldPaper:
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
+    """One normalized LLM output statement with report-local ordering identity."""
+
     global_index: int
     statement_type: str
     statement_raw: str
@@ -162,6 +170,8 @@ class CandidatePosition:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedReferenceData:
+    """Resolved-reference lookup maps keyed by verifier candidate identity."""
+
     report_path: Path | str
     candidate_global_to_statement: dict[int, dict[str, Any]]
     resolved_index_to_candidate_global: dict[int, int]
@@ -177,6 +187,8 @@ class ScoredCandidate:
 
 @dataclass(frozen=True, slots=True)
 class CoverageMetrics:
+    """Coverage evidence persisted even when the report result is not covered."""
+
     token_recall: float
     token_precision: float
     accepted_by: str
@@ -327,6 +339,8 @@ class ReferenceAnalysisReport:
 
 @dataclass(frozen=True, slots=True)
 class MatchResult:
+    """Per-gold statement report row with enforced result/quality consistency."""
+
     gold_index: int
     gold_type: str
     gold_label: str | None
@@ -416,6 +430,8 @@ class ParseWarning:
 
 @dataclass(slots=True)
 class VerificationSummary:
+    """Aggregated count payload written under ``summary`` in the report JSON."""
+
     gold_total: int = 0
     matched_exact: int = 0
     matched_covered: int = 0
@@ -450,6 +466,8 @@ class VerificationSummary:
 
 @dataclass(frozen=True, slots=True)
 class VerificationReport:
+    """Top-level JSON report persisted by ``verify_paper``."""
+
     paper_id: str
     status: str
     status_strict: str
@@ -481,6 +499,8 @@ class VerificationReport:
 
 
 class ParseabilityError(RuntimeError):
+    """Raised when verifier inputs are too malformed for a comparable run."""
+
     def __init__(self, errors: list[dict[str, str]]) -> None:
         self.errors = errors
         super().__init__(f"Found {len(errors)} unparseable llm_output file(s)")

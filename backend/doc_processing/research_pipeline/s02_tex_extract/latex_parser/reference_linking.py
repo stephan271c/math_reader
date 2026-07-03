@@ -1,4 +1,10 @@
-"""Reference linking from extracted mention tokens to statements/ref objects."""
+"""Reference linking from extracted mention tokens to statements/ref objects.
+
+This adapter bridges TeX mention parsing with the reference-linking package. It
+builds resolver targets from statement rows, standalone equations, bibliography
+markers, and policy-gated non-math labels, then writes legacy JSON references
+back onto each statement.
+"""
 
 from __future__ import annotations
 
@@ -82,6 +88,7 @@ def build_statement_registries(
     dict[str, list[int]],
     dict[str, list[int]],
 ]:
+    """Return legacy statement lookup registries derived from resolver targets."""
     target_index = build_statement_reference_target_index_from_payloads(
         statements,
         aux_label_to_number=aux_label_to_number,
@@ -136,6 +143,7 @@ def link_references(
     reference_policy: ReferencePolicy,
     global_label_index: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
+    """Resolve extracted references and attach public payloads to statements."""
     targets = enrich_tex_reference_target_index(
         build_statement_reference_target_index_from_payloads(
             statements,
@@ -195,6 +203,9 @@ def link_references(
             if result.status == "linked" and result.target is not None:
                 legacy_target = registry.intern(result.target)
                 if legacy_target.target_kind != "statement":
+                    # Legacy ref_objects represent one concrete non-statement
+                    # target; keeping all candidate alternatives here would leak
+                    # resolver internals into statements.json.
                     projected_result = replace(
                         result,
                         target=legacy_target,

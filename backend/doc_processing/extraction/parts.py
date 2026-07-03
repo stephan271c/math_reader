@@ -1,3 +1,10 @@
+"""Flatten chunk-level extraction parts into document-order statements.
+
+Flattening is where pipeline-local statement identity is assigned. The original
+part name and part-local index are retained so span enrichment can resolve text
+inside the source chunk before translating to document offsets.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
@@ -17,6 +24,8 @@ class ExtractionPartPayloadError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class FlattenedStatements:
+    """Validated extraction parts plus their assigned document-order statements."""
+
     statements: list[FlattenedStatementPayload]
     processed: int
     skipped: int
@@ -31,6 +40,8 @@ def attach_part_metadata(
     part_file: str,
     part_statement_index: int,
 ) -> FlattenedStatementPayload:
+    """Attach document-order identity while preserving the chunk-local origin."""
+
     entry: dict[str, Any] = dict(
         as_extracted_statement_payload(
             statement,
@@ -54,6 +65,8 @@ _MISSING = object()
 def flatten_statement_payloads_strict(
     payloads: Iterable[tuple[str, Mapping[str, Any]]],
 ) -> FlattenedStatements:
+    """Validate and flatten normalized extraction parts without skipping errors."""
+
     statements: list[FlattenedStatementPayload] = []
     processed = 0
     source_files: list[str] = []

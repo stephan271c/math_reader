@@ -22,6 +22,8 @@ class LineRegionContractError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ResolvedLineRegion:
+    """Line region resolved against the canonical PDF line index contract."""
+
     line: PdfLine
     effective_line: PdfLine
     match_mode: LineMatchMode | None

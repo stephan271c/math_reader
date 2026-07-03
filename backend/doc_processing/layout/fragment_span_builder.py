@@ -281,6 +281,7 @@ def build_pdf_backed_document_fragment_spans(
     line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
+    """Build markdown spans backed by OCR blocks and rendered PDF line geometry."""
     if not document_markdown or bbox_index is None:
         return []
 
@@ -403,6 +404,7 @@ def align_ordered_block_spans(
     line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
 ) -> list[DocumentFragmentSpan]:
+    """Align ordered OCR block spans to PDF line fragments without crossing pages."""
     fragments: list[DocumentFragmentSpan] = []
     consumed_positions: set[int] = set()
     local_index = 0
@@ -427,6 +429,8 @@ def align_ordered_block_spans(
 
         if _window_alignment_is_weak(best_fragments):
             candidate_windows: list[tuple[list[int], list[MarkdownBlockSpan]]] = []
+            # Adjacent OCR blocks often split one rendered paragraph or formula;
+            # only expand the window when the single-block line anchors are weak.
             for size in (2, 3):
                 for start_local in range(
                     max(0, local_index - size + 1),

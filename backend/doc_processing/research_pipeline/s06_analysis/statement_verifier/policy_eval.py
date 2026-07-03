@@ -1,3 +1,5 @@
+"""Evaluate verifier policy profiles over a dataset split."""
+
 from __future__ import annotations
 
 import argparse
@@ -32,6 +34,8 @@ class LoadedPaper:
 
 @dataclass(frozen=True, slots=True)
 class Profile:
+    """One policy configuration used for controlled verifier comparisons."""
+
     name: str
     strictness: str
     accept_covered: bool
@@ -95,6 +99,7 @@ def evaluate_profile(
     selection: str,
     include_diagnostics: bool,
 ) -> dict[str, Any]:
+    """Run a profile and emit aggregate policy metrics for comparison reports."""
     thresholds = profile.thresholds()
     pass_count = 0
     fail_count = 0
@@ -141,6 +146,8 @@ def evaluate_profile(
         paper_summaries[paper.paper_id] = {"status": status, **summary_dict}
 
         for match in matches:
+            # Residual buckets separate extraction/content failures from policy
+            # failures after the selected profile has already run.
             if match.result == "missing":
                 residual_totals["true_low_similarity_misses"] += 1
                 residual_by_paper["true_low_similarity_misses"][paper.paper_id] += 1

@@ -1,3 +1,10 @@
+"""Sweep statement verifier fuzzy thresholds against gold statement sets.
+
+Gold statements come from TeX-derived ``statements.json`` files; candidates come
+from model output part files. The generated review queues preserve stable case
+IDs so human labels can be reused across threshold runs.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -154,6 +161,8 @@ REVIEW_LABEL_FIELDS = [
 
 @dataclass(frozen=True, slots=True)
 class SweepProfile:
+    """Statement verifier thresholds and policy flags for one sweep run."""
+
     min_composite: float
     min_token_set: float
     min_partial: float
@@ -210,6 +219,8 @@ class SweepProfile:
 
 @dataclass(frozen=True, slots=True)
 class LabelRecord:
+    """Human review label keyed by a stable gold/candidate case id."""
+
     case_id: str
     paper_id: str
     gold_index: int
@@ -278,6 +289,8 @@ def find_llm_output_dirs(
 def load_sweep_papers(
     data_dir: Path, processed_dir: Path, model: str | None
 ) -> list[LoadedPaper]:
+    """Load gold/candidate pairs, skipping papers with candidate parse errors."""
+
     papers: list[LoadedPaper] = []
     all_parse_errors: list[dict[str, str]] = []
 

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Summarize reference-link quality metrics from statements.json outputs."""
+"""Summarize reference-link quality metrics from stage output statements.
+
+This script reads every ``statements.json`` below a data root and reports on the
+reference fields as produced by earlier pipeline stages. It accepts both the
+current ``resolution_status`` field and older orphan-style fields so historical
+runs can be compared without rewriting their artifacts.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +30,8 @@ def _infer_resolution_status(ref: dict[str, Any]) -> str:
 
 
 def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
+    """Aggregate reference quality counters across discovered statement files."""
+
     status_counts: Counter[str] = Counter()
     orphan_reason_counts: Counter[str] = Counter()
     unlinked_kind_reason_counts: Counter[str] = Counter()
@@ -45,6 +53,8 @@ def analyze(data_dir: Path, top_n: int) -> dict[str, Any]:
                 total_refs += 1
                 status = _infer_resolution_status(ref)
                 status_counts[status] += 1
+                # Older payloads only marked out-of-scope through orphan reasons;
+                # this keeps math/non-math scope metrics comparable across runs.
                 inferred_scope = "non_math" if status == "out_of_scope" else "math"
                 scope = str(ref.get("ref_scope") or inferred_scope)
                 ref_scope_counts[scope] += 1

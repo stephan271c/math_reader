@@ -38,6 +38,8 @@ class StatementTelemetryStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class StatementPipelineTelemetryRecord:
+    """Framework-neutral event emitted by extraction without DB dependencies."""
+
     stage: StatementTelemetryStage
     status: StatementTelemetryStatus
     level: str = "info"
@@ -145,6 +147,8 @@ async def observe_statement_stage(
     failed_level: str = "error",
     completed_payload_json: Callable[[T], dict[str, Any] | None] | None = None,
 ) -> T:
+    """Emit started/completed/failed records around a sync or async operation."""
+
     if emit_started:
         await notify_statement_event(
             observer,

@@ -1,4 +1,8 @@
-"""Reference extraction policy configuration."""
+"""Reference extraction policy configuration.
+
+The ``gold`` profile defaults to guarded textual parsing and math-only labels;
+``legacy`` keeps broader historical behavior for compatibility comparisons.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +14,8 @@ TextualAbsoluteMode = Literal["guarded", "legacy", "off"]
 
 @dataclass(frozen=True)
 class ReferencePolicy:
+    """Runtime switches that decide which low-confidence references are admitted."""
+
     profile: Literal["gold", "legacy"] = "gold"
     enable_bracket_citations: bool = False
     textual_absolute_mode: TextualAbsoluteMode = "guarded"
@@ -35,6 +41,7 @@ def build_reference_policy(
     reference_scope: str | None = None,
     suppress_low_confidence_textual_unlinked: bool = False,
 ) -> ReferencePolicy:
+    """Build the effective extraction policy from profile defaults and overrides."""
     if profile == "legacy":
         effective_brackets = True
         effective_textual_mode: TextualAbsoluteMode = "legacy"

@@ -1,3 +1,11 @@
+"""Train/validate statement verifier composite score weights.
+
+This report-only script uses existing human labels to compare alternate
+composite weight profiles against the current fixed formula. It writes summary
+CSV/JSON outputs and a Markdown report, but it does not change production
+thresholds or scoring code.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -104,6 +112,8 @@ _WORKER_LABELS: dict[str, LabelRecord] = {}
 
 @dataclass(frozen=True, slots=True)
 class CompositeProfile:
+    """Named composite weight profile attached to a statement threshold config."""
+
     weight_name: str
     sweep_profile: SweepProfile
 
@@ -286,6 +296,8 @@ def _selection_distance(row: dict[str, Any]) -> float:
 
 
 def _best_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Select a labeled winner with conservative tie-breaks for production review."""
+
     labeled_rows = [row for row in rows if row.get("labeled_f1") is not None]
     if not labeled_rows:
         raise ValueError("No labeled metrics were available for selection.")

@@ -1,3 +1,10 @@
+"""Discovery rules for persisted LLM artifact JSON files.
+
+Directory scans are intentionally limited to part outputs, with verification
+reports included only by explicit opt-in. Direct file input stays permissive so
+callers can target one known JSON artifact without matching discovery naming.
+"""
+
 from __future__ import annotations
 
 import re
@@ -42,7 +49,7 @@ def iter_llm_part_json_files(
 
 
 def discover_paper_ids_from_llm_parts(processed_dir: Path) -> list[str]:
-    """Discover paper IDs from llm_output part filenames."""
+    """Discover paper ids encoded in persisted LLM part filenames."""
     paper_ids: set[str] = set()
     for path in iter_llm_part_json_files(processed_dir):
         try:

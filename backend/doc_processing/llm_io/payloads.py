@@ -1,3 +1,11 @@
+"""Validate and normalize serialized LLM response payloads.
+
+The canonical stored shape is a JSON object with ``response`` as a list plus
+provider metadata fields. Raw provider completions are accepted only through
+``{"raw_completion": ...}``, so callers cannot accidentally persist SDK shapes
+as normalized artifacts.
+"""
+
 from __future__ import annotations
 
 import json
@@ -8,7 +16,7 @@ _MISSING = object()
 
 
 def fix_invalid_escapes(text: str) -> str:
-    """Fix invalid escape sequences in JSON text."""
+    """Repair common model-produced JSON escapes before strict parsing."""
 
     def replace_match(match: re.Match[str]) -> str:
         char = match.group(1)
@@ -20,7 +28,7 @@ def fix_invalid_escapes(text: str) -> str:
 
 
 def extract_json_from_text(text: str) -> str | None:
-    """Extract JSON from plain text or markdown-fenced output."""
+    """Extract a valid JSON string from plain text or markdown-fenced output."""
     if not text:
         return None
 
@@ -182,6 +190,8 @@ def _first_provider_completion_choice(completion: dict[str, Any]) -> dict[str, A
 
 
 def _response_data_from_parsed_json(parsed: Any) -> list[Any]:
+    """Return the canonical response list and reject known legacy wrappers."""
+
     if isinstance(parsed, list):
         return parsed
     if not isinstance(parsed, dict):
@@ -208,7 +218,7 @@ def _parse_response_json(raw_text: str) -> list[Any]:
 
 
 def extract_response_text(payload: dict[str, Any]) -> str | None:
-    """Extract response text from a live provider completion object."""
+    """Extract message text from a live provider completion object."""
     if not isinstance(payload, dict):
         return None
     choices = payload.get("choices")
@@ -221,7 +231,7 @@ def extract_response_text(payload: dict[str, Any]) -> str | None:
 
 
 def parse_provider_completion_payload(completion: dict[str, Any]) -> dict[str, Any]:
-    """Parse a provider completion into metadata and raw response JSON."""
+    """Parse a provider completion into metadata plus parsed response payload."""
     if not isinstance(completion, dict):
         raise ValueError("'raw_completion' must be a provider completion object")
 
@@ -285,7 +295,7 @@ def safe_provider_completion_summary(completion: Any) -> dict[str, Any]:
 
 
 def parse_response_entries(value: Any) -> list[dict[str, Any]]:
-    """Return entries from the canonical normalized response shape."""
+    """Return object entries from a canonical ``response`` list."""
     if isinstance(value, list):
         response = value
 

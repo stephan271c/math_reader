@@ -1,3 +1,10 @@
+"""Validate statement-index records before they become RAG chunk metadata.
+
+Statement records are app-owned inputs. This module preserves stored markdown
+offsets exactly when validation accepts them, normalizes app geometry into the
+RAG payload shape, and treats markdown line numbers as one-based citation hints.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -16,6 +23,8 @@ from doc_processing.text_spans import TextSpan
 
 @dataclass(frozen=True, slots=True)
 class OneBasedLineRange:
+    """Optional inclusive one-based markdown line hints for citations."""
+
     start: int | None
     end: int | None
 
@@ -49,6 +58,8 @@ class OneBasedLineRange:
 
 @dataclass(frozen=True, slots=True)
 class ParsedStatementMetadata:
+    """Validated statement/proof metadata embedded in overlapping chunks."""
+
     position: int
     index: int
     name: str
@@ -145,6 +156,8 @@ class ParsedStatementMetadata:
         position: int,
         document_markdown: str,
     ) -> ParsedStatementMetadata:
+        """Parse one app statement record without repairing persisted offsets."""
+
         statement_index = statement.statement_index
         statement_type = statement.statement_type
         author_label = statement.author_label
@@ -226,6 +239,8 @@ def parse_statement_metadata_from_records(
     *,
     document_markdown: str,
 ) -> list[ParsedStatementMetadata]:
+    """Validate statement records in source order for chunk construction."""
+
     return [
         ParsedStatementMetadata.from_record(
             statement,
@@ -257,6 +272,8 @@ def _non_negative_page_indices(
 def _rag_pdf_regions_from_app_regions(
     regions: Sequence[AppPdfRegion],
 ) -> tuple[PdfRegion, ...]:
+    """Translate app PDF regions into the RAG JSON geometry convention."""
+
     return tuple(
         {
             "page_index": region.page_index,
@@ -270,6 +287,8 @@ def _rag_pdf_regions_from_app_regions(
 def _rag_line_regions_from_app_regions(
     regions: Sequence[AppLineRegion],
 ) -> tuple[LineRegion, ...]:
+    """Translate app line regions while preserving optional line identifiers."""
+
     output: list[LineRegion] = []
     for region in regions:
         payload: LineRegion = {
@@ -347,6 +366,8 @@ def _page_index_hint(
 def _validated_text_span(
     value: TextSpan | None, *, field_name: str, statement_index: int
 ) -> TextSpan | None:
+    """Validate zero-based half-open markdown offsets."""
+
     if value is None:
         return None
     if not isinstance(value, TextSpan):
@@ -378,6 +399,8 @@ def _validated_statement_span(
     *,
     statement_index: int,
 ) -> TextSpan | None:
+    """Keep statement spans only when span-content validation accepted them."""
+
     if not isinstance(validation, StatementSpanValidation):
         raise ValueError(
             f"RAG statement {statement_index} "
@@ -407,6 +430,8 @@ def _proof_span_from_record_offsets(
     statement_index: int,
     text_length: int | None,
 ) -> TextSpan | None:
+    """Parse optional proof offsets as an all-or-nothing half-open span."""
+
     start_field = "proof_markdown_start_offset"
     end_field = "proof_markdown_end_offset"
     start_value = statement.proof_markdown_start_offset

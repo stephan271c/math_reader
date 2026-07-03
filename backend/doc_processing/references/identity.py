@@ -1,3 +1,10 @@
+"""Canonical reference identities used for dedupe and payload validation.
+
+Identity signatures are stable, normalized keys rather than display text. The
+parser accepts only signatures it can reconstruct canonically, so serialized
+identity payloads cannot drift from their normalized components.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -20,6 +27,8 @@ REFERENCE_IDENTITY_CATEGORIES: set[ReferenceIdentityCategory] = {
 
 @dataclass(frozen=True, slots=True)
 class ReferenceIdentity:
+    """Canonical target identity independent of the original reference spelling."""
+
     category: ReferenceIdentityCategory
     signature: str
     statement_type: str | None = None
@@ -192,6 +201,8 @@ class ReferenceIdentity:
 
 @dataclass(frozen=True, slots=True)
 class AbsoluteReferenceIdentity:
+    """Normalized absolute-reference parse with target labels taking precedence."""
+
     statement_type: str | None
     parsed_label: str | None
     target_label: str | None

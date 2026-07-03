@@ -37,6 +37,8 @@ _COMPLETION_MISSING = object()
 
 
 class LlmUsageObserverContractError(TypeError):
+    """Raised when a usage observer cannot accept async telemetry callbacks."""
+
     pass
 
 
@@ -65,7 +67,12 @@ async def send_llm_request(
     observability_metadata: dict[str, Any] | None = None,
     usage_observer: LlmUsageObserver | None = None,
 ) -> dict:
-    """Send a request to the OpenAI-compatible endpoint with retries."""
+    """Send one LiteLLM request and notify the usage observer once per outcome.
+
+    Rate limits, connection failures, and HTTP 5xx API errors use exponential
+    backoff. Non-retryable failures and exhausted retries emit failure telemetry
+    before the original exception is raised.
+    """
     acompletion, APIConnectionError, APIError, RateLimitError = _load_litellm_runtime()
     retry_delay = INITIAL_RETRY_DELAY
     llm_call_id = llm_call_id or f"llm_{uuid4()}"
@@ -211,6 +218,8 @@ async def _record_litellm_usage(
     completion_dump: dict[str, Any],
     observability_metadata: dict[str, Any] | None = None,
 ) -> None:
+    """Emit successful LiteLLM usage telemetry without persisting it here."""
+
     if usage_observer is None:
         return
     raw_usage_value = completion_dump.get("usage")
@@ -256,6 +265,8 @@ async def _record_litellm_failure(
     exc: BaseException,
     observability_metadata: dict[str, Any] | None = None,
 ) -> None:
+    """Emit failed LiteLLM call telemetry with duration and exception details."""
+
     if usage_observer is None:
         return
     await _notify_usage_observer(
@@ -281,6 +292,8 @@ async def _notify_usage_observer(
     usage_observer: LlmUsageObserver,
     telemetry: LlmUsageTelemetry,
 ) -> None:
+    """Call the app-owned async observer and isolate observer runtime failures."""
+
     record_llm_usage = usage_observer.record_llm_usage
     if not inspect.iscoroutinefunction(record_llm_usage):
         raise LlmUsageObserverContractError("record_llm_usage must be async.")

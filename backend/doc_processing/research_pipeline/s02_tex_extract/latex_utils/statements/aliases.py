@@ -1,4 +1,9 @@
-"""Conservative expansion of zero-argument environment wrapper macros."""
+r"""Conservative expansion of zero-argument environment wrapper macros.
+
+Only aliases whose active definition is exactly a ``\begin{...}`` or
+``\end{...}`` for an allowed environment are expanded. This keeps structure
+normalization useful without pretending to evaluate arbitrary TeX macros.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +29,8 @@ _ENV_ALIAS_BODY_RE = re.compile(
 
 @dataclass(frozen=True)
 class EnvironmentAlias:
+    """Validated zero-argument command alias for an environment boundary."""
+
     command: str
     kind: str
     env_name: str
@@ -146,6 +153,7 @@ def expand_environment_aliases(
     tex_content: str,
     environment_names: Iterable[str] | None = None,
 ) -> str:
+    """Expand recognized environment aliases outside definitions and math."""
     allowed_env_names = _allowed_environment_names(environment_names)
     definitions = collect_latex_definitions(tex_content)
     definition_spans = merge_spans(

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 @dataclass(slots=True, frozen=True)
 class RAGChunkingConfig:
+    """Validated chunking limits recorded in the RAG chunking manifest."""
+
     max_chars: int = 4_000
     min_chunk_chars: int = 1_000
 
@@ -22,6 +24,8 @@ class RAGChunkingConfig:
             raise TypeError(f"{field_name} must be an int")
 
     def to_manifest_config(self) -> dict[str, int]:
+        """Return the stable config payload stored with generated chunks."""
+
         return {
             "max_chars": self.max_chars,
             "min_chunk_chars": self.min_chunk_chars,

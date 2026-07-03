@@ -187,6 +187,8 @@ def _matches_from_report(payload: dict[str, Any]) -> list[MatchResult]:
 
 
 def _reference_signatures(refs: list[dict[str, Any]], *, origin: str) -> set[str]:
+    """Return comparable signatures used to de-duplicate unioned references."""
+
     return {
         str(entry.get("signature"))
         for entry in expand_comparable_entries(refs, origin=origin)
@@ -197,6 +199,8 @@ def _reference_signatures(refs: list[dict[str, Any]], *, origin: str) -> set[str
 def _union_references_for_statement(
     statement: dict[str, Any],
 ) -> tuple[list[Any], int, int, int]:
+    """Append programmatic refs whose comparable signatures are not structured refs."""
+
     structured_refs = [
         deepcopy(ref)
         for ref in statement.get("references") or []
@@ -229,6 +233,8 @@ def _union_references_for_statement(
 def _build_union_statements(
     resolved_payload: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], Counter[str]]:
+    """Build evaluation statements without mutating the resolved report payload."""
+
     raw_statements = resolved_payload.get("statements")
     if not isinstance(raw_statements, list):
         raise ValueError("resolved payload has no statements list")
@@ -356,6 +362,8 @@ def evaluate_reports(
     run_id: str,
     skip_unexpected_errors: bool = False,
 ) -> dict[str, Any]:
+    """Evaluate discovered verifier reports against TeX-derived gold references."""
+
     totals = _empty_metrics()
     by_kind: defaultdict[str, Counter[str]] = defaultdict(_empty_metrics)
     by_result_bucket: defaultdict[str, Counter[str]] = defaultdict(_empty_metrics)
@@ -405,6 +413,9 @@ def evaluate_reports(
                 skipped_reasons["candidate_parse_errors"] += 1
                 continue
 
+            # This evaluation is about mention/link quality, not visual geometry.
+            # Bounding-box linking stays disabled so score changes come from the
+            # structured + programmatic reference union only.
             resolution = resolve_references(
                 statements,
                 bbox_index=None,

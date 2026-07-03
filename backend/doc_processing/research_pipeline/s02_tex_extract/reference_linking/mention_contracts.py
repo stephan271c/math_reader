@@ -1,3 +1,11 @@
+"""Normalized reference mention contract with legacy payload adapters.
+
+The serialized mention shape is still the extractor's legacy dict: public keys
+such as ``raw``/``kind`` coexist with private parser fields prefixed by ``_``.
+This module keeps those fields round-trippable while exposing typed mentions to
+the resolver.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -26,6 +34,8 @@ def _string_tuple(value: Any) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceMention:
+    """Resolver-facing mention parsed from an extracted reference payload."""
+
     raw_text: str
     kind: ReferenceMentionKind
     ref_type: str | None = None
@@ -43,6 +53,7 @@ class ReferenceMention:
         cls,
         payload: Mapping[str, Any],
     ) -> ReferenceMention | None:
+        """Parse one legacy reference dict without repairing malformed mentions."""
         raw_text = _string_or_none(payload.get("raw"))
         if raw_text is None:
             return None
@@ -103,6 +114,7 @@ class ReferenceMention:
         )
 
     def to_legacy_payload(self) -> dict[str, Any]:
+        """Serialize to the extractor payload shape consumed by downstream stages."""
         payload: dict[str, Any] = {
             "raw": self.raw_text,
             "kind": self.kind,

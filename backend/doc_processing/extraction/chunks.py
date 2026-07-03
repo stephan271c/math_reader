@@ -1,3 +1,10 @@
+"""Build statement-extraction chunks while preserving source offsets.
+
+Chunk offsets are zero-based, half-open markdown character spans. The pipeline
+uses them to translate chunk-local statement matches back to document offsets,
+so splitting must never drift from the original markdown text.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

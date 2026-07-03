@@ -1,3 +1,11 @@
+"""Attach reference resolution and source regions to extracted statements.
+
+Reference resolution owns statement-to-statement and equation target links. This
+module coordinates that resolver with canonical markdown offsets and PDF/line
+regions for statement and proof text after span validation accepts the
+underlying offsets.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -244,6 +252,8 @@ def _attach_statement_regions(
             else LocatedSpan(source_span=None, document_span=None)
         )
 
+        # Proof and region lookup depend on accepted statement boundaries; a
+        # recovered prefix alone is not stable enough for persisted locations.
         statement_span_is_canonical = statement_span_has_canonical_offsets(
             span_validation
         )
@@ -316,6 +326,8 @@ def run_enrichment(
     parts: list[ExtractionPart],
     config: EnrichmentConfig,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve references, canonical offsets, and regions for extraction parts."""
+
     statements, statement_part_contexts, parts_skipped = _flatten_extraction_parts(
         parts
     )
