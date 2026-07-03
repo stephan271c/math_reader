@@ -10,98 +10,14 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import type { TransientAnnotationAdapterPort } from "@/sections/pdf-viewer/adapter/types";
-import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
+import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";
 import { useTransientHighlights } from "./use-transient-highlights";
 
 interface CreatedAnnotation {
   annotation: { id?: string };
   documentId: string;
   pageIndex: number;
-}
-
-type AnnotationMutation = TransientAnnotationAdapterPort["createAnnotation"];
-type AnnotationPurge = TransientAnnotationAdapterPort["purgeAnnotation"];
-
-function cloneHighlightRef(
-  ref: ViewerHighlightAnnotationRef,
-): ViewerHighlightAnnotationRef {
-  return {
-    ...ref,
-    rect: {
-      origin: { ...ref.rect.origin },
-      size: { ...ref.rect.size },
-    },
-    segmentRects: ref.segmentRects.map((rect) => ({
-      origin: { ...rect.origin },
-      size: { ...rect.size },
-    })),
-  };
-}
-
-function highlightRefFromAnnotation(
-  pageIndex: number,
-  annotation: unknown,
-): ViewerHighlightAnnotationRef {
-  const highlight = annotation as ViewerHighlightAnnotationRef;
-  return cloneHighlightRef({
-    contents: highlight.contents,
-    id: highlight.id,
-    pageIndex,
-    rect: highlight.rect,
-    segmentRects: highlight.segmentRects,
-  });
-}
-
-function createVisibleAnnotationAdapter({
-  createAnnotation = () => true,
-  purgeAnnotation = () => true,
-}: {
-  createAnnotation?: AnnotationMutation;
-  purgeAnnotation?: AnnotationPurge;
-} = {}) {
-  const visibleAnnotations = new Map<string, ViewerHighlightAnnotationRef>();
-  const keyFor = (
-    viewerDocumentId: string,
-    pageIndex: number,
-    annotationId: string,
-  ) => `${viewerDocumentId}:${pageIndex}:${annotationId}`;
-
-  const adapter: TransientAnnotationAdapterPort = {
-    createAnnotation: (viewerDocumentId, pageIndex, annotation) => {
-      const accepted = createAnnotation(viewerDocumentId, pageIndex, annotation);
-      if (!accepted) return false;
-
-      const ref = highlightRefFromAnnotation(pageIndex, annotation);
-      visibleAnnotations.set(
-        keyFor(viewerDocumentId, pageIndex, ref.id),
-        cloneHighlightRef(ref),
-      );
-      return true;
-    },
-    purgeAnnotation: (viewerDocumentId, pageIndex, annotationId) => {
-      const accepted = purgeAnnotation(
-        viewerDocumentId,
-        pageIndex,
-        annotationId,
-      );
-      if (!accepted) return false;
-
-      visibleAnnotations.delete(
-        keyFor(viewerDocumentId, pageIndex, annotationId),
-      );
-      return true;
-    },
-  };
-
-  return {
-    adapter,
-    visibleRefsFor(viewerDocumentId: string): ViewerHighlightAnnotationRef[] {
-      return [...visibleAnnotations.entries()]
-        .filter(([key]) => key.startsWith(`${viewerDocumentId}:`))
-        .map(([, ref]) => cloneHighlightRef(ref));
-    },
-  };
 }
 
 function viewerStateFixture(documentId: string): ViewerState {

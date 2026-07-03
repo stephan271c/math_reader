@@ -35,24 +35,60 @@ function annotatedPdfUploadResponse(callCount: number): Response {
 }
 
 function createTransientHighlightVisibilityProbe(): {
-  highlightsVisible: () => boolean;
+  highlightsVisible: (viewerDocumentId?: string) => boolean;
+  restoredDocumentIds: () => string[];
+  suspendedDocumentIds: () => string[];
+  wasHiddenDuringRun: (viewerDocumentId?: string) => boolean;
+  wasRestoredAfterCurrentSave: (viewerDocumentId?: string) => boolean;
   withTransientHighlightsSuspended: WithTransientHighlightsSuspended;
 } {
-  let highlightsVisible = true;
+  const visibilityByDocument = new Map<
+    string,
+    {
+      hiddenDuringRun: boolean;
+      restoredAfterCurrentSave: boolean;
+      visible: boolean;
+    }
+  >();
+  const restoredDocumentIds: string[] = [];
+  const suspendedDocumentIds: string[] = [];
+  const stateFor = (viewerDocumentId: string) => {
+    const existing = visibilityByDocument.get(viewerDocumentId);
+    if (existing) return existing;
+    const initialState = {
+      hiddenDuringRun: false,
+      restoredAfterCurrentSave: false,
+      visible: true,
+    };
+    visibilityByDocument.set(viewerDocumentId, initialState);
+    return initialState;
+  };
   const withTransientHighlightsSuspended: WithTransientHighlightsSuspended =
-    async ({ isCurrent, run }) => {
-      highlightsVisible = false;
+    async ({ isCurrent, run, viewerDocumentId }) => {
+      const state = stateFor(viewerDocumentId);
+      suspendedDocumentIds.push(viewerDocumentId);
+      state.visible = false;
       try {
+        state.hiddenDuringRun = state.hiddenDuringRun || !state.visible;
         return await run();
       } finally {
         if (isCurrent()) {
-          highlightsVisible = true;
+          state.visible = true;
+          state.restoredAfterCurrentSave = true;
+          restoredDocumentIds.push(viewerDocumentId);
         }
       }
     };
 
   return {
-    highlightsVisible: () => highlightsVisible,
+    highlightsVisible: (viewerDocumentId = "doc-1") =>
+      stateFor(viewerDocumentId).visible,
+    restoredDocumentIds: () => [...restoredDocumentIds],
+    suspendedDocumentIds: () => [...suspendedDocumentIds],
+    wasHiddenDuringRun: (viewerDocumentId = "doc-1") =>
+      stateFor(viewerDocumentId).hiddenDuringRun,
+    wasRestoredAfterCurrentSave: (viewerDocumentId = "doc-1") =>
+      stateFor(viewerDocumentId).restoredAfterCurrentSave,
     withTransientHighlightsSuspended,
   };
 }
@@ -60,7 +96,10 @@ function createTransientHighlightVisibilityProbe(): {
 test("annotation autosave successful save commits, exports, and uploads the viewer document", async (t) => {
   const timers = installWindowTimers(t);
   const transientHighlightOwner = createTransientHighlightVisibilityProbe();
-  const calls = installAnnotationSaveFetch(t, annotatedPdfUploadResponse);
+  const calls = installAnnotationSaveFetch(t, (callCount) => {
+    assert.equal(transientHighlightOwner.highlightsVisible("doc-1"), false);
+    return annotatedPdfUploadResponse(callCount);
+  });
   const committedDocumentIds: string[] = [];
   const exportedDocumentIds: string[] = [];
   const { emitDirtyAnnotationEvent } = createAutosaveHarness({
@@ -69,6 +108,10 @@ test("annotation autosave successful save commits, exports, and uploads the view
         return {
           commit: () => ({
             toPromise: async () => {
+              assert.equal(
+                transientHighlightOwner.highlightsVisible(documentId),
+                false,
+              );
               committedDocumentIds.push(documentId);
             },
           }),
@@ -81,6 +124,10 @@ test("annotation autosave successful save commits, exports, and uploads the view
         return {
           saveAsCopy: () => ({
             toPromise: async () => {
+              assert.equal(
+                transientHighlightOwner.highlightsVisible(documentId),
+                false,
+              );
               exportedDocumentIds.push(documentId);
               return new ArrayBuffer(4);
             },
@@ -101,7 +148,13 @@ test("annotation autosave successful save commits, exports, and uploads the view
     assert.deepEqual(exportedDocumentIds, ["doc-1"]);
     assert.equal(calls.length, 1);
   });
+  assert.deepEqual(transientHighlightOwner.suspendedDocumentIds(), ["doc-1"]);
+  assert.equal(transientHighlightOwner.wasHiddenDuringRun("doc-1"), true);
   assert.equal(transientHighlightOwner.highlightsVisible(), true);
+  assert.equal(
+    transientHighlightOwner.wasRestoredAfterCurrentSave("doc-1"),
+    true,
+  );
   assert.equal(
     calls[0].url,
     "http://api.test/api/v1/documents/backend-doc-1/pdf/annotated",
@@ -283,7 +336,14 @@ test("late autosave completion after upload failure is stale and does not toast 
   await Promise.resolve();
   assert.equal(calls.length, 0);
   assert.deepEqual(committedDocumentIds, ["doc-1"]);
+  assert.deepEqual(transientHighlightOwner.suspendedDocumentIds(), ["doc-1"]);
+  assert.equal(transientHighlightOwner.wasHiddenDuringRun("doc-1"), true);
   assert.equal(transientHighlightOwner.highlightsVisible(), false);
+  assert.equal(
+    transientHighlightOwner.wasRestoredAfterCurrentSave("doc-1"),
+    false,
+  );
+  assert.deepEqual(transientHighlightOwner.restoredDocumentIds(), []);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -505,7 +565,14 @@ test("closing a viewer document suppresses stale autosave completion side effect
   await Promise.resolve();
   assert.equal(calls.length, 0);
   assert.deepEqual(committedDocumentIds, ["doc-1"]);
+  assert.deepEqual(transientHighlightOwner.suspendedDocumentIds(), ["doc-1"]);
+  assert.equal(transientHighlightOwner.wasHiddenDuringRun("doc-1"), true);
   assert.equal(transientHighlightOwner.highlightsVisible(), false);
+  assert.equal(
+    transientHighlightOwner.wasRestoredAfterCurrentSave("doc-1"),
+    false,
+  );
+  assert.deepEqual(transientHighlightOwner.restoredDocumentIds(), []);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
 });
@@ -548,13 +615,20 @@ test("unmounting autosave aborts uploads without completion side effects", async
 test("annotation autosave restores transient highlights after a current save", async (t) => {
   const timers = installWindowTimers(t);
   const transientHighlightOwner = createTransientHighlightVisibilityProbe();
-  const calls = installAnnotationSaveFetch(t, annotatedPdfUploadResponse);
+  const calls = installAnnotationSaveFetch(t, (callCount) => {
+    assert.equal(transientHighlightOwner.highlightsVisible("doc-1"), false);
+    return annotatedPdfUploadResponse(callCount);
+  });
   const exportedDocumentIds: string[] = [];
   const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     exportApi: {
       forDocument: (documentId) => ({
         saveAsCopy: () => ({
           toPromise: async () => {
+            assert.equal(
+              transientHighlightOwner.highlightsVisible(documentId),
+              false,
+            );
             exportedDocumentIds.push(documentId);
             return new ArrayBuffer(4);
           },
@@ -570,6 +644,13 @@ test("annotation autosave restores transient highlights after a current save", a
   assert.equal(timers.flushNextAutosaveTimer(), true);
 
   await waitFor(() => assert.equal(calls.length, 1));
+  assert.deepEqual(transientHighlightOwner.suspendedDocumentIds(), ["doc-1"]);
+  assert.equal(transientHighlightOwner.wasHiddenDuringRun("doc-1"), true);
   assert.deepEqual(exportedDocumentIds, ["doc-1"]);
   assert.equal(transientHighlightOwner.highlightsVisible(), true);
+  assert.equal(
+    transientHighlightOwner.wasRestoredAfterCurrentSave("doc-1"),
+    true,
+  );
+  assert.deepEqual(transientHighlightOwner.restoredDocumentIds(), ["doc-1"]);
 });

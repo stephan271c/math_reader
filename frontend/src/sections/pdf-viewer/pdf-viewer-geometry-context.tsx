@@ -2,32 +2,11 @@
 
 import { createContext, use, type ReactNode } from "react";
 
-import type {
-  PdfViewerLayoutElementOptions,
-  PdfViewerLayoutElements,
-  PdfViewportRect,
-} from "./pdf-viewer-geometry-types";
+import type { PdfAdapterGeometry } from "./adapter/types";
 
-export interface PdfViewerGeometryContextValue {
+export interface PdfViewerGeometryContextValue extends PdfAdapterGeometry {
   activeViewerDocumentId: string | null;
   backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
-  getPageRectContentPosition: (
-    documentId: string,
-    pageIndex: number,
-    rect: PdfViewportRect,
-  ) => PdfViewportRect | null;
-  getPageContentBounds: (
-    documentId: string,
-    pageIndex: number,
-  ) => PdfViewportRect | null;
-  getViewerLayoutElements: (
-    options?: PdfViewerLayoutElementOptions,
-  ) => PdfViewerLayoutElements | null;
-  getViewerLayoutMutationTarget: () => Node | null;
-  subscribeToPdfViewportChanges: (
-    documentId: string,
-    listener: () => void,
-  ) => () => void;
 }
 
 export const PdfViewerGeometryContext = createContext<

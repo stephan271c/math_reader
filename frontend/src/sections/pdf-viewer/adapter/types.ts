@@ -4,7 +4,11 @@ import type {
   OpenDocumentOptions,
   ScrollPageTargetOptions,
 } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import type { PdfViewerGeometryContextValue } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
+import type {
+  PdfViewerLayoutElementOptions,
+  PdfViewerLayoutElements,
+  PdfViewportRect,
+} from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 
 export interface PdfAnnotationEvent {
   type?: string;
@@ -123,10 +127,25 @@ export interface PdfAdapterSelectors {
   getViewerState: () => ViewerState;
 }
 
-export type PdfAdapterGeometry = Omit<
-  PdfViewerGeometryContextValue,
-  "activeViewerDocumentId" | "backendDocumentIdForViewerId"
->;
+export interface PdfAdapterGeometry {
+  getPageRectContentPosition: (
+    documentId: string,
+    pageIndex: number,
+    rect: PdfViewportRect,
+  ) => PdfViewportRect | null;
+  getPageContentBounds: (
+    documentId: string,
+    pageIndex: number,
+  ) => PdfViewportRect | null;
+  getViewerLayoutElements: (
+    options?: PdfViewerLayoutElementOptions,
+  ) => PdfViewerLayoutElements | null;
+  getViewerLayoutMutationTarget: () => Node | null;
+  subscribeToPdfViewportChanges: (
+    documentId: string,
+    listener: () => void,
+  ) => () => void;
+}
 
 export interface PdfAdapterDocumentSlice {
   actions: PdfAdapterActions;

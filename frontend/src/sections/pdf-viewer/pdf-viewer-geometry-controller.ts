@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 
+import type { PdfAdapterGeometry } from "./adapter/types";
 import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 import type { PdfViewerGeometryContextValue } from "./pdf-viewer-geometry-context";
 
@@ -9,10 +10,7 @@ export function usePdfViewerGeometryController({
   viewerIdentity,
 }: {
   activeViewerDocumentId: string | null;
-  geometry: Omit<
-    PdfViewerGeometryContextValue,
-    "activeViewerDocumentId" | "backendDocumentIdForViewerId"
-  >;
+  geometry: PdfAdapterGeometry;
   viewerIdentity: ViewerDocumentIdentityResolver;
 }): PdfViewerGeometryContextValue {
   return useMemo(
