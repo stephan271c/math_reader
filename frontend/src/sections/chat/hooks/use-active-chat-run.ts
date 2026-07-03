@@ -14,11 +14,17 @@ export type ActiveThreadChatRun = {
   scope: ThreadChatRunScope;
   controller: AbortController;
   error: Error | null;
+  onRelease?: () => void;
+  onUserStop?: () => void;
 };
 
-export type StartChatRunResult = {
-  run: ActiveThreadChatRun;
-  supersededRun: ActiveThreadChatRun | null;
+export type StartChatRunOptions = Pick<
+  ActiveThreadChatRun,
+  "onRelease" | "onUserStop"
+>;
+
+export type AbortChatRunOptions = {
+  userStop?: boolean;
 };
 
 export function sameChatRunScope(
@@ -72,17 +78,25 @@ export function useActiveChatRun({
       }
       currentRun.controller.abort();
       writeActiveRun(null);
+      currentRun.onRelease?.();
     },
     [writeActiveRun],
   );
 
   const abortRun = useCallback(
-    (run: ActiveThreadChatRun): ActiveThreadChatRun | null => {
+    (
+      run: ActiveThreadChatRun,
+      options: AbortChatRunOptions = {},
+    ): ActiveThreadChatRun | null => {
       if (!isRunCurrent(run)) {
         return null;
       }
       run.controller.abort();
       writeActiveRun(null);
+      if (options.userStop) {
+        run.onUserStop?.();
+      }
+      run.onRelease?.();
       return run;
     },
     [isRunCurrent, writeActiveRun],
@@ -96,25 +110,32 @@ export function useActiveChatRun({
       }
       currentRun.controller.abort();
       writeActiveRun(null);
+      currentRun.onRelease?.();
       return currentRun;
     },
     [writeActiveRun],
   );
 
   const startRun = useCallback(
-    (scope: ThreadChatRunScope): StartChatRunResult => {
-      const supersededRun = activeRunRef.current;
-      if (supersededRun) {
-        supersededRun.controller.abort();
+    (
+      scope: ThreadChatRunScope,
+      options: StartChatRunOptions = {},
+    ): ActiveThreadChatRun => {
+      const previousRun = activeRunRef.current;
+      if (previousRun) {
+        previousRun.controller.abort();
+        previousRun.onRelease?.();
       }
 
       const run: ActiveThreadChatRun = {
         controller: new AbortController(),
         error: null,
+        onRelease: options.onRelease,
+        onUserStop: options.onUserStop,
         scope,
       };
       writeActiveRun(run);
-      return { run, supersededRun };
+      return run;
     },
     [writeActiveRun],
   );
