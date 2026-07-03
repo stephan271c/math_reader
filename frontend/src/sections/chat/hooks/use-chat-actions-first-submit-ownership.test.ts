@@ -203,6 +203,251 @@ test("first submit streams against created thread while URL still shows no threa
   });
 });
 
+test("new chat clears a route-lagged created-thread surface while URL is already no-thread", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const capture = createPublicRuntimeCapture();
+  const requestedThreadIds: (string | null)[] = [];
+  let createRequestCount = 0;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      createRequestCount += 1;
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      return finishedUiStream("assistant-first");
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({
+    capture,
+    initialData,
+    onChatThreadNavigation: (nextThreadId) => {
+      requestedThreadIds.push(nextThreadId);
+      return new Promise(() => {});
+    },
+    queryClient,
+  });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(requestedThreadIds, ["thread-first"]);
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(createRequestCount, 1);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first", "assistant-first"],
+    );
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).startNewChat();
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
+    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
+  });
+  assert.deepEqual(capture.restoredTexts, []);
+});
+
+test("new chat aborts a route-lagged displayed follow-up without restoring text", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const followUpStream = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      const requestCount = streamRequests.push(streamRequestRecord(request));
+      return requestCount === 1
+        ? finishedUiStream("assistant-first")
+        : followUpStream.promise;
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({
+    capture,
+    initialData,
+    onChatThreadNavigation: () => new Promise(() => {}),
+    queryClient,
+  });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first", "assistant-first"],
+    );
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-follow-up", "follow-up prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(streamRequests.length, 2);
+    assert.equal(streamRequests[1]?.signal.aborted, false);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first", "assistant-first", "human-follow-up"],
+    );
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).startNewChat();
+  });
+
+  await waitFor(() => {
+    assert.equal(streamRequests[1]?.signal.aborted, true);
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(capture.snapshots.at(-1)?.error, null);
+    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
+  });
+  assert.deepEqual(capture.restoredTexts, []);
+});
+
+test("stop targets a route-lagged displayed follow-up run", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const followUpStream = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const streamRequests: StreamRequestRecord[] = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      const requestCount = streamRequests.push(streamRequestRecord(request));
+      return requestCount === 1
+        ? finishedUiStream("assistant-first")
+        : followUpStream.promise;
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({
+    capture,
+    initialData,
+    onChatThreadNavigation: () => new Promise(() => {}),
+    queryClient,
+  });
+
+  await waitForRuntimeControls(capture);
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).submit(
+      humanMessage("human-follow-up", "follow-up prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(streamRequests.length, 2);
+    assert.equal(streamRequests[1]?.signal.aborted, false);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).stop();
+  });
+
+  await waitFor(() => {
+    assert.equal(streamRequests[1]?.signal.aborted, true);
+    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+  });
+  assert.deepEqual(capture.restoredTexts, ["follow-up prompt"]);
+});
+
 test("route-lagged rerun targets the created thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);

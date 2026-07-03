@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useState } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
+import { ChatCommandProvider } from "@/sections/chat/chat-command-context";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
@@ -61,18 +62,20 @@ export function ReaderWorkspace() {
         )}
         style={workspaceStyle}
       >
-        <ReaderWorkspaceShell
-          center={<PdfViewerCenter />}
-          chat={<ChatPanel />}
-          leftPanelCollapsed={leftPanelCollapsed}
-          navigation={<NavigationSidebar />}
-          resizingTarget={resizingTarget}
-          onAdjustLeftPanelWidth={adjustLeftPanelWidth}
-          onAdjustRightPanelWidth={adjustRightPanelWidth}
-          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
-          onExpandNavigation={() => setLeftPanelCollapsed(false)}
-          onStartResize={startResize}
-        />
+        <ChatCommandProvider>
+          <ReaderWorkspaceShell
+            center={<PdfViewerCenter />}
+            chat={<ChatPanel />}
+            leftPanelCollapsed={leftPanelCollapsed}
+            navigation={<NavigationSidebar />}
+            resizingTarget={resizingTarget}
+            onAdjustLeftPanelWidth={adjustLeftPanelWidth}
+            onAdjustRightPanelWidth={adjustRightPanelWidth}
+            onCollapseNavigation={() => setLeftPanelCollapsed(true)}
+            onExpandNavigation={() => setLeftPanelCollapsed(false)}
+            onStartResize={startResize}
+          />
+        </ChatCommandProvider>
 
         <div ref={setOverlayPortalRef} className="contents" />
       </div>

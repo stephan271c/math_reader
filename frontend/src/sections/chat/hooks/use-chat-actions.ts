@@ -50,6 +50,7 @@ export type ChatActions = {
   isLoading: boolean;
   messages: Message[];
   rerun: (assistantMessageId: string, context: ChatRunContext) => void;
+  startNewChat: () => void;
   stop: () => void;
   submit: (humanMessage: Message, context: ChatRunContext) => void;
 };
@@ -158,6 +159,7 @@ export function useChatActions({
     visibleScopeRef: routeScopeRef,
   });
   const {
+    clearVisibleFirstThreadDraft,
     cleanupFirstThreadScope,
     stopFirstThreadAttempt,
     submitFirstThread,
@@ -171,7 +173,7 @@ export function useChatActions({
   );
   const displayScopeRef = useLatestRef(displayScope);
   const messagesQuery = useThreadMessages(apiUrl, displayThreadId ?? "", {
-    enabled: Boolean(threadId),
+    enabled: Boolean(displayThreadId),
   });
   const visibleRun = useMemo(
     () =>
@@ -205,6 +207,19 @@ export function useChatActions({
   const isLoading =
     (visibleRun !== null && visibleRun.error === null) ||
     (visibleFirstThreadDraft?.isLoading ?? false);
+
+  const startNewChat = useCallback(() => {
+    if (visibleRun) {
+      abortRun(visibleRun);
+    }
+    clearVisibleFirstThreadDraft();
+    requestThreadNavigation(null);
+  }, [
+    abortRun,
+    clearVisibleFirstThreadDraft,
+    requestThreadNavigation,
+    visibleRun,
+  ]);
 
   useEffect(() => {
     const cleanupScope = routeScope;
@@ -444,9 +459,10 @@ export function useChatActions({
       isLoading,
       messages,
       rerun,
+      startNewChat,
       stop,
       submit,
     }),
-    [edit, error, isLoading, messages, rerun, stop, submit],
+    [edit, error, isLoading, messages, rerun, startNewChat, stop, submit],
   );
 }

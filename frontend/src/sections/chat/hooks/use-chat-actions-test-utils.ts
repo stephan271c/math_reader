@@ -62,6 +62,7 @@ export type ThreadNavigationHandler = (
 export type RuntimeControls = {
   edit: ChatActions["edit"];
   rerun: ChatActions["rerun"];
+  startNewChat: ChatActions["startNewChat"];
   stop: ChatActions["stop"];
   submit: ChatActions["submit"];
 };
@@ -382,12 +383,14 @@ function ChatActionsProbe({
     onControls({
       edit: chatActions.edit,
       rerun: chatActions.rerun,
+      startNewChat: chatActions.startNewChat,
       stop: chatActions.stop,
       submit: chatActions.submit,
     });
   }, [
     chatActions.edit,
     chatActions.rerun,
+    chatActions.startNewChat,
     chatActions.stop,
     chatActions.submit,
     onControls,

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 
 import { ThreadsHeader } from "@/sections/navigation/sidebar-mode-header";
+import { useChatCommands } from "@/sections/chat/chat-command-context";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
 import {
   ThreadList,
@@ -34,6 +35,7 @@ export function ThreadNavigationPane({
 }: ThreadNavigationPaneProps) {
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
+  const { startNewChat } = useChatCommands();
   const { apiUrl, setThreadId, threadId } = useWorkspaceRouteState();
   const { activeProjectId: projectId } = useActiveProject();
   const threadsQuery = useProjectThreads(apiUrl, projectId);
@@ -73,7 +75,7 @@ export function ThreadNavigationPane({
   return (
     <>
       <ThreadsHeader
-        onNewThread={() => setThreadId(null)}
+        onNewThread={startNewChat}
         onShowProjects={onShowProjects}
       />
 

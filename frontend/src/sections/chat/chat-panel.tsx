@@ -12,6 +12,7 @@ import { parseAsBoolean, useQueryState } from "nuqs";
 import { toast } from "sonner";
 
 import { ChatComposer } from "@/sections/chat/chat-composer";
+import { useChatCommands } from "@/sections/chat/chat-command-context";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast";
 import { MessageList, ScrollToBottom } from "@/sections/chat/message-list";
@@ -38,6 +39,7 @@ const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 export function ChatPanel() {
   const { setThreadId, threadId } = useWorkspaceRouteState();
+  const { registerStartNewChatHandler, startNewChat } = useChatCommands();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -65,6 +67,11 @@ export function ChatPanel() {
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
   const lastError = useRef<string | undefined>(undefined);
+
+  useEffect(
+    () => registerStartNewChatHandler(chatActions.startNewChat),
+    [chatActions.startNewChat, registerStartNewChatHandler],
+  );
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
     useChatRunContext({ projectId });
@@ -188,7 +195,7 @@ export function ChatPanel() {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
-      <ChatHeader onNewThread={() => setThreadId(null)} />
+      <ChatHeader onNewThread={startNewChat} />
 
       <MessageList
         chatStarted={chatStarted}

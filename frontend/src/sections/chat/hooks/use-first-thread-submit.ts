@@ -311,6 +311,33 @@ export function useFirstThreadSubmit({
     requestThreadNavigation,
   ]);
 
+  const clearVisibleFirstThreadDraft = useCallback(() => {
+    const currentDraft = firstThreadDraftRef.current;
+    if (
+      !currentDraft ||
+      !sameChatRunScope(currentDraft.scope, visibleScopeRef.current)
+    ) {
+      return false;
+    }
+
+    const { requestId } = currentDraft;
+    const clearedRequest = clearFirstThreadRequest(requestId, {
+      clearDraft: true,
+    });
+    clearFirstThreadRunAndAnchorOwner(requestId);
+    if (!clearedRequest) {
+      setFirstThreadDraft((draft) =>
+        draft?.requestId === requestId ? null : draft,
+      );
+    }
+    return true;
+  }, [
+    clearFirstThreadRequest,
+    clearFirstThreadRunAndAnchorOwner,
+    firstThreadDraftRef,
+    visibleScopeRef,
+  ]);
+
   const supersedeFirstThreadAttempt = useCallback(() => {
     const requestId = currentFirstThreadRequestIdRef.current;
     if (!requestId) {
@@ -524,12 +551,14 @@ export function useFirstThreadSubmit({
 
   return useMemo(
     () => ({
+      clearVisibleFirstThreadDraft,
       cleanupFirstThreadScope,
       stopFirstThreadAttempt,
       submitFirstThread,
       visibleFirstThreadDraft,
     }),
     [
+      clearVisibleFirstThreadDraft,
       cleanupFirstThreadScope,
       stopFirstThreadAttempt,
       submitFirstThread,
