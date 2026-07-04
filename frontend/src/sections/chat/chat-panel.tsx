@@ -29,19 +29,23 @@ import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useActiveProject } from "@/hooks/use-active-project";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useProjectDocuments } from "@/hooks/use-server-state";
+import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
+import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
+import { useThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
+  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onStartNewChatCommandChange: (command: (() => void) | null) => void;
 }
 
 export function ChatPanel({
+  captureWorkspaceState,
   onStartNewChatCommandChange,
 }: ChatPanelProps) {
   const { setThreadId, threadId } = useWorkspaceRouteState();
@@ -57,14 +61,21 @@ export function ChatPanel({
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
 
-  const { activeProjectId: projectId, apiUrl } = useActiveProject();
+  const { activeProjectId, apiUrl } = useActiveProject();
+  const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
+    enabled: Boolean(threadId),
+  });
+  const projectId = selectedThreadQuery.data?.project_id ?? activeProjectId;
   const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
   const projectDocuments = projectDocumentsQuery.data ?? [];
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerHighlights();
+  const { recordThreadWorkspaceHandoff } = useThreadWorkspaceHandoff();
   const chatActions = useChatActions({
     apiUrl,
+    captureWorkspaceState,
     onRestoreSubmittedText: setInput,
+    recordThreadWorkspaceHandoff,
     projectId,
     setThreadId,
     threadId: threadId ?? null,

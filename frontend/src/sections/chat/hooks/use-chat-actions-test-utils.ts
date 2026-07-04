@@ -15,6 +15,7 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { DocumentChatAnchorRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
+import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
@@ -149,6 +150,12 @@ export function threadFixture(id: string, projectId: string): ChatThread {
     project_id: projectId,
     title: id,
     updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 
@@ -444,11 +451,13 @@ function RouteProbe({
 }
 
 function ChatActionsProbe({
+  captureWorkspaceState,
   onControls,
   onThreadNavigation,
   onRestoreSubmittedText,
   onSnapshot = () => {},
 }: {
+  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onControls: (controls: RuntimeControls) => void;
   onThreadNavigation?: ThreadNavigationHandler;
   onRestoreSubmittedText?: (text: string) => void;
@@ -465,6 +474,7 @@ function ChatActionsProbe({
   );
   const chatActions = useChatActions({
     apiUrl,
+    captureWorkspaceState,
     onRestoreSubmittedText,
     projectId: activeProjectId,
     setThreadId: setChatThreadId,
@@ -591,6 +601,7 @@ export function createQueryClient(
 
 export function renderCapturedRuntime({
   capture,
+  captureWorkspaceState,
   currentPdfContext = currentPdfContextValue,
   initialData,
   initialSearchParams = defaultChatSearchParams(),
@@ -599,6 +610,7 @@ export function renderCapturedRuntime({
   queryClient,
 }: {
   capture: PublicRuntimeCapture;
+  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   currentPdfContext?: PdfCurrentContextValue;
   initialData: InitialWorkspaceData;
   initialSearchParams?: URLSearchParams;
@@ -625,6 +637,7 @@ export function renderCapturedRuntime({
     onRuntimeSnapshot: (snapshot) => {
       capture.snapshots.push(snapshot);
     },
+    captureWorkspaceState,
     onChatThreadNavigation,
     onUrlUpdate: (event) => {
       capture.currentSearchParams = new URLSearchParams(event.searchParams);
@@ -781,6 +794,7 @@ export function assertProjectThreadAbsentIfCacheExists(
 }
 
 export function renderRuntime({
+  captureWorkspaceState,
   currentPdfContext = currentPdfContextValue,
   initialData,
   initialSearchParams,
@@ -794,6 +808,7 @@ export function renderRuntime({
   pdfHighlights = pdfHighlightContextValue,
   queryClient,
 }: {
+  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   currentPdfContext?: PdfCurrentContextValue;
   initialData: InitialWorkspaceData;
   initialSearchParams: string;
@@ -823,6 +838,7 @@ export function renderRuntime({
         createElement(ProjectProbe, { onControls: onProjectControls }),
         createElement(RouteProbe, { onControls: onRouteControls }),
         createElement(ChatActionsProbe, {
+          captureWorkspaceState,
           onControls: onRuntimeControls,
           onThreadNavigation: onChatThreadNavigation,
           onRestoreSubmittedText,

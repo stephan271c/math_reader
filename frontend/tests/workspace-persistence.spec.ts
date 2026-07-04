@@ -17,6 +17,7 @@ import {
   readProbeState,
   readWorkspaceState,
   reportDocumentPage,
+  selectThreadFromHistory,
   seedWorkspaceState,
   setupWorkspacePersistenceMocks,
   writeWorkspaceState,
@@ -205,4 +206,32 @@ test("local-only and invalid document IDs are not restored or fetched as PDFs", 
       activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
   expect(log.documentPdfRequests).not.toContain(LOCAL_ONLY_DOCUMENT_ID);
+});
+
+test("saved thread workspace restores and switching threads reconciles open PDFs", async ({
+  page,
+}) => {
+  await setupWorkspacePersistenceMocks(page);
+
+  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
+  await selectThreadFromHistory(page, "Saved Alpha Workspace");
+
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      currentPages: { [DOC_ALPHA_FIRST_ID]: 2 },
+    });
+
+  await selectThreadFromHistory(page, "Empty Alpha Workspace");
+
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [],
+      activeDocumentId: null,
+    });
 });

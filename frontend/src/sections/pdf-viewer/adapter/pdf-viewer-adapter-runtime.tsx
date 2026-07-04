@@ -3,6 +3,8 @@
 import { useMemo, type ReactNode } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
+import { useChatThread } from "@/hooks/use-server-state";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { EmbedPdfViewerMountProvider } from "./embedpdf-viewer-mount";
 import { PdfViewerAdapterProvider } from "./pdf-viewer-adapter-context";
 import {
@@ -17,7 +19,12 @@ export function PdfViewerAdapterRuntime({
 }: {
   children: ReactNode;
 }) {
-  const { apiUrl, activeProjectId: projectId } = useActiveProject();
+  const { apiUrl, activeProjectId } = useActiveProject();
+  const { threadId } = useWorkspaceRouteState();
+  const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
+    enabled: Boolean(threadId),
+  });
+  const projectId = selectedThreadQuery.data?.project_id ?? activeProjectId;
   const eventBridgeRuntime = usePdfAdapterEventBridgeRuntime();
   const pdfAdapter = useEmbedPdfAdapter({
     apiUrl,

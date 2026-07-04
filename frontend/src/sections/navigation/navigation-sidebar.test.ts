@@ -42,6 +42,12 @@ function initialData(): InitialWorkspaceData {
         project_id: "project-1",
         title: "Thread 1",
         updated_at: now,
+        workspaceState: {
+          activeDocumentId: null,
+          openDocumentIds: [],
+          pageByDocumentId: {},
+          schemaVersion: 1,
+        },
       },
     ],
   };
@@ -55,6 +61,12 @@ function threadFixture(index: number) {
     project_id: "project-1",
     title: `Thread ${index}`,
     updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 

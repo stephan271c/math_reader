@@ -41,6 +41,12 @@ function threadFixture(id: string, projectId: string): ChatThread {
     project_id: projectId,
     title: id,
     updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 

@@ -57,3 +57,7 @@ export function usePdfViewerDocument() {
   }
   return context;
 }
+
+export function useOptionalPdfViewerDocument() {
+  return use(PdfViewerDocumentContext) ?? null;
+}

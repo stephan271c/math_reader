@@ -220,6 +220,93 @@ test("first submit exposes pending message, creates a thread, and streams into t
   ]);
 });
 
+test("first submit persists captured workspace before navigating to the new thread", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const workspacePatchBodies: unknown[] = [];
+  let runtimeControls: RuntimeControls | null = null;
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "PATCH" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/workspace-state"
+    ) {
+      const body = await request.clone().json();
+      workspacePatchBodies.push(body);
+      return Response.json({
+        ...body,
+        schemaVersion: 1,
+      });
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      return finishedUiStream("assistant-first");
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    captureWorkspaceState: () => ({
+      activeDocumentId: "backend-doc",
+      openDocumentIds: ["backend-doc"],
+      pageByDocumentId: { "backend-doc": 2 },
+    }),
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(workspacePatchBodies, [
+      {
+        activeDocumentId: "backend-doc",
+        openDocumentIds: ["backend-doc"],
+        pageByDocumentId: { "backend-doc": 2 },
+      },
+    ]);
+  });
+  assert.deepEqual(
+    queryClient.getQueryData<ChatThread>(
+      queryKeys.chatThread(apiUrl, "thread-first"),
+    )?.workspaceState,
+    {
+      activeDocumentId: "backend-doc",
+      openDocumentIds: ["backend-doc"],
+      pageByDocumentId: { "backend-doc": 2 },
+      schemaVersion: 1,
+    },
+  );
+});
+
 test("stop while first-thread creation is pending clears loading and ignores the late thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
@@ -318,7 +405,7 @@ test("stop while first-thread creation is pending clears loading and ignores the
   assert.equal(
     queryClient
       .getQueryData<ChatThread[]>(queryKeys.projectThreads(apiUrl, "project-1"))
-      ?.some((thread) => thread.id === "thread-late"),
+      ?.some((thread) => thread.id === "thread-late") ?? false,
     false,
   );
   assert.equal(currentSearchParams.get("threadId"), null);

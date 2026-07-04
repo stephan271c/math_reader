@@ -30,6 +30,17 @@ function removeThreadMessages(
   });
 }
 
+function removeSingleChatThread(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: string,
+): void {
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.chatThread(apiUrl, threadId),
+  });
+}
+
 function removeDocumentCaches(
   queryClient: QueryClient,
   apiUrl: string,
@@ -48,6 +59,31 @@ function removeDocumentCaches(
   });
 }
 
+function cachedSingleProjectThreads(
+  queryClient: QueryClient,
+  scope: DeletedProjectCacheScope,
+): ChatThread[] {
+  const threads: ChatThread[] = [];
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: ["backend", scope.apiUrl, "threads"],
+  })) {
+    if (
+      queryKey.length !== 4 ||
+      !cachedData ||
+      typeof cachedData !== "object" ||
+      !("id" in cachedData) ||
+      !("project_id" in cachedData)
+    ) {
+      continue;
+    }
+    const thread = cachedData as ChatThread;
+    if (thread.project_id === scope.projectId) {
+      threads.push(thread);
+    }
+  }
+  return threads;
+}
+
 function cachedProjectThreads(
   queryClient: QueryClient,
   scope: DeletedProjectCacheScope,
@@ -59,6 +95,9 @@ function cachedProjectThreads(
     for (const thread of projectThreadsFromCachedQueryData(cachedData)) {
       threadsById.set(thread.id, thread);
     }
+  }
+  for (const thread of cachedSingleProjectThreads(queryClient, scope)) {
+    threadsById.set(thread.id, thread);
   }
   return [...threadsById.values()];
 }
@@ -87,6 +126,7 @@ export function removeDeletedProjectFromCache(
   const threads = cachedProjectThreads(queryClient, scope);
 
   for (const thread of threads) {
+    removeSingleChatThread(queryClient, scope.apiUrl, thread.id);
     removeThreadMessages(queryClient, scope.apiUrl, thread.id);
   }
   for (const document of documents) {

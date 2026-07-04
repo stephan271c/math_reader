@@ -13,6 +13,7 @@ import type {
 } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
+  useChatThread,
   useProjectThreads,
   useProjectThreadsInfinite,
   useThreadMessages,
@@ -59,6 +60,22 @@ function ThreadMessagesProbe({
   return null;
 }
 
+function ChatThreadProbe({
+  apiUrl,
+  onThread,
+  threadId,
+}: {
+  apiUrl: string;
+  onThread: (thread: ChatThread | undefined) => void;
+  threadId: string;
+}) {
+  const query = useChatThread(apiUrl, threadId);
+  useEffect(() => {
+    onThread(query.data);
+  }, [onThread, query.data]);
+  return null;
+}
+
 type ProjectThreadsInfiniteSnapshot = ReturnType<
   typeof useProjectThreadsInfinite
 >;
@@ -89,6 +106,12 @@ function threadFixture(index: number): ChatThread {
     project_id: "project-1",
     title: `Thread ${index}`,
     updated_at: "2026-01-01T00:00:00.000Z",
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 
@@ -271,6 +294,51 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
       requestSignals.every((signal) => signal.aborted),
       true,
     );
+  });
+});
+
+test("useChatThread falls back to single-thread fetch when thread is absent from loaded lists", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const threads: Array<ChatThread | undefined> = [];
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    assert.equal(url.pathname, "/api/v1/chat/threads/thread-direct");
+    return Response.json({
+      ...threadFixture(100),
+      id: "thread-direct",
+      project_id: "project-from-thread",
+      workspaceState: {
+        activeDocumentId: "doc-from-thread",
+        openDocumentIds: ["doc-from-thread"],
+        pageByDocumentId: { "doc-from-thread": 4 },
+        schemaVersion: 1,
+      },
+    });
+  };
+
+  render(
+    createElement(
+      QueryHarness,
+      null,
+      createElement(ChatThreadProbe, {
+        apiUrl: "http://api.test",
+        onThread: (thread) => threads.push(thread),
+        threadId: "thread-direct",
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.equal(threads.at(-1)?.id, "thread-direct");
+    assert.equal(threads.at(-1)?.project_id, "project-from-thread");
+    assert.deepEqual(threads.at(-1)?.workspaceState.openDocumentIds, [
+      "doc-from-thread",
+    ]);
   });
 });
 

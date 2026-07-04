@@ -1,6 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
+import type {
+  ChatThreadRead,
+  ChatThreadWorkspaceStateRead,
+} from "../../src/lib/api-client/types.gen";
 import {
   corsHeaders,
   errorResponse,
@@ -11,6 +15,7 @@ import {
 import {
   documentFixture as baseDocumentFixture,
   projectFixture,
+  threadFixture,
   twoPagePdfBuffer,
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
@@ -27,6 +32,8 @@ export const DOC_ALPHA_SECOND_ID = "22222222-2222-4222-8222-222222222222";
 export const DOC_BETA_ONLY_ID = "22222222-2222-4222-8222-222222222223";
 export const DOC_MISSING_ID = "22222222-2222-4222-8222-222222222299";
 export const LOCAL_ONLY_DOCUMENT_ID = "local-temp-id";
+export const THREAD_ALPHA_EMPTY_ID = "33333333-3333-4333-8333-333333333332";
+export const THREAD_ALPHA_SAVED_ID = "33333333-3333-4333-8333-333333333331";
 
 export type WorkspacePersistenceRequestLog = {
   documentPdfRequests: string[];
@@ -69,6 +76,7 @@ type WorkspacePersistenceState = {
   documents: Partial<Record<string, DocumentRead[]>>;
   log: WorkspacePersistenceRequestLog;
   pdfBuffer: Buffer;
+  threads: Partial<Record<string, ChatThreadRead[]>>;
   validDocumentIds: Set<string>;
 };
 
@@ -120,6 +128,35 @@ export function persistedProjectAWorkspace(): WorkspaceState {
 
 function createWorkspacePersistenceState(): WorkspacePersistenceState {
   const documents = documentsByProject();
+  const alphaSavedThread = threadFixture(
+    THREAD_ALPHA_SAVED_ID,
+    "Saved Alpha Workspace",
+    "Saved Alpha Workspace",
+    PROJECT_ALPHA_ID,
+    now,
+  );
+  const alphaEmptyThread = threadFixture(
+    THREAD_ALPHA_EMPTY_ID,
+    "Empty Alpha Workspace",
+    "Empty Alpha Workspace",
+    PROJECT_ALPHA_ID,
+    now,
+  );
+  const threads: Partial<Record<string, ChatThreadRead[]>> = {
+    [PROJECT_ALPHA_ID]: [
+      {
+        ...alphaSavedThread,
+        workspaceState: {
+          activeDocumentId: DOC_ALPHA_SECOND_ID,
+          openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+          pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
+          schemaVersion: 1,
+        },
+      },
+      alphaEmptyThread,
+    ],
+    [PROJECT_BETA_ID]: [],
+  };
 
   return {
     documents,
@@ -127,6 +164,7 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
       documentPdfRequests: [],
     },
     pdfBuffer: twoPagePdfBuffer(),
+    threads,
     validDocumentIds: new Set(
       Object.values(documents).flatMap((projectDocuments) =>
         (projectDocuments ?? []).map((document) => document.id),
@@ -218,7 +256,108 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
+      await fulfillJson(route, state.threads[threadsMatch.projectId] ?? []);
+      return true;
+    },
+    async (context) => {
+      const { route } = context;
+      const threadMatch = matchApiRoute(context, apiRoutes.getChatThread);
+      if (!threadMatch) {
+        return false;
+      }
+      const thread = Object.values(state.threads)
+        .flatMap((threads) => threads ?? [])
+        .find((item) => item.id === threadMatch.threadId);
+      if (!thread) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return true;
+      }
+      await fulfillJson(route, thread);
+      return true;
+    },
+    async (context) => {
+      const { route } = context;
+      const messagesMatch = matchApiRoute(
+        context,
+        apiRoutes.listChatThreadMessages,
+      );
+      if (!messagesMatch) {
+        return false;
+      }
+      const thread = Object.values(state.threads)
+        .flatMap((threads) => threads ?? [])
+        .find((item) => item.id === messagesMatch.threadId);
+      if (!thread) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return true;
+      }
       await fulfillJson(route, []);
+      return true;
+    },
+    async (context) => {
+      const { route } = context;
+      const workspaceMatch = matchApiRoute(
+        context,
+        apiRoutes.updateChatThreadWorkspaceState,
+      );
+      if (!workspaceMatch) {
+        return false;
+      }
+      const body = (context.request.postDataJSON() ?? undefined) as
+        | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
+        | undefined;
+      for (const [projectId, threads] of Object.entries(state.threads)) {
+        const threadIndex = (threads ?? []).findIndex(
+          (thread) => thread.id === workspaceMatch.threadId,
+        );
+        if (threadIndex < 0 || !threads) {
+          continue;
+        }
+        const projectDocumentIds = new Set(
+          (state.documents[projectId] ?? []).map((document) => document.id),
+        );
+        const openDocumentIds = body?.openDocumentIds ?? [];
+        if (
+          openDocumentIds.some(
+            (documentId) => !projectDocumentIds.has(documentId),
+          )
+        ) {
+          await fulfillJson(
+            route,
+            errorResponse(
+              "chat_workspace_state_invalid",
+              "Workspace contains invalid document IDs.",
+            ),
+            422,
+          );
+          return true;
+        }
+        const workspaceState: ChatThreadWorkspaceStateRead = {
+          activeDocumentId: body?.activeDocumentId ?? null,
+          openDocumentIds,
+          pageByDocumentId: body?.pageByDocumentId ?? {},
+          schemaVersion: 1,
+        };
+        threads[threadIndex] = {
+          ...threads[threadIndex],
+          workspaceState,
+        };
+        await fulfillJson(route, workspaceState);
+        return true;
+      }
+      await fulfillJson(
+        route,
+        errorResponse("thread_not_found", "Thread not found."),
+        404,
+      );
       return true;
     },
   ];
@@ -327,11 +466,23 @@ function documentCard(page: Page, title: string) {
     );
 }
 
+function threadButton(page: Page, preview: string) {
+  return page
+    .getByText(preview, { exact: true })
+    .locator("xpath=ancestor::button[1]");
+}
+
 export async function openProjectsView(page: Page) {
   await page.getByRole("button", { name: "Projects" }).click();
   await expect(
     page.getByRole("heading", { name: "Documents", exact: true }),
   ).toBeVisible();
+}
+
+export async function selectThreadFromHistory(page: Page, preview: string) {
+  const button = threadButton(page, preview);
+  await expect(button).toBeVisible({ timeout: 15000 });
+  await button.click();
 }
 
 export async function openDocumentFromProjects(page: Page, title: string) {

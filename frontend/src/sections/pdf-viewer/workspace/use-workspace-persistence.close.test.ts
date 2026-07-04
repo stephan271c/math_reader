@@ -98,3 +98,48 @@ test("closed synced local preview removes backend workspace preferences", () => 
     },
   );
 });
+
+test("unresolved local preview IDs are excluded from workspace preferences", () => {
+  const backendDocumentId = "backend-doc";
+  const localViewerDocumentId = "local-viewer-doc";
+  const viewerState: ViewerState = {
+    activeDocumentId: localViewerDocumentId,
+    openDocumentIds: [localViewerDocumentId, backendDocumentId],
+    documents: {
+      [localViewerDocumentId]: createLocalUploadViewerDocumentSnapshot({
+        viewerId: localViewerDocumentId,
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      [backendDocumentId]: createProjectViewerDocumentSnapshot({
+        id: backendDocumentId,
+        name: "Backend.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+
+  assert.deepEqual(
+    createWorkspacePreferencesFromViewerState({
+      currentPageByDocument: {
+        [backendDocumentId]: 4,
+        [localViewerDocumentId]: 7,
+      },
+      projectDocuments: [documentFixture(backendDocumentId)],
+      viewerIdentity: createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => ({}),
+        getViewerState: () => viewerState,
+      }),
+      viewerState,
+    }),
+    {
+      openDocumentIds: [backendDocumentId],
+      activeDocumentId: backendDocumentId,
+      pageByDocumentId: {
+        [backendDocumentId]: 4,
+      },
+    },
+  );
+});

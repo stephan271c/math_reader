@@ -3,6 +3,8 @@
 import { useEffect } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import type { ProjectScopedRouteState } from "@/hooks/use-workspace-route-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 
 export function useProjectWorkspaceSync() {
@@ -13,6 +15,7 @@ export function useProjectWorkspaceSync() {
     requestedProjectId,
     setProjectScopedRouteState,
   } = useActiveProject();
+  const { threadId } = useWorkspaceRouteState();
   const pruneWorkspaceProjects = useWorkspaceStateStore(
     (state) => state.pruneProjects,
   );
@@ -42,15 +45,19 @@ export function useProjectWorkspaceSync() {
     ) {
       return;
     }
-    void setProjectScopedRouteState({
+    const nextRouteState: ProjectScopedRouteState = {
       documentIds: null,
       projectId: activeProjectId || null,
-      threadId: null,
-    });
+    };
+    if (threadId) {
+      nextRouteState.threadId = threadId;
+    }
+    void setProjectScopedRouteState(nextRouteState);
   }, [
     activeProjectId,
     projectsQuery.data,
     requestedProjectId,
     setProjectScopedRouteState,
+    threadId,
   ]);
 }

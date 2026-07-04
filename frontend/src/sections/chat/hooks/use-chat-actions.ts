@@ -9,11 +9,13 @@ import {
   editChatMessage,
   rerunChatMessage,
   streamChatRun,
+  type ChatThreadWorkspaceStateUpdateForApi,
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
+import type { ThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { createSubmitAnchorPlan } from "@/sections/chat/api/chat-submit-anchor";
 import {
   runChatStream,
@@ -57,8 +59,10 @@ export type ChatActions = {
 
 export type UseChatActionsOptions = {
   apiUrl: string;
+  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
+  recordThreadWorkspaceHandoff?: (handoff: ThreadWorkspaceHandoff) => void;
   threadId: string | null;
   setThreadId: (threadId: string | null) => Promise<unknown>;
 };
@@ -67,8 +71,10 @@ const EMPTY_MESSAGES: Message[] = [];
 
 export function useChatActions({
   apiUrl,
+  captureWorkspaceState,
   onRestoreSubmittedText,
   projectId,
+  recordThreadWorkspaceHandoff,
   setThreadId,
   threadId,
 }: UseChatActionsOptions): ChatActions {
@@ -147,11 +153,13 @@ export function useChatActions({
   const firstThreadSubmit = useFirstThreadSubmit({
     abortRun,
     apiUrl,
+    captureWorkspaceState,
     createAnchorForSubmittedMessage,
     isRunCurrent,
     onRestoreSubmittedText,
     projectId,
     queryClient,
+    recordThreadWorkspaceHandoff,
     requestThreadNavigation,
     runStream,
     startRun,

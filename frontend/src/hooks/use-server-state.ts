@@ -5,6 +5,7 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQuery,
+  useQueryClient,
   type UseQueryOptions,
 } from "@tanstack/react-query";
 
@@ -21,6 +22,7 @@ import {
   type ProjectRead,
 } from "@/lib/backend-api";
 import {
+  getChatThreadForApi,
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
 } from "@/lib/chat-api";
@@ -36,6 +38,7 @@ import {
   type ProjectThreadPageParam,
 } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
+import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
 const STATEMENT_DETAIL_STALE_TIME_MS = 60_000;
@@ -177,6 +180,49 @@ export function useProjectThreadsInfinite(
     profile,
     threads,
   };
+}
+
+function findCachedChatThread(
+  queryClient: ReturnType<typeof useQueryClient>,
+  apiUrl: string,
+  threadId: string,
+): ChatThread | undefined {
+  const singleThread = queryClient.getQueryData<ChatThread>(
+    queryKeys.chatThread(apiUrl, threadId),
+  );
+  if (singleThread) {
+    return singleThread;
+  }
+
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: ["backend", apiUrl],
+  })) {
+    if (queryKey[2] !== "projects" || queryKey[4] !== "threads") {
+      continue;
+    }
+    const thread = projectThreadsFromCachedQueryData(cachedData).find(
+      (item) => item.id === threadId,
+    );
+    if (thread) {
+      return thread;
+    }
+  }
+  return undefined;
+}
+
+export function useChatThread(
+  apiUrl: string,
+  threadId: string,
+  options?: ServerQueryOptions<ChatThread>,
+) {
+  const queryClient = useQueryClient();
+  return useQuery<ChatThread, Error>({
+    ...options,
+    queryKey: queryKeys.chatThread(apiUrl, threadId),
+    queryFn: ({ signal }) => getChatThreadForApi(apiUrl, threadId, { signal }),
+    enabled: queryEnabled([apiUrl, threadId], options?.enabled),
+    initialData: () => findCachedChatThread(queryClient, apiUrl, threadId),
+  });
 }
 
 export function useThreadMessages(

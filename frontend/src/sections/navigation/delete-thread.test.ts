@@ -22,6 +22,12 @@ function threadFixture(id: string, projectId = request.projectId): ChatThread {
     project_id: projectId,
     title: id,
     updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 
@@ -41,6 +47,10 @@ function anchorFixture(id: string, threadId: string): DocumentChatAnchorRead {
 test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async () => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const singleThreadKey = queryKeys.chatThread(
+    request.apiUrl,
+    request.threadId,
+  );
   const otherKey = queryKeys.projectThreads(request.apiUrl, "project-2");
   const anchorsKey = queryKeys.documentChatAnchors(request.apiUrl, "doc-1");
   const messagesKey = queryKeys.threadMessages(
@@ -63,6 +73,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
     threadFixture("thread-1"),
     threadFixture("thread-2"),
   ]);
+  queryClient.setQueryData(singleThreadKey, threadFixture("thread-1"));
   queryClient.setQueryData(otherKey, [otherThread]);
   queryClient.setQueryData(anchorsKey, [
     anchorFixture("anchor-remove", request.threadId),
@@ -88,6 +99,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
     [request.apiUrl, request.projectId, request.threadId],
   ]);
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
+  assert.equal(queryClient.getQueryData(singleThreadKey), undefined);
   assert.deepEqual(queryClient.getQueryData(otherKey), [otherThread]);
   assert.deepEqual(queryClient.getQueryData(anchorsKey), [
     anchorFixture("anchor-keep", "thread-2"),

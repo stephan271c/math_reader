@@ -1,14 +1,27 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { type ReactNode, useCallback, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
+import { useActiveProject } from "@/hooks/use-active-project";
+import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
+import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import { createWorkspacePreferencesFromViewerState } from "@/sections/pdf-viewer/workspace/use-workspace-persistence";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -33,6 +46,7 @@ function PdfViewerCenterLoading() {
 }
 
 type StartNewChatCommand = () => void;
+type CaptureWorkspaceState = () => ChatThreadWorkspaceStateUpdateForApi | null;
 
 export function ReaderWorkspace() {
   return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
@@ -47,6 +61,7 @@ export function ReaderWorkspaceContent({
     useState<HTMLElement | null>(null);
   const [startNewChatCommand, setStartNewChatCommand] =
     useState<StartNewChatCommand | null>(null);
+  const captureWorkspaceStateRef = useRef<CaptureWorkspaceState | null>(null);
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -68,9 +83,16 @@ export function ReaderWorkspaceContent({
     },
     [],
   );
+  const captureWorkspaceState = useCallback(
+    () => captureWorkspaceStateRef.current?.() ?? null,
+    [],
+  );
 
   return (
     <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
+      <WorkspaceChatCaptureBridge
+        captureWorkspaceStateRef={captureWorkspaceStateRef}
+      />
       <div
         ref={workspaceRef}
         data-testid="reader-workspace"
@@ -84,6 +106,7 @@ export function ReaderWorkspaceContent({
           center={center}
           chat={
             <ChatPanel
+              captureWorkspaceState={captureWorkspaceState}
               onStartNewChatCommandChange={handleStartNewChatCommandChange}
             />
           }
@@ -101,4 +124,41 @@ export function ReaderWorkspaceContent({
       </div>
     </OverlayPortalContainerContext.Provider>
   );
+}
+
+function WorkspaceChatCaptureBridge({
+  captureWorkspaceStateRef,
+}: {
+  captureWorkspaceStateRef: RefObject<CaptureWorkspaceState | null>;
+}) {
+  const { activeProjectId, apiUrl } = useActiveProject();
+  const { threadId } = useWorkspaceRouteState();
+  const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
+    enabled: Boolean(threadId),
+  });
+  const projectId = selectedThreadQuery.data?.project_id ?? activeProjectId;
+  const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
+  const projectDocuments = projectDocumentsQuery.data ?? [];
+  const pdfViewerDocument = useOptionalPdfViewerDocument();
+
+  useLayoutEffect(() => {
+    if (!pdfViewerDocument) {
+      captureWorkspaceStateRef.current = null;
+      return;
+    }
+
+    captureWorkspaceStateRef.current = () =>
+      createWorkspacePreferencesFromViewerState({
+        currentPageByDocument: pdfViewerDocument.currentPageByDocument,
+        projectDocuments,
+        viewerIdentity: pdfViewerDocument.viewerIdentity,
+        viewerState: pdfViewerDocument.viewerState,
+      });
+
+    return () => {
+      captureWorkspaceStateRef.current = null;
+    };
+  }, [captureWorkspaceStateRef, pdfViewerDocument, projectDocuments]);
+
+  return null;
 }

@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { listProjectChatThreadsForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
+import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
 import type { ProjectThreadInfiniteData } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -18,10 +19,7 @@ function upsertThreadInCachedList(
   threads: ChatThread[],
   thread: ChatThread,
 ): ChatThread[] {
-  return [
-    thread,
-    ...threads.filter((item) => item.id !== thread.id),
-  ];
+  return [thread, ...threads.filter((item) => item.id !== thread.id)];
 }
 
 function upsertThreadInCanonicalRows(
@@ -96,6 +94,50 @@ function removeThreadFromInfiniteData(
   return removed ? { ...data, pages } : data;
 }
 
+function replaceThreadWorkspaceState(
+  thread: ChatThread,
+  threadId: string,
+  workspaceState: ChatThreadWorkspaceStateRead,
+): ChatThread {
+  return thread.id === threadId ? { ...thread, workspaceState } : thread;
+}
+
+function patchThreadWorkspaceStateInList(
+  threads: ChatThread[],
+  threadId: string,
+  workspaceState: ChatThreadWorkspaceStateRead,
+): ChatThread[] {
+  let changed = false;
+  const nextThreads = threads.map((thread) => {
+    if (thread.id !== threadId) {
+      return thread;
+    }
+    changed = true;
+    return replaceThreadWorkspaceState(thread, threadId, workspaceState);
+  });
+  return changed ? nextThreads : threads;
+}
+
+function patchThreadWorkspaceStateInInfiniteData(
+  data: ProjectThreadInfiniteData,
+  threadId: string,
+  workspaceState: ChatThreadWorkspaceStateRead,
+): ProjectThreadInfiniteData {
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    const nextPage = patchThreadWorkspaceStateInList(
+      page,
+      threadId,
+      workspaceState,
+    );
+    if (nextPage !== page) {
+      changed = true;
+    }
+    return nextPage;
+  });
+  return changed ? { ...data, pages } : data;
+}
+
 export function projectThreadsFromCachedQueryData(data: unknown): ChatThread[] {
   if (Array.isArray(data)) {
     return data;
@@ -120,9 +162,16 @@ export function upsertProjectThread(
     );
   }
 
-  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
-  let patchedExistingCache = false;
+  queryClient.setQueryData<ChatThread>(
+    queryKeys.chatThread(scope.apiUrl, thread.id),
+    thread,
+  );
+  queryClient.setQueryData<ChatThread[]>(
+    queryKeys.projectThreads(scope.apiUrl, scope.projectId),
+    (currentThreads) => upsertThreadInCachedList(currentThreads ?? [], thread),
+  );
 
+  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
     queryKey: rootKey,
   })) {
@@ -130,7 +179,6 @@ export function upsertProjectThread(
       if (!isProjectThreadsListQuery(queryKey, rootKey)) {
         continue;
       }
-      patchedExistingCache = true;
       queryClient.setQueryData<ChatThread[]>(
         queryKey,
         upsertThreadInCachedList(cachedData, thread),
@@ -142,17 +190,56 @@ export function upsertProjectThread(
       continue;
     }
 
-    patchedExistingCache = true;
     queryClient.setQueryData<ProjectThreadInfiniteData>(
       queryKey,
       upsertThreadInInfiniteData(cachedData, thread),
     );
   }
+}
 
-  if (!patchedExistingCache) {
-    queryClient.setQueryData<ChatThread[]>(
-      queryKeys.projectThreads(scope.apiUrl, scope.projectId),
-      [thread],
+export function patchCachedChatThreadWorkspaceState(
+  queryClient: QueryClient,
+  scope: ProjectThreadScope,
+  threadId: string,
+  workspaceState: ChatThreadWorkspaceStateRead,
+): void {
+  if (!hasProjectThreadScope(scope) || !threadId) {
+    return;
+  }
+
+  queryClient.setQueryData<ChatThread | undefined>(
+    queryKeys.chatThread(scope.apiUrl, threadId),
+    (thread) =>
+      thread
+        ? replaceThreadWorkspaceState(thread, threadId, workspaceState)
+        : thread,
+  );
+
+  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: rootKey,
+  })) {
+    if (Array.isArray(cachedData)) {
+      if (!isProjectThreadsListQuery(queryKey, rootKey)) {
+        continue;
+      }
+      queryClient.setQueryData<ChatThread[]>(
+        queryKey,
+        patchThreadWorkspaceStateInList(cachedData, threadId, workspaceState),
+      );
+      continue;
+    }
+
+    if (!isProjectThreadInfiniteData(cachedData)) {
+      continue;
+    }
+    queryClient.setQueryData<ProjectThreadInfiniteData>(
+      queryKey,
+      patchThreadWorkspaceStateInInfiniteData(
+        cachedData,
+        threadId,
+        workspaceState,
+      ),
     );
   }
 }
@@ -165,6 +252,11 @@ export function removeProjectThread(
   if (!hasProjectThreadScope(scope)) {
     return;
   }
+
+  queryClient.removeQueries({
+    exact: true,
+    queryKey: queryKeys.chatThread(scope.apiUrl, threadId),
+  });
 
   const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
   for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({

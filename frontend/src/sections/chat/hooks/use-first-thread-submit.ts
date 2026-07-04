@@ -1,19 +1,20 @@
 "use client";
 
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { createProjectChatThreadForApi, streamChatRun } from "@/lib/chat-api";
+import type { ThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
+import {
+  createProjectChatThreadForApi,
+  streamChatRun,
+  updateChatThreadWorkspaceStateForApi,
+  type ChatThreadWorkspaceStateUpdateForApi,
+} from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
+import { queryKeys } from "@/lib/query-keys";
 import { upsertProjectThread } from "@/lib/thread-list-cache";
 import type { SubmitAnchorPlan } from "@/sections/chat/api/chat-submit-anchor";
 import {
@@ -76,14 +77,27 @@ type AbortRun = (
   options?: AbortChatRunOptions,
 ) => ActiveThreadChatRun | null;
 
+type CaptureWorkspaceState = () => ChatThreadWorkspaceStateUpdateForApi | null;
+
+function workspaceStateWithSchemaVersion(
+  workspaceState: ChatThreadWorkspaceStateUpdateForApi,
+) {
+  return {
+    ...workspaceState,
+    schemaVersion: 1 as const,
+  };
+}
+
 export function useFirstThreadSubmit({
   abortRun,
   apiUrl,
+  captureWorkspaceState,
   createAnchorForSubmittedMessage,
   isRunCurrent,
   onRestoreSubmittedText,
   projectId,
   queryClient,
+  recordThreadWorkspaceHandoff,
   requestThreadNavigation,
   runStream,
   startRun,
@@ -92,11 +106,13 @@ export function useFirstThreadSubmit({
 }: {
   abortRun: AbortRun;
   apiUrl: string;
+  captureWorkspaceState?: CaptureWorkspaceState;
   createAnchorForSubmittedMessage: CreateAnchorForSubmittedMessage;
   isRunCurrent: (run: ActiveThreadChatRun) => boolean;
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
   queryClient: QueryClient;
+  recordThreadWorkspaceHandoff?: (handoff: ThreadWorkspaceHandoff) => void;
   requestThreadNavigation: (threadId: string | null) => void;
   runStream: RunFirstThreadStream;
   startRun: StartRun;
@@ -206,11 +222,7 @@ export function useFirstThreadSubmit({
   );
 
   const cleanupFirstThreadScope = useCallback(
-    ({
-      cleanupScope,
-    }: {
-      cleanupScope: ChatRunScope;
-    }) => {
+    ({ cleanupScope }: { cleanupScope: ChatRunScope }) => {
       const currentDraft = firstThreadDraftRef.current;
       const firstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
       if (
@@ -232,7 +244,10 @@ export function useFirstThreadSubmit({
         const firstThreadAnchorOwner = firstThreadAnchorOwnerRef.current;
         if (
           firstThreadAnchorOwner?.requestId === currentDraft.requestId &&
-          sameChatRunScope(firstThreadAnchorOwner.scope, visibleScopeRef.current)
+          sameChatRunScope(
+            firstThreadAnchorOwner.scope,
+            visibleScopeRef.current,
+          )
         ) {
           setFirstThreadDraft((draft) =>
             draft?.requestId === currentDraft.requestId ? null : draft,
@@ -420,7 +435,60 @@ export function useFirstThreadSubmit({
             firstThreadCreateControllerRef.current = null;
           }
 
-          upsertProjectThread(queryClient, { apiUrl, projectId }, thread);
+          const capturedWorkspaceState = captureWorkspaceState?.() ?? null;
+          let threadForCache = thread;
+          let seedPersistenceSignature = false;
+          if (capturedWorkspaceState) {
+            threadForCache = {
+              ...threadForCache,
+              workspaceState: workspaceStateWithSchemaVersion(
+                capturedWorkspaceState,
+              ),
+            };
+            try {
+              const persistedWorkspaceState =
+                await updateChatThreadWorkspaceStateForApi(
+                  apiUrl,
+                  thread.id,
+                  capturedWorkspaceState,
+                  createController.signal,
+                );
+              if (
+                currentFirstThreadRequestIdRef.current !== requestId ||
+                createController.signal.aborted ||
+                !sameChatRunScope(visibleScopeRef.current, runScope)
+              ) {
+                return;
+              }
+              seedPersistenceSignature = true;
+              threadForCache = {
+                ...threadForCache,
+                workspaceState: persistedWorkspaceState,
+              };
+            } catch (error) {
+              if (createController.signal.aborted) {
+                return;
+              }
+              logApiError("Failed to persist initial thread workspace", error);
+            }
+            recordThreadWorkspaceHandoff?.({
+              apiUrl,
+              projectId: thread.project_id,
+              seedPersistenceSignature,
+              threadId: thread.id,
+              workspaceState: capturedWorkspaceState,
+            });
+          }
+
+          queryClient.setQueryData(
+            queryKeys.chatThread(apiUrl, thread.id),
+            threadForCache,
+          );
+          upsertProjectThread(
+            queryClient,
+            { apiUrl, projectId },
+            threadForCache,
+          );
           setThreadMessages(
             queryClient,
             apiUrl,
@@ -533,6 +601,7 @@ export function useFirstThreadSubmit({
     [
       apiUrl,
       canHandleFirstThreadAnchorResult,
+      captureWorkspaceState,
       clearFirstThreadRequest,
       createAnchorForSubmittedMessage,
       dismissFailedFirstThreadRun,
@@ -540,6 +609,7 @@ export function useFirstThreadSubmit({
       onRestoreSubmittedText,
       projectId,
       queryClient,
+      recordThreadWorkspaceHandoff,
       requestThreadNavigation,
       releaseFirstThreadRunOwner,
       runStream,

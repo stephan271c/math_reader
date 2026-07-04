@@ -24,6 +24,7 @@ interface ProjectActionOptions {
 }
 
 interface CreateProjectOptions extends ProjectActionOptions {
+  preserveNoThreadDraft?: boolean;
   select?: boolean;
 }
 
@@ -78,7 +79,7 @@ export function useProjectActions({
       const project = await mutations.createProject(name, {
         apiUrl: requestApiUrl,
       });
-      if (options?.select) {
+      if (options?.select && !options.preserveNoThreadDraft) {
         await routeActions.selectProjectForVisibleScope(project.id, {
           apiUrl: requestApiUrl,
           projectId: requestProjectId,

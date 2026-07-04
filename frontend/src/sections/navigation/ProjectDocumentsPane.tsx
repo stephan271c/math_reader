@@ -11,6 +11,7 @@ import { useActiveProject } from "@/hooks/use-active-project";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useProjectDocuments } from "@/hooks/use-server-state";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerUpload } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 
@@ -48,6 +49,7 @@ export function ProjectDocumentsPane({
     viewerIdentity,
     viewerState,
   } = usePdfViewerDocument();
+  const { threadId } = useWorkspaceRouteState();
   const {
     localUploadRowStateByViewerId,
     openLocalDocument,
@@ -61,8 +63,12 @@ export function ProjectDocumentsPane({
   });
 
   const createAndSelectProject = useCallback(
-    (name: string) => projectActions.createProject(name, { select: true }),
-    [projectActions],
+    (name: string) =>
+      projectActions.createProject(name, {
+        preserveNoThreadDraft: !threadId && Boolean(activeProjectId),
+        select: true,
+      }),
+    [activeProjectId, projectActions, threadId],
   );
 
   return (

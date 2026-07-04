@@ -49,6 +49,12 @@ export function threadFixture(
     project_id: projectId,
     title,
     updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 

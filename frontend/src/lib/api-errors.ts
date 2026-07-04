@@ -5,12 +5,14 @@ type ApiErrorOptions = {
   code?: string;
   details?: Record<string, unknown>;
   requestId?: string;
+  status?: number;
 };
 
 export class ApiError extends Error {
   code?: string;
   details?: Record<string, unknown>;
   requestId?: string;
+  status?: number;
 
   constructor(message: string, options: ApiErrorOptions = {}) {
     super(message);
@@ -18,6 +20,7 @@ export class ApiError extends Error {
     this.code = options.code;
     this.details = options.details;
     this.requestId = options.requestId;
+    this.status = options.status;
     if (options.cause !== undefined) {
       this.cause = options.cause;
     }
@@ -85,4 +88,8 @@ export function isApiErrorCode(error: unknown, code: string): boolean {
     return error.code === code;
   }
   return isErrorResponse(error) && error.error.code === code;
+}
+
+export function isApiErrorStatus(error: unknown, status: number): boolean {
+  return error instanceof ApiError && error.status === status;
 }

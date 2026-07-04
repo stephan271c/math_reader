@@ -9,6 +9,7 @@ import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facad
 
 interface UseProjectDocumentHydrationOptions {
   activateDocument: (documentId: string) => void;
+  closeDocument: (documentId: string) => Promise<void>;
   hasDocumentIdsQuery: boolean;
   hydratedScopeKey: string | null;
   hydrationScopeKey: string;
@@ -22,11 +23,20 @@ interface UseProjectDocumentHydrationOptions {
   projectDocuments: DocumentRead[];
   projectDocumentsLoaded: boolean;
   projectId: string;
+  reconcileOpenDocuments: boolean;
   selectedDocumentIds: string[];
+  viewerIdentity: {
+    backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
+    openViewerDocumentIdForBackendId: (backendDocumentId: string) => string | null;
+  };
+  viewerState: {
+    openDocumentIds: string[];
+  };
 }
 
 export function useProjectDocumentHydration({
   activateDocument,
+  closeDocument,
   hasDocumentIdsQuery,
   hydratedScopeKey,
   hydrationScopeKey,
@@ -37,7 +47,10 @@ export function useProjectDocumentHydration({
   projectDocuments,
   projectDocumentsLoaded,
   projectId,
+  reconcileOpenDocuments,
   selectedDocumentIds,
+  viewerIdentity,
+  viewerState,
 }: UseProjectDocumentHydrationOptions) {
   const hydratingProjectRef = useRef<string | null>(null);
 
@@ -60,18 +73,16 @@ export function useProjectDocumentHydration({
       ? selectedDocumentIds
       : validWorkspace.openDocumentIds;
 
-    if (!documentIdsToOpen.length) {
-      markHydrated(hydrationScopeKey);
-      return;
-    }
-
     const documentsById = new Map(
       projectDocuments.map((document) => [document.id, document]),
     );
     const bootstrapDocuments = documentIdsToOpen
       .map((documentId) => documentsById.get(documentId))
       .filter((document): document is DocumentRead => Boolean(document));
-    if (!bootstrapDocuments.length) {
+    if (
+      !reconcileOpenDocuments &&
+      (documentIdsToOpen.length === 0 || bootstrapDocuments.length === 0)
+    ) {
       markHydrated(hydrationScopeKey);
       return;
     }
@@ -79,6 +90,23 @@ export function useProjectDocumentHydration({
     hydratingProjectRef.current = hydrationScopeKey;
     void (async () => {
       try {
+        const targetDocumentIdSet = new Set(documentIdsToOpen);
+        if (reconcileOpenDocuments) {
+          for (const viewerDocumentId of viewerState.openDocumentIds) {
+            if (cancelled) {
+              return;
+            }
+            const backendDocumentId =
+              viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+            if (
+              !backendDocumentId ||
+              !targetDocumentIdSet.has(backendDocumentId)
+            ) {
+              await closeDocument(viewerDocumentId);
+            }
+          }
+        }
+
         for (const document of bootstrapDocuments) {
           if (cancelled) {
             return;
@@ -101,7 +129,11 @@ export function useProjectDocumentHydration({
           !hasDocumentIdsQuery &&
           validWorkspace.activeDocumentId
         ) {
-          activateDocument(validWorkspace.activeDocumentId);
+          activateDocument(
+            viewerIdentity.openViewerDocumentIdForBackendId(
+              validWorkspace.activeDocumentId,
+            ) ?? validWorkspace.activeDocumentId,
+          );
         }
       } finally {
         if (!cancelled) {
@@ -119,6 +151,7 @@ export function useProjectDocumentHydration({
     };
   }, [
     activateDocument,
+    closeDocument,
     hasDocumentIdsQuery,
     hydratedScopeKey,
     hydrationScopeKey,
@@ -129,6 +162,9 @@ export function useProjectDocumentHydration({
     projectDocuments,
     projectDocumentsLoaded,
     projectId,
+    reconcileOpenDocuments,
     selectedDocumentIds,
+    viewerIdentity,
+    viewerState.openDocumentIds,
   ]);
 }

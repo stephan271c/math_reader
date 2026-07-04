@@ -219,7 +219,7 @@ test("api url switch waits for resolved projects before normalizing project rout
     await waitFor(() => {
       const latestParams = new URLSearchParams(urlUpdates.at(-1));
       assert.equal(latestParams.get("projectId"), "project-b");
-      assert.equal(latestParams.get("threadId"), null);
+      assert.equal(latestParams.get("threadId"), "old-thread");
       assert.equal(latestParams.get("documentIds"), null);
     });
   } finally {

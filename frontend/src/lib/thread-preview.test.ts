@@ -12,6 +12,12 @@ function thread(overrides: Partial<ChatThread>): ChatThread {
     preview: null,
     created_at: "2026-04-25T00:00:00.000Z",
     updated_at: "2026-04-25T00:00:00.000Z",
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
     ...overrides,
   };
 }

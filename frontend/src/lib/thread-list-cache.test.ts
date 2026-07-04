@@ -10,6 +10,7 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
+  patchCachedChatThreadWorkspaceState,
   removeProjectThread,
   upsertProjectThread,
 } from "@/lib/thread-list-cache";
@@ -25,6 +26,12 @@ function threadFixture(id: string, projectId = scope.projectId): ChatThread {
     project_id: projectId,
     title: id,
     updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
   };
 }
 
@@ -123,6 +130,58 @@ test("upsertProjectThread initializes missing cache entries", () => {
   );
 });
 
+test("patchCachedChatThreadWorkspaceState updates single, list, and infinite caches", () => {
+  const queryClient = new QueryClient();
+  const key = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const infiniteKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "folderPreview",
+  );
+  const threadOne = threadFixture("thread-1");
+  const threadTwo = threadFixture("thread-2");
+  const workspaceState = {
+    activeDocumentId: "doc-2",
+    openDocumentIds: ["doc-1", "doc-2"],
+    pageByDocumentId: { "doc-2": 5 },
+    schemaVersion: 1 as const,
+  };
+  const infiniteData: ProjectThreadInfiniteData = {
+    pageParams: [{ limit: 2, offset: 0, visibleCount: 1 }],
+    pages: [[threadOne, threadTwo]],
+  };
+
+  queryClient.setQueryData(
+    queryKeys.chatThread(scope.apiUrl, threadOne.id),
+    threadOne,
+  );
+  queryClient.setQueryData(key, [threadOne, threadTwo]);
+  queryClient.setQueryData(infiniteKey, infiniteData);
+
+  patchCachedChatThreadWorkspaceState(
+    queryClient,
+    scope,
+    threadOne.id,
+    workspaceState,
+  );
+
+  assert.deepEqual(
+    queryClient.getQueryData<ChatThread>(
+      queryKeys.chatThread(scope.apiUrl, threadOne.id),
+    )?.workspaceState,
+    workspaceState,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData<ChatThread[]>(key)?.[0]?.workspaceState,
+    workspaceState,
+  );
+  assert.deepEqual(
+    queryClient.getQueryData<ProjectThreadInfiniteData>(infiniteKey)
+      ?.pages[0]?.[0]?.workspaceState,
+    workspaceState,
+  );
+});
+
 test("upsertProjectThread rejects cross-project thread boundaries", () => {
   const queryClient = new QueryClient();
 
@@ -140,6 +199,7 @@ test("upsertProjectThread rejects cross-project thread boundaries", () => {
 test("removeProjectThread removes cached threads and preserves identity when unchanged", () => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const singleThreadKey = queryKeys.chatThread(scope.apiUrl, "thread-1");
   const infiniteKey = queryKeys.projectThreadsInfinite(
     scope.apiUrl,
     scope.projectId,
@@ -154,15 +214,18 @@ test("removeProjectThread removes cached threads and preserves identity when unc
     pages: [[threads[0], threads[1]], [threads[0]]],
   };
 
+  queryClient.setQueryData(singleThreadKey, threads[0]);
   queryClient.setQueryData(key, threads);
   queryClient.setQueryData(infiniteKey, infiniteData);
   removeProjectThread(queryClient, scope, "missing");
 
+  assert.deepEqual(queryClient.getQueryData(singleThreadKey), threads[0]);
   assert.equal(queryClient.getQueryData(key), threads);
   assert.equal(queryClient.getQueryData(infiniteKey), infiniteData);
 
   removeProjectThread(queryClient, scope, "thread-1");
 
+  assert.equal(queryClient.getQueryData(singleThreadKey), undefined);
   assert.deepEqual(queryClient.getQueryData(key), [threads[1]]);
   assert.deepEqual(queryClient.getQueryData(infiniteKey), {
     ...infiniteData,

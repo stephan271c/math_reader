@@ -7,6 +7,7 @@ import type {
   DeleteProjectChatThreadData,
   DeleteProjectData,
   EditChatMessageStreamData,
+  GetChatThreadData,
   GetDocumentPdfData,
   GetDocumentStatementDetailData,
   ListChatThreadMessagesData,
@@ -22,6 +23,7 @@ import type {
   RetryDocumentOcrData,
   SaveAnnotatedDocumentPdfData,
   StreamChatRunData,
+  UpdateChatThreadWorkspaceStateData,
   UpdateProjectData,
   UploadProjectDocumentData,
 } from "../../src/lib/api-client/types.gen";
@@ -163,6 +165,10 @@ export const apiRoutes = {
     "GET",
     "/api/v1/chat/threads/{thread_id}/messages",
   )({ thread_id: "threadId" }),
+  getChatThread: route<GetChatThreadData>(
+    "GET",
+    "/api/v1/chat/threads/{thread_id}",
+  )({ thread_id: "threadId" }),
   listDocumentChatAnchors: route<ListDocumentChatAnchorsData>(
     "GET",
     documentChatAnchorsUrl,
@@ -207,6 +213,10 @@ export const apiRoutes = {
   streamChatRun: route<StreamChatRunData>(
     "POST",
     "/api/v1/chat/threads/{thread_id}/runs/stream",
+  )({ thread_id: "threadId" }),
+  updateChatThreadWorkspaceState: route<UpdateChatThreadWorkspaceStateData>(
+    "PATCH",
+    "/api/v1/chat/threads/{thread_id}/workspace-state",
   )({ thread_id: "threadId" }),
   updateProject: route<UpdateProjectData>(
     "PATCH",

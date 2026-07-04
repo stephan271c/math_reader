@@ -64,6 +64,52 @@ test("createProject composes mutation cache updates with optional route selectio
   }
 });
 
+test("createProject can preserve no-thread draft workspace by skipping route selection", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const projectOne = projectFixture("project-1");
+  const createdProject = projectFixture("project-created", "Created Project");
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [projectOne]);
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "POST" && url.pathname === "/api/v1/projects") {
+      return Response.json(createdProject);
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.createProject("Created Project", {
+        preserveNoThreadDraft: true,
+        select: true,
+      });
+    });
+
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
+      [createdProject, projectOne],
+    );
+    assert.deepEqual(harness.routeUpdates, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
 test("ensureProjectByName composes creation with the stale route guard", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrlA = "http://api-a.test";

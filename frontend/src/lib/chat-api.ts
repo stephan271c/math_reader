@@ -1,15 +1,22 @@
 import {
   createProjectChatThread,
   deleteProjectChatThread,
+  getChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
 } from "./api-client/sdk.gen";
+import { createClient } from "./api-client/client";
 import type {
   ChatEditRequest,
   ChatMessageRead,
   ChatRerunRequest,
   ChatRunRequest,
+  ChatThreadRead,
+  ChatThreadWorkspaceStateRead,
+  ChatThreadWorkspaceStateUpdate,
+  GetChatThreadData,
   ListProjectChatThreadsData,
+  UpdateChatThreadWorkspaceStateData,
 } from "./api-client/types.gen";
 import {
   parseJsonEventStream,
@@ -31,6 +38,12 @@ import {
   buildStreamChatRunUrl,
 } from "./api-routes";
 
+export type ChatThreadWorkspaceStateForApi = ChatThreadWorkspaceStateRead;
+export type ChatThreadWorkspaceStateUpdateForApi =
+  ChatThreadWorkspaceStateUpdate;
+export type UpdateChatThreadWorkspaceStateResponseForApi =
+  ChatThreadWorkspaceStateRead;
+
 export interface ChatUiMessageStream {
   messages: AsyncIterable<PdfChatMessage>;
   requestId?: string;
@@ -46,6 +59,15 @@ export type ProjectThreadListRequestOptions = Pick<
 > &
   ProjectThreadListPagination;
 
+export type ChatThreadRequestOptions = Pick<RequestInit, "cache" | "signal">;
+
+const EMPTY_THREAD_WORKSPACE_STATE: ChatThreadWorkspaceStateRead = {
+  activeDocumentId: null,
+  openDocumentIds: [],
+  pageByDocumentId: {},
+  schemaVersion: 1,
+};
+
 function projectThreadListQuery(
   requestOptions: ProjectThreadListRequestOptions,
 ): ProjectThreadListPagination | undefined {
@@ -58,6 +80,9 @@ function projectThreadListQuery(
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
+
+const updateChatThreadWorkspaceStateUrl: UpdateChatThreadWorkspaceStateData["url"] =
+  "/api/v1/chat/threads/{thread_id}/workspace-state";
 
 function toMessage(message: ChatMessageRead): PdfChatMessage {
   const selection = decodeMessageSelection(message);
@@ -91,6 +116,13 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
   };
 }
 
+function normalizeChatThread(thread: ChatThreadRead): ChatThread {
+  return {
+    ...thread,
+    workspaceState: thread.workspaceState ?? EMPTY_THREAD_WORKSPACE_STATE,
+  };
+}
+
 export async function listProjectChatThreadsForApi(
   apiUrl: string,
   projectId: string,
@@ -99,7 +131,7 @@ export async function listProjectChatThreadsForApi(
   const { cache, signal } = requestOptions;
   const query = projectThreadListQuery(requestOptions);
   try {
-    return await listProjectChatThreads({
+    const threads = await listProjectChatThreads({
       baseUrl: apiUrl,
       path: { project_id: projectId },
       ...(query ? { query } : {}),
@@ -107,8 +139,27 @@ export async function listProjectChatThreadsForApi(
       ...(signal ? { signal } : {}),
       throwOnError: true,
     });
+    return threads.map(normalizeChatThread);
   } catch (error) {
     throw toApiError(error, "Failed to load threads");
+  }
+}
+
+export async function getChatThreadForApi(
+  apiUrl: string,
+  threadId: string,
+  requestOptions: ChatThreadRequestOptions = {},
+): Promise<ChatThread> {
+  try {
+    const thread = await getChatThread({
+      baseUrl: apiUrl,
+      path: { thread_id: threadId } satisfies GetChatThreadData["path"],
+      throwOnError: true,
+      ...requestOptions,
+    });
+    return normalizeChatThread(thread);
+  } catch (error) {
+    throw toApiError(error, "Failed to load thread");
   }
 }
 
@@ -119,16 +170,51 @@ export async function createProjectChatThreadForApi(
   signal?: AbortSignal,
 ): Promise<ChatThread> {
   try {
-    return await createProjectChatThread({
+    const thread = await createProjectChatThread({
       baseUrl: apiUrl,
       body: { title: defaultThreadTitle(title) },
       path: { project_id: projectId },
       signal,
       throwOnError: true,
     });
+    return normalizeChatThread(thread);
   } catch (error) {
     throw toApiError(error, "Failed to create thread");
   }
+}
+
+export async function updateChatThreadWorkspaceStateForApi(
+  apiUrl: string,
+  threadId: string,
+  workspaceState: ChatThreadWorkspaceStateUpdateForApi,
+  signal?: AbortSignal,
+): Promise<UpdateChatThreadWorkspaceStateResponseForApi> {
+  const url = createClient({ baseUrl: apiUrl }).buildUrl({
+    path: {
+      thread_id: threadId,
+    } satisfies UpdateChatThreadWorkspaceStateData["path"],
+    url: updateChatThreadWorkspaceStateUrl,
+  });
+  const response = await fetch(url, {
+    body: JSON.stringify(workspaceState),
+    headers: { "Content-Type": "application/json" },
+    method: "PATCH",
+    signal,
+  });
+  const text = await response.text();
+  const body = parseJsonText(text);
+  if (!response.ok) {
+    const apiError = toApiError(body, "Failed to update thread workspace");
+    if (apiError instanceof ApiError) {
+      apiError.status = response.status;
+      throw apiError;
+    }
+    throw new ApiError(apiError.message, {
+      cause: body,
+      status: response.status,
+    });
+  }
+  return body as UpdateChatThreadWorkspaceStateResponseForApi;
 }
 
 export async function deleteProjectChatThreadForApi(

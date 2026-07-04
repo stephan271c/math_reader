@@ -5,11 +5,13 @@ import {
   createProjectChatThreadForApi,
   deleteProjectChatThreadForApi,
   editChatMessage,
+  getChatThreadForApi,
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
   readChatSse,
   rerunChatMessage,
   streamChatRun,
+  updateChatThreadWorkspaceStateForApi,
   type ChatUiMessageStream,
 } from "./chat-api";
 import { ApiError } from "./api-errors";
@@ -509,6 +511,98 @@ test("createProjectChatThreadForApi creates thread without document scope", asyn
         })}`,
       );
       assert.deepEqual(calls[0].jsonBody, { title: "First question" });
+    },
+  );
+});
+
+test("getChatThreadForApi fetches a single thread with workspace state", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return new Response(
+        JSON.stringify({
+          id: "thread-1",
+          project_id: "project-1",
+          title: "Thread 1",
+          preview: "Thread 1",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+          workspaceState: {
+            activeDocumentId: "doc-1",
+            openDocumentIds: ["doc-1"],
+            pageByDocumentId: { "doc-1": 3 },
+            schemaVersion: 1,
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+    async () => {
+      const thread = await getChatThreadForApi(
+        "http://api.test",
+        "thread-1",
+      );
+
+      assert.equal(thread.id, "thread-1");
+      assert.equal(thread.project_id, "project-1");
+      assert.deepEqual(thread.workspaceState.openDocumentIds, ["doc-1"]);
+      assert.equal(
+        calls[0].url,
+        `http://api.test${buildApiPath(apiRoutes.getChatThread, {
+          thread_id: "thread-1",
+        })}`,
+      );
+    },
+  );
+});
+
+test("updateChatThreadWorkspaceStateForApi patches workspace and preserves error status", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: "chat_workspace_state_invalid",
+            details: {},
+            message: "Invalid workspace",
+            request_id: "req-workspace",
+          },
+        }),
+        { headers: { "content-type": "application/json" }, status: 422 },
+      );
+    },
+    async () => {
+      await assert.rejects(
+        updateChatThreadWorkspaceStateForApi("http://api.test", "thread-1", {
+          activeDocumentId: "doc-1",
+          openDocumentIds: ["doc-1"],
+          pageByDocumentId: { "doc-1": 3 },
+        }),
+        (error) => {
+          assert.equal(error instanceof ApiError, true);
+          assert.equal((error as ApiError).code, "chat_workspace_state_invalid");
+          assert.equal((error as ApiError).status, 422);
+          return true;
+        },
+      );
+      assert.equal(calls[0].method, "PATCH");
+      assert.equal(
+        calls[0].url,
+        `http://api.test${buildApiPath(
+          apiRoutes.updateChatThreadWorkspaceState,
+          {
+            thread_id: "thread-1",
+          },
+        )}`,
+      );
+      assert.deepEqual(calls[0].jsonBody, {
+        activeDocumentId: "doc-1",
+        openDocumentIds: ["doc-1"],
+        pageByDocumentId: { "doc-1": 3 },
+      });
     },
   );
 });
