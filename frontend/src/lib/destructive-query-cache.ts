@@ -5,6 +5,7 @@ import { removeChatAnchorsForThreadFromCachedDocuments } from "@/lib/chat-anchor
 import type { ChatThread } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
+  projectThreadsFromCachedQueryData,
   removeProjectThread,
   type ProjectThreadScope,
 } from "@/lib/thread-list-cache";
@@ -47,6 +48,21 @@ function removeDocumentCaches(
   });
 }
 
+function cachedProjectThreads(
+  queryClient: QueryClient,
+  scope: DeletedProjectCacheScope,
+): ChatThread[] {
+  const threadsById = new Map<string, ChatThread>();
+  for (const [, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
+  })) {
+    for (const thread of projectThreadsFromCachedQueryData(cachedData)) {
+      threadsById.set(thread.id, thread);
+    }
+  }
+  return [...threadsById.values()];
+}
+
 export function removeDeletedThreadFromCache(
   queryClient: QueryClient,
   scope: DeletedThreadCacheScope,
@@ -68,10 +84,7 @@ export function removeDeletedProjectFromCache(
     queryClient.getQueryData<DocumentRead[]>(
       queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
     ) ?? [];
-  const threads =
-    queryClient.getQueryData<ChatThread[]>(
-      queryKeys.projectThreads(scope.apiUrl, scope.projectId),
-    ) ?? [];
+  const threads = cachedProjectThreads(queryClient, scope);
 
   for (const thread of threads) {
     removeThreadMessages(queryClient, scope.apiUrl, thread.id);
@@ -85,7 +98,6 @@ export function removeDeletedProjectFromCache(
     queryKey: queryKeys.projectDocuments(scope.apiUrl, scope.projectId),
   });
   queryClient.removeQueries({
-    exact: true,
-    queryKey: queryKeys.projectThreads(scope.apiUrl, scope.projectId),
+    queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
   });
 }

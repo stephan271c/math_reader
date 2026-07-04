@@ -11,7 +11,7 @@ import {
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -44,6 +44,17 @@ function initialData(): InitialWorkspaceData {
         updated_at: now,
       },
     ],
+  };
+}
+
+function threadFixture(index: number) {
+  return {
+    created_at: now,
+    id: `thread-${index}`,
+    preview: `Preview ${index}`,
+    project_id: "project-1",
+    title: `Thread ${index}`,
+    updated_at: now,
   };
 }
 
@@ -233,6 +244,111 @@ test("sidebar New Thread is disabled when no chat command is available", async (
     assert.equal(urlUpdateCount, 0);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("thread pane requests selected history pages and appends from rendered count", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const data = initialData();
+  data.threads = undefined;
+  const originalFetch = globalThis.fetch;
+  const originalIntersectionObserver = globalThis.IntersectionObserver;
+  const observerCallbacks: IntersectionObserverCallback[] = [];
+  const threadRequests: URL[] = [];
+
+  class TestIntersectionObserver implements IntersectionObserver {
+    readonly root: Element | Document | null;
+    readonly rootMargin: string;
+    readonly thresholds: ReadonlyArray<number>;
+
+    constructor(
+      callback: IntersectionObserverCallback,
+      options?: IntersectionObserverInit,
+    ) {
+      this.root = options?.root ?? null;
+      this.rootMargin = options?.rootMargin ?? "";
+      this.thresholds = [];
+      observerCallbacks.push(callback);
+    }
+
+    disconnect() {}
+    observe() {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+    unobserve() {}
+  }
+
+  globalThis.IntersectionObserver =
+    TestIntersectionObserver as typeof IntersectionObserver;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+
+    if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+      return Response.json(data.projects);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/documents$/)
+    ) {
+      return Response.json([]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname.match(/^\/api\/v1\/projects\/[^/]+\/chat\/threads$/)
+    ) {
+      threadRequests.push(url);
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const limit = Number(url.searchParams.get("limit") ?? "0");
+      return Response.json(
+        Array.from({ length: limit }, (_, index) =>
+          threadFixture(offset + index),
+        ),
+      );
+    }
+
+    return new Response("Unexpected request", { status: 500 });
+  };
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.IntersectionObserver = originalIntersectionObserver;
+  });
+
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  try {
+    await view.findByText("Preview 49");
+    assert.equal(view.queryByText("Preview 50"), null);
+    assert.equal(threadRequests[0].searchParams.get("offset"), "0");
+    assert.equal(threadRequests[0].searchParams.get("limit"), "51");
+
+    await act(async () => {
+      const callback = observerCallbacks.at(-1);
+      assert.ok(callback);
+      callback(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+    });
+
+    await view.findByText("Preview 59");
+    assert.equal(view.queryByText("Preview 60"), null);
+    assert.equal(threadRequests[1].searchParams.get("offset"), "50");
+    assert.equal(threadRequests[1].searchParams.get("limit"), "11");
+  } finally {
+    view.unmount();
   }
 });
 

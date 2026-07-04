@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import { projectThreadInfiniteData } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 
 const WORKSPACE_QUERY_STALE_TIME_MS = 60_000;
@@ -71,8 +72,12 @@ export function seedInitialWorkspaceQueryData(
   if (initialData.activeProjectId && initialData.threads) {
     setQueryDataIfEmpty(
       queryClient,
-      queryKeys.projectThreads(initialData.apiUrl, initialData.activeProjectId),
-      initialData.threads,
+      queryKeys.projectThreadsInfinite(
+        initialData.apiUrl,
+        initialData.activeProjectId,
+        "selectedHistory",
+      ),
+      projectThreadInfiniteData("selectedHistory", initialData.threads),
     );
   }
 }

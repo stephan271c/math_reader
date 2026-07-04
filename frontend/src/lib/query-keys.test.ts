@@ -20,6 +20,22 @@ test("query keys include backend api url and scoped ids", () => {
     "project-1",
     "threads",
   ]);
+  assert.deepEqual(
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-1",
+      "selectedHistory",
+    ),
+    [
+      "backend",
+      "http://api-a.test",
+      "projects",
+      "project-1",
+      "threads",
+      "infinite",
+      "selectedHistory",
+    ],
+  );
   assert.deepEqual(queryKeys.threadMessages("http://api-a.test", "thread-1"), [
     "backend",
     "http://api-a.test",
@@ -27,18 +43,14 @@ test("query keys include backend api url and scoped ids", () => {
     "thread-1",
     "messages",
   ]);
-  assert.deepEqual(
-    queryKeys.documentChatAnchorsRoot("http://api-a.test"),
-    ["backend", "http://api-a.test", "document-chat-anchors"],
-  );
+  assert.deepEqual(queryKeys.documentChatAnchorsRoot("http://api-a.test"), [
+    "backend",
+    "http://api-a.test",
+    "document-chat-anchors",
+  ]);
   assert.deepEqual(
     queryKeys.documentChatAnchors("http://api-a.test", "document-1"),
-    [
-      "backend",
-      "http://api-a.test",
-      "document-chat-anchors",
-      "document-1",
-    ],
+    ["backend", "http://api-a.test", "document-chat-anchors", "document-1"],
   );
   assert.deepEqual(
     queryKeys.documentStatementCatalogRoot("http://api-a.test"),
@@ -54,10 +66,7 @@ test("query keys include backend api url and scoped ids", () => {
     ],
   );
   assert.deepEqual(
-    queryKeys.documentStatementDetailsRoot(
-      "http://api-a.test",
-      "document-1",
-    ),
+    queryKeys.documentStatementDetailsRoot("http://api-a.test", "document-1"),
     ["backend", "http://api-a.test", "documents", "document-1", "statements"],
   );
   assert.deepEqual(
@@ -77,6 +86,30 @@ test("query keys keep different api origins isolated", () => {
   assert.notDeepEqual(
     queryKeys.projectDocuments("http://api-a.test", "project-1"),
     queryKeys.projectDocuments("http://api-b.test", "project-1"),
+  );
+  assert.notDeepEqual(
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-1",
+      "folderPreview",
+    ),
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-1",
+      "selectedHistory",
+    ),
+  );
+  assert.notDeepEqual(
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-1",
+      "folderPreview",
+    ),
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-2",
+      "folderPreview",
+    ),
   );
 });
 

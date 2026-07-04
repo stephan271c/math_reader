@@ -1,12 +1,22 @@
 import "@/test/dom-test-setup";
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createElement, type ReactNode } from "react";
+import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 
-import { useProjectThreads, useThreadMessages } from "./use-server-state";
+import type { ChatThread } from "@/lib/chat-types";
+import type {
+  ProjectThreadInfiniteData,
+  ProjectThreadPaginationProfile,
+} from "@/lib/project-thread-pagination";
+import { queryKeys } from "@/lib/query-keys";
+import {
+  useProjectThreads,
+  useProjectThreadsInfinite,
+  useThreadMessages,
+} from "./use-server-state";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -17,13 +27,14 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-function QueryHarness({ children }: { children: ReactNode }) {
-  const queryClient = createTestQueryClient();
-
-  return createElement(QueryClientProvider, {
-    children,
-    client: queryClient,
-  });
+function QueryHarness({
+  children,
+  queryClient = createTestQueryClient(),
+}: {
+  children?: ReactNode;
+  queryClient?: QueryClient;
+}) {
+  return createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
 function ProjectThreadsProbe({
@@ -48,6 +59,39 @@ function ThreadMessagesProbe({
   return null;
 }
 
+type ProjectThreadsInfiniteSnapshot = ReturnType<
+  typeof useProjectThreadsInfinite
+>;
+
+function ProjectThreadsInfiniteProbe({
+  apiUrl,
+  onSnapshot,
+  profile,
+  projectId,
+}: {
+  apiUrl: string;
+  onSnapshot: (snapshot: ProjectThreadsInfiniteSnapshot) => void;
+  profile: ProjectThreadPaginationProfile;
+  projectId: string;
+}) {
+  const snapshot = useProjectThreadsInfinite(apiUrl, projectId, profile);
+  useEffect(() => {
+    onSnapshot(snapshot);
+  }, [onSnapshot, snapshot]);
+  return null;
+}
+
+function threadFixture(index: number): ChatThread {
+  return {
+    created_at: "2026-01-01T00:00:00.000Z",
+    id: `thread-${index}`,
+    preview: `Thread ${index}`,
+    project_id: "project-1",
+    title: `Thread ${index}`,
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
 test("useProjectThreads is disabled without apiUrl or projectId", async (t) => {
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;
@@ -61,8 +105,10 @@ test("useProjectThreads is disabled without apiUrl or projectId", async (t) => {
   };
 
   render(
-    createElement(QueryHarness, {
-      children: createElement(
+    createElement(
+      QueryHarness,
+      null,
+      createElement(
         TestFragment,
         null,
         createElement(ProjectThreadsProbe, {
@@ -74,11 +120,108 @@ test("useProjectThreads is disabled without apiUrl or projectId", async (t) => {
           projectId: "",
         }),
       ),
-    }),
+    ),
   );
 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fetchCalls, 0);
+});
+
+test("useProjectThreadsInfinite folder profile fetches 6 then appends 10 from rendered offset", async (t) => {
+  await assertProjectThreadsInfiniteProfile(t, {
+    appendLimit: 11,
+    expectedFinalThreadCount: 15,
+    expectedInitialThreadCount: 5,
+    initialLimit: 6,
+    profile: "folderPreview",
+  });
+});
+
+test("useProjectThreadsInfinite selected history profile fetches 51 then appends 10 from rendered offset", async (t) => {
+  await assertProjectThreadsInfiniteProfile(t, {
+    appendLimit: 11,
+    expectedFinalThreadCount: 60,
+    expectedInitialThreadCount: 50,
+    initialLimit: 51,
+    profile: "selectedHistory",
+  });
+});
+
+test("useProjectThreadsInfinite updates rendered rows after same-page cache changes", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createTestQueryClient();
+  const latestSnapshot: { current: ProjectThreadsInfiniteSnapshot | null } = {
+    current: null,
+  };
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const limit = Number(url.searchParams.get("limit") ?? "0");
+    return Response.json(
+      Array.from({ length: limit }, (_, index) =>
+        threadFixture(offset + index),
+      ),
+    );
+  };
+
+  const view = render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(ProjectThreadsInfiniteProbe, {
+        apiUrl: "http://api.test",
+        onSnapshot: (snapshot) => {
+          latestSnapshot.current = snapshot;
+        },
+        profile: "folderPreview",
+        projectId: "project-1",
+      }),
+    ),
+  );
+
+  try {
+    await waitFor(() => {
+      assert.deepEqual(
+        latestSnapshot.current?.threads.map((thread) => thread.id),
+        ["thread-0", "thread-1", "thread-2", "thread-3", "thread-4"],
+      );
+    });
+
+    await act(async () => {
+      queryClient.setQueryData<ProjectThreadInfiniteData>(
+        queryKeys.projectThreadsInfinite(
+          "http://api.test",
+          "project-1",
+          "folderPreview",
+        ),
+        (data) => {
+          assert.ok(data);
+          return {
+            ...data,
+            pages: [
+              Array.from({ length: 6 }, (_, index) =>
+                threadFixture(100 + index),
+              ),
+            ],
+          };
+        },
+      );
+    });
+
+    await waitFor(() => {
+      assert.deepEqual(
+        latestSnapshot.current?.threads.map((thread) => thread.id),
+        ["thread-100", "thread-101", "thread-102", "thread-103", "thread-104"],
+      );
+    });
+  } finally {
+    view.unmount();
+  }
 });
 
 test("thread query hooks pass TanStack Query cancellation signals to fetch", async (t) => {
@@ -95,8 +238,10 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
   };
 
   const view = render(
-    createElement(QueryHarness, {
-      children: createElement(
+    createElement(
+      QueryHarness,
+      null,
+      createElement(
         TestFragment,
         null,
         createElement(ProjectThreadsProbe, {
@@ -108,20 +253,115 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
           threadId: "thread-1",
         }),
       ),
-    }),
+    ),
   );
 
   await waitFor(() => {
     assert.equal(requestSignals.length, 2);
-    assert.equal(requestSignals.every((signal) => signal.aborted), false);
+    assert.equal(
+      requestSignals.every((signal) => signal.aborted),
+      false,
+    );
   });
 
   view.unmount();
 
   await waitFor(() => {
-    assert.equal(requestSignals.every((signal) => signal.aborted), true);
+    assert.equal(
+      requestSignals.every((signal) => signal.aborted),
+      true,
+    );
   });
 });
+
+async function assertProjectThreadsInfiniteProfile(
+  t: TestContext,
+  {
+    appendLimit,
+    expectedFinalThreadCount,
+    expectedInitialThreadCount,
+    initialLimit,
+    profile,
+  }: {
+    appendLimit: number;
+    expectedFinalThreadCount: number;
+    expectedInitialThreadCount: number;
+    initialLimit: number;
+    profile: ProjectThreadPaginationProfile;
+  },
+) {
+  const originalFetch = globalThis.fetch;
+  const requestUrls: URL[] = [];
+  const latestSnapshot: { current: ProjectThreadsInfiniteSnapshot | null } = {
+    current: null,
+  };
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    requestUrls.push(url);
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const limit = Number(url.searchParams.get("limit") ?? "0");
+    return Response.json(
+      Array.from({ length: limit }, (_, index) =>
+        threadFixture(offset + index),
+      ),
+    );
+  };
+
+  const view = render(
+    createElement(
+      QueryHarness,
+      null,
+      createElement(ProjectThreadsInfiniteProbe, {
+        apiUrl: "http://api.test",
+        onSnapshot: (snapshot) => {
+          latestSnapshot.current = snapshot;
+        },
+        profile,
+        projectId: "project-1",
+      }),
+    ),
+  );
+
+  try {
+    await waitFor(() => {
+      assert.equal(
+        latestSnapshot.current?.threads.length,
+        expectedInitialThreadCount,
+      );
+    });
+
+    assert.equal(requestUrls[0].searchParams.get("offset"), "0");
+    assert.equal(
+      requestUrls[0].searchParams.get("limit"),
+      String(initialLimit),
+    );
+    assert.equal(latestSnapshot.current?.hasMore, true);
+
+    await act(async () => {
+      latestSnapshot.current?.loadMore();
+    });
+
+    await waitFor(() => {
+      assert.equal(
+        latestSnapshot.current?.threads.length,
+        expectedFinalThreadCount,
+      );
+    });
+
+    assert.equal(
+      requestUrls[1].searchParams.get("offset"),
+      String(expectedInitialThreadCount),
+    );
+    assert.equal(requestUrls[1].searchParams.get("limit"), String(appendLimit));
+  } finally {
+    view.unmount();
+  }
+}
 
 function TestFragment({ children }: { children: ReactNode }) {
   return createElement("div", null, children);

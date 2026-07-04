@@ -1,7 +1,9 @@
 "use client";
 
+import { useCallback, useMemo } from "react";
 import {
   queryOptions,
+  useInfiniteQuery,
   useQuery,
   type UseQueryOptions,
 } from "@tanstack/react-query";
@@ -24,6 +26,15 @@ import {
 } from "@/lib/chat-api";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat-types";
 import { isDocumentProcessing } from "@/lib/document-status";
+import {
+  appendProjectThreadPageParam,
+  initialProjectThreadPageParam,
+  type ProjectThreadPaginationProfile,
+  renderedProjectThreadsFromInfiniteData,
+  renderedProjectThreadsFromPages,
+  type ProjectThreadInfiniteData,
+  type ProjectThreadPageParam,
+} from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
@@ -35,6 +46,11 @@ type ServerQueryOptions<TData> = Omit<
 > & {
   enabled?: boolean;
 };
+
+type ProjectThreadInfiniteOptions = Pick<
+  ServerQueryOptions<ChatThread[]>,
+  "enabled"
+>;
 
 function queryEnabled(
   requiredValues: string[],
@@ -91,6 +107,76 @@ export function useProjectThreads(
       listProjectChatThreadsForApi(apiUrl, projectId, { signal }),
     enabled: queryEnabled([apiUrl, projectId], options?.enabled),
   });
+}
+
+export function useProjectThreadsInfinite(
+  apiUrl: string,
+  projectId: string,
+  profile: ProjectThreadPaginationProfile,
+  options?: ProjectThreadInfiniteOptions,
+) {
+  const enabled = queryEnabled([apiUrl, projectId], options?.enabled);
+  const initialPageParam = useMemo(
+    () => initialProjectThreadPageParam(profile),
+    [profile],
+  );
+
+  const threadsQuery = useInfiniteQuery<
+    ChatThread[],
+    Error,
+    ProjectThreadInfiniteData,
+    ReturnType<typeof queryKeys.projectThreadsInfinite>,
+    ProjectThreadPageParam
+  >({
+    enabled,
+    initialPageParam,
+    queryKey: queryKeys.projectThreadsInfinite(apiUrl, projectId, profile),
+    queryFn: ({ pageParam, signal }) =>
+      listProjectChatThreadsForApi(apiUrl, projectId, {
+        limit: pageParam.limit,
+        offset: pageParam.offset,
+        signal,
+      }),
+    getNextPageParam: (lastPage, allPages, lastPageParam, allPageParams) => {
+      if (lastPage.length <= lastPageParam.visibleCount) {
+        return undefined;
+      }
+      return appendProjectThreadPageParam(
+        profile,
+        renderedProjectThreadsFromPages(allPages, allPageParams).length,
+      );
+    },
+  });
+  const {
+    data,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isLoading,
+  } = threadsQuery;
+
+  const loadMore = useCallback(() => {
+    if (!enabled || !hasNextPage || isFetchingNextPage) {
+      return;
+    }
+    void fetchNextPage();
+  }, [enabled, fetchNextPage, hasNextPage, isFetchingNextPage]);
+
+  const threads = useMemo(
+    () => renderedProjectThreadsFromInfiniteData(data),
+    [data],
+  );
+
+  return {
+    error,
+    hasMore: hasNextPage,
+    isFetchingMore: isFetchingNextPage,
+    isLoadingInitial: isLoading,
+    loadMore,
+    profile,
+    threads,
+  };
 }
 
 export function useThreadMessages(

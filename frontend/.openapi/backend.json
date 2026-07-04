@@ -3,6 +3,7 @@
     "schemas": {
       "ActiveSelectionExpansionRequest": {
         "additionalProperties": false,
+        "description": "Statement-expansion metadata attached to a user text selection.",
         "properties": {
           "expanded_offsets": {
             "$ref": "#/components/schemas/SelectionOffsetRange"
@@ -40,6 +41,7 @@
         "type": "object"
       },
       "ActiveSelectionPageRequest": {
+        "description": "Selection rectangles grouped by zero-based PDF page index.",
         "properties": {
           "page_index": {
             "minimum": 0.0,
@@ -91,6 +93,7 @@
         "type": "object"
       },
       "ActiveSelectionRequest": {
+        "description": "Client selection payload carried into chat context generation.",
         "properties": {
           "debug_metrics": {
             "anyOf": [
@@ -424,6 +427,7 @@
         "type": "object"
       },
       "ChatMessageRead": {
+        "description": "Public message shape; generated context rows are filtered by routes.",
         "properties": {
           "content": {
             "title": "Content",
@@ -477,6 +481,7 @@
         "type": "object"
       },
       "ChatMessageRole": {
+        "description": "Message roles that distinguish visible history from context sidecars.",
         "enum": [
           "context",
           "human",
@@ -789,6 +794,7 @@
         "type": "object"
       },
       "CurrentPdfPageInput": {
+        "description": "Client-reported reading position using zero-based index and one-based label.",
         "properties": {
           "document_id": {
             "format": "uuid",
@@ -815,6 +821,7 @@
         "type": "object"
       },
       "DocumentAnnotationMetadata": {
+        "description": "Revision metadata for the mutable annotated PDF copy.",
         "properties": {
           "annotated_pdf_sha256": {
             "anyOf": [
@@ -850,6 +857,7 @@
         "type": "object"
       },
       "DocumentChatAnchorCreate": {
+        "description": "Create payload for preserving a chat selection against a document.",
         "properties": {
           "message_id": {
             "anyOf": [
@@ -921,6 +929,7 @@
         "type": "object"
       },
       "DocumentChatAnchorPageCreate": {
+        "description": "Selection geometry persisted with a chat anchor for one PDF page.",
         "properties": {
           "page_index": {
             "minimum": 0.0,
@@ -944,6 +953,7 @@
         "type": "object"
       },
       "DocumentChatAnchorRead": {
+        "description": "Persisted chat anchor rehydrated with selection geometry and source offsets.",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -1040,6 +1050,7 @@
         "type": "object"
       },
       "DocumentProcessingProgress": {
+        "description": "User-facing progress snapshot for one active pipeline phase.\n\n``total=None`` means the worker has not discovered the final amount of work\nyet.",
         "properties": {
           "completed": {
             "minimum": 0.0,
@@ -1097,6 +1108,7 @@
         "type": "object"
       },
       "DocumentRead": {
+        "description": "Document list/detail response with validated transient progress data.",
         "properties": {
           "checksum_sha256": {
             "title": "Checksum Sha256",
@@ -1234,6 +1246,7 @@
         "type": "object"
       },
       "DocumentStatementDetailRead": {
+        "description": "Full statement payload including statement/proof provenance geometry.",
         "properties": {
           "aliases": {
             "items": {
@@ -1419,6 +1432,7 @@
         "type": "object"
       },
       "DocumentStatus": {
+        "description": "Persisted document pipeline state exposed through the API.\n\nThese string values are stored in the database, so renames are compatibility\nchanges rather than local refactors.",
         "enum": [
           "uploaded",
           "ocr_pending",
@@ -1436,6 +1450,7 @@
         "type": "string"
       },
       "ErrorBody": {
+        "description": "Stable payload nested under the top-level API error envelope.",
         "properties": {
           "code": {
             "title": "Code",
@@ -1464,6 +1479,7 @@
         "type": "object"
       },
       "ErrorResponse": {
+        "description": "Top-level API error envelope returned by exception handlers.",
         "properties": {
           "error": {
             "$ref": "#/components/schemas/ErrorBody"
@@ -1554,6 +1570,7 @@
         "type": "object"
       },
       "LineRegion": {
+        "description": "API line-region payload resolved by geometry or line identity.",
         "properties": {
           "bbox_2d": {
             "anyOf": [
@@ -1617,6 +1634,7 @@
         "type": "object"
       },
       "LinkExistingDocumentsRequest": {
+        "description": "Request to add project memberships for documents that already exist.",
         "properties": {
           "document_ids": {
             "items": {
@@ -2183,6 +2201,7 @@
         "type": "object"
       },
       "PdfRegion": {
+        "description": "API region payload in PDF coordinate space for a zero-based page.",
         "properties": {
           "bbox_2d": {
             "items": {
@@ -2262,6 +2281,7 @@
         "type": "object"
       },
       "ResolvedSelectionResponse": {
+        "description": "Selection resolution result with text, geometry, provenance, and metrics.",
         "properties": {
           "debug_metrics": {
             "anyOf": [
@@ -2373,6 +2393,7 @@
         "type": "object"
       },
       "SelectionDebugMetrics": {
+        "description": "Optional diagnostics for selection resolution and statement expansion.\n\nPage and statement index lists use the same zero-based conventions as the\nresolved selection payload; malformed telemetry fields are dropped.",
         "properties": {
           "expanded_statement_indices": {
             "items": {
@@ -2501,6 +2522,7 @@
         "type": "object"
       },
       "SelectionMarkdownLocation": {
+        "description": "Markdown citation span with one-based lines and zero-based half-open offsets.",
         "properties": {
           "end_line": {
             "anyOf": [
@@ -2557,6 +2579,7 @@
         "type": "object"
       },
       "SelectionMarkdownLocationInput": {
+        "description": "One-indexed markdown lines plus zero-based source offsets.",
         "properties": {
           "end_line": {
             "anyOf": [
@@ -2614,6 +2637,7 @@
       },
       "SelectionOffsetRange": {
         "additionalProperties": false,
+        "description": "Nullable pair of zero-based half-open offsets for resolved source text.",
         "properties": {
           "end": {
             "anyOf": [
@@ -2646,6 +2670,7 @@
         "type": "object"
       },
       "SelectionPageRead": {
+        "description": "Resolved selection rectangles grouped by zero-based PDF page.",
         "properties": {
           "page_index": {
             "minimum": 0.0,
@@ -2696,6 +2721,7 @@
         "type": "object"
       },
       "SelectionResolvePageRequest": {
+        "description": "Client selection rectangles for one zero-based PDF page.",
         "properties": {
           "page_index": {
             "minimum": 0.0,
@@ -2965,6 +2991,7 @@
         "type": "object"
       },
       "StrictSelectionRect": {
+        "description": "Client selection rectangle with finite, positive-area PDF coordinates.",
         "properties": {
           "x0": {
             "title": "X0",
@@ -5078,6 +5105,7 @@
     },
     "/api/v1/documents/{document_id}/ocr/retry": {
       "post": {
+        "description": "Move a saved document back to OCR pending and dispatch a worker retry.\n\nThe pending state is committed before dispatch because OCR workers read\nartifacts through a separate session; dispatch failures are recorded on the\ndocument and translated to a service-unavailable API error.",
         "operationId": "retryDocumentOcr",
         "parameters": [
           {
@@ -5198,6 +5226,7 @@
     },
     "/api/v1/documents/{document_id}/pdf": {
       "get": {
+        "description": "Serve the current PDF, preferring annotated bytes over source bytes.",
         "operationId": "getDocumentPdf",
         "parameters": [
           {
@@ -5302,6 +5331,7 @@
     },
     "/api/v1/documents/{document_id}/pdf/annotated": {
       "delete": {
+        "description": "Remove annotated bytes and return the document's annotation metadata.",
         "operationId": "resetAnnotatedDocumentPdf",
         "parameters": [
           {
@@ -5403,6 +5433,7 @@
         ]
       },
       "put": {
+        "description": "Validate and store annotated PDF bytes without replacing the source PDF.",
         "operationId": "saveAnnotatedDocumentPdf",
         "parameters": [
           {
@@ -5516,6 +5547,7 @@
     },
     "/api/v1/documents/{document_id}/pdf/original": {
       "get": {
+        "description": "Serve the original source PDF uploaded for the document.",
         "operationId": "getOriginalDocumentPdf",
         "parameters": [
           {
@@ -5620,7 +5652,7 @@
     },
     "/api/v1/documents/{document_id}/selection/resolve": {
       "post": {
-        "description": "Resolve an EmbedPDF selection to OCR markdown sentence text.",
+        "description": "Resolve an EmbedPDF selection against current alignment shards.\n\nThe request uses zero-based page indices and PDF rectangles; the response\nexposes OCR markdown text, source offsets, statement context, and debug\nmetrics. Missing or stale shards become document-alignment API errors.",
         "operationId": "resolveDocumentSelection",
         "parameters": [
           {
@@ -5734,6 +5766,7 @@
     },
     "/api/v1/documents/{document_id}/statement-catalog": {
       "get": {
+        "description": "Return lightweight statement index entries for document navigation.",
         "operationId": "listDocumentStatementCatalog",
         "parameters": [
           {
@@ -5841,6 +5874,7 @@
     },
     "/api/v1/documents/{document_id}/statements/resume": {
       "post": {
+        "description": "Resume statement extraction from a failed or already-pending document.\n\nAlready-pending documents are returned without a second enqueue. When a\nworker dispatch is needed, pending state is committed before queuing and\ndispatch failures are translated to a service-unavailable API error.",
         "operationId": "resumeDocumentStatements",
         "parameters": [
           {
@@ -5971,6 +6005,7 @@
     },
     "/api/v1/documents/{document_id}/statements/{statement_index}": {
       "get": {
+        "description": "Return one statement with statement/proof text and source locations.",
         "operationId": "getDocumentStatementDetail",
         "parameters": [
           {
@@ -6919,6 +6954,7 @@
     },
     "/api/v1/projects/{project_id}": {
       "delete": {
+        "description": "Delete a project, its chats, and documents no other project references.",
         "operationId": "deleteProject",
         "parameters": [
           {
@@ -7237,6 +7273,41 @@
               "format": "uuid",
               "title": "Project Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offset"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
             }
           }
         ],
@@ -7658,6 +7729,7 @@
     },
     "/api/v1/projects/{project_id}/documents/link-existing": {
       "post": {
+        "description": "Attach existing documents without transferring document ownership.",
         "operationId": "linkExistingDocuments",
         "parameters": [
           {
@@ -7775,6 +7847,7 @@
     },
     "/api/v1/projects/{project_id}/documents/upload": {
       "post": {
+        "description": "Persist a project-linked upload and auto-enqueue OCR when configured.",
         "operationId": "uploadProjectDocument",
         "parameters": [
           {
@@ -7888,6 +7961,7 @@
     },
     "/api/v1/projects/{project_id}/documents/{document_id}": {
       "delete": {
+        "description": "Remove a project membership link while leaving the document record intact.",
         "operationId": "removeProjectDocument",
         "parameters": [
           {

@@ -63,7 +63,9 @@ test("initial workspace loader fetches explicit project documents and threads wi
         projectId,
         requestOptions,
       ) => {
-        calls.push(`threads:${apiUrl}:${projectId}:${requestOptions?.cache}`);
+        calls.push(
+          `threads:${apiUrl}:${projectId}:${requestOptions?.cache}:${requestOptions?.offset}:${requestOptions?.limit}`,
+        );
         return threads;
       },
     },
@@ -72,7 +74,7 @@ test("initial workspace loader fetches explicit project documents and threads wi
   assert.deepEqual(calls, [
     `projects:${DEFAULT_API_URL}:no-store`,
     `documents:${DEFAULT_API_URL}:project-2:no-store`,
-    `threads:${DEFAULT_API_URL}:project-2:no-store`,
+    `threads:${DEFAULT_API_URL}:project-2:no-store:0:51`,
   ]);
   assert.deepEqual(initialData, {
     activeProjectId: "project-2",

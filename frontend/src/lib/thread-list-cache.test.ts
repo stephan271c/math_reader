@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
 
 import type { ChatThread } from "@/lib/chat-types";
+import {
+  renderedProjectThreadsFromInfiniteData,
+  type ProjectThreadInfiniteData,
+} from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
@@ -27,11 +31,28 @@ function threadFixture(id: string, projectId = scope.projectId): ChatThread {
 test("upsertProjectThread places new and existing threads at the top", () => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const infiniteKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "folderPreview",
+  );
   const threadOne = threadFixture("thread-1");
   const threadTwo = threadFixture("thread-2");
+  const threadThree = threadFixture("thread-3");
   const threadOneUpdated = { ...threadOne, title: "Updated" };
+  const infiniteData: ProjectThreadInfiniteData = {
+    pageParams: [
+      { limit: 2, offset: 0, visibleCount: 1 },
+      { limit: 2, offset: 1, visibleCount: 1 },
+    ],
+    pages: [
+      [threadOne, threadTwo],
+      [threadTwo, threadThree],
+    ],
+  };
 
   queryClient.setQueryData(key, [threadOne, threadTwo]);
+  queryClient.setQueryData(infiniteKey, infiniteData);
 
   upsertProjectThread(queryClient, scope, threadOneUpdated);
 
@@ -39,6 +60,53 @@ test("upsertProjectThread places new and existing threads at the top", () => {
     threadOneUpdated,
     threadTwo,
   ]);
+  assert.deepEqual(queryClient.getQueryData(infiniteKey), {
+    ...infiniteData,
+    pages: [
+      [threadOneUpdated, threadTwo],
+      [threadTwo, threadThree],
+    ],
+  });
+});
+
+test("upsertProjectThread re-pages infinite cache when inserting a new top thread", () => {
+  const queryClient = new QueryClient();
+  const infiniteKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "folderPreview",
+  );
+  const cachedThreads = Array.from({ length: 16 }, (_, index) =>
+    threadFixture(`thread-${index}`),
+  );
+  const newThread = threadFixture("thread-new");
+  const infiniteData: ProjectThreadInfiniteData = {
+    pageParams: [
+      { limit: 6, offset: 0, visibleCount: 5 },
+      { limit: 11, offset: 5, visibleCount: 10 },
+    ],
+    pages: [cachedThreads.slice(0, 6), cachedThreads.slice(5, 16)],
+  };
+
+  queryClient.setQueryData(infiniteKey, infiniteData);
+
+  upsertProjectThread(queryClient, scope, newThread);
+
+  const updatedData =
+    queryClient.getQueryData<ProjectThreadInfiniteData>(infiniteKey);
+  assert.deepEqual(updatedData, {
+    ...infiniteData,
+    pages: [
+      [newThread, ...cachedThreads.slice(0, 5)],
+      cachedThreads.slice(4, 15),
+    ],
+  });
+  assert.deepEqual(
+    renderedProjectThreadsFromInfiniteData(updatedData).map(
+      (thread) => thread.id,
+    ),
+    ["thread-new", ...cachedThreads.slice(0, 14).map((thread) => thread.id)],
+  );
 });
 
 test("upsertProjectThread initializes missing cache entries", () => {
@@ -72,16 +140,34 @@ test("upsertProjectThread rejects cross-project thread boundaries", () => {
 test("removeProjectThread removes cached threads and preserves identity when unchanged", () => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(scope.apiUrl, scope.projectId);
+  const infiniteKey = queryKeys.projectThreadsInfinite(
+    scope.apiUrl,
+    scope.projectId,
+    "folderPreview",
+  );
   const threads = [threadFixture("thread-1"), threadFixture("thread-2")];
+  const infiniteData: ProjectThreadInfiniteData = {
+    pageParams: [
+      { limit: 2, offset: 0, visibleCount: 1 },
+      { limit: 2, offset: 1, visibleCount: 1 },
+    ],
+    pages: [[threads[0], threads[1]], [threads[0]]],
+  };
 
   queryClient.setQueryData(key, threads);
+  queryClient.setQueryData(infiniteKey, infiniteData);
   removeProjectThread(queryClient, scope, "missing");
 
   assert.equal(queryClient.getQueryData(key), threads);
+  assert.equal(queryClient.getQueryData(infiniteKey), infiniteData);
 
   removeProjectThread(queryClient, scope, "thread-1");
 
   assert.deepEqual(queryClient.getQueryData(key), [threads[1]]);
+  assert.deepEqual(queryClient.getQueryData(infiniteKey), {
+    ...infiniteData,
+    pages: [[threads[1]], []],
+  });
 });
 
 test("removeProjectThread leaves missing cache entries missing", () => {
@@ -97,7 +183,7 @@ test("removeProjectThread leaves missing cache entries missing", () => {
   );
 });
 
-test("invalidateProjectThreads targets the exact scoped key", async (t) => {
+test("invalidateProjectThreads targets the scoped query prefix", async (t) => {
   const queryClient = new QueryClient();
   const invalidations: unknown[] = [];
   t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
@@ -109,8 +195,7 @@ test("invalidateProjectThreads targets the exact scoped key", async (t) => {
 
   assert.deepEqual(invalidations, [
     {
-      exact: true,
-      queryKey: queryKeys.projectThreads(scope.apiUrl, scope.projectId),
+      queryKey: queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId),
     },
   ]);
 });

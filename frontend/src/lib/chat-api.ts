@@ -9,6 +9,7 @@ import type {
   ChatMessageRead,
   ChatRerunRequest,
   ChatRunRequest,
+  ListProjectChatThreadsData,
 } from "./api-client/types.gen";
 import {
   parseJsonEventStream,
@@ -33,6 +34,29 @@ import {
 export interface ChatUiMessageStream {
   messages: AsyncIterable<PdfChatMessage>;
   requestId?: string;
+}
+
+export type ProjectThreadListPagination = NonNullable<
+  ListProjectChatThreadsData["query"]
+>;
+
+export type ProjectThreadListRequestOptions = Pick<
+  RequestInit,
+  "cache" | "signal"
+> &
+  ProjectThreadListPagination;
+
+function projectThreadListQuery(
+  requestOptions: ProjectThreadListRequestOptions,
+): ProjectThreadListPagination | undefined {
+  const query: ProjectThreadListPagination = {};
+  if (requestOptions.offset !== undefined) {
+    query.offset = requestOptions.offset;
+  }
+  if (requestOptions.limit !== undefined) {
+    query.limit = requestOptions.limit;
+  }
+  return Object.keys(query).length > 0 ? query : undefined;
 }
 
 function toMessage(message: ChatMessageRead): PdfChatMessage {
@@ -70,14 +94,18 @@ function toMessage(message: ChatMessageRead): PdfChatMessage {
 export async function listProjectChatThreadsForApi(
   apiUrl: string,
   projectId: string,
-  requestOptions: Pick<RequestInit, "cache" | "signal"> = {},
+  requestOptions: ProjectThreadListRequestOptions = {},
 ): Promise<ChatThread[]> {
+  const { cache, signal } = requestOptions;
+  const query = projectThreadListQuery(requestOptions);
   try {
     return await listProjectChatThreads({
       baseUrl: apiUrl,
       path: { project_id: projectId },
+      ...(query ? { query } : {}),
+      ...(cache ? { cache } : {}),
+      ...(signal ? { signal } : {}),
       throwOnError: true,
-      ...requestOptions,
     });
   } catch (error) {
     throw toApiError(error, "Failed to load threads");

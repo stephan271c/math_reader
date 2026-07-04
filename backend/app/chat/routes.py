@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,11 +57,15 @@ STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
 )
 async def list_project_chat_threads(
     project_id: UUID,
+    offset: int | None = Query(default=None, ge=0),
+    limit: int | None = Query(default=None, ge=1, le=500),
     session: AsyncSession = Depends(get_session),
 ) -> list[ChatThreadRead]:
     await _require_project(session, project_id)
     thread_previews = await ChatRepository(session).list_project_thread_previews(
-        project_id
+        project_id,
+        offset=offset,
+        limit=limit,
     )
     return [
         _serialize_thread(thread, preview=thread.title) for thread in thread_previews

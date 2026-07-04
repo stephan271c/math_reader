@@ -2,8 +2,20 @@ export const queryKeys = {
   projects: (apiUrl: string) => ["backend", apiUrl, "projects"] as const,
   projectDocuments: (apiUrl: string, projectId: string) =>
     ["backend", apiUrl, "projects", projectId, "documents"] as const,
-  projectThreads: (apiUrl: string, projectId: string) =>
+  projectThreadsRoot: (apiUrl: string, projectId: string) =>
     ["backend", apiUrl, "projects", projectId, "threads"] as const,
+  projectThreads: (apiUrl: string, projectId: string) =>
+    queryKeys.projectThreadsRoot(apiUrl, projectId),
+  projectThreadsInfinite: (
+    apiUrl: string,
+    projectId: string,
+    profile: string,
+  ) =>
+    [
+      ...queryKeys.projectThreadsRoot(apiUrl, projectId),
+      "infinite",
+      profile,
+    ] as const,
   threadMessages: (apiUrl: string, threadId: string) =>
     ["backend", apiUrl, "threads", threadId, "messages"] as const,
   documentChatAnchorsRoot: (apiUrl: string) =>

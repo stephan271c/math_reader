@@ -70,9 +70,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   ]);
   queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
   queryClient.setQueryData(otherThreadMessagesKey, [{ id: "message-keep" }]);
-  queryClient.setQueryData(otherApiMessagesKey, [
-    { id: "message-other-api" },
-  ]);
+  queryClient.setQueryData(otherApiMessagesKey, [{ id: "message-other-api" }]);
 
   await deleteThreadWithCache({
     clearThreadId: () => {
@@ -128,8 +126,7 @@ test("deleteThreadWithCache invalidates only captured key on error", async (t) =
 
   assert.deepEqual(invalidations, [
     {
-      exact: true,
-      queryKey: queryKeys.projectThreads(request.apiUrl, request.projectId),
+      queryKey: queryKeys.projectThreadsRoot(request.apiUrl, request.projectId),
     },
   ]);
 });
@@ -169,7 +166,7 @@ test("deleteThreadWithCache does not clear a newer selected thread", async () =>
     deleteThread: () =>
       new Promise<void>((resolve) => {
         resolveDelete = resolve;
-    }),
+      }),
     getCurrentThreadId: () => currentThreadId,
     queryClient,
     request,
@@ -235,13 +232,12 @@ test("deleteThreadWithCache clears current route after successful delete even wh
   assert.equal(clearedThreadId, true);
   assert.deepEqual(invalidations, [
     {
-      exact: true,
-      queryKey: queryKeys.projectThreads(request.apiUrl, request.projectId),
+      queryKey: queryKeys.projectThreadsRoot(request.apiUrl, request.projectId),
     },
   ]);
 });
 
-test("deleteThreadWithCache swallows route clear failure without query fallback invalidation", async (t) => {
+test("deleteThreadWithCache swallows route clear failure after cache invalidation", async (t) => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
   const invalidations: unknown[] = [];
@@ -262,7 +258,11 @@ test("deleteThreadWithCache swallows route clear failure without query fallback 
   });
 
   assert.deepEqual(queryClient.getQueryData(key), []);
-  assert.deepEqual(invalidations, []);
+  assert.deepEqual(invalidations, [
+    {
+      queryKey: queryKeys.projectThreadsRoot(request.apiUrl, request.projectId),
+    },
+  ]);
 });
 
 test("deleteThreadWithCache patches captured cache without clearing route after scope changes", async () => {

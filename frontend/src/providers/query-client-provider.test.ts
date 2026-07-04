@@ -6,6 +6,7 @@ import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import { DEFAULT_API_URL } from "@/lib/chat-config";
 import type { ChatThread } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import { projectThreadInfiniteData } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
   initialWorkspaceSeedKey,
@@ -59,6 +60,14 @@ function initialWorkspaceData(
   };
 }
 
+function initialThreadHistoryKey(projectId = "project-1") {
+  return queryKeys.projectThreadsInfinite(
+    DEFAULT_API_URL,
+    projectId,
+    "selectedHistory",
+  );
+}
+
 test("seedInitialWorkspaceQueryData seeds projects and active project resources", () => {
   const queryClient = new QueryClient();
   const initialData = initialWorkspaceData();
@@ -76,10 +85,14 @@ test("seedInitialWorkspaceQueryData seeds projects and active project resources"
     initialData.projectDocuments,
   );
   assert.deepEqual(
+    queryClient.getQueryData(initialThreadHistoryKey()),
+    projectThreadInfiniteData("selectedHistory", initialData.threads ?? []),
+  );
+  assert.equal(
     queryClient.getQueryData(
       queryKeys.projectThreads(DEFAULT_API_URL, "project-1"),
     ),
-    initialData.threads,
+    undefined,
   );
   assert.equal(
     queryClient.getQueryData(
@@ -110,7 +123,7 @@ test("seedInitialWorkspaceQueryData keeps no-query initial data projects-only", 
     undefined,
   );
   assert.equal(
-    queryClient.getQueryData(queryKeys.projectThreads(DEFAULT_API_URL, "")),
+    queryClient.getQueryData(initialThreadHistoryKey("")),
     undefined,
   );
 });
@@ -131,6 +144,10 @@ test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () 
   const existingProjects = [projectFixture("project-existing")];
   const existingDocuments = [documentFixture("document-existing")];
   const existingThreads = [threadFixture("thread-existing", "project-1")];
+  const existingThreadData = projectThreadInfiniteData(
+    "selectedHistory",
+    existingThreads,
+  );
 
   queryClient.setQueryData(
     queryKeys.projects(DEFAULT_API_URL),
@@ -140,10 +157,7 @@ test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () 
     queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
     existingDocuments,
   );
-  queryClient.setQueryData(
-    queryKeys.projectThreads(DEFAULT_API_URL, "project-1"),
-    existingThreads,
-  );
+  queryClient.setQueryData(initialThreadHistoryKey(), existingThreadData);
 
   seedInitialWorkspaceQueryData(queryClient, initialWorkspaceData());
 
@@ -158,10 +172,8 @@ test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () 
     existingDocuments,
   );
   assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectThreads(DEFAULT_API_URL, "project-1"),
-    ),
-    existingThreads,
+    queryClient.getQueryData(initialThreadHistoryKey()),
+    existingThreadData,
   );
 });
 

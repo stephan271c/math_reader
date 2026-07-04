@@ -47,6 +47,7 @@ export async function deleteThreadWithCache({
 
   try {
     removeDeletedThreadFromCache(queryClient, request);
+    await invalidateProjectThreads(queryClient, scope);
   } catch {
     try {
       await invalidateProjectThreads(queryClient, scope);

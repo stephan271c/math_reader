@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ThreadsHeader } from "@/sections/navigation/sidebar-mode-header";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
@@ -10,7 +10,7 @@ import {
 } from "@/sections/navigation/thread-list";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useProjectThreads } from "@/hooks/use-server-state";
+import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { threadPreview } from "@/lib/thread-preview";
 import { useActiveProject } from "@/hooks/use-active-project";
 
@@ -36,10 +36,16 @@ export function ThreadNavigationPane({
 }: ThreadNavigationPaneProps) {
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const loadMoreMarkerRef = useRef<HTMLDivElement>(null);
   const { apiUrl, setThreadId, threadId } = useWorkspaceRouteState();
   const { activeProjectId: projectId } = useActiveProject();
-  const threadsQuery = useProjectThreads(apiUrl, projectId);
-  const threads = useMemo(() => threadsQuery.data ?? [], [threadsQuery.data]);
+  const threadsQuery = useProjectThreadsInfinite(
+    apiUrl,
+    projectId,
+    "selectedHistory",
+  );
+  const threads = useMemo(() => threadsQuery.threads, [threadsQuery.threads]);
   const { deleteThread, deletingThreadId } = useThreadDelete({
     apiUrl,
     clearActiveThreadId: () => setThreadId(null),
@@ -62,6 +68,30 @@ export function ThreadNavigationPane({
     [threads],
   );
 
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    const target = loadMoreMarkerRef.current;
+    if (
+      !root ||
+      !target ||
+      !threadsQuery.hasMore ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          threadsQuery.loadMore();
+        }
+      },
+      { root, rootMargin: "120px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [threadsQuery.hasMore, threadsQuery.loadMore]);
+
   const handleDeleteThread = async () => {
     if (!visibleThreadPendingDelete || deletingThreadId) return;
     try {
@@ -79,11 +109,14 @@ export function ThreadNavigationPane({
         onShowProjects={onShowProjects}
       />
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div
+        ref={scrollContainerRef}
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+      >
         <ThreadList
           activeThreadId={threadId}
           deletingThreadId={deletingThreadId}
-          loading={threadsQuery.isLoading}
+          loading={threadsQuery.isLoadingInitial}
           threads={threadItems}
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
@@ -100,6 +133,7 @@ export function ThreadNavigationPane({
             onNavigate?.();
           }}
         />
+        <div ref={loadMoreMarkerRef} aria-hidden="true" className="h-1" />
       </div>
 
       <ThreadDeleteDialog

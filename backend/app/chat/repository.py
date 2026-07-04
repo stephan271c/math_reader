@@ -93,12 +93,23 @@ class ChatRepository:
         await self.session.refresh(thread)
         return thread
 
-    async def list_project_thread_previews(self, project_id: UUID) -> list[ChatThread]:
-        result = await self.session.scalars(
+    async def list_project_thread_previews(
+        self,
+        project_id: UUID,
+        *,
+        offset: int | None = None,
+        limit: int | None = None,
+    ) -> list[ChatThread]:
+        statement = (
             select(ChatThread)
             .where(ChatThread.project_id == project_id)
             .order_by(ChatThread.updated_at.desc())
         )
+        if offset is not None:
+            statement = statement.offset(offset)
+        if limit is not None:
+            statement = statement.limit(limit)
+        result = await self.session.scalars(statement)
         return list(result.all())
 
     async def get_thread(self, thread_id: UUID) -> ChatThread | None:

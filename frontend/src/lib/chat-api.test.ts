@@ -6,6 +6,7 @@ import {
   deleteProjectChatThreadForApi,
   editChatMessage,
   listChatThreadMessagesForApi,
+  listProjectChatThreadsForApi,
   readChatSse,
   rerunChatMessage,
   streamChatRun,
@@ -434,6 +435,43 @@ test("listChatThreadMessagesForApi wires decoded persisted ui parts into message
           ? messages[1].parts[5].text
           : "",
         "Private note",
+      );
+    },
+  );
+});
+
+test("listProjectChatThreadsForApi passes pagination query params", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return new Response(
+        JSON.stringify([
+          {
+            id: "thread-1",
+            project_id: "project-1",
+            title: "Thread 1",
+            preview: "Thread 1",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ]),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+    async () => {
+      const threads = await listProjectChatThreadsForApi(
+        "http://api.test",
+        "project-1",
+        { limit: 11, offset: 5 },
+      );
+
+      assert.equal(threads[0]?.id, "thread-1");
+      assert.equal(
+        calls[0].url,
+        `http://api.test${buildApiPath(apiRoutes.listProjectChatThreads, {
+          project_id: "project-1",
+        })}?offset=5&limit=11`,
       );
     },
   );

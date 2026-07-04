@@ -6,6 +6,8 @@ export type ClientOptions = {
 
 /**
  * ActiveSelectionExpansionRequest
+ *
+ * Statement-expansion metadata attached to a user text selection.
  */
 export type ActiveSelectionExpansionRequest = {
     expanded_offsets: SelectionOffsetRange;
@@ -26,6 +28,8 @@ export type ActiveSelectionExpansionRequest = {
 
 /**
  * ActiveSelectionPageRequest
+ *
+ * Selection rectangles grouped by zero-based PDF page index.
  */
 export type ActiveSelectionPageRequest = {
     /**
@@ -62,6 +66,8 @@ export type ActiveSelectionRectRequest = {
 
 /**
  * ActiveSelectionRequest
+ *
+ * Client selection payload carried into chat context generation.
  */
 export type ActiveSelectionRequest = {
     debug_metrics?: SelectionDebugMetrics | null;
@@ -191,6 +197,8 @@ export type ChatEditRequest = {
 
 /**
  * ChatMessageRead
+ *
+ * Public message shape; generated context rows are filtered by routes.
  */
 export type ChatMessageRead = {
     /**
@@ -224,6 +232,8 @@ export type ChatMessageRead = {
 
 /**
  * ChatMessageRole
+ *
+ * Message roles that distinguish visible history from context sidecars.
  */
 export type ChatMessageRole = 'context' | 'human' | 'ai';
 
@@ -359,6 +369,8 @@ export type ChatThreadUpdate = {
 
 /**
  * CurrentPdfPageInput
+ *
+ * Client-reported reading position using zero-based index and one-based label.
  */
 export type CurrentPdfPageInput = {
     /**
@@ -377,6 +389,8 @@ export type CurrentPdfPageInput = {
 
 /**
  * DocumentAnnotationMetadata
+ *
+ * Revision metadata for the mutable annotated PDF copy.
  */
 export type DocumentAnnotationMetadata = {
     /**
@@ -399,6 +413,8 @@ export type DocumentAnnotationMetadata = {
 
 /**
  * DocumentChatAnchorCreate
+ *
+ * Create payload for preserving a chat selection against a document.
  */
 export type DocumentChatAnchorCreate = {
     /**
@@ -426,6 +442,8 @@ export type DocumentChatAnchorCreate = {
 
 /**
  * DocumentChatAnchorPageCreate
+ *
+ * Selection geometry persisted with a chat anchor for one PDF page.
  */
 export type DocumentChatAnchorPageCreate = {
     /**
@@ -440,6 +458,8 @@ export type DocumentChatAnchorPageCreate = {
 
 /**
  * DocumentChatAnchorRead
+ *
+ * Persisted chat anchor rehydrated with selection geometry and source offsets.
  */
 export type DocumentChatAnchorRead = {
     /**
@@ -483,6 +503,11 @@ export type DocumentChatAnchorRead = {
 
 /**
  * DocumentProcessingProgress
+ *
+ * User-facing progress snapshot for one active pipeline phase.
+ *
+ * ``total=None`` means the worker has not discovered the final amount of work
+ * yet.
  */
 export type DocumentProcessingProgress = {
     /**
@@ -509,6 +534,8 @@ export type DocumentProcessingProgress = {
 
 /**
  * DocumentRead
+ *
+ * Document list/detail response with validated transient progress data.
  */
 export type DocumentRead = {
     /**
@@ -587,6 +614,8 @@ export type DocumentStatementCatalogItem = {
 
 /**
  * DocumentStatementDetailRead
+ *
+ * Full statement payload including statement/proof provenance geometry.
  */
 export type DocumentStatementDetailRead = {
     /**
@@ -681,11 +710,18 @@ export type DocumentStatementDetailRead = {
 
 /**
  * DocumentStatus
+ *
+ * Persisted document pipeline state exposed through the API.
+ *
+ * These string values are stored in the database, so renames are compatibility
+ * changes rather than local refactors.
  */
 export type DocumentStatus = 'uploaded' | 'ocr_pending' | 'ocr_ready' | 'statements_pending' | 'statements_ready' | 'indexing_pending' | 'chunks_pending' | 'indexed' | 'failed' | 'statement_failed' | 'indexing_failed';
 
 /**
  * ErrorBody
+ *
+ * Stable payload nested under the top-level API error envelope.
  */
 export type ErrorBody = {
     /**
@@ -710,6 +746,8 @@ export type ErrorBody = {
 
 /**
  * ErrorResponse
+ *
+ * Top-level API error envelope returned by exception handlers.
  */
 export type ErrorResponse = {
     error: ErrorBody;
@@ -747,6 +785,8 @@ export type ExtractionPipelineConfig = {
 
 /**
  * LineRegion
+ *
+ * API line-region payload resolved by geometry or line identity.
  */
 export type LineRegion = {
     /**
@@ -778,6 +818,8 @@ export type LineRegion = {
 
 /**
  * LinkExistingDocumentsRequest
+ *
+ * Request to add project memberships for documents that already exist.
  */
 export type LinkExistingDocumentsRequest = {
     /**
@@ -1037,6 +1079,8 @@ export type ObservabilityTimelineSummary = {
 
 /**
  * PdfRegion
+ *
+ * API region payload in PDF coordinate space for a zero-based page.
  */
 export type PdfRegion = {
     /**
@@ -1090,6 +1134,8 @@ export type ProjectUpdate = {
 
 /**
  * ResolvedSelectionResponse
+ *
+ * Selection resolution result with text, geometry, provenance, and metrics.
  */
 export type ResolvedSelectionResponse = {
     debug_metrics?: SelectionDebugMetrics | null;
@@ -1143,6 +1189,11 @@ export type ResolvedSelectionResponse = {
 
 /**
  * SelectionDebugMetrics
+ *
+ * Optional diagnostics for selection resolution and statement expansion.
+ *
+ * Page and statement index lists use the same zero-based conventions as the
+ * resolved selection payload; malformed telemetry fields are dropped.
  */
 export type SelectionDebugMetrics = {
     /**
@@ -1233,6 +1284,8 @@ export type SelectionExpansion = {
 
 /**
  * SelectionMarkdownLocation
+ *
+ * Markdown citation span with one-based lines and zero-based half-open offsets.
  */
 export type SelectionMarkdownLocation = {
     /**
@@ -1255,6 +1308,8 @@ export type SelectionMarkdownLocation = {
 
 /**
  * SelectionMarkdownLocationInput
+ *
+ * One-indexed markdown lines plus zero-based source offsets.
  */
 export type SelectionMarkdownLocationInput = {
     /**
@@ -1277,6 +1332,8 @@ export type SelectionMarkdownLocationInput = {
 
 /**
  * SelectionOffsetRange
+ *
+ * Nullable pair of zero-based half-open offsets for resolved source text.
  */
 export type SelectionOffsetRange = {
     /**
@@ -1291,6 +1348,8 @@ export type SelectionOffsetRange = {
 
 /**
  * SelectionPageRead
+ *
+ * Resolved selection rectangles grouped by zero-based PDF page.
  */
 export type SelectionPageRead = {
     /**
@@ -1327,6 +1386,8 @@ export type SelectionRectRead = {
 
 /**
  * SelectionResolvePageRequest
+ *
+ * Client selection rectangles for one zero-based PDF page.
  */
 export type SelectionResolvePageRequest = {
     /**
@@ -1475,6 +1536,8 @@ export type SelectionStatementInput = {
 
 /**
  * StrictSelectionRect
+ *
+ * Client selection rectangle with finite, positive-area PDF coordinates.
  */
 export type StrictSelectionRect = {
     /**
@@ -3647,7 +3710,16 @@ export type ListProjectChatThreadsData = {
          */
         project_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Offset
+         */
+        offset?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number | null;
+    };
     url: '/api/v1/projects/{project_id}/chat/threads';
 };
 

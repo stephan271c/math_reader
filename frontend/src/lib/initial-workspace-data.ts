@@ -5,8 +5,12 @@ import {
   type ProjectRead,
 } from "@/lib/backend-api";
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
-import { listProjectChatThreadsForApi } from "@/lib/chat-api";
+import {
+  listProjectChatThreadsForApi,
+  type ProjectThreadListRequestOptions,
+} from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
+import { PROJECT_THREAD_PAGINATION_PROFILES } from "@/lib/project-thread-pagination";
 import { normalizeActiveProjectId } from "@/lib/projects";
 
 export type WorkspaceSearchParams = Record<
@@ -38,7 +42,7 @@ interface InitialWorkspaceLoaders {
   listProjectChatThreadsForApi: (
     apiUrl: string,
     projectId: string,
-    requestOptions?: ApiRequestOptions,
+    requestOptions?: ProjectThreadListRequestOptions,
   ) => Promise<ChatThread[]>;
   listProjectDocuments: (
     apiUrl: string,
@@ -58,6 +62,11 @@ const defaultLoaders: InitialWorkspaceLoaders = {
 };
 
 const noStoreRequestOptions = { cache: "no-store" as const };
+const initialThreadHistoryPageRequest = {
+  ...noStoreRequestOptions,
+  limit: PROJECT_THREAD_PAGINATION_PROFILES.selectedHistory.initialLimit,
+  offset: 0,
+} as const;
 const serverApiUrlAllowlistEnv = "INITIAL_WORKSPACE_API_URL_ALLOWLIST";
 
 function firstSearchParamValue(value: string | string[] | undefined): string {
@@ -167,7 +176,7 @@ export async function loadInitialWorkspaceData(
       loaders.listProjectChatThreadsForApi(
         request.apiUrl,
         activeProjectId,
-        noStoreRequestOptions,
+        initialThreadHistoryPageRequest,
       ),
     ),
   ]);

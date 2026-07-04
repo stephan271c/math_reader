@@ -139,6 +139,12 @@ export const deleteDocumentChatAnchor = <ThrowOnError extends boolean = false>(o
 
 /**
  * Retry Document Ocr
+ *
+ * Move a saved document back to OCR pending and dispatch a worker retry.
+ *
+ * The pending state is committed before dispatch because OCR workers read
+ * artifacts through a separate session; dispatch failures are recorded on the
+ * document and translated to a service-unavailable API error.
  */
 export const retryDocumentOcr = <ThrowOnError extends boolean = false>(options: Options<RetryDocumentOcrData, ThrowOnError>) => (options.client ?? client).post<RetryDocumentOcrResponses, RetryDocumentOcrErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -152,6 +158,8 @@ export const retryDocumentOcr = <ThrowOnError extends boolean = false>(options: 
 
 /**
  * Get Document Pdf
+ *
+ * Serve the current PDF, preferring annotated bytes over source bytes.
  */
 export const getDocumentPdf = <ThrowOnError extends boolean = false>(options: Options<GetDocumentPdfData, ThrowOnError>) => (options.client ?? client).get<GetDocumentPdfResponses, GetDocumentPdfErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -161,6 +169,8 @@ export const getDocumentPdf = <ThrowOnError extends boolean = false>(options: Op
 
 /**
  * Reset Annotated Document Pdf
+ *
+ * Remove annotated bytes and return the document's annotation metadata.
  */
 export const resetAnnotatedDocumentPdf = <ThrowOnError extends boolean = false>(options: Options<ResetAnnotatedDocumentPdfData, ThrowOnError>) => (options.client ?? client).delete<ResetAnnotatedDocumentPdfResponses, ResetAnnotatedDocumentPdfErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -170,6 +180,8 @@ export const resetAnnotatedDocumentPdf = <ThrowOnError extends boolean = false>(
 
 /**
  * Save Annotated Document Pdf
+ *
+ * Validate and store annotated PDF bytes without replacing the source PDF.
  */
 export const saveAnnotatedDocumentPdf = <ThrowOnError extends boolean = false>(options: Options<SaveAnnotatedDocumentPdfData, ThrowOnError>) => (options.client ?? client).put<SaveAnnotatedDocumentPdfResponses, SaveAnnotatedDocumentPdfErrors, ThrowOnError, 'data'>({
     ...formDataBodySerializer,
@@ -184,6 +196,8 @@ export const saveAnnotatedDocumentPdf = <ThrowOnError extends boolean = false>(o
 
 /**
  * Get Original Document Pdf
+ *
+ * Serve the original source PDF uploaded for the document.
  */
 export const getOriginalDocumentPdf = <ThrowOnError extends boolean = false>(options: Options<GetOriginalDocumentPdfData, ThrowOnError>) => (options.client ?? client).get<GetOriginalDocumentPdfResponses, GetOriginalDocumentPdfErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -194,7 +208,11 @@ export const getOriginalDocumentPdf = <ThrowOnError extends boolean = false>(opt
 /**
  * Resolve Document Selection
  *
- * Resolve an EmbedPDF selection to OCR markdown sentence text.
+ * Resolve an EmbedPDF selection against current alignment shards.
+ *
+ * The request uses zero-based page indices and PDF rectangles; the response
+ * exposes OCR markdown text, source offsets, statement context, and debug
+ * metrics. Missing or stale shards become document-alignment API errors.
  */
 export const resolveDocumentSelection = <ThrowOnError extends boolean = false>(options: Options<ResolveDocumentSelectionData, ThrowOnError>) => (options.client ?? client).post<ResolveDocumentSelectionResponses, ResolveDocumentSelectionErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -208,6 +226,8 @@ export const resolveDocumentSelection = <ThrowOnError extends boolean = false>(o
 
 /**
  * List Document Statement Catalog
+ *
+ * Return lightweight statement index entries for document navigation.
  */
 export const listDocumentStatementCatalog = <ThrowOnError extends boolean = false>(options: Options<ListDocumentStatementCatalogData, ThrowOnError>) => (options.client ?? client).get<ListDocumentStatementCatalogResponses, ListDocumentStatementCatalogErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -217,6 +237,12 @@ export const listDocumentStatementCatalog = <ThrowOnError extends boolean = fals
 
 /**
  * Resume Document Statements
+ *
+ * Resume statement extraction from a failed or already-pending document.
+ *
+ * Already-pending documents are returned without a second enqueue. When a
+ * worker dispatch is needed, pending state is committed before queuing and
+ * dispatch failures are translated to a service-unavailable API error.
  */
 export const resumeDocumentStatements = <ThrowOnError extends boolean = false>(options: Options<ResumeDocumentStatementsData, ThrowOnError>) => (options.client ?? client).post<ResumeDocumentStatementsResponses, ResumeDocumentStatementsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -230,6 +256,8 @@ export const resumeDocumentStatements = <ThrowOnError extends boolean = false>(o
 
 /**
  * Get Document Statement Detail
+ *
+ * Return one statement with statement/proof text and source locations.
  */
 export const getDocumentStatementDetail = <ThrowOnError extends boolean = false>(options: Options<GetDocumentStatementDetailData, ThrowOnError>) => (options.client ?? client).get<GetDocumentStatementDetailResponses, GetDocumentStatementDetailErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -279,6 +307,8 @@ export const createProject = <ThrowOnError extends boolean = false>(options: Opt
 
 /**
  * Delete Project
+ *
+ * Delete a project, its chats, and documents no other project references.
  */
 export const deleteProject = <ThrowOnError extends boolean = false>(options: Options<DeleteProjectData, ThrowOnError>) => (options.client ?? client).delete<DeleteProjectResponses, DeleteProjectErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -350,6 +380,8 @@ export const listProjectDocuments = <ThrowOnError extends boolean = false>(optio
 
 /**
  * Link Existing Documents
+ *
+ * Attach existing documents without transferring document ownership.
  */
 export const linkExistingDocuments = <ThrowOnError extends boolean = false>(options: Options<LinkExistingDocumentsData, ThrowOnError>) => (options.client ?? client).post<LinkExistingDocumentsResponses, LinkExistingDocumentsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
@@ -363,6 +395,8 @@ export const linkExistingDocuments = <ThrowOnError extends boolean = false>(opti
 
 /**
  * Upload Project Document
+ *
+ * Persist a project-linked upload and auto-enqueue OCR when configured.
  */
 export const uploadProjectDocument = <ThrowOnError extends boolean = false>(options: Options<UploadProjectDocumentData, ThrowOnError>) => (options.client ?? client).post<UploadProjectDocumentResponses, UploadProjectDocumentErrors, ThrowOnError, 'data'>({
     ...formDataBodySerializer,
@@ -377,6 +411,8 @@ export const uploadProjectDocument = <ThrowOnError extends boolean = false>(opti
 
 /**
  * Remove Project Document
+ *
+ * Remove a project membership link while leaving the document record intact.
  */
 export const removeProjectDocument = <ThrowOnError extends boolean = false>(options: Options<RemoveProjectDocumentData, ThrowOnError>) => (options.client ?? client).delete<RemoveProjectDocumentResponses, RemoveProjectDocumentErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
