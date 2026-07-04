@@ -48,6 +48,8 @@ export interface ProjectActions {
   refreshProjectDocuments: (projectIdOverride?: string) => void;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   selectProject: (projectId: string) => Promise<void>;
+  selectProjectForNewThread: (projectId: string) => Promise<void>;
+  selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
 }
 
 export function useProjectActions({
@@ -151,6 +153,8 @@ export function useProjectActions({
       refreshProjectDocuments: mutations.refreshProjectDocuments,
       renameProject: mutations.renameProject,
       selectProject: routeActions.selectProject,
+      selectProjectForNewThread: routeActions.selectProjectForNewThread,
+      selectProjectThread: routeActions.selectProjectThread,
     }),
     [
       createProject,
@@ -162,6 +166,8 @@ export function useProjectActions({
       mutations.refreshProjectDocuments,
       mutations.renameProject,
       routeActions.selectProject,
+      routeActions.selectProjectForNewThread,
+      routeActions.selectProjectThread,
     ],
   );
 }

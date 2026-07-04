@@ -33,6 +33,7 @@ import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
+import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { useThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 
@@ -41,7 +42,9 @@ const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
-  onStartNewChatCommandChange: (command: (() => void) | null) => void;
+  onStartNewChatCommandChange: (
+    command: ((options?: StartNewChatOptions) => void) | null,
+  ) => void;
 }
 
 export function ChatPanel({
@@ -83,9 +86,12 @@ export function ChatPanel({
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
   const startNewChatRef = useLatestRef(chatActions.startNewChat);
-  const startNewChatCommand = useCallback(() => {
-    startNewChatRef.current();
+  const startNewChatCommand = useCallback((options?: StartNewChatOptions) => {
+    startNewChatRef.current(options);
   }, [startNewChatRef]);
+  const handleHeaderNewThread = useCallback(() => {
+    startNewChatCommand();
+  }, [startNewChatCommand]);
   const lastError = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -215,7 +221,7 @@ export function ChatPanel({
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
-      <ChatHeader onNewThread={startNewChatCommand} />
+      <ChatHeader onNewThread={handleHeaderNewThread} />
 
       <MessageList
         chatStarted={chatStarted}

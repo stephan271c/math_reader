@@ -118,6 +118,62 @@ test("selectProject clears project-scoped route params and writes workspace pref
   }
 });
 
+test("selectProjectForNewThread preserves document route params by omission", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const harness = renderProjectRouteActionsHarness("http://api.test");
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.selectProjectForNewThread("project-2");
+    });
+
+    assert.deepEqual(harness.routeUpdates, [
+      {
+        projectId: "project-2",
+        threadId: null,
+      },
+    ]);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-2",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("selectProjectThread writes project and thread together without clearing documents", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const harness = renderProjectRouteActionsHarness("http://api.test");
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.selectProjectThread("project-2", "thread-2");
+    });
+
+    assert.deepEqual(harness.routeUpdates, [
+      {
+        projectId: "project-2",
+        threadId: "thread-2",
+      },
+    ]);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-2",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
 test("selectProjectForVisibleScope applies only to the captured visible project scope", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.test";

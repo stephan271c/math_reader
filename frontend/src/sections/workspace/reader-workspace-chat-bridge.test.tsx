@@ -106,7 +106,9 @@ test("workspace wires the chat-owned New Chat command to header and sidebar entr
     </ChatPanelHarness>,
   );
 
-  const sidebarNewThreadButton = await view.findByTitle("New Thread");
+  const sidebarNewThreadButton = await view.findByRole("button", {
+    name: "New thread in project-1",
+  });
   await waitFor(() => {
     assert.equal(sidebarNewThreadButton.hasAttribute("disabled"), false);
   });

@@ -110,6 +110,68 @@ test("createProject can preserve no-thread draft workspace by skipping route sel
   }
 });
 
+test("selectProjectForNewThread preserves document route params by omission", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-1",
+    apiUrl: "http://api.test",
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.selectProjectForNewThread("project-2");
+    });
+
+    assert.deepEqual(harness.routeUpdates, [
+      {
+        projectId: "project-2",
+        threadId: null,
+      },
+    ]);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-2",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("selectProjectThread writes project and thread in one route update", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-1",
+    apiUrl: "http://api.test",
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    await act(async () => {
+      await harness.controls.selectProjectThread("project-2", "thread-2");
+    });
+
+    assert.deepEqual(harness.routeUpdates, [
+      {
+        projectId: "project-2",
+        threadId: "thread-2",
+      },
+    ]);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-2",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
 test("ensureProjectByName composes creation with the stale route guard", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrlA = "http://api-a.test";

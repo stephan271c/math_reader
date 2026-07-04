@@ -2,29 +2,38 @@
 
 import { useState } from "react";
 
-import { ProjectDocumentsPane } from "@/sections/navigation/ProjectDocumentsPane";
-import { ThreadNavigationPane } from "@/sections/navigation/ThreadNavigationPane";
+import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
+import { ProjectFolderSidebar } from "@/sections/navigation/ProjectFolderSidebar";
+import {
+  SelectedProjectNavigationPane,
+  type SelectedProjectDetailTab,
+} from "@/sections/navigation/SelectedProjectNavigationPane";
 
-type SidebarMode = "threads" | "projects";
+type SidebarView = "projects" | "project-detail";
+type StartNewThreadCommand = (options?: StartNewChatOptions) => void;
 
 export function NavigationSidebar(props: {
-  onNavigate?: () => void;
-  onNewThread: (() => void) | null;
+  onNewThread: StartNewThreadCommand | null;
 }) {
-  const [mode, setMode] = useState<SidebarMode>("threads");
+  const [sidebarView, setSidebarView] = useState<SidebarView>("projects");
+  const [selectedProjectDetailTab, setSelectedProjectDetailTab] =
+    useState<SelectedProjectDetailTab>(null);
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-white/90">
-      {mode === "threads" ? (
-        <ThreadNavigationPane
-          onNavigate={props.onNavigate}
+      {sidebarView === "projects" ? (
+        <ProjectFolderSidebar
           onNewThread={props.onNewThread}
-          onShowProjects={() => setMode("projects")}
+          onOpenProjectDetail={(tab) => {
+            setSelectedProjectDetailTab(tab);
+            setSidebarView("project-detail");
+          }}
         />
       ) : (
-        <ProjectDocumentsPane
-          onNavigate={props.onNavigate}
-          onShowThreads={() => setMode("threads")}
+        <SelectedProjectNavigationPane
+          selectedTab={selectedProjectDetailTab}
+          onBack={() => setSidebarView("projects")}
+          onSelectedTabChange={setSelectedProjectDetailTab}
         />
       )}
     </div>

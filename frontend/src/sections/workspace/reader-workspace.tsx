@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
+import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
@@ -45,7 +46,7 @@ function PdfViewerCenterLoading() {
   );
 }
 
-type StartNewChatCommand = () => void;
+type StartNewChatCommand = (options?: StartNewChatOptions) => void;
 type CaptureWorkspaceState = () => ChatThreadWorkspaceStateUpdateForApi | null;
 
 export function ReaderWorkspace() {

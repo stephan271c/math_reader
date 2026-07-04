@@ -2,17 +2,16 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ThreadsHeader } from "@/sections/navigation/sidebar-mode-header";
+import { useActiveProject } from "@/hooks/use-active-project";
+import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { threadPreview } from "@/lib/thread-preview";
+import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
 import {
   ThreadList,
   type ThreadListItem,
 } from "@/sections/navigation/thread-list";
-import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
-import { threadPreview } from "@/lib/thread-preview";
-import { useActiveProject } from "@/hooks/use-active-project";
 
 type PendingThreadDelete = {
   scope: {
@@ -23,29 +22,29 @@ type PendingThreadDelete = {
   thread: ThreadListItem;
 };
 
-interface ThreadNavigationPaneProps {
-  onNavigate?: () => void;
-  onNewThread: (() => void) | null;
-  onShowProjects: () => void;
-}
-
-export function ThreadNavigationPane({
-  onNavigate,
-  onNewThread,
-  onShowProjects,
-}: ThreadNavigationPaneProps) {
+export function ProjectThreadHistory({
+  className = "min-h-0 flex-1 overflow-y-auto px-3 py-3",
+  onSelectThread,
+}: {
+  className?: string;
+  onSelectThread?: (threadId: string) => Promise<unknown> | unknown;
+}) {
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const loadMoreMarkerRef = useRef<HTMLDivElement>(null);
   const { apiUrl, setThreadId, threadId } = useWorkspaceRouteState();
   const { activeProjectId: projectId } = useActiveProject();
-  const threadsQuery = useProjectThreadsInfinite(
+  const {
+    hasMore,
+    isLoadingInitial,
+    loadMore,
+    threads,
+  } = useProjectThreadsInfinite(
     apiUrl,
     projectId,
     "selectedHistory",
   );
-  const threads = useMemo(() => threadsQuery.threads, [threadsQuery.threads]);
   const { deleteThread, deletingThreadId } = useThreadDelete({
     apiUrl,
     clearActiveThreadId: () => setThreadId(null),
@@ -74,7 +73,7 @@ export function ThreadNavigationPane({
     if (
       !root ||
       !target ||
-      !threadsQuery.hasMore ||
+      !hasMore ||
       typeof IntersectionObserver === "undefined"
     ) {
       return;
@@ -83,14 +82,14 @@ export function ThreadNavigationPane({
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          threadsQuery.loadMore();
+          loadMore();
         }
       },
       { root, rootMargin: "120px 0px" },
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [threadsQuery.hasMore, threadsQuery.loadMore]);
+  }, [hasMore, loadMore]);
 
   const handleDeleteThread = async () => {
     if (!visibleThreadPendingDelete || deletingThreadId) return;
@@ -104,19 +103,11 @@ export function ThreadNavigationPane({
 
   return (
     <>
-      <ThreadsHeader
-        onNewThread={onNewThread}
-        onShowProjects={onShowProjects}
-      />
-
-      <div
-        ref={scrollContainerRef}
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-      >
+      <div ref={scrollContainerRef} className={className}>
         <ThreadList
           activeThreadId={threadId}
           deletingThreadId={deletingThreadId}
-          loading={threadsQuery.isLoadingInitial}
+          loading={isLoadingInitial}
           threads={threadItems}
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
@@ -129,8 +120,11 @@ export function ThreadNavigationPane({
             })
           }
           onSelectThread={(nextThreadId) => {
-            setThreadId(nextThreadId);
-            onNavigate?.();
+            if (onSelectThread) {
+              void onSelectThread(nextThreadId);
+            } else {
+              void setThreadId(nextThreadId);
+            }
           }}
         />
         <div ref={loadMoreMarkerRef} aria-hidden="true" className="h-1" />

@@ -29,10 +29,12 @@ export interface ProjectRouteActions {
     visibleProjectIdAtRequest: string;
   }) => Promise<void>;
   selectProject: (projectId: string) => Promise<void>;
+  selectProjectForNewThread: (projectId: string) => Promise<void>;
   selectProjectForVisibleScope: (
     projectId: string,
     requestScope: VisibleProjectScope,
   ) => Promise<void>;
+  selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
 }
 
 export function useProjectRouteActions({
@@ -54,6 +56,30 @@ export function useProjectRouteActions({
         documentIds: null,
         projectId: nextProjectId || null,
         threadId: null,
+      });
+      setWorkspaceActiveProjectId(nextProjectId || null);
+      await routeUpdate;
+    },
+    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
+  );
+
+  const selectProjectForNewThread = useCallback(
+    async (nextProjectId: string) => {
+      const routeUpdate = setProjectScopedRouteState({
+        projectId: nextProjectId || null,
+        threadId: null,
+      });
+      setWorkspaceActiveProjectId(nextProjectId || null);
+      await routeUpdate;
+    },
+    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
+  );
+
+  const selectProjectThread = useCallback(
+    async (nextProjectId: string, nextThreadId: string) => {
+      const routeUpdate = setProjectScopedRouteState({
+        projectId: nextProjectId || null,
+        threadId: nextThreadId || null,
       });
       setWorkspaceActiveProjectId(nextProjectId || null);
       await routeUpdate;
@@ -141,12 +167,16 @@ export function useProjectRouteActions({
     () => ({
       applyProjectDeleteRouteFallback,
       selectProject,
+      selectProjectForNewThread,
       selectProjectForVisibleScope,
+      selectProjectThread,
     }),
     [
       applyProjectDeleteRouteFallback,
       selectProject,
+      selectProjectForNewThread,
       selectProjectForVisibleScope,
+      selectProjectThread,
     ],
   );
 }

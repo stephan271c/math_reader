@@ -249,7 +249,7 @@ function installReactInputEventFallbacks() {
   const prototype = window.HTMLElement.prototype;
 
   // React 19's input value-change polyfill calls these IE-era methods during
-  // jsdom focus/input paths; project-switcher.test.ts exercises that contract.
+  // jsdom focus/input paths; navigation-sidebar.test.ts exercises that contract.
   if (!("attachEvent" in prototype)) {
     defineOwnedProperty(prototype, "attachEvent", {
       value: noopAttachEvent,
