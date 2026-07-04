@@ -23,6 +23,7 @@ import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
+import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
@@ -111,12 +112,14 @@ function SidebarHarness({
   onNewChatCommand,
   onUrlUpdate,
   routeBackedNewChatCommand = false,
+  withOverlayPortalContainer = false,
 }: {
   initialData: InitialWorkspaceData;
   initialSearchParams: string;
   onNewChatCommand?: (options?: StartNewChatOptions) => void;
   onUrlUpdate: (event: UrlUpdateEvent) => void;
   routeBackedNewChatCommand?: boolean;
+  withOverlayPortalContainer?: boolean;
 }) {
   const [queryClient] = useState(() => {
     const client = new QueryClient({
@@ -131,6 +134,8 @@ function SidebarHarness({
   const [searchParams, setSearchParams] = useState(
     () => new URLSearchParams(initialSearchParams),
   );
+  const [overlayPortalContainer, setOverlayPortalContainer] =
+    useState<HTMLElement | null>(null);
 
   useEffect(() => {
     setSearchParams(new URLSearchParams(initialSearchParams));
@@ -149,6 +154,29 @@ function SidebarHarness({
     },
     [onUrlUpdate],
   );
+  const navigationContent = createElement(
+    SelectionProvider,
+    null,
+    createElement(
+      PdfViewerProvider,
+      null,
+      createElement(NavigationSidebarUnderTest, {
+        onNewThread: onNewChatCommand ?? null,
+        routeBackedNewChatCommand,
+      }),
+    ),
+  );
+  const portalAwareNavigationContent = withOverlayPortalContainer
+    ? createElement(
+        OverlayPortalContainerContext.Provider,
+        { value: overlayPortalContainer },
+        navigationContent,
+        createElement("div", {
+          "data-testid": "overlay-portal-container",
+          ref: setOverlayPortalContainer,
+        }),
+      )
+    : navigationContent;
 
   return createElement(
     OptionalChildrenNuqsTestingAdapter,
@@ -167,18 +195,7 @@ function SidebarHarness({
           TestFragment,
           null,
           createElement(WorkspaceSyncProbe),
-          createElement(
-            SelectionProvider,
-            null,
-            createElement(
-              PdfViewerProvider,
-              null,
-              createElement(NavigationSidebarUnderTest, {
-                onNewThread: onNewChatCommand ?? null,
-                routeBackedNewChatCommand,
-              }),
-            ),
-          ),
+          portalAwareNavigationContent,
         ),
       ),
     ),
@@ -772,7 +789,92 @@ test("selected project header delete returns to the project list", async (t) => 
   assert.equal(latestSearchParams.get("threadId"), null);
 });
 
-test("project row menu rename and delete target a non-active project", async (t) => {
+test("project row action menu supports keyboard navigation", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [],
+      "project-2": [],
+    },
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+      const project = projects.find((item) => item.id === projectId);
+      if (project) {
+        project.name = name;
+      }
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  const actionsButton = await view.findByLabelText(
+    "Project actions for Project 2",
+  );
+  act(() => {
+    actionsButton.focus();
+  });
+  await user.keyboard("[ArrowDown]");
+
+  const renameItem = await view.findByRole("menuitem", { name: "Rename" });
+  await waitFor(() => {
+    assert.equal(document.activeElement, renameItem);
+  });
+  await user.keyboard("[Escape]");
+  await waitFor(() => {
+    assert.equal(view.queryByRole("menu"), null);
+    assert.equal(document.activeElement, actionsButton);
+  });
+
+  await user.keyboard("[ArrowDown]");
+  const reopenedRenameItem = await view.findByRole("menuitem", {
+    name: "Rename",
+  });
+  await waitFor(() => {
+    assert.equal(document.activeElement, reopenedRenameItem);
+  });
+  await user.keyboard("[ArrowDown]");
+  const deleteItem = view.getByRole("menuitem", { name: "Delete" });
+  await waitFor(() => {
+    assert.equal(document.activeElement, deleteItem);
+  });
+  await user.keyboard("[ArrowUp]");
+  await waitFor(() => {
+    assert.equal(document.activeElement, reopenedRenameItem);
+  });
+  await user.keyboard("[Enter]");
+
+  const renameInput = view.getByLabelText("Rename project Project 2");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Keyboard Renamed");
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.deepEqual(renameCalls, [
+      { projectId: "project-2", name: "Keyboard Renamed" },
+    ]);
+  });
+});
+
+test("project row menu rename active project keeps selection and delete falls back", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
     { id: "project-1", name: "Project 1" },
@@ -781,6 +883,13 @@ test("project row menu rename and delete target a non-active project", async (t)
   const data = initialData({ projects, threads: undefined });
   const renameCalls: Array<{ name: string; projectId: string }> = [];
   const deleteCalls: string[] = [];
+  let latestSearchParams = new URLSearchParams({
+    apiUrl: data.apiUrl,
+    assistantId: data.assistantId,
+    documentIds: "doc-a",
+    projectId: "project-1",
+    threadId: "project-1-thread-1",
+  });
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
@@ -808,12 +917,90 @@ test("project row menu rename and delete target a non-active project", async (t)
   const view = render(
     createElement(SidebarHarness, {
       initialData: data,
-      initialSearchParams: new URLSearchParams({
-        apiUrl: data.apiUrl,
-        assistantId: data.assistantId,
-        projectId: "project-1",
-      }).toString(),
-      onUrlUpdate: () => undefined,
+      initialSearchParams: latestSearchParams.toString(),
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+
+  await user.click(await view.findByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  const renameInput = view.getByLabelText("Rename project Project 1");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Project 1 Renamed");
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.deepEqual(renameCalls, [
+      { projectId: "project-1", name: "Project 1 Renamed" },
+    ]);
+  });
+  assert.equal(latestSearchParams.get("projectId"), "project-1");
+  assert.equal(latestSearchParams.get("threadId"), "project-1-thread-1");
+  assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+
+  await user.click(
+    await view.findByLabelText("Project actions for Project 1 Renamed"),
+  );
+  await user.click(view.getByRole("menuitem", { name: "Delete" }));
+  await user.click(view.getByRole("button", { name: "Delete" }));
+
+  await waitFor(() => {
+    assert.deepEqual(deleteCalls, ["project-1"]);
+  });
+  assert.equal(latestSearchParams.get("projectId"), "project-2");
+  assert.equal(latestSearchParams.get("threadId"), null);
+  assert.equal(latestSearchParams.get("documentIds"), null);
+});
+
+test("project row menu rename and delete target a non-active project", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
+  const deleteCalls: string[] = [];
+  let latestSearchParams = new URLSearchParams({
+    apiUrl: data.apiUrl,
+    assistantId: data.assistantId,
+    documentIds: "doc-a",
+    projectId: "project-1",
+    threadId: "project-1-thread-1",
+  });
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [],
+      "project-2": [],
+    },
+    onDeleteProject: (projectId) => {
+      deleteCalls.push(projectId);
+      const index = projects.findIndex((project) => project.id === projectId);
+      if (index >= 0) {
+        projects.splice(index, 1);
+      }
+    },
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+      const project = projects.find((item) => item.id === projectId);
+      if (project) {
+        project.name = name;
+      }
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: latestSearchParams.toString(),
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
     }),
   );
 
@@ -840,6 +1027,47 @@ test("project row menu rename and delete target a non-active project", async (t)
   await waitFor(() => {
     assert.deepEqual(deleteCalls, ["project-2"]);
   });
+  assert.equal(latestSearchParams.get("projectId"), "project-1");
+  assert.equal(latestSearchParams.get("threadId"), "project-1-thread-1");
+  assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+});
+
+test("project delete dialog renders in the overlay portal container", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [],
+      "project-2": [],
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+      withOverlayPortalContainer: true,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("Project actions for Project 2"));
+  await user.click(view.getByRole("menuitem", { name: "Delete" }));
+
+  const portalContainer = view.getByTestId("overlay-portal-container");
+  const dialog = view.getByRole("dialog", { name: "Delete project?" });
+  assert.equal(portalContainer.contains(dialog), true);
 });
 
 function TestFragment({ children }: { children: ReactNode }) {
