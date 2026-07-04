@@ -35,7 +35,13 @@ export function ChatHeader(props: ChatHeaderProps) {
           </div>
         </div>
 
-        <Button variant="ghost" size="icon" onClick={props.onNewThread}>
+        <Button
+          variant="ghost"
+          size="icon"
+          title="New chat"
+          aria-label="New chat"
+          onClick={props.onNewThread}
+        >
           <SquarePen className="size-4" />
         </Button>
       </div>

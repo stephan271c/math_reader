@@ -13,7 +13,7 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { useQueryState } from "nuqs";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
-import type { ProjectRead } from "@/lib/backend-api";
+import type { DocumentChatAnchorRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
@@ -85,6 +85,37 @@ export type PublicRuntimeCapture = {
   routeControls: RouteControls | null;
   runtimeControls: RuntimeControls | null;
   snapshots: RuntimeSnapshot[];
+};
+
+export type AnchorTextOffsets = { start: number; end: number };
+
+export type FirstSubmitAnchorSelectionOptions = {
+  pageIndex?: number;
+  selectedText?: string;
+  sentenceIndices?: number[] | null;
+  sourceOffsets?: AnchorTextOffsets | null;
+};
+
+export type FirstSubmitAnchorContextOptions =
+  FirstSubmitAnchorSelectionOptions & {
+    documentId?: string;
+    projectId?: string;
+  };
+
+export type FirstSubmitAnchorRequestOptions =
+  FirstSubmitAnchorSelectionOptions & {
+    messageId?: string;
+    threadId?: string;
+  };
+
+export type FirstSubmitAnchorResponseOptions = {
+  documentId?: string;
+  id: string;
+  messageId?: string;
+  selectedText?: string;
+  sentenceIndices?: number[] | null;
+  sourceOffsets?: AnchorTextOffsets | null;
+  threadId?: string;
 };
 
 export function createDeferred<T>(): Deferred<T> {
@@ -191,6 +222,67 @@ export function runContext(projectId: string): ChatRunContext {
     currentPdfPage: null,
     project_id: projectId,
     selection: null,
+  };
+}
+
+export function firstSubmitAnchorContext({
+  documentId = "doc-1",
+  pageIndex = 0,
+  projectId = "project-1",
+  selectedText = "selected first prompt",
+  sentenceIndices = [2],
+  sourceOffsets = { start: 5, end: 18 },
+}: FirstSubmitAnchorContextOptions = {}): ChatRunContext {
+  return {
+    ...runContext(projectId),
+    selection: {
+      document_id: documentId,
+      pages: [{ page_index: pageIndex, rects: [] }],
+      sentence_indices: sentenceIndices,
+      source_offsets: sourceOffsets,
+      text: selectedText,
+    },
+  };
+}
+
+export function firstSubmitAnchorRequestBody({
+  messageId = "human-first",
+  pageIndex = 0,
+  selectedText = "selected first prompt",
+  sentenceIndices = [2],
+  sourceOffsets = { start: 5, end: 18 },
+  threadId = "thread-first",
+}: FirstSubmitAnchorRequestOptions = {}) {
+  return {
+    message_id: messageId,
+    pages: [{ page_index: pageIndex, rects: [] }],
+    selected_text: selectedText,
+    sentence_indices: sentenceIndices,
+    source_offsets: sourceOffsets,
+    thread_id: threadId,
+  };
+}
+
+export function firstSubmitAnchorResponse({
+  documentId = "doc-1",
+  id,
+  messageId = "human-first",
+  selectedText = "selected first prompt",
+  sentenceIndices = [2],
+  sourceOffsets = { start: 5, end: 18 },
+  threadId = "thread-first",
+}: FirstSubmitAnchorResponseOptions): DocumentChatAnchorRead {
+  return {
+    created_at: now,
+    document_id: documentId,
+    id,
+    message_id: messageId,
+    pages: [],
+    selected_text: selectedText,
+    sentence_indices: sentenceIndices,
+    source_offsets: sourceOffsets,
+    thread_id: threadId,
+    updated_at: now,
   };
 }
 
@@ -626,6 +718,33 @@ export function assertThreadCacheMissing(
 ): void {
   assert.equal(
     queryClient.getQueryData(queryKeys.threadMessages(cacheApiUrl, threadId)),
+    undefined,
+  );
+}
+
+export function assertDocumentChatAnchorCache(
+  queryClient: QueryClient,
+  expectedAnchors: DocumentChatAnchorRead[],
+  cacheApiUrl = apiUrl,
+  documentId = "doc-1",
+): void {
+  assert.deepEqual(
+    queryClient.getQueryData(
+      queryKeys.documentChatAnchors(cacheApiUrl, documentId),
+    ),
+    expectedAnchors,
+  );
+}
+
+export function assertDocumentChatAnchorCacheMissing(
+  queryClient: QueryClient,
+  cacheApiUrl = apiUrl,
+  documentId = "doc-1",
+): void {
+  assert.equal(
+    queryClient.getQueryData(
+      queryKeys.documentChatAnchors(cacheApiUrl, documentId),
+    ),
     undefined,
   );
 }

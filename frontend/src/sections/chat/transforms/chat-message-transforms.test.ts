@@ -10,8 +10,6 @@ import {
   planEditMessages,
   planRerunMessages,
   prepareSubmittedHumanMessage,
-  removeMessageAndFollowing,
-  replaceHumanMessageAndRemoveFollowing,
   upsertStreamingAssistantMessage,
 } from "./chat-message-transforms";
 
@@ -168,19 +166,6 @@ test("chat stream state only treats assistant text as answer output", () => {
   assert.equal(hasAssistantTextOutput([withText]), true);
 });
 
-test("chat stream state removes stale assistant output for rerun", () => {
-  const messages: Message[] = [
-    human,
-    {
-      id: "a1",
-      role: "assistant",
-      parts: [{ type: "text", text: "Old answer" }],
-    },
-  ];
-
-  assert.deepEqual(removeMessageAndFollowing(messages, "a1"), [human]);
-});
-
 test("chat stream state plans rerun rollback state", () => {
   const messages: Message[] = [
     human,
@@ -199,31 +184,15 @@ test("chat stream state plans rerun rollback state", () => {
 
 test("chat stream state rejects missing rerun target", () => {
   assert.throws(
-    () => removeMessageAndFollowing([human], "missing"),
+    () => planRerunMessages([human], "missing"),
     /Cannot rerun chat message: assistant message "missing" is not in current state\./,
   );
 });
 
 test("chat stream state rejects non-assistant rerun target", () => {
   assert.throws(
-    () => removeMessageAndFollowing([human], "h1"),
+    () => planRerunMessages([human], "h1"),
     /Cannot rerun chat message: assistant message "h1" is not in current state\./,
-  );
-});
-
-test("chat stream state replaces edited human message and removes following output", () => {
-  const messages: Message[] = [
-    { id: "h1", role: "user", parts: [{ type: "text", text: "Original" }] },
-    {
-      id: "a1",
-      role: "assistant",
-      parts: [{ type: "step-start" }, { type: "text", text: "Old answer" }],
-    },
-  ];
-
-  assert.deepEqual(
-    replaceHumanMessageAndRemoveFollowing(messages, "h1", "Edited"),
-    [{ id: "h1", role: "user", parts: [{ type: "text", text: "Edited" }] }],
   );
 });
 
@@ -252,7 +221,7 @@ test("chat stream state skips blank edit messages", () => {
 
 test("chat stream state rejects missing edit target", () => {
   assert.throws(
-    () => replaceHumanMessageAndRemoveFollowing([human], "missing", "Edited"),
+    () => planEditMessages([human], "missing", "Edited"),
     /Cannot edit chat message: user message "missing" is not in current state\./,
   );
 });
@@ -265,8 +234,7 @@ test("chat stream state rejects non-human edit target", () => {
   };
 
   assert.throws(
-    () =>
-      replaceHumanMessageAndRemoveFollowing([human, assistant], "a1", "Edited"),
+    () => planEditMessages([human, assistant], "a1", "Edited"),
     /Cannot edit chat message: user message "a1" is not in current state\./,
   );
 });

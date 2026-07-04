@@ -6,7 +6,6 @@ import { flushSync } from "react-dom";
 import { act, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 
-import type { ChatRunContext } from "@/lib/chat-scope";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
@@ -23,7 +22,6 @@ import {
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
-  now,
   renderCapturedRuntime,
   requireRuntimeControls,
   runContext,
@@ -33,33 +31,9 @@ import {
   threadFixture,
   waitForRuntimeControls,
   type ProjectControls,
-  type PublicRuntimeCapture,
   type RouteControls,
   type StreamRequestRecord,
 } from "./use-chat-actions-test-utils";
-
-function anchoredRunContext(): ChatRunContext {
-  return {
-    ...runContext("project-1"),
-    selection: {
-      document_id: "doc-1",
-      pages: [{ page_index: 0, rects: [] }],
-      sentence_indices: [2],
-      source_offsets: { start: 5, end: 18 },
-      text: "selected first prompt",
-    },
-  };
-}
-
-async function submitAnchoredFirstMessage(
-  capture: PublicRuntimeCapture,
-): Promise<void> {
-  await submitFirstMessageAndWaitForPending(
-    capture,
-    humanMessage("human-first", "first prompt"),
-    anchoredRunContext(),
-  );
-}
 
 async function resolveStaleThreadCreate(createThread: {
   promise: Promise<Response>;
@@ -74,22 +48,16 @@ async function resolveStaleThreadCreate(createThread: {
 }
 
 function assertNoStaleThreadSideEffects({
-  anchorRequests,
   allowMissingProjectThreadCacheApiUrls = [],
   queryClient,
   streamRequests,
 }: {
-  anchorRequests: number;
   allowMissingProjectThreadCacheApiUrls?: string[];
   queryClient: ReturnType<typeof createQueryClient>;
   streamRequests: string[];
 }): void {
   assertThreadCacheMissing(queryClient, "thread-stale", apiUrl);
   assertProjectThreadAbsent(queryClient, "project-1", "thread-stale", apiUrl);
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
 
   for (const cacheApiUrl of allowMissingProjectThreadCacheApiUrls) {
     assertThreadCacheMissing(queryClient, "thread-stale", cacheApiUrl);
@@ -99,15 +67,8 @@ function assertNoStaleThreadSideEffects({
       "thread-stale",
       cacheApiUrl,
     );
-    assert.equal(
-      queryClient.getQueryData(
-        queryKeys.documentChatAnchors(cacheApiUrl, "doc-1"),
-      ),
-      undefined,
-    );
   }
   assert.deepEqual(streamRequests, []);
-  assert.equal(anchorRequests, 0);
 }
 
 test("first submit does not expose a thread resolved after project switch", async (t) => {
@@ -115,7 +76,6 @@ test("first submit does not expose a thread resolved after project switch", asyn
   const queryClient = createQueryClient(initialData);
   const createThread = createDeferred<Response>();
   const capture = createPublicRuntimeCapture();
-  let anchorRequests = 0;
   const streamRequests: string[] = [];
 
   installFetchMock(t, (request) => {
@@ -133,14 +93,6 @@ test("first submit does not expose a thread resolved after project switch", asyn
       return emptyUiStream();
     }
 
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return Response.json({});
-    }
-
     const defaultResponse = defaultFetchResponse(request);
     if (defaultResponse) {
       return defaultResponse;
@@ -151,7 +103,11 @@ test("first submit does not expose a thread resolved after project switch", asyn
   renderCapturedRuntime({ capture, initialData, queryClient });
 
   await waitForRuntimeControls(capture, { project: true });
-  await submitAnchoredFirstMessage(capture);
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    runContext("project-1"),
+  );
 
   await act(async () => {
     flushSync(() => {
@@ -170,7 +126,6 @@ test("first submit does not expose a thread resolved after project switch", asyn
   await resolveStaleThreadCreate(createThread);
 
   assertNoStaleThreadSideEffects({
-    anchorRequests,
     queryClient,
     streamRequests,
   });
@@ -191,7 +146,6 @@ test("first submit does not expose a thread resolved after thread switch", async
   ]);
   const createThread = createDeferred<Response>();
   const capture = createPublicRuntimeCapture();
-  let anchorRequests = 0;
   const streamRequests: string[] = [];
 
   installFetchMock(t, (request) => {
@@ -209,14 +163,6 @@ test("first submit does not expose a thread resolved after thread switch", async
       return emptyUiStream();
     }
 
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return Response.json({});
-    }
-
     const defaultResponse = defaultFetchResponse(request);
     if (defaultResponse) {
       return defaultResponse;
@@ -227,7 +173,11 @@ test("first submit does not expose a thread resolved after thread switch", async
   renderCapturedRuntime({ capture, initialData, queryClient });
 
   await waitForRuntimeControls(capture, { route: true });
-  await submitAnchoredFirstMessage(capture);
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    runContext("project-1"),
+  );
   await switchToThreadAndWaitForMessages(capture, "thread-2", [
     "human-visible",
   ]);
@@ -235,7 +185,6 @@ test("first submit does not expose a thread resolved after thread switch", async
   await resolveStaleThreadCreate(createThread);
 
   assertNoStaleThreadSideEffects({
-    anchorRequests,
     queryClient,
     streamRequests,
   });
@@ -256,7 +205,6 @@ test("first submit does not expose a thread resolved after API URL switch", asyn
   const consoleErrors: unknown[][] = [];
   const toastCount = toast.getToasts().length;
   const capture = createPublicRuntimeCapture();
-  let anchorRequests = 0;
   const streamRequests: string[] = [];
   const originalConsoleError = console.error;
 
@@ -282,14 +230,6 @@ test("first submit does not expose a thread resolved after API URL switch", asyn
       return emptyUiStream();
     }
 
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return Response.json({});
-    }
-
     const defaultResponse = defaultFetchResponse(request);
     if (defaultResponse) {
       return defaultResponse;
@@ -300,7 +240,11 @@ test("first submit does not expose a thread resolved after API URL switch", asyn
   renderCapturedRuntime({ capture, initialData, queryClient });
 
   await waitForRuntimeControls(capture, { route: true });
-  await submitAnchoredFirstMessage(capture);
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    runContext("project-1"),
+  );
 
   await act(async () => {
     capture.routeControls?.setApiUrl(changedApiUrl);
@@ -318,7 +262,6 @@ test("first submit does not expose a thread resolved after API URL switch", asyn
   await resolveStaleThreadCreate(createThread);
 
   assertNoStaleThreadSideEffects({
-    anchorRequests,
     allowMissingProjectThreadCacheApiUrls: [changedApiUrl],
     queryClient,
     streamRequests,
@@ -437,315 +380,6 @@ test("stale first stream completion does not clear newer first-submit restored t
     assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
     assertThreadCacheMissing(queryClient, "thread-new-late");
   });
-});
-
-test("route-aborted first-submit anchor success does not patch anchor cache", async (t) => {
-  const initialData = initialWorkspaceData("project-1", [
-    threadFixture("thread-2", "project-1"),
-  ]);
-  const queryClient = createQueryClient(initialData);
-  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-2"), [
-    humanMessage("human-visible", "visible prompt"),
-  ]);
-  const anchorResponse = createDeferred<Response>();
-  const streamResponse = createDeferred<Response>();
-  const capture = createPublicRuntimeCapture();
-  const streamRequests: StreamRequestRecord[] = [];
-  let anchorRequests = 0;
-
-  installFetchMock(t, (request) => {
-    const url = new URL(request.url);
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/projects/project-1/chat/threads"
-    ) {
-      return Response.json(threadFixture("thread-first", "project-1"));
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
-    ) {
-      streamRequests.push(streamRequestRecord(request));
-      return streamResponse.promise;
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return anchorResponse.promise;
-    }
-
-    const defaultResponse = defaultFetchResponse(request);
-    if (defaultResponse) {
-      return defaultResponse;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  });
-
-  renderCapturedRuntime({ capture, initialData, queryClient });
-
-  await waitForRuntimeControls(capture, { route: true });
-  await submitAnchoredFirstMessage(capture);
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
-    assert.equal(anchorRequests, 1);
-    assert.equal(streamRequests.length, 1);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
-  });
-
-  await act(async () => {
-    capture.routeControls?.setThreadId("thread-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-    assert.deepEqual(
-      capture.snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-visible"],
-    );
-  });
-
-  await act(async () => {
-    anchorResponse.resolve(
-      Response.json({
-        created_at: "2026-01-01T00:00:00.000Z",
-        document_id: "doc-1",
-        id: "anchor-route-aborted",
-        message_id: "human-first",
-        pages: [],
-        selected_text: "selected first prompt",
-        sentence_indices: [2],
-        source_offsets: { start: 5, end: 18 },
-        thread_id: "thread-first",
-        updated_at: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    await anchorResponse.promise;
-  });
-
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
-
-  await act(async () => {
-    streamResponse.resolve(finishedUiStream("assistant-route-aborted-late"));
-    await streamResponse.promise;
-  });
-
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
-});
-
-test("stopped first-submit anchor success does not patch anchor cache", async (t) => {
-  const initialData = initialWorkspaceData("project-1");
-  const queryClient = createQueryClient(initialData);
-  const anchorResponse = createDeferred<Response>();
-  const streamResponse = createDeferred<Response>();
-  const capture = createPublicRuntimeCapture();
-  const streamRequests: StreamRequestRecord[] = [];
-  let anchorRequests = 0;
-
-  installFetchMock(t, (request) => {
-    const url = new URL(request.url);
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/projects/project-1/chat/threads"
-    ) {
-      return Response.json(threadFixture("thread-first", "project-1"));
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
-    ) {
-      streamRequests.push(streamRequestRecord(request));
-      return streamResponse.promise;
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return anchorResponse.promise;
-    }
-
-    const defaultResponse = defaultFetchResponse(request);
-    if (defaultResponse) {
-      return defaultResponse;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  });
-
-  renderCapturedRuntime({ capture, initialData, queryClient });
-
-  await waitForRuntimeControls(capture, { route: true });
-  await submitAnchoredFirstMessage(capture);
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
-    assert.equal(anchorRequests, 1);
-    assert.equal(streamRequests.length, 1);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
-  });
-
-  await act(async () => {
-    requireRuntimeControls(capture.runtimeControls).stop();
-  });
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
-  });
-  assert.deepEqual(capture.restoredTexts, ["first prompt"]);
-  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
-
-  await act(async () => {
-    anchorResponse.resolve(
-      Response.json({
-        created_at: "2026-01-01T00:00:00.000Z",
-        document_id: "doc-1",
-        id: "anchor-stopped",
-        message_id: "human-first",
-        pages: [],
-        selected_text: "selected first prompt",
-        sentence_indices: [2],
-        source_offsets: { start: 5, end: 18 },
-        thread_id: "thread-first",
-        updated_at: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    await anchorResponse.promise;
-  });
-
-  assert.equal(capture.currentSearchParams.get("threadId"), null);
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
-
-  await act(async () => {
-    streamResponse.resolve(finishedUiStream("assistant-stopped-late"));
-    await streamResponse.promise;
-  });
-
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
-  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
-});
-
-test("stopped first-submit anchor failure does not log or toast", async (t) => {
-  const initialData = initialWorkspaceData("project-1");
-  const queryClient = createQueryClient(initialData);
-  const anchorResponse = createDeferred<Response>();
-  const streamResponse = createDeferred<Response>();
-  const capture = createPublicRuntimeCapture();
-  const consoleErrors: unknown[][] = [];
-  const streamRequests: StreamRequestRecord[] = [];
-  const toastCount = toast.getToasts().length;
-  const originalConsoleError = console.error;
-  let anchorRequests = 0;
-
-  t.after(() => {
-    console.error = originalConsoleError;
-  });
-  console.error = (...args: unknown[]) => {
-    consoleErrors.push(args);
-  };
-
-  installFetchMock(t, (request) => {
-    const url = new URL(request.url);
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/projects/project-1/chat/threads"
-    ) {
-      return Response.json(threadFixture("thread-first", "project-1"));
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
-    ) {
-      streamRequests.push(streamRequestRecord(request));
-      return streamResponse.promise;
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return anchorResponse.promise;
-    }
-
-    const defaultResponse = defaultFetchResponse(request);
-    if (defaultResponse) {
-      return defaultResponse;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  });
-
-  renderCapturedRuntime({ capture, initialData, queryClient });
-
-  await waitForRuntimeControls(capture, { route: true });
-  await submitAnchoredFirstMessage(capture);
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
-    assert.equal(anchorRequests, 1);
-    assert.equal(streamRequests.length, 1);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
-  });
-
-  await act(async () => {
-    requireRuntimeControls(capture.runtimeControls).stop();
-  });
-
-  await waitFor(() => {
-    assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
-  });
-  assert.deepEqual(capture.restoredTexts, ["first prompt"]);
-  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
-
-  await act(async () => {
-    anchorResponse.reject(new Error("stopped anchor failed"));
-    await anchorResponse.promise.catch(() => {});
-  });
-
-  assert.equal(capture.currentSearchParams.get("threadId"), null);
-  assert.equal(toast.getToasts().length, toastCount);
-  assert.equal(
-    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
-    false,
-  );
-
-  await act(async () => {
-    streamResponse.resolve(finishedUiStream("assistant-stopped-late"));
-    await streamResponse.promise;
-  });
-
-  assert.equal(toast.getToasts().length, toastCount);
-  assert.equal(
-    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
-    false,
-  );
-  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
 });
 
 const staleCreateFailureScopes = [

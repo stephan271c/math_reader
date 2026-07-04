@@ -61,7 +61,7 @@ export function appendOrReplaceHumanMessage(
   );
 }
 
-export function removeMessageAndFollowing(
+function removeMessageAndFollowing(
   messages: PdfChatMessage[],
   id: string,
 ): PdfChatMessage[] {
@@ -75,7 +75,7 @@ export function removeMessageAndFollowing(
   return messages.slice(0, index);
 }
 
-export function replaceHumanMessageAndRemoveFollowing(
+function replaceHumanMessageAndRemoveFollowing(
   messages: PdfChatMessage[],
   id: string,
   content: string,

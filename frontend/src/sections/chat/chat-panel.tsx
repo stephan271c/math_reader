@@ -38,12 +38,12 @@ const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
-  onStartNewChatCommandChange?: (command: (() => void) | null) => void;
+  onStartNewChatCommandChange: (command: (() => void) | null) => void;
 }
 
 export function ChatPanel({
   onStartNewChatCommandChange,
-}: ChatPanelProps = {}) {
+}: ChatPanelProps) {
   const { setThreadId, threadId } = useWorkspaceRouteState();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
@@ -78,10 +78,6 @@ export function ChatPanel({
   const lastError = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!onStartNewChatCommandChange) {
-      return;
-    }
-
     onStartNewChatCommandChange(startNewChatCommand);
     return () => onStartNewChatCommandChange(null);
   }, [onStartNewChatCommandChange, startNewChatCommand]);

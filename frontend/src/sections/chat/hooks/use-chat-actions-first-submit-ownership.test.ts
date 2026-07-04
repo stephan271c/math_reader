@@ -4,7 +4,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { act, waitFor } from "@testing-library/react";
 
-import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -21,7 +20,6 @@ import {
   initialWorkspaceData,
   installFetchMock,
   messageText,
-  now,
   renderCapturedRuntime,
   requireRuntimeControls,
   runContext,
@@ -31,19 +29,6 @@ import {
   waitForRuntimeControls,
   type StreamRequestRecord,
 } from "./use-chat-actions-test-utils";
-
-function anchoredRunContext(): ChatRunContext {
-  return {
-    ...runContext("project-1"),
-    selection: {
-      document_id: "doc-1",
-      pages: [{ page_index: 0, rects: [] }],
-      sentence_indices: [2],
-      source_offsets: { start: 5, end: 18 },
-      text: "selected first prompt",
-    },
-  };
-}
 
 test("first submit streams against created thread while URL still shows no thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
@@ -725,11 +710,9 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
   const queryClient = createQueryClient(initialData);
   const oldStream = createDeferred<Response>();
   const secondCreateThread = createDeferred<Response>();
-  const anchorResponse = createDeferred<Response>();
   const capture = createPublicRuntimeCapture();
   const createSignals: AbortSignal[] = [];
   const streamRequests: StreamRequestRecord[] = [];
-  let anchorRequests = 0;
   let createRequestCount = 0;
   let oldThreadNavigationRequested = false;
 
@@ -753,14 +736,6 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
     ) {
       streamRequests.push(streamRequestRecord(request));
       return oldStream.promise;
-    }
-
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return anchorResponse.promise;
     }
 
     const defaultResponse = defaultFetchResponse(request);
@@ -787,13 +762,12 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
   await submitFirstMessageAndWaitForPending(
     capture,
     humanMessage("human-old", "old first prompt"),
-    anchoredRunContext(),
+    runContext("project-1"),
   );
 
   await waitFor(() => {
     assert.equal(oldThreadNavigationRequested, true);
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(anchorRequests, 1);
     assert.equal(streamRequests.length, 1);
     assert.equal(
       streamRequests[0]?.path,
@@ -844,29 +818,11 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
   assert.deepEqual(capture.restoredTexts, ["new first prompt"]);
 
   await act(async () => {
-    anchorResponse.resolve(
-      Response.json({
-        created_at: now,
-        document_id: "doc-1",
-        id: "anchor-old-late",
-        message_id: "human-old",
-        pages: [],
-        selected_text: "selected first prompt",
-        sentence_indices: [2],
-        source_offsets: { start: 5, end: 18 },
-        thread_id: "thread-old",
-        updated_at: now,
-      }),
-    );
     oldStream.resolve(finishedUiStream("assistant-old-late"));
     secondCreateThread.resolve(
       Response.json(threadFixture("thread-new-late", "project-1")),
     );
-    await Promise.all([
-      anchorResponse.promise,
-      oldStream.promise,
-      secondCreateThread.promise,
-    ]);
+    await Promise.all([oldStream.promise, secondCreateThread.promise]);
   });
 
   await waitFor(() => {
@@ -875,9 +831,5 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
     assert.equal(streamRequests.length, 1);
     assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
     assertThreadCacheMissing(queryClient, "thread-new-late");
-    assert.equal(
-      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-      undefined,
-    );
   });
 });

@@ -3,10 +3,7 @@ import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
 
 import type { Message } from "@/lib/chat-types";
-import {
-  patchThreadMessages,
-  setThreadMessages,
-} from "@/sections/chat/cache/chat-message-cache";
+import { patchThreadMessages } from "@/sections/chat/cache/chat-message-cache";
 import { queryKeys } from "@/lib/query-keys";
 
 const apiUrl = "http://api.test";
@@ -49,20 +46,8 @@ test("patchThreadMessages treats missing cache entries as empty arrays", () => {
     human,
   ]);
 
-  assert.deepEqual(queryClient.getQueryData(
-    queryKeys.threadMessages(apiUrl, threadId),
-  ), [human]);
-});
-
-test("setThreadMessages replaces exactly one thread messages key", () => {
-  const queryClient = new QueryClient();
-  const key = queryKeys.threadMessages(apiUrl, threadId);
-  const otherKey = queryKeys.threadMessages(apiUrl, otherThreadId);
-  queryClient.setQueryData(key, [assistant]);
-  queryClient.setQueryData(otherKey, [assistant]);
-
-  setThreadMessages(queryClient, apiUrl, threadId, [human]);
-
-  assert.deepEqual(queryClient.getQueryData(key), [human]);
-  assert.deepEqual(queryClient.getQueryData(otherKey), [assistant]);
+  assert.deepEqual(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, threadId)),
+    [human],
+  );
 });
