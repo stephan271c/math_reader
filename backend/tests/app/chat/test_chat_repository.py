@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from app.projects.models import Project
+from tests.app.factories import AppTestFactory
 
 
 async def _seed_thread(
@@ -59,6 +60,68 @@ def _project_document_events_metadata(document_id: str) -> dict[str, object]:
                 },
             }
         ]
+    }
+
+
+async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    current_pdf_state = {
+        "name": "Existing.pdf",
+        "document_id": str(document_id),
+        "page": {
+            "document_id": str(document_id),
+            "page_index": 6,
+            "page_number": 7,
+            "markdown_start_line": 11,
+            "markdown_end_line": 18,
+            "mapping_method": "alignment",
+            "confidence": "high",
+        },
+    }
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "context_baseline": {"schemaVersion": 1},
+            "current_pdf_state": current_pdf_state,
+            "retained": {"key": "value"},
+        }
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        state = await repository.update_thread_workspace_state(
+            thread,
+            open_document_ids=[document_id],
+            active_document_id=document_id,
+            page_by_document_id={document_id: 7},
+        )
+        await session.commit()
+
+    assert state.open_document_ids == (document_id,)
+    assert state.active_document_id == document_id
+    assert state.page_by_document_id == {document_id: 7}
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json == {
+        "context_baseline": {"schemaVersion": 1},
+        "current_pdf_state": current_pdf_state,
+        "retained": {"key": "value"},
+        "thread_workspace_state": {
+            "schema_version": 1,
+            "open_document_ids": [str(document_id)],
+            "active_document_id": str(document_id),
+            "page_by_document_id": {str(document_id): 7},
+        },
     }
 
 

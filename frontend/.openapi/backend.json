@@ -766,12 +766,16 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "workspaceState": {
+            "$ref": "#/components/schemas/ChatThreadWorkspaceStateRead"
           }
         },
         "required": [
           "id",
           "project_id",
           "title",
+          "workspaceState",
           "created_at",
           "updated_at"
         ],
@@ -791,6 +795,98 @@
           "title"
         ],
         "title": "ChatThreadUpdate",
+        "type": "object"
+      },
+      "ChatThreadWorkspaceStateRead": {
+        "additionalProperties": false,
+        "properties": {
+          "activeDocumentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activedocumentid"
+          },
+          "openDocumentIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Opendocumentids",
+            "type": "array"
+          },
+          "pageByDocumentId": {
+            "additionalProperties": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Pagebydocumentid",
+            "type": "object"
+          },
+          "schemaVersion": {
+            "const": 1,
+            "title": "Schemaversion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "openDocumentIds",
+          "activeDocumentId",
+          "pageByDocumentId",
+          "schemaVersion"
+        ],
+        "title": "ChatThreadWorkspaceStateRead",
+        "type": "object"
+      },
+      "ChatThreadWorkspaceStateUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "activeDocumentId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activedocumentid"
+          },
+          "openDocumentIds": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Opendocumentids",
+            "type": "array"
+          },
+          "pageByDocumentId": {
+            "additionalProperties": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Pagebydocumentid",
+            "type": "object"
+          }
+        },
+        "required": [
+          "openDocumentIds",
+          "activeDocumentId",
+          "pageByDocumentId"
+        ],
+        "title": "ChatThreadWorkspaceStateUpdate",
         "type": "object"
       },
       "CurrentPdfPageInput": {
@@ -4576,6 +4672,119 @@
           }
         },
         "summary": "Stream Chat Run",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/threads/{thread_id}/workspace-state": {
+      "patch": {
+        "operationId": "updateChatThreadWorkspaceState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatThreadWorkspaceStateRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Chat Thread Workspace State",
         "tags": [
           "chat"
         ]

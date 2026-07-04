@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.documents.models import DocumentChatAnchor
+from tests.app.factories import AppTestFactory
 
 from tests.app.chat_streaming_helpers import _create_chat_thread
 
@@ -92,6 +93,304 @@ async def test_chat_thread_list_rejects_invalid_pagination_params(client) -> Non
         )
 
         assert response.status_code == 422
+
+
+async def test_chat_thread_workspace_state_persists_and_round_trips(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, first_document_id = await app_factory.create_project_with_document(
+        title="A.pdf"
+    )
+    second_document_id = await app_factory.add_project_document(
+        project_id,
+        title="B.pdf",
+        with_ocr=False,
+    )
+    _, thread_id = await app_factory.create_thread(
+        project_id=project_id,
+        title="Workspace",
+    )
+
+    response = await client.patch(
+        f"/api/v1/chat/threads/{thread_id}/workspace-state",
+        json={
+            "openDocumentIds": [str(first_document_id), str(second_document_id)],
+            "activeDocumentId": str(first_document_id),
+            "pageByDocumentId": {
+                str(first_document_id): 3,
+                str(second_document_id): 10,
+            },
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    expected_workspace_state = {
+        "schemaVersion": 1,
+        "openDocumentIds": [str(first_document_id), str(second_document_id)],
+        "activeDocumentId": str(first_document_id),
+        "pageByDocumentId": {
+            str(first_document_id): 3,
+            str(second_document_id): 10,
+        },
+    }
+    assert response.json() == expected_workspace_state
+
+    thread = (await client.get(f"/api/v1/chat/threads/{thread_id}")).json()
+    assert thread["workspaceState"] == expected_workspace_state
+    assert "workspace_state" not in thread
+
+    threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
+    assert threads[0]["workspaceState"] == expected_workspace_state
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json is not None
+    assert persisted.metadata_json["thread_workspace_state"] == {
+        "schema_version": 1,
+        "open_document_ids": [str(first_document_id), str(second_document_id)],
+        "active_document_id": str(first_document_id),
+        "page_by_document_id": {
+            str(first_document_id): 3,
+            str(second_document_id): 10,
+        },
+    }
+    assert persisted.metadata_json["current_pdf_state"] == {
+        "name": "A.pdf",
+        "document_id": str(first_document_id),
+        "page": {
+            "document_id": str(first_document_id),
+            "page_index": 2,
+            "page_number": 3,
+        },
+    }
+
+
+async def test_chat_thread_workspace_state_rejects_cross_project_documents(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    (
+        _other_project_id,
+        other_document_id,
+    ) = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    response = await client.patch(
+        f"/api/v1/chat/threads/{thread_id}/workspace-state",
+        json={
+            "openDocumentIds": [str(other_document_id)],
+            "activeDocumentId": str(other_document_id),
+            "pageByDocumentId": {},
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "chat_workspace_state_invalid"
+
+
+async def test_chat_thread_workspace_state_rejects_inconsistent_payloads(
+    client,
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, first_document_id = await app_factory.create_project_with_document()
+    second_document_id = await app_factory.add_project_document(project_id)
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+
+    invalid_payloads = [
+        {
+            "openDocumentIds": [str(first_document_id)],
+            "activeDocumentId": str(second_document_id),
+            "pageByDocumentId": {},
+        },
+        {
+            "openDocumentIds": [str(first_document_id)],
+            "activeDocumentId": str(first_document_id),
+            "pageByDocumentId": {str(second_document_id): 4},
+        },
+        {
+            "openDocumentIds": [str(first_document_id), str(first_document_id).upper()],
+            "activeDocumentId": str(first_document_id),
+            "pageByDocumentId": {},
+        },
+        {
+            "openDocumentIds": [str(first_document_id)],
+            "activeDocumentId": str(first_document_id),
+            "pageByDocumentId": {str(first_document_id): 0},
+        },
+        {
+            "openDocumentIds": [str(first_document_id)],
+            "activeDocumentId": str(first_document_id),
+            "pageByDocumentId": {},
+            "extraField": True,
+        },
+    ]
+
+    for payload in invalid_payloads:
+        response = await client.patch(
+            f"/api/v1/chat/threads/{thread_id}/workspace-state",
+            json=payload,
+        )
+
+        assert response.status_code == 422, payload
+
+
+async def test_chat_thread_workspace_state_preserves_metadata_and_matching_current_pdf(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    current_pdf_state = {
+        "name": "Preserved.pdf",
+        "document_id": str(document_id),
+        "page": {
+            "document_id": str(document_id),
+            "page_index": 4,
+            "page_number": 5,
+            "markdown_start_line": 10,
+            "markdown_end_line": 20,
+            "mapping_method": "alignment",
+            "confidence": "high",
+        },
+    }
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "context_baseline": {"stable": True},
+            "current_pdf_state": current_pdf_state,
+            "retained": "metadata",
+        }
+        await session.commit()
+
+    response = await client.patch(
+        f"/api/v1/chat/threads/{thread_id}/workspace-state",
+        json={
+            "openDocumentIds": [str(document_id)],
+            "activeDocumentId": str(document_id),
+            "pageByDocumentId": {str(document_id): 5},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json is not None
+    assert persisted.metadata_json["context_baseline"] == {"stable": True}
+    assert persisted.metadata_json["retained"] == "metadata"
+    assert persisted.metadata_json["current_pdf_state"] == current_pdf_state
+
+
+async def test_chat_thread_workspace_state_clears_documents_and_current_pdf(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "context_baseline": {"stable": True},
+            "current_pdf_state": {
+                "name": "Old.pdf",
+                "document_id": str(document_id),
+                "page": None,
+            },
+        }
+        await session.commit()
+
+    response = await client.patch(
+        f"/api/v1/chat/threads/{thread_id}/workspace-state",
+        json={
+            "openDocumentIds": [],
+            "activeDocumentId": None,
+            "pageByDocumentId": {},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "schemaVersion": 1,
+        "openDocumentIds": [],
+        "activeDocumentId": None,
+        "pageByDocumentId": {},
+    }
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json is not None
+    assert persisted.metadata_json["context_baseline"] == {"stable": True}
+    assert "current_pdf_state" not in persisted.metadata_json
+    assert persisted.metadata_json["thread_workspace_state"] == {
+        "schema_version": 1,
+        "open_document_ids": [],
+        "active_document_id": None,
+        "page_by_document_id": {},
+    }
+
+
+async def test_chat_thread_list_drops_stale_workspace_document_ids_and_repairs_metadata(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    stale_document_id = uuid4()
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "context_baseline": {"stable": True},
+            "current_pdf_state": {
+                "name": "Stale.pdf",
+                "document_id": str(stale_document_id),
+                "page": None,
+            },
+            "thread_workspace_state": {
+                "schema_version": 1,
+                "open_document_ids": [str(document_id), str(stale_document_id)],
+                "active_document_id": str(stale_document_id),
+                "page_by_document_id": {
+                    str(document_id): 2,
+                    str(stale_document_id): 9,
+                },
+            },
+        }
+        await session.commit()
+
+    threads = (await client.get(f"/api/v1/projects/{project_id}/chat/threads")).json()
+
+    assert threads[0]["workspaceState"] == {
+        "schemaVersion": 1,
+        "openDocumentIds": [str(document_id)],
+        "activeDocumentId": None,
+        "pageByDocumentId": {str(document_id): 2},
+    }
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json is not None
+    assert persisted.metadata_json["context_baseline"] == {"stable": True}
+    assert "current_pdf_state" not in persisted.metadata_json
+    assert persisted.metadata_json["thread_workspace_state"] == {
+        "schema_version": 1,
+        "open_document_ids": [str(document_id)],
+        "active_document_id": None,
+        "page_by_document_id": {str(document_id): 2},
+    }
 
 
 async def test_chat_thread_title_is_required_and_not_blank(client) -> None:

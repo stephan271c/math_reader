@@ -65,3 +65,10 @@ class ChatCurrentPageInvalidError(UnprocessableEntityError):
 
     code = "chat_current_page_invalid"
     message = "Current PDF page is invalid."
+
+
+class ChatWorkspaceStateInvalidError(UnprocessableEntityError):
+    """Raised when a thread workspace references invalid project documents."""
+
+    code = "chat_workspace_state_invalid"
+    message = "Thread workspace state is invalid."

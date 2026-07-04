@@ -355,6 +355,7 @@ export type ChatThreadRead = {
      * Updated At
      */
     updated_at: string;
+    workspaceState: ChatThreadWorkspaceStateRead;
 };
 
 /**
@@ -365,6 +366,50 @@ export type ChatThreadUpdate = {
      * Title
      */
     title: string;
+};
+
+/**
+ * ChatThreadWorkspaceStateRead
+ */
+export type ChatThreadWorkspaceStateRead = {
+    /**
+     * Activedocumentid
+     */
+    activeDocumentId: string | null;
+    /**
+     * Opendocumentids
+     */
+    openDocumentIds: Array<string>;
+    /**
+     * Pagebydocumentid
+     */
+    pageByDocumentId: {
+        [key: string]: number;
+    };
+    /**
+     * Schemaversion
+     */
+    schemaVersion: 1;
+};
+
+/**
+ * ChatThreadWorkspaceStateUpdate
+ */
+export type ChatThreadWorkspaceStateUpdate = {
+    /**
+     * Activedocumentid
+     */
+    activeDocumentId: string | null;
+    /**
+     * Opendocumentids
+     */
+    openDocumentIds: Array<string>;
+    /**
+     * Pagebydocumentid
+     */
+    pageByDocumentId: {
+        [key: string]: number;
+    };
 };
 
 /**
@@ -2448,6 +2493,60 @@ export type StreamChatRunResponses = {
 };
 
 export type StreamChatRunResponse = StreamChatRunResponses[keyof StreamChatRunResponses];
+
+export type UpdateChatThreadWorkspaceStateData = {
+    body: ChatThreadWorkspaceStateUpdate;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/workspace-state';
+};
+
+export type UpdateChatThreadWorkspaceStateErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateChatThreadWorkspaceStateError = UpdateChatThreadWorkspaceStateErrors[keyof UpdateChatThreadWorkspaceStateErrors];
+
+export type UpdateChatThreadWorkspaceStateResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChatThreadWorkspaceStateRead;
+};
+
+export type UpdateChatThreadWorkspaceStateResponse = UpdateChatThreadWorkspaceStateResponses[keyof UpdateChatThreadWorkspaceStateResponses];
 
 export type ListDocumentsData = {
     body?: never;

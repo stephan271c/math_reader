@@ -145,6 +145,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "deleteProjectChatThread",
         ("get", "/api/v1/chat/threads/{thread_id}"): "getChatThread",
         ("patch", "/api/v1/chat/threads/{thread_id}"): "updateChatThread",
+        (
+            "patch",
+            "/api/v1/chat/threads/{thread_id}/workspace-state",
+        ): "updateChatThreadWorkspaceState",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
         ("post", "/api/v1/chat/threads/{thread_id}/runs/stream"): "streamChatRun",
         (
@@ -168,7 +172,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 34
+    assert len(actual) == 35
 
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
@@ -250,6 +254,53 @@ def test_openapi_chat_message_metadata_remains_extensible(openapi_schema: dict) 
 
     object_schema = metadata_json["anyOf"][0]
     assert object_schema == {"additionalProperties": True, "type": "object"}
+
+
+def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
+    openapi_schema: dict,
+) -> None:
+    thread_properties = _schema_properties(openapi_schema, "ChatThreadRead")
+    request_properties = _schema_properties(
+        openapi_schema,
+        "ChatThreadWorkspaceStateUpdate",
+    )
+    request_schema = openapi_schema["components"]["schemas"][
+        "ChatThreadWorkspaceStateUpdate"
+    ]
+    response_properties = _schema_properties(
+        openapi_schema,
+        "ChatThreadWorkspaceStateRead",
+    )
+    response_schema = openapi_schema["components"]["schemas"][
+        "ChatThreadWorkspaceStateRead"
+    ]
+
+    assert "workspaceState" in thread_properties
+    assert "workspace_state" not in thread_properties
+    assert set(request_properties) == {
+        "openDocumentIds",
+        "activeDocumentId",
+        "pageByDocumentId",
+    }
+    assert set(request_schema["required"]) == {
+        "openDocumentIds",
+        "activeDocumentId",
+        "pageByDocumentId",
+    }
+    assert "schemaVersion" not in request_properties
+    assert set(response_properties) == {
+        "schemaVersion",
+        "openDocumentIds",
+        "activeDocumentId",
+        "pageByDocumentId",
+    }
+    assert set(response_schema["required"]) == {
+        "schemaVersion",
+        "openDocumentIds",
+        "activeDocumentId",
+        "pageByDocumentId",
+    }
+    assert not any("_" in field_name for field_name in response_properties)
 
 
 def test_openapi_declares_shared_error_response_schema(openapi_schema: dict) -> None:

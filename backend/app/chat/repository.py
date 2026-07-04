@@ -6,7 +6,7 @@ visible conversation messages and hidden generated context sidecars.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -24,6 +24,7 @@ from app.chat.models import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.types import CurrentPdfPageContext
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
@@ -38,6 +39,20 @@ from app.chat.context.generated_records import (
 from app.chat.context.persisted_generated import (
     sort_persisted_chat_messages_with_generated_context,
 )
+from app.chat.thread_workspace_state import (
+    CURRENT_PDF_STATE_METADATA_KEY,
+    THREAD_WORKSPACE_STATE_METADATA_KEY,
+    ThreadWorkspaceState,
+    ThreadWorkspaceStateResult,
+    preserved_current_pdf_state_for_workspace,
+    thread_metadata_dict,
+    workspace_state_from_input,
+    workspace_state_from_metadata,
+    workspace_state_to_metadata,
+)
+from app.documents.models import Document
+from app.projects.models import ProjectDocument
+from app.projects.repository import ProjectsRepository
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 # Chat ordering is intentionally timestamp-based for this local single-user app.
@@ -133,6 +148,106 @@ class ChatRepository:
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
+
+    async def read_thread_workspace_state(
+        self,
+        thread: ChatThread,
+        *,
+        project_document_ids: Collection[UUID] | None = None,
+    ) -> ThreadWorkspaceStateResult:
+        """Return canonical workspace state, repairing stale stored metadata."""
+
+        project_id = UUID(str(thread.project_id))
+        valid_document_ids = (
+            set(project_document_ids)
+            if project_document_ids is not None
+            else set(
+                await ProjectsRepository(self.session).list_project_document_ids(
+                    project_id
+                )
+            )
+        )
+        raw_metadata = thread.metadata_json
+        metadata = thread_metadata_dict(raw_metadata)
+        missing_workspace_state = (
+            not isinstance(raw_metadata, dict)
+            or THREAD_WORKSPACE_STATE_METADATA_KEY not in raw_metadata
+        )
+        raw_workspace_state = metadata.get(THREAD_WORKSPACE_STATE_METADATA_KEY)
+        workspace_state = workspace_state_from_metadata(
+            raw_workspace_state,
+            valid_document_ids=valid_document_ids,
+        )
+        if missing_workspace_state:
+            return ThreadWorkspaceStateResult(
+                workspace_state=workspace_state,
+                repaired=False,
+            )
+
+        canonical_workspace_metadata = workspace_state_to_metadata(workspace_state)
+        if raw_workspace_state == canonical_workspace_metadata:
+            return ThreadWorkspaceStateResult(
+                workspace_state=workspace_state,
+                repaired=False,
+            )
+
+        next_metadata = await self._metadata_with_thread_workspace_state(
+            project_id=project_id,
+            metadata=metadata,
+            workspace_state=workspace_state,
+        )
+        thread.metadata_json = next_metadata
+        return ThreadWorkspaceStateResult(
+            workspace_state=workspace_state,
+            repaired=True,
+        )
+
+    async def update_thread_workspace_state(
+        self,
+        thread: ChatThread,
+        *,
+        open_document_ids: Sequence[UUID],
+        active_document_id: UUID | None,
+        page_by_document_id: Mapping[UUID, int],
+    ) -> ThreadWorkspaceState:
+        """Validate and persist the authoritative PDF workspace for one thread."""
+
+        project_id = UUID(str(thread.project_id))
+        valid_document_ids = set(
+            await ProjectsRepository(self.session).list_project_document_ids(project_id)
+        )
+        workspace_state = workspace_state_from_input(
+            open_document_ids=open_document_ids,
+            active_document_id=active_document_id,
+            page_by_document_id=page_by_document_id,
+            valid_document_ids=valid_document_ids,
+        )
+        metadata = thread_metadata_dict(thread.metadata_json)
+        thread.metadata_json = await self._metadata_with_thread_workspace_state(
+            project_id=project_id,
+            metadata=metadata,
+            workspace_state=workspace_state,
+        )
+        await self.session.flush()
+        await self.session.refresh(thread)
+        return workspace_state
+
+    def merge_thread_metadata(
+        self,
+        thread: ChatThread,
+        *,
+        values: Mapping[str, Any] | None = None,
+        remove_keys: Collection[str] = (),
+    ) -> dict[str, Any]:
+        """Merge thread metadata keys while preserving unrelated persisted state."""
+
+        metadata = thread_metadata_dict(thread.metadata_json)
+        for key in remove_keys:
+            metadata.pop(key, None)
+        for key, value in (values or {}).items():
+            metadata[key] = deepcopy(value)
+        thread.metadata_json = metadata
+        return metadata
 
     async def delete_thread(self, thread: ChatThread) -> None:
         await self.session.delete(thread)
@@ -438,6 +553,80 @@ class ChatRepository:
         if deleted_count or generated_context_drafts:
             await self._touch_thread(thread_id)
         await self.session.flush()
+
+    async def _metadata_with_thread_workspace_state(
+        self,
+        *,
+        project_id: UUID,
+        metadata: Mapping[str, Any],
+        workspace_state: ThreadWorkspaceState,
+    ) -> dict[str, Any]:
+        next_metadata = dict(deepcopy(dict(metadata)))
+        next_metadata[THREAD_WORKSPACE_STATE_METADATA_KEY] = (
+            workspace_state_to_metadata(workspace_state)
+        )
+        current_pdf_state = await self._current_pdf_state_for_workspace_state(
+            project_id=project_id,
+            metadata=metadata,
+            workspace_state=workspace_state,
+        )
+        if current_pdf_state is None:
+            next_metadata.pop(CURRENT_PDF_STATE_METADATA_KEY, None)
+        else:
+            next_metadata[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
+        return next_metadata
+
+    async def _current_pdf_state_for_workspace_state(
+        self,
+        *,
+        project_id: UUID,
+        metadata: Mapping[str, Any],
+        workspace_state: ThreadWorkspaceState,
+    ) -> dict[str, Any] | None:
+        active_document_id = workspace_state.active_document_id
+        if active_document_id is None:
+            return None
+
+        existing_current_pdf = preserved_current_pdf_state_for_workspace(
+            metadata.get(CURRENT_PDF_STATE_METADATA_KEY),
+            workspace_state=workspace_state,
+        )
+        if existing_current_pdf is not None:
+            return existing_current_pdf.to_metadata()
+
+        title_by_document_id = await self._project_document_titles_by_id(
+            project_id=project_id,
+            document_ids=(active_document_id,),
+        )
+        page_number = workspace_state.page_by_document_id.get(active_document_id)
+        page: CurrentPdfPageContext | None = None
+        if page_number is not None:
+            page = {
+                "document_id": str(active_document_id),
+                "page_index": page_number - 1,
+                "page_number": page_number,
+            }
+        return CurrentPdfContext(
+            name=title_by_document_id.get(active_document_id),
+            document_id=str(active_document_id),
+            page=page,
+        ).to_metadata()
+
+    async def _project_document_titles_by_id(
+        self,
+        *,
+        project_id: UUID,
+        document_ids: Sequence[UUID],
+    ) -> dict[UUID, str]:
+        if not document_ids:
+            return {}
+        result = await self.session.execute(
+            select(Document.id, Document.title)
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .where(ProjectDocument.project_id == project_id)
+            .where(Document.id.in_(document_ids))
+        )
+        return {UUID(str(row.id)): row.title for row in result.all()}
 
     async def _touch_thread(self, thread_id: UUID) -> None:
         await self.session.execute(

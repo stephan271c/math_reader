@@ -27,9 +27,15 @@ from app.chat.schemas import (
     ChatThreadCreate,
     ChatThreadRead,
     ChatThreadUpdate,
+    ChatThreadWorkspaceStateRead,
+    ChatThreadWorkspaceStateUpdate,
 )
 from app.chat.streaming.controller import prepare_locked_stream_response
 from app.chat.runs.turn_locks import get_thread_turn_lock_manager
+from app.chat.thread_workspace_state import (
+    ThreadWorkspaceState,
+    empty_thread_workspace_state,
+)
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 
@@ -62,14 +68,35 @@ async def list_project_chat_threads(
     session: AsyncSession = Depends(get_session),
 ) -> list[ChatThreadRead]:
     await _require_project(session, project_id)
-    thread_previews = await ChatRepository(session).list_project_thread_previews(
+    repository = ChatRepository(session)
+    thread_previews = await repository.list_project_thread_previews(
         project_id,
         offset=offset,
         limit=limit,
     )
-    return [
-        _serialize_thread(thread, preview=thread.title) for thread in thread_previews
-    ]
+    project_document_ids = await ProjectsRepository(session).list_project_document_ids(
+        project_id
+    )
+    serialized_threads: list[ChatThreadRead] = []
+    repaired_workspace_state = False
+    for thread in thread_previews:
+        workspace_state_result = await repository.read_thread_workspace_state(
+            thread,
+            project_document_ids=project_document_ids,
+        )
+        repaired_workspace_state = (
+            repaired_workspace_state or workspace_state_result.repaired
+        )
+        serialized_threads.append(
+            _serialize_thread(
+                thread,
+                preview=thread.title,
+                workspace_state=workspace_state_result.workspace_state,
+            )
+        )
+    if repaired_workspace_state:
+        await session.commit()
+    return serialized_threads
 
 
 @router.post(
@@ -89,7 +116,11 @@ async def create_project_chat_thread(
         title=payload.title,
     )
     await session.commit()
-    return _serialize_thread(thread, preview=thread.title)
+    return _serialize_thread(
+        thread,
+        preview=thread.title,
+        workspace_state=empty_thread_workspace_state(),
+    )
 
 
 @router.delete(
@@ -127,7 +158,15 @@ async def get_chat_thread(
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
     thread = await require_thread(repository, thread_id)
-    return _serialize_thread(thread, preview=thread.title)
+    workspace_state_result = await repository.read_thread_workspace_state(thread)
+    serialized_thread = _serialize_thread(
+        thread,
+        preview=thread.title,
+        workspace_state=workspace_state_result.workspace_state,
+    )
+    if workspace_state_result.repaired:
+        await session.commit()
+    return serialized_thread
 
 
 @router.get(
@@ -167,8 +206,35 @@ async def update_chat_thread(
         thread,
         title=payload.title,
     )
+    workspace_state_result = await repository.read_thread_workspace_state(thread)
     await session.commit()
-    return _serialize_thread(thread, preview=thread.title)
+    return _serialize_thread(
+        thread,
+        preview=thread.title,
+        workspace_state=workspace_state_result.workspace_state,
+    )
+
+
+@router.patch(
+    "/chat/threads/{thread_id}/workspace-state",
+    response_model=ChatThreadWorkspaceStateRead,
+    operation_id="updateChatThreadWorkspaceState",
+)
+async def update_chat_thread_workspace_state(
+    thread_id: UUID,
+    payload: ChatThreadWorkspaceStateUpdate,
+    session: AsyncSession = Depends(get_session),
+) -> ChatThreadWorkspaceStateRead:
+    repository = ChatRepository(session)
+    thread = await require_thread(repository, thread_id)
+    workspace_state = await repository.update_thread_workspace_state(
+        thread,
+        open_document_ids=payload.open_document_ids,
+        active_document_id=payload.active_document_id,
+        page_by_document_id=payload.page_by_document_id,
+    )
+    await session.commit()
+    return _serialize_workspace_state(workspace_state)
 
 
 @router.post(
@@ -255,12 +321,25 @@ def _serialize_thread(
     thread: ChatThread,
     *,
     preview: str,
+    workspace_state: ThreadWorkspaceState,
 ) -> ChatThreadRead:
     return ChatThreadRead(
         id=UUID(str(thread.id)),
         project_id=UUID(str(thread.project_id)),
         title=thread.title,
         preview=preview,
+        workspaceState=_serialize_workspace_state(workspace_state),
         created_at=thread.created_at,
         updated_at=thread.updated_at,
+    )
+
+
+def _serialize_workspace_state(
+    workspace_state: ThreadWorkspaceState,
+) -> ChatThreadWorkspaceStateRead:
+    return ChatThreadWorkspaceStateRead(
+        schemaVersion=1,
+        openDocumentIds=list(workspace_state.open_document_ids),
+        activeDocumentId=workspace_state.active_document_id,
+        pageByDocumentId=dict(workspace_state.page_by_document_id),
     )

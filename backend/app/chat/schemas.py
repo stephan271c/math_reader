@@ -11,7 +11,7 @@ import math
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.chat.enums import ChatMessageRole
 from app.chat.context.selection_types import (
@@ -30,6 +30,7 @@ from app.selection.debug_metrics import (
 
 ThreadTitle = Annotated[str, Field(min_length=1, max_length=255)]
 StrictString = Annotated[str, Field(strict=True)]
+PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
 
 
 class ChatThreadCreate(BaseModel):
@@ -54,11 +55,52 @@ class ChatThreadUpdate(BaseModel):
         return value
 
 
+class _ChatThreadWorkspaceStateCore(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    open_document_ids: list[UUID] = Field(alias="openDocumentIds")
+    active_document_id: UUID | None = Field(alias="activeDocumentId")
+    page_by_document_id: dict[UUID, PositivePageNumber] = Field(
+        alias="pageByDocumentId"
+    )
+
+    @model_validator(mode="after")
+    def validate_workspace_references(self):
+        open_document_ids = self.open_document_ids
+        open_document_id_set = set(open_document_ids)
+        if len(open_document_id_set) != len(open_document_ids):
+            raise ValueError("openDocumentIds must not contain duplicates")
+        if (
+            self.active_document_id is not None
+            and self.active_document_id not in open_document_id_set
+        ):
+            raise ValueError("activeDocumentId must be one of openDocumentIds")
+        unopened_page_document_ids = [
+            document_id
+            for document_id in self.page_by_document_id
+            if document_id not in open_document_id_set
+        ]
+        if unopened_page_document_ids:
+            raise ValueError("pageByDocumentId keys must be in openDocumentIds")
+        return self
+
+
+class ChatThreadWorkspaceStateUpdate(_ChatThreadWorkspaceStateCore):
+    pass
+
+
+class ChatThreadWorkspaceStateRead(_ChatThreadWorkspaceStateCore):
+    schema_version: Literal[1] = Field(alias="schemaVersion")
+
+
 class ChatThreadRead(ORMModel):
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
     id: UUID
     project_id: UUID
     title: str
     preview: str | None = None
+    workspace_state: ChatThreadWorkspaceStateRead = Field(alias="workspaceState")
     created_at: datetime
     updated_at: datetime
 
