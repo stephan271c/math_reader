@@ -42,7 +42,16 @@ export type SidebarWorkflowRequestLog = {
   editBodies: unknown[];
   rerunBodies: unknown[];
   streamBodies: unknown[];
+  threadListRequests: Array<{
+    limit: number;
+    offset: number;
+    projectId: string;
+  }>;
   uploadedFiles: string[];
+  workspacePatchBodies: Array<{
+    body: unknown;
+    threadId: string;
+  }>;
 };
 
 export type SidebarWorkflowState = {
@@ -95,6 +104,14 @@ export function chatAnchorFixture(documentId: string): DocumentChatAnchorRead {
   );
 }
 
+function alphaExtraThread(index: number): ChatThreadRead {
+  return threadFixture(
+    `33333333-3333-4333-8333-${String(index).padStart(12, "0")}`,
+    `Alpha extra thread ${index}`,
+    `Alpha extra thread ${index} preview`,
+  );
+}
+
 export function createSidebarWorkflowState(): SidebarWorkflowState {
   const documentsByProject: Partial<Record<string, DocumentRead[]>> = {
     [PROJECT_ALPHA_ID]: [
@@ -121,7 +138,9 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       editBodies: [],
       rerunBodies: [],
       streamBodies: [],
+      threadListRequests: [],
       uploadedFiles: [],
+      workspacePatchBodies: [],
     },
     projects: [
       projectFixture(PROJECT_ALPHA_ID, "Alpha Project"),
@@ -131,6 +150,9 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       [PROJECT_ALPHA_ID]: [
         threadFixture(THREAD_FIRST_ID, "First thread", "First thread preview"),
         threadFixture(THREAD_SECOND_ID, "Second thread", "Second thread preview"),
+        ...Array.from({ length: 15 }, (_, index) =>
+          alphaExtraThread(index + 3),
+        ),
       ],
       [PROJECT_BETA_ID]: [],
     },

@@ -34,6 +34,11 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         const limit = Number(
           url.searchParams.get("limit") ?? String(projectThreads.length),
         );
+        state.log.threadListRequests.push({
+          limit,
+          offset,
+          projectId: threadsMatch.projectId,
+        });
         await fulfillJson(route, projectThreads.slice(offset, offset + limit));
         return true;
       }
@@ -73,6 +78,10 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         const body = (request.postDataJSON() ?? undefined) as
           | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
           | undefined;
+        state.log.workspacePatchBodies.push({
+          body,
+          threadId: updateWorkspaceMatch.threadId,
+        });
         for (const projectThreads of Object.values(state.threadsByProject)) {
           const threadIndex = (projectThreads ?? []).findIndex(
             (thread) => thread.id === updateWorkspaceMatch.threadId,

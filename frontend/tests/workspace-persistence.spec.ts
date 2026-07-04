@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import {
   DOC_ALPHA_FIRST_ID,
@@ -8,8 +8,7 @@ import {
   expectRestoredProjectAWorkspace,
   LOCAL_ONLY_DOCUMENT_ID,
   now,
-  openDocumentFromProjects,
-  openProjectsView,
+  openProjectDocumentsView,
   persistedProjectAWorkspace,
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
@@ -20,8 +19,56 @@ import {
   selectThreadFromHistory,
   seedWorkspaceState,
   setupWorkspacePersistenceMocks,
+  THREAD_ALPHA_CREATED_ID,
+  THREAD_ALPHA_SAVED_ID,
+  type WorkspacePersistenceRequestLog,
   writeWorkspaceState,
 } from "./fixtures/workspace-persistence";
+
+type WorkspacePatchRequest =
+  WorkspacePersistenceRequestLog["workspacePatchBodies"][number];
+
+function projectDocumentCard(page: Page, title: string) {
+  return page
+    .getByText(title, { exact: true })
+    .locator(
+      "xpath=ancestor::div[.//button[normalize-space(.)='Open' or normalize-space(.)='Active' or normalize-space(.)='Activate']][1]",
+    );
+}
+
+async function waitForWorkspacePatch(
+  log: WorkspacePersistenceRequestLog,
+  expectedPatch: WorkspacePatchRequest,
+  startIndex: number,
+) {
+  await expect
+    .poll(() => log.workspacePatchBodies.slice(startIndex), {
+      timeout: 10000,
+    })
+    .toContainEqual(expectedPatch);
+}
+
+function projectRoute(projectId: string, documentIds: string[] = []) {
+  const params = new URLSearchParams({ projectId });
+  if (documentIds.length > 0) {
+    params.set("documentIds", documentIds.join(","));
+  }
+  return `/?${params.toString()}`;
+}
+
+async function gotoAlphaProjectWithOpenDocuments(
+  page: Page,
+  documentIds: string[] = [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+) {
+  await page.goto(projectRoute(PROJECT_ALPHA_ID, documentIds));
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: documentIds,
+      activeDocumentId: documentIds[documentIds.length - 1] ?? null,
+    });
+}
 
 test("root load restores persisted workspace instead of the first API project", async ({
   page,
@@ -30,20 +77,6 @@ test("root load restores persisted workspace instead of the first API project", 
   await seedWorkspaceState(page, persistedProjectAWorkspace());
 
   await page.goto("/");
-  await openProjectsView(page);
-
-  await expect(
-    page.getByRole("button", {
-      name: "Rename project Alpha Persisted Project",
-    }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Alpha First Paper", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Alpha Second Paper", { exact: true }),
-  ).toBeVisible();
-
   await expectRestoredProjectAWorkspace(page);
 });
 
@@ -53,20 +86,12 @@ test("user-created workspace snapshot persists and restores on root navigation",
   await setupWorkspacePersistenceMocks(page);
 
   await page.goto("/");
-  await openProjectsView(page);
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
 
   await expect(
-    page.getByRole("button", { name: "Rename project Beta Newest Project" }),
+    page.getByRole("button", { name: "Beta Newest Project", exact: true }),
   ).toBeVisible();
-  await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
-  await expect(
-    page.getByRole("button", {
-      name: "Rename project Alpha Persisted Project",
-    }),
-  ).toBeVisible();
-
-  await openDocumentFromProjects(page, "Alpha First Paper");
-  await openDocumentFromProjects(page, "Alpha Second Paper");
+  await gotoAlphaProjectWithOpenDocuments(page);
   await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
 
   await expect
@@ -80,7 +105,6 @@ test("user-created workspace snapshot persists and restores on root navigation",
     .toBe(PROJECT_ALPHA_ID);
 
   await page.goto("/");
-  await openProjectsView(page);
   await expectRestoredProjectAWorkspace(page);
 
   await page.waitForTimeout(1100);
@@ -98,22 +122,14 @@ test("explicit URL project and document query parameters override persistence", 
   await setupWorkspacePersistenceMocks(page);
   await seedWorkspaceState(page, persistedProjectAWorkspace());
 
-  await page.goto(`/?projectId=${PROJECT_BETA_ID}`);
-  await openProjectsView(page);
+  await page.goto(projectRoute(PROJECT_BETA_ID));
 
-  await expect(
-    page.getByRole("button", { name: "Rename project Beta Newest Project" }),
-  ).toBeVisible();
   await expect
     .poll(() => readProbeState(page))
     .toMatchObject({ projectId: PROJECT_BETA_ID, openDocumentIds: [] });
 
   await writeWorkspaceState(page, persistedProjectAWorkspace());
-  await page.goto(
-    `/?projectId=${PROJECT_BETA_ID}&documentIds=${encodeURIComponent(
-      DOC_BETA_ONLY_ID,
-    )}`,
-  );
+  await page.goto(projectRoute(PROJECT_BETA_ID, [DOC_BETA_ONLY_ID]));
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
@@ -154,11 +170,6 @@ test("stale persisted project and document IDs are ignored without error toasts"
   });
 
   await page.goto("/");
-  await openProjectsView(page);
-
-  await expect(
-    page.getByRole("button", { name: "Rename project Beta Newest Project" }),
-  ).toBeVisible();
   await expect
     .poll(() => readProbeState(page))
     .toMatchObject({ projectId: PROJECT_BETA_ID, openDocumentIds: [] });
@@ -166,7 +177,7 @@ test("stale persisted project and document IDs are ignored without error toasts"
     page.getByText(/Failed to open PDF|Failed to load PDF|Could not/),
   ).toHaveCount(0);
 
-  await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
+  await page.goto(projectRoute(PROJECT_ALPHA_ID));
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
@@ -196,7 +207,6 @@ test("local-only and invalid document IDs are not restored or fetched as PDFs", 
   });
 
   await page.goto("/");
-  await openProjectsView(page);
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
@@ -234,4 +244,187 @@ test("saved thread workspace restores and switching threads reconciles open PDFs
       openDocumentIds: [],
       activeDocumentId: null,
     });
+});
+
+test("selected thread workspace patches when PDFs are opened and closed", async ({
+  page,
+}) => {
+  const log = await setupWorkspacePersistenceMocks(page);
+
+  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
+  await selectThreadFromHistory(page, "Saved Alpha Workspace");
+
+  await expectRestoredProjectAWorkspace(page);
+  await openProjectDocumentsView(page, "Alpha Persisted Project");
+
+  const navigationPanel = page.locator("aside").first();
+  const closePatchStart = log.workspacePatchBodies.length;
+  await navigationPanel.getByLabel("Close Alpha Second Paper").click();
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID],
+      activeDocumentId: DOC_ALPHA_FIRST_ID,
+      currentPages: { [DOC_ALPHA_FIRST_ID]: 2 },
+    });
+  await waitForWorkspacePatch(
+    log,
+    {
+      threadId: THREAD_ALPHA_SAVED_ID,
+      body: {
+        activeDocumentId: DOC_ALPHA_FIRST_ID,
+        openDocumentIds: [DOC_ALPHA_FIRST_ID],
+        pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
+      },
+    },
+    closePatchStart,
+  );
+
+  const secondCard = projectDocumentCard(page, "Alpha Second Paper");
+  const reopenPatchStart = log.workspacePatchBodies.length;
+  await secondCard.getByRole("button", { name: "Open" }).click();
+  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible({
+    timeout: 15000,
+  });
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      currentPages: {
+        [DOC_ALPHA_FIRST_ID]: 2,
+        [DOC_ALPHA_SECOND_ID]: 1,
+      },
+    });
+  await waitForWorkspacePatch(
+    log,
+    {
+      threadId: THREAD_ALPHA_SAVED_ID,
+      body: {
+        activeDocumentId: DOC_ALPHA_SECOND_ID,
+        openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+        pageByDocumentId: {
+          [DOC_ALPHA_FIRST_ID]: 2,
+          [DOC_ALPHA_SECOND_ID]: 1,
+        },
+      },
+    },
+    reopenPatchStart,
+  );
+});
+
+test("project workspace updates do not patch thread workspace without a selected thread", async ({
+  page,
+}) => {
+  const log = await setupWorkspacePersistenceMocks(page);
+
+  await gotoAlphaProjectWithOpenDocuments(page, [DOC_ALPHA_FIRST_ID]);
+
+  await expect
+    .poll(() => readWorkspaceState(page), { timeout: 20000 })
+    .toMatchObject({
+      activeProjectId: PROJECT_ALPHA_ID,
+      projects: {
+        [PROJECT_ALPHA_ID]: {
+          activeDocumentId: DOC_ALPHA_FIRST_ID,
+          openDocumentIds: [DOC_ALPHA_FIRST_ID],
+          pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 1 },
+        },
+      },
+    });
+  await page.waitForTimeout(600);
+  expect(log.workspacePatchBodies).toEqual([]);
+});
+
+test("project plus keeps currently opened PDFs for a new-thread entry", async ({
+  page,
+}) => {
+  await setupWorkspacePersistenceMocks(page);
+
+  await gotoAlphaProjectWithOpenDocuments(page);
+  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
+
+  await expectRestoredProjectAWorkspace(page);
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Alpha Persisted Project", exact: true })
+    .hover();
+  const newThreadButton = page.getByLabel(
+    "New thread in Alpha Persisted Project",
+  );
+  await expect(newThreadButton).toBeEnabled();
+  await newThreadButton.click();
+
+  await expect(
+    page.getByRole("heading", { name: "Alpha Persisted Project" }),
+  ).toBeVisible();
+  await expectRestoredProjectAWorkspace(page);
+});
+
+test("first submit for a new thread persists already-open PDFs and pages once", async ({
+  page,
+}) => {
+  const log = await setupWorkspacePersistenceMocks(page);
+
+  await gotoAlphaProjectWithOpenDocuments(page);
+  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
+  await expectRestoredProjectAWorkspace(page);
+
+  await page
+    .getByPlaceholder("Ask about the open PDFs...")
+    .fill("Persist this workspace");
+  await page.keyboard.press("Enter");
+
+  await expect(page).toHaveURL(
+    new RegExp(`threadId=${THREAD_ALPHA_CREATED_ID}`),
+  );
+  await expect
+    .poll(
+      () =>
+        log.workspacePatchBodies.filter(
+          (request) => request.threadId === THREAD_ALPHA_CREATED_ID,
+        ).length,
+      { timeout: 5000 },
+    )
+    .toBe(1);
+  expect(
+    log.workspacePatchBodies.find(
+      (request) => request.threadId === THREAD_ALPHA_CREATED_ID,
+    )?.body,
+  ).toEqual({
+    activeDocumentId: DOC_ALPHA_SECOND_ID,
+    openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+    pageByDocumentId: {
+      [DOC_ALPHA_FIRST_ID]: 2,
+      [DOC_ALPHA_SECOND_ID]: 1,
+    },
+  });
+
+  await page.waitForTimeout(700);
+  expect(
+    log.workspacePatchBodies.filter(
+      (request) => request.threadId === THREAD_ALPHA_CREATED_ID,
+    ),
+  ).toHaveLength(1);
+});
+
+test("thread workspace metadata that references removed documents is omitted", async ({
+  page,
+}) => {
+  const log = await setupWorkspacePersistenceMocks(page);
+
+  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
+  await selectThreadFromHistory(page, "Stale Alpha Workspace");
+
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_FIRST_ID],
+      activeDocumentId: DOC_ALPHA_FIRST_ID,
+      currentPages: { [DOC_ALPHA_FIRST_ID]: 2 },
+    });
+  expect(log.documentPdfRequests).not.toContain(DOC_MISSING_ID);
 });

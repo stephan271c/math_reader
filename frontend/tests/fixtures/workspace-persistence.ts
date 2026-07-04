@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
 import type {
@@ -32,11 +32,22 @@ export const DOC_ALPHA_SECOND_ID = "22222222-2222-4222-8222-222222222222";
 export const DOC_BETA_ONLY_ID = "22222222-2222-4222-8222-222222222223";
 export const DOC_MISSING_ID = "22222222-2222-4222-8222-222222222299";
 export const LOCAL_ONLY_DOCUMENT_ID = "local-temp-id";
+export const THREAD_ALPHA_CREATED_ID = "33333333-3333-4333-8333-333333333333";
 export const THREAD_ALPHA_EMPTY_ID = "33333333-3333-4333-8333-333333333332";
 export const THREAD_ALPHA_SAVED_ID = "33333333-3333-4333-8333-333333333331";
+export const THREAD_ALPHA_STALE_ID = "33333333-3333-4333-8333-333333333334";
 
 export type WorkspacePersistenceRequestLog = {
   documentPdfRequests: string[];
+  threadListRequests: Array<{
+    limit: number;
+    offset: number;
+    projectId: string;
+  }>;
+  workspacePatchBodies: Array<{
+    body: unknown;
+    threadId: string;
+  }>;
 };
 
 type WorkspaceProjectState = {
@@ -135,6 +146,13 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     PROJECT_ALPHA_ID,
     now,
   );
+  const alphaStaleThread = threadFixture(
+    THREAD_ALPHA_STALE_ID,
+    "Stale Alpha Workspace",
+    "Stale Alpha Workspace",
+    PROJECT_ALPHA_ID,
+    now,
+  );
   const alphaEmptyThread = threadFixture(
     THREAD_ALPHA_EMPTY_ID,
     "Empty Alpha Workspace",
@@ -153,6 +171,18 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
           schemaVersion: 1,
         },
       },
+      {
+        ...alphaStaleThread,
+        workspaceState: {
+          activeDocumentId: DOC_MISSING_ID,
+          openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_MISSING_ID],
+          pageByDocumentId: {
+            [DOC_ALPHA_FIRST_ID]: 2,
+            [DOC_MISSING_ID]: 9,
+          },
+          schemaVersion: 1,
+        },
+      },
       alphaEmptyThread,
     ],
     [PROJECT_BETA_ID]: [],
@@ -162,6 +192,8 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     documents,
     log: {
       documentPdfRequests: [],
+      threadListRequests: [],
+      workspacePatchBodies: [],
     },
     pdfBuffer: twoPagePdfBuffer(),
     threads,
@@ -171,6 +203,25 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
       ),
     ),
   };
+}
+
+async function fulfillUiStream(route: Route, text: string) {
+  await route.fulfill({
+    body: [
+      'data: {"type":"start","messageId":"workspace-assistant-message"}\n\n',
+      'data: {"type":"text-start","id":"text-1"}\n\n',
+      `data: ${JSON.stringify({ type: "text-delta", id: "text-1", delta: text })}\n\n`,
+      'data: {"type":"text-end","id":"text-1"}\n\n',
+      'data: {"type":"finish","finishReason":"stop"}\n\n',
+      "data: [DONE]\n\n",
+    ].join(""),
+    headers: {
+      ...corsHeaders,
+      "content-type": "text/event-stream",
+      "x-vercel-ai-ui-message-stream": "v1",
+    },
+    status: 200,
+  });
 }
 
 function projectHandlers(): MockApiHandler[] {
@@ -239,7 +290,7 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
 function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   return [
     async (context) => {
-      const { route } = context;
+      const { route, url } = context;
       const threadsMatch = matchApiRoute(
         context,
         apiRoutes.listProjectChatThreads,
@@ -256,7 +307,48 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillJson(route, state.threads[threadsMatch.projectId] ?? []);
+      const projectThreads = state.threads[threadsMatch.projectId] ?? [];
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const limit = Number(
+        url.searchParams.get("limit") ?? String(projectThreads.length),
+      );
+      state.log.threadListRequests.push({
+        limit,
+        offset,
+        projectId: threadsMatch.projectId,
+      });
+      await fulfillJson(route, projectThreads.slice(offset, offset + limit));
+      return true;
+    },
+    async (context) => {
+      const { request, route } = context;
+      const createThreadMatch = matchApiRoute(
+        context,
+        apiRoutes.createProjectChatThread,
+      );
+      if (!createThreadMatch) {
+        return false;
+      }
+      const projectThreads = state.threads[createThreadMatch.projectId];
+      if (!projectThreads) {
+        await fulfillJson(
+          route,
+          errorResponse("project_not_found", "Project not found."),
+          404,
+        );
+        return true;
+      }
+      const body = request.postDataJSON() as { title?: string };
+      const title = body.title ?? "New chat";
+      const thread = threadFixture(
+        THREAD_ALPHA_CREATED_ID,
+        title,
+        title,
+        createThreadMatch.projectId,
+        now,
+      );
+      projectThreads.unshift(thread);
+      await fulfillJson(route, thread, 201);
       return true;
     },
     async (context) => {
@@ -314,6 +406,10 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       const body = (context.request.postDataJSON() ?? undefined) as
         | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
         | undefined;
+      state.log.workspacePatchBodies.push({
+        body,
+        threadId: workspaceMatch.threadId,
+      });
       for (const [projectId, threads] of Object.entries(state.threads)) {
         const threadIndex = (threads ?? []).findIndex(
           (thread) => thread.id === workspaceMatch.threadId,
@@ -357,6 +453,30 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         route,
         errorResponse("thread_not_found", "Thread not found."),
         404,
+      );
+      return true;
+    },
+    async (context) => {
+      const { request, route } = context;
+      const streamMatch = matchApiRoute(context, apiRoutes.streamChatRun);
+      if (!streamMatch) {
+        return false;
+      }
+      const thread = Object.values(state.threads)
+        .flatMap((threads) => threads ?? [])
+        .find((item) => item.id === streamMatch.threadId);
+      if (!thread) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return true;
+      }
+      const body = request.postDataJSON() as { message?: string };
+      await fulfillUiStream(
+        route,
+        `Persisted answer for ${body.message ?? "prompt"}`,
       );
       return true;
     },
@@ -472,15 +592,36 @@ function threadButton(page: Page, preview: string) {
     .locator("xpath=ancestor::button[1]");
 }
 
-export async function openProjectsView(page: Page) {
-  await page.getByRole("button", { name: "Projects" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Documents", exact: true }),
-  ).toBeVisible();
+async function backToProjectFolders(page: Page) {
+  const backButton = page.getByLabel("Back to projects");
+  if ((await backButton.count()) > 0 && (await backButton.isVisible())) {
+    await backButton.click();
+  }
+}
+
+export async function openProjectDocumentsView(
+  page: Page,
+  projectName: string,
+) {
+  await expect(page.getByRole("heading", { name: projectName })).toBeVisible();
+  const documentsButton = page.getByRole("button", { name: "Documents" });
+  await expect(documentsButton).toBeVisible();
+  if ((await documentsButton.getAttribute("aria-pressed")) !== "true") {
+    await documentsButton.click();
+  }
+  await expect(page.getByRole("button", { name: "Upload PDF" })).toBeVisible();
 }
 
 export async function selectThreadFromHistory(page: Page, preview: string) {
   const button = threadButton(page, preview);
+  if (!(await button.isVisible().catch(() => false))) {
+    await backToProjectFolders(page);
+    const projectButton = page.getByRole("button", {
+      exact: true,
+      name: "Alpha Persisted Project",
+    });
+    await projectButton.click();
+  }
   await expect(button).toBeVisible({ timeout: 15000 });
   await button.click();
 }

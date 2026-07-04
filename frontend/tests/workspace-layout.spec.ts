@@ -28,7 +28,7 @@ test("workspace layout controls resize, collapse, and fullscreen", async ({
   await page.setViewportSize({ width: 1280, height: 760 });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Threads" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await expect(page.getByTestId("reader-workspace")).toBeVisible();
 
   const initialColumns = await workspaceGridColumns(page);

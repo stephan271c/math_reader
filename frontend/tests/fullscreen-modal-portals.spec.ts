@@ -47,7 +47,12 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await seedExtractionSettings(page);
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Threads" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page.getByText("First thread preview").click();
+  await expect(page.getByRole("heading", { name: "Alpha Project" })).toBeVisible();
 
   await enterWorkspaceFullscreen(page);
 
@@ -58,6 +63,8 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
 
+  await page.getByLabel("Back to projects").click();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await page.getByTitle("Settings").click();
   await expectActiveDialogInsideFullscreen(page, "Configuration");
   await page.getByRole("button", { name: "Close" }).click();

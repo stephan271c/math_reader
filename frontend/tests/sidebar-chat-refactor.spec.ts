@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   clickEmbedPdfShadowButton,
@@ -13,6 +13,24 @@ import {
   THREAD_CREATED_ID,
   THREAD_FIRST_ID,
 } from "./fixtures/sidebar-workflow";
+
+async function expectRightPanelIsChat(page: Page) {
+  const chatPanel = page.locator("aside").last();
+  await expect(chatPanel.getByText("Research Chat")).toBeVisible();
+  await expect(
+    chatPanel.getByPlaceholder("Ask about the open PDFs..."),
+  ).toBeVisible();
+}
+
+async function expectComputedOpacity(locator: Locator, opacity: number) {
+  await expect
+    .poll(() =>
+      locator.evaluate((element) =>
+        Number(window.getComputedStyle(element).opacity),
+      ),
+    )
+    .toBe(opacity);
+}
 
 test("sidebar composition workflows use the mocked backend correctly", async ({
   page,
@@ -73,6 +91,122 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await expect(
     navigationPanel.getByText("local-upload.pdf", { exact: true }).first(),
   ).toBeVisible();
+});
+
+test("project folders expand, paginate, collapse, and reveal row actions on hover or focus", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page);
+  await page.setViewportSize({ width: 1280, height: 760 });
+
+  await page.goto("/");
+
+  const alphaProject = page.getByRole("button", {
+    exact: true,
+    name: "Alpha Project",
+  });
+  const alphaRow = alphaProject.locator("xpath=ancestor::div[contains(@class, 'group')][1]");
+  const newThreadButton = page.getByLabel("New thread in Alpha Project");
+  const actionGroup = newThreadButton.locator(
+    "xpath=ancestor::div[contains(@class, 'opacity-0')][1]",
+  );
+
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await expect(newThreadButton).toBeEnabled();
+  await expect(page.getByText("First thread preview")).toBeHidden();
+  await expectComputedOpacity(actionGroup, 0);
+
+  await alphaRow.hover();
+  await expectComputedOpacity(actionGroup, 1);
+  await page.mouse.move(0, 0);
+  await expectComputedOpacity(actionGroup, 0);
+  await newThreadButton.focus();
+  await expectComputedOpacity(actionGroup, 1);
+
+  await alphaProject.click();
+  await expect(page.getByText("First thread preview")).toBeVisible();
+  await expect(page.getByText("Second thread preview")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 5 preview")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 6 preview")).toBeHidden();
+  await expect
+    .poll(() =>
+      log.threadListRequests.filter(
+        (request) => request.projectId === PROJECT_ALPHA_ID,
+      ),
+    )
+    .toContainEqual({ limit: 6, offset: 0, projectId: PROJECT_ALPHA_ID });
+
+  await page.getByRole("button", { name: "Show more" }).click();
+  await expect(page.getByText("Alpha extra thread 15 preview")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 16 preview")).toBeHidden();
+  await expect
+    .poll(() =>
+      log.threadListRequests.filter(
+        (request) => request.projectId === PROJECT_ALPHA_ID,
+      ),
+    )
+    .toContainEqual({ limit: 11, offset: 5, projectId: PROJECT_ALPHA_ID });
+
+  await alphaProject.click();
+  await expect(page.getByText("First thread preview")).toBeHidden();
+});
+
+test("selected project detail keeps the right panel as chat across navigation actions", async ({
+  page,
+}) => {
+  await setupSidebarWorkflowMocks(page);
+
+  await page.goto("/");
+  await expectRightPanelIsChat(page);
+
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await expectRightPanelIsChat(page);
+
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .hover();
+  const newThreadInAlpha = page.getByLabel("New thread in Alpha Project");
+  await expect(newThreadInAlpha).toBeEnabled();
+  await newThreadInAlpha.click();
+  await expect(page.getByRole("heading", { name: "Alpha Project" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  await expect(page.getByText("First thread preview")).toBeVisible();
+  await expectRightPanelIsChat(page);
+
+  await page.getByRole("button", { name: "Documents" }).click();
+  await expect(page.getByRole("button", { name: "Documents" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.getByRole("button", { name: "Upload PDF" })).toBeVisible();
+  await expect(page.getByText("Indexed Paper", { exact: true })).toBeVisible();
+  await expectRightPanelIsChat(page);
+
+  await page.getByLabel("Back to projects").click();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page.getByText("First thread preview").click();
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
+  await expect(page.getByRole("heading", { name: "Alpha Project" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expectRightPanelIsChat(page);
+
+  await page.getByRole("button", { name: "Documents" }).click();
+  await expect(page.getByRole("button", { name: "Documents" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expectRightPanelIsChat(page);
 });
 
 test("selected project detail keeps chat active when project plus starts a new thread", async ({

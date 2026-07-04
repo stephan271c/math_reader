@@ -1,7 +1,10 @@
 import type { Page } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
-import type { ChatThreadRead } from "../../src/lib/api-client/types.gen";
+import type {
+  ChatThreadRead,
+  ChatThreadWorkspaceStateRead,
+} from "../../src/lib/api-client/types.gen";
 import {
   errorResponse,
   fulfillJson,
@@ -120,6 +123,70 @@ function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
         return true;
       }
       await fulfillJson(route, threads);
+      return true;
+    },
+    async (context) => {
+      const { route } = context;
+      const threadMatch = matchApiRoute(context, apiRoutes.getChatThread);
+      if (!threadMatch) {
+        return false;
+      }
+      const thread = Object.values(state.threadsByProject)
+        .flatMap((threads) => threads ?? [])
+        .find((item) => item.id === threadMatch.threadId);
+      if (!thread) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return true;
+      }
+      await fulfillJson(route, thread);
+      return true;
+    },
+    async (context) => {
+      const { route } = context;
+      const messagesMatch = matchApiRoute(
+        context,
+        apiRoutes.listChatThreadMessages,
+      );
+      if (!messagesMatch) {
+        return false;
+      }
+      const thread = Object.values(state.threadsByProject)
+        .flatMap((threads) => threads ?? [])
+        .find((item) => item.id === messagesMatch.threadId);
+      if (!thread) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return true;
+      }
+      await fulfillJson(route, []);
+      return true;
+    },
+    async (context) => {
+      const { request, route } = context;
+      const workspaceMatch = matchApiRoute(
+        context,
+        apiRoutes.updateChatThreadWorkspaceState,
+      );
+      if (!workspaceMatch) {
+        return false;
+      }
+      const body = (request.postDataJSON() ?? undefined) as
+        | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
+        | undefined;
+      const workspaceState: ChatThreadWorkspaceStateRead = {
+        activeDocumentId: body?.activeDocumentId ?? null,
+        openDocumentIds: body?.openDocumentIds ?? [],
+        pageByDocumentId: body?.pageByDocumentId ?? {},
+        schemaVersion: 1,
+      };
+      await fulfillJson(route, workspaceState);
       return true;
     },
   ];
