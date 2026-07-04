@@ -194,11 +194,17 @@ test("preserves geometry across multiple selected pages", () => {
   );
 });
 
-test("returns null when any segment rect is malformed", () => {
-  assert.equal(
-    buildPendingSelectionFromEmbedPdf(
-      "doc-malformed-segment",
-      [
+test("returns null for malformed EmbedPDF selection data", () => {
+  const invalidSelectionCases: Array<{
+    documentId: string;
+    name: string;
+    selections: Parameters<typeof buildPendingSelectionFromEmbedPdf>[1];
+    textSegments: string[];
+  }> = [
+    {
+      name: "malformed segment rect",
+      documentId: "doc-malformed-segment",
+      selections: [
         {
           pageIndex: 0,
           rect: { x: 1, y: 2, width: 10, height: 4 },
@@ -208,17 +214,12 @@ test("returns null when any segment rect is malformed", () => {
           ],
         },
       ],
-      ["Selected text"],
-    ),
-    null,
-  );
-});
-
-test("returns null when any selected page is malformed", () => {
-  assert.equal(
-    buildPendingSelectionFromEmbedPdf(
-      "doc-malformed-page",
-      [
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "malformed selected page rect",
+      documentId: "doc-malformed-page",
+      selections: [
         {
           pageIndex: 0,
           rect: { x: 1, y: 2, width: 3, height: 4 },
@@ -230,91 +231,135 @@ test("returns null when any selected page is malformed", () => {
           segmentRects: [],
         },
       ],
-      ["Selected text"],
-    ),
-    null,
-  );
-});
-
-test("returns null for zero-width and zero-height rects", () => {
-  for (const rect of [
-    { x: 1, y: 2, width: 0, height: 4 },
-    { x: 1, y: 2, width: 3, height: 0 },
-  ]) {
-    assert.equal(
-      buildPendingSelectionFromEmbedPdf(
-        "doc-zero-area",
-        [{ pageIndex: 0, rect, segmentRects: [] }],
-        ["Selected text"],
-      ),
-      null,
-    );
-  }
-});
-
-test("returns null for non-finite rect coordinates and dimensions", () => {
-  for (const rect of [
-    { x: Number.NaN, y: 2, width: 3, height: 4 },
-    { x: 1, y: Number.POSITIVE_INFINITY, width: 3, height: 4 },
-    { x: 1, y: 2, width: Number.NEGATIVE_INFINITY, height: 4 },
-    { x: 1, y: 2, width: 3, height: Number.NaN },
-  ]) {
-    assert.equal(
-      buildPendingSelectionFromEmbedPdf(
-        "doc-non-finite",
-        [{ pageIndex: 0, rect, segmentRects: [] }],
-        ["Selected text"],
-      ),
-      null,
-    );
-  }
-});
-
-test("returns null for negative and non-integer page indices", () => {
-  for (const pageIndex of [-1, 0.5]) {
-    assert.equal(
-      buildPendingSelectionFromEmbedPdf(
-        "doc-bad-page-index",
-        [
-          {
-            pageIndex,
-            rect: { x: 1, y: 2, width: 3, height: 4 },
-            segmentRects: [],
-          },
-        ],
-        ["Selected text"],
-      ),
-      null,
-    );
-  }
-});
-
-test("returns null when a selected page has no rect source", () => {
-  assert.equal(
-    buildPendingSelectionFromEmbedPdf(
-      "doc-no-rect-source",
-      [{ pageIndex: 0, segmentRects: [] }],
-      ["Selected text"],
-    ),
-    null,
-  );
-});
-
-test("returns null when EmbedPDF selection data is incomplete", () => {
-  assert.equal(
-    buildPendingSelectionFromEmbedPdf(
-      "doc-3",
-      [
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "zero-width rect",
+      documentId: "doc-zero-width",
+      selections: [
         {
           pageIndex: 0,
-          rect: {},
+          rect: { x: 1, y: 2, width: 0, height: 4 },
           segmentRects: [],
         },
       ],
-      [""],
-    ),
-    null,
-  );
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "zero-height rect",
+      documentId: "doc-zero-height",
+      selections: [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: 2, width: 3, height: 0 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "non-finite x coordinate",
+      documentId: "doc-non-finite-x",
+      selections: [
+        {
+          pageIndex: 0,
+          rect: { x: Number.NaN, y: 2, width: 3, height: 4 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "non-finite y coordinate",
+      documentId: "doc-non-finite-y",
+      selections: [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: Number.POSITIVE_INFINITY, width: 3, height: 4 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "non-finite width",
+      documentId: "doc-non-finite-width",
+      selections: [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: 2, width: Number.NEGATIVE_INFINITY, height: 4 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "non-finite height",
+      documentId: "doc-non-finite-height",
+      selections: [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: 2, width: 3, height: Number.NaN },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "negative page index",
+      documentId: "doc-negative-page-index",
+      selections: [
+        {
+          pageIndex: -1,
+          rect: { x: 1, y: 2, width: 3, height: 4 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "non-integer page index",
+      documentId: "doc-non-integer-page-index",
+      selections: [
+        {
+          pageIndex: 0.5,
+          rect: { x: 1, y: 2, width: 3, height: 4 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "missing rect source",
+      documentId: "doc-no-rect-source",
+      selections: [{ pageIndex: 0, segmentRects: [] }],
+      textSegments: ["Selected text"],
+    },
+    {
+      name: "blank selected text",
+      documentId: "doc-blank-text",
+      selections: [
+        {
+          pageIndex: 0,
+          rect: { x: 1, y: 2, width: 3, height: 4 },
+          segmentRects: [],
+        },
+      ],
+      textSegments: [""],
+    },
+  ];
+
+  for (const testCase of invalidSelectionCases) {
+    assert.equal(
+      buildPendingSelectionFromEmbedPdf(
+        testCase.documentId,
+        testCase.selections,
+        testCase.textSegments,
+      ),
+      null,
+      testCase.name,
+    );
+  }
 });
 
 test("builds pending selection from resolved OCR markdown", () => {

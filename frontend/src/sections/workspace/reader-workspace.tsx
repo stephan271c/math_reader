@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
@@ -35,6 +35,14 @@ function PdfViewerCenterLoading() {
 type StartNewChatCommand = () => void;
 
 export function ReaderWorkspace() {
+  return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
+}
+
+export function ReaderWorkspaceContent({
+  center,
+}: {
+  center: ReactNode;
+}) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const [startNewChatCommand, setStartNewChatCommand] =
@@ -73,7 +81,7 @@ export function ReaderWorkspace() {
         style={workspaceStyle}
       >
         <ReaderWorkspaceShell
-          center={<PdfViewerCenter />}
+          center={center}
           chat={
             <ChatPanel
               onStartNewChatCommandChange={handleStartNewChatCommandChange}

@@ -12,7 +12,7 @@
     "start": "next start",
     "typecheck": "pnpm exec tsc --noEmit",
     "test": "pnpm typecheck && pnpm test:unit && pnpm test:e2e",
-    "test:unit": "node --test --test-concurrency=1 --import tsx \"src/**/*.test.ts\"",
+    "test:unit": "node --test --test-concurrency=1 --import tsx \"src/**/*.test.ts\" \"src/**/*.test.tsx\"",
     "test:unit:file": "node --test --test-concurrency=1 --import tsx",
     "test:unit:file:bounded": "bash scripts/run-unit-test-file-bounded.sh",
     "test:e2e": "playwright test --project=chromium",

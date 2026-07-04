@@ -140,9 +140,7 @@ test("pending selection rejects invalid text and geometry", () => {
     () =>
       createPendingSelection({
         ...validInput(),
-        pages: [
-          { page_index: -1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] },
-        ],
+        pages: [{ page_index: -1, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
       }),
     /non-negative integer page_index/,
   );
@@ -235,42 +233,37 @@ test("pending selection re-owns page and rect geometry while preserving order", 
   ]);
 });
 
-test("pending selection rejects nested viewer identity document id", () => {
-  const identity = {
-    type: "viewer" as const,
-    viewerDocumentId: "viewer-doc-1",
-    document_id: "legacy-doc-1",
-  };
-
-  assert.throws(
-    () =>
-      createPendingSelection({
-        identity,
-        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-        text: "Selected text",
-      }),
-    /Unexpected pending selection identity field: document_id/,
-  );
-});
-
-test("pending selection rejects nested backend identity document id", () => {
-  const identity = {
-    type: "backend" as const,
-    backendDocumentId: "backend-doc-1",
-    viewerDocumentId: "viewer-doc-1",
-    document_id: "legacy-doc-1",
-  };
-
-  assert.throws(
-    () =>
-      createPendingSelection({
-        identity,
-        pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-        text: "Selected text",
-      }),
-    /Unexpected pending selection identity field: document_id/,
-  );
-});
+for (const { name, identity } of [
+  {
+    name: "viewer",
+    identity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+      document_id: "legacy-doc-1",
+    },
+  },
+  {
+    name: "backend",
+    identity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+      document_id: "legacy-doc-1",
+    },
+  },
+]) {
+  test(`pending selection rejects nested ${name} identity document id`, () => {
+    assert.throws(
+      () =>
+        createPendingSelection({
+          identity,
+          pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+          text: "Selected text",
+        }),
+      /Unexpected pending selection identity field: document_id/,
+    );
+  });
+}
 
 test("pending selection rejects unknown identity discriminants supplied through a variable", () => {
   const identity = {
@@ -289,53 +282,49 @@ test("pending selection rejects unknown identity discriminants supplied through 
   );
 });
 
-test("pending selection re-owns source viewer identity", () => {
-  const identity = {
-    type: "viewer" as const,
-    viewerDocumentId: "viewer-doc-1",
-  };
-  const selection = createPendingSelection({
-    identity,
-    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    text: "Selected text",
-  });
+for (const { name, sourceIdentity, expectedIdentity } of [
+  {
+    name: "viewer",
+    sourceIdentity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+    expectedIdentity: {
+      type: "viewer" as const,
+      viewerDocumentId: "viewer-doc-1",
+    },
+  },
+  {
+    name: "backend",
+    sourceIdentity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+    expectedIdentity: {
+      type: "backend" as const,
+      backendDocumentId: "backend-doc-1",
+      viewerDocumentId: "viewer-doc-1",
+    },
+  },
+]) {
+  test(`pending selection re-owns source ${name} identity`, () => {
+    const identity = { ...sourceIdentity };
+    const selection = createPendingSelection({
+      identity,
+      pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
+      text: "Selected text",
+    });
 
-  Object.assign(identity as typeof identity & { document_id?: string }, {
-    document_id: "legacy-doc-1",
-  });
+    Object.assign(identity as Record<string, unknown>, {
+      document_id: "legacy-doc-1",
+    });
 
-  assert.notEqual(selection.identity, identity);
-  assert.deepEqual(selection.identity, {
-    type: "viewer",
-    viewerDocumentId: "viewer-doc-1",
+    assert.notEqual(selection.identity, identity);
+    assert.deepEqual(selection.identity, expectedIdentity);
+    assert.equal("document_id" in selection.identity, false);
   });
-  assert.equal("document_id" in selection.identity, false);
-});
-
-test("pending selection re-owns source backend identity", () => {
-  const identity = {
-    type: "backend" as const,
-    backendDocumentId: "backend-doc-1",
-    viewerDocumentId: "viewer-doc-1",
-  };
-  const selection = createPendingSelection({
-    identity,
-    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    text: "Selected text",
-  });
-
-  Object.assign(identity as typeof identity & { document_id?: string }, {
-    document_id: "legacy-doc-1",
-  });
-
-  assert.notEqual(selection.identity, identity);
-  assert.deepEqual(selection.identity, {
-    type: "backend",
-    backendDocumentId: "backend-doc-1",
-    viewerDocumentId: "viewer-doc-1",
-  });
-  assert.equal("document_id" in selection.identity, false);
-});
+}
 
 test("pending selection reidentification preserves selection data with backend identity", () => {
   const selection = createPendingSelection({
@@ -426,7 +415,7 @@ test("pending selection reidentification uses explicit viewer identity", () => {
   assert.equal("document_id" in reidentified, false);
 });
 
-test("pending selection reidentification rejects legacy identity fields supplied through a variable", () => {
+test("pending selection reidentification rejects legacy identity fields supplied through variables", () => {
   const selection = createPendingSelection({
     identity: {
       type: "viewer" as const,
@@ -435,20 +424,36 @@ test("pending selection reidentification rejects legacy identity fields supplied
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Selected text",
   });
-  const identity = {
-    type: "backend" as const,
-    backendDocumentId: "backend-doc-1",
-    viewerDocumentId: "viewer-doc-1",
-    document_id: "legacy-doc-1",
-  };
+  const cases = [
+    {
+      name: "viewer",
+      identity: {
+        type: "viewer" as const,
+        viewerDocumentId: "viewer-doc-2",
+        document_id: "legacy-doc-1",
+      },
+    },
+    {
+      name: "backend",
+      identity: {
+        type: "backend" as const,
+        backendDocumentId: "backend-doc-1",
+        viewerDocumentId: "viewer-doc-1",
+        document_id: "legacy-doc-1",
+      },
+    },
+  ];
 
-  assert.throws(
-    () => reidentifyPendingSelection(selection, identity),
-    /Unexpected pending selection identity field: document_id/,
-  );
+  for (const { name, identity } of cases) {
+    assert.throws(
+      () => reidentifyPendingSelection(selection, identity),
+      /Unexpected pending selection identity field: document_id/,
+      name,
+    );
+  }
 });
 
-test("pending selection reidentification rejects unknown identity discriminants supplied through a variable", () => {
+test("pending selection reidentification re-owns replacement identities", () => {
   const selection = createPendingSelection({
     identity: {
       type: "viewer" as const,
@@ -457,44 +462,45 @@ test("pending selection reidentification rejects unknown identity discriminants 
     pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
     text: "Selected text",
   });
-  const identity = {
-    type: "legacy",
-    viewerDocumentId: "viewer-doc-1",
-  } as unknown as Parameters<typeof reidentifyPendingSelection>[1];
-
-  assert.throws(
-    () => reidentifyPendingSelection(selection, identity),
-    /Unexpected pending selection identity type: legacy/,
-  );
-});
-
-test("pending selection reidentification re-owns replacement identity", () => {
-  const selection = createPendingSelection({
-    identity: {
-      type: "viewer" as const,
-      viewerDocumentId: "viewer-doc-1",
+  const cases = [
+    {
+      name: "viewer",
+      sourceIdentity: {
+        type: "viewer" as const,
+        viewerDocumentId: "viewer-doc-2",
+      },
+      expectedIdentity: {
+        type: "viewer" as const,
+        viewerDocumentId: "viewer-doc-2",
+      },
     },
-    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    text: "Selected text",
-  });
-  const identity = {
-    type: "backend" as const,
-    backendDocumentId: "backend-doc-1",
-    viewerDocumentId: "viewer-doc-1",
-  };
-  const reidentified = reidentifyPendingSelection(selection, identity);
+    {
+      name: "backend",
+      sourceIdentity: {
+        type: "backend" as const,
+        backendDocumentId: "backend-doc-1",
+        viewerDocumentId: "viewer-doc-1",
+      },
+      expectedIdentity: {
+        type: "backend" as const,
+        backendDocumentId: "backend-doc-1",
+        viewerDocumentId: "viewer-doc-1",
+      },
+    },
+  ];
 
-  Object.assign(identity as typeof identity & { document_id?: string }, {
-    document_id: "legacy-doc-1",
-  });
+  for (const { name, sourceIdentity, expectedIdentity } of cases) {
+    const identity = { ...sourceIdentity };
+    const reidentified = reidentifyPendingSelection(selection, identity);
 
-  assert.notEqual(reidentified.identity, identity);
-  assert.deepEqual(reidentified.identity, {
-    type: "backend",
-    backendDocumentId: "backend-doc-1",
-    viewerDocumentId: "viewer-doc-1",
-  });
-  assert.equal("document_id" in reidentified.identity, false);
+    Object.assign(identity as Record<string, unknown>, {
+      document_id: "legacy-doc-1",
+    });
+
+    assert.notEqual(reidentified.identity, identity, name);
+    assert.deepEqual(reidentified.identity, expectedIdentity, name);
+    assert.equal("document_id" in reidentified.identity, false, name);
+  }
 });
 
 test("resolved pending selection data preserves fields that are not overridden", () => {

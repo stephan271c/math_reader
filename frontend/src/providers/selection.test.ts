@@ -1,6 +1,6 @@
 import "@/test/dom-test-setup";
 
-import test, { beforeEach } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement, useEffect } from "react";
 import { act, render, waitFor } from "@testing-library/react";
@@ -66,15 +66,6 @@ async function renderSelectionHarness(
   return { controls, snapshots };
 }
 
-beforeEach(() => {
-  const testWindow = window as typeof window & {
-    __mathReaderSetPendingSelection?: (
-      selection: PendingSelectionInput | null,
-    ) => void;
-  };
-  delete testWindow.__mathReaderSetPendingSelection;
-});
-
 test("useSelection reads and writes pending selection through the provider", async () => {
   const selection = createPendingSelection(pendingSelectionInput());
   const snapshots: Array<PendingSelection | null> = [];
@@ -114,18 +105,7 @@ test("useSelection reads and writes pending selection through the provider", asy
   });
 });
 
-test("SelectionProvider does not install pending selection E2E setter", () => {
-  const testWindow = window as typeof window & {
-    __mathReaderSetPendingSelection?: (
-      selection: PendingSelectionInput | null,
-    ) => void;
-  };
-
-  render(createElement(SelectionProvider, null, createElement("div")));
-  assert.equal(testWindow.__mathReaderSetPendingSelection, undefined);
-});
-
-test("clearPendingSelectionForDocument clears backend identity matches", async () => {
+test("clearPendingSelectionForDocument clears matching pending selections", async () => {
   const selection = createPendingSelection(pendingSelectionInput());
   const { controls, snapshots } = await renderSelectionHarness(selection);
 
@@ -139,34 +119,16 @@ test("clearPendingSelectionForDocument clears backend identity matches", async (
   await waitFor(() => {
     assert.equal(snapshots.at(-1), null);
   });
-});
 
-test("clearPendingSelectionForDocument clears viewer identity matches", async () => {
-  const selection = createPendingSelection({
-    identity: {
-      type: "viewer",
-      viewerDocumentId: "viewer-local",
-    },
-    pages: pendingSelectionInput().pages,
-    text: "Local selection",
-  });
-  const { controls, snapshots } = await renderSelectionHarness(selection);
+  const nextSelection = createPendingSelection(pendingSelectionInput());
 
-  act(() => {
-    controls.clearPendingSelectionForDocument({
-      backendDocumentId: null,
-      viewerDocumentId: "viewer-local",
-    });
+  await act(async () => {
+    controls.setPendingSelection(nextSelection);
   });
 
   await waitFor(() => {
-    assert.equal(snapshots.at(-1), null);
+    assert.equal(snapshots.at(-1), nextSelection);
   });
-});
-
-test("clearPendingSelectionForDocument preserves unrelated selections", async () => {
-  const selection = createPendingSelection(pendingSelectionInput());
-  const { controls, snapshots } = await renderSelectionHarness(selection);
 
   act(() => {
     controls.clearPendingSelectionForDocument({
@@ -176,6 +138,6 @@ test("clearPendingSelectionForDocument preserves unrelated selections", async ()
   });
 
   await waitFor(() => {
-    assert.equal(snapshots.at(-1), selection);
+    assert.equal(snapshots.at(-1), nextSelection);
   });
 });

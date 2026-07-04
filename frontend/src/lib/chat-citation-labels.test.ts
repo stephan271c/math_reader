@@ -2,18 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  documentDisplayLabels,
   fallbackSourceRow,
+  sourceTokenMarkdown,
   sourceRowTargetLabel,
   sourceRowTargetLabels,
 } from "@/lib/chat-citation-labels";
 import {
   chunkCitationTarget,
   retrievalTargets,
+  statementCitationTarget,
 } from "@/lib/chat-citation-test-fixtures";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
 
 test("fallback source row appears when chunks exist without source tokens", () => {
-  const row = fallbackSourceRow(retrievalTargets, { explicitChunkTargetIds: [] });
+  const row = fallbackSourceRow(retrievalTargets, {
+    explicitChunkTargetIds: [],
+  });
 
   assert.equal(row?.label, "Sources");
   assert.deepEqual(
@@ -166,5 +171,48 @@ test("fallback source row keeps chunks when a bare chunk source token is ambiguo
   assert.deepEqual(
     row?.targets.map((target) => target.id),
     ["doc-1:chunk:chunk_001", "doc-2:chunk:chunk_001"],
+  );
+});
+
+test("source token labels include ordinals when document titles are duplicated", () => {
+  const targets = [
+    chunkCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [0],
+      snippet: "First document",
+    }),
+    statementCitationTarget({
+      documentId: "doc-1",
+      documentTitle: "Paper",
+      statementIndex: 4,
+      name: "Theorem 4.5",
+      pageIndices: [0],
+    }),
+    chunkCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Paper",
+      chunkId: "chunk_001",
+      pageIndices: [1],
+      snippet: "Second document",
+    }),
+    statementCitationTarget({
+      documentId: "doc-2",
+      documentTitle: "Paper",
+      statementIndex: 4,
+      name: "Theorem 4.5",
+      pageIndices: [1],
+    }),
+  ];
+  const labels = documentDisplayLabels(targets);
+
+  assert.equal(
+    sourceTokenMarkdown(targets[2], 2, labels),
+    "[Paper (D2, chunk 1)](citation:doc-2%3Achunk%3Achunk_001)",
+  );
+  assert.equal(
+    sourceTokenMarkdown(targets[3], 3, labels),
+    "[Paper (D2): Theorem 4.5](citation:doc-2%3Astatement%3A4)",
   );
 });
