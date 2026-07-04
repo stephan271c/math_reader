@@ -1,13 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FolderPlus } from "lucide-react";
-import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
+import type { ProjectRead } from "@/lib/backend-api";
 import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
 import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectActions } from "@/hooks/use-project-actions";
@@ -16,28 +15,22 @@ import { ProjectFolderRow } from "@/sections/navigation/ProjectFolderRow";
 import {
   CreateProjectInlineForm,
   DeleteProjectDialog,
-  type ProjectNavigationProject,
 } from "@/sections/navigation/project-management-controls";
 import { useCreateProjectDraft } from "@/sections/navigation/use-create-project-draft";
+import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
 import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 
 type SelectedProjectDetailTab = "chats" | "documents" | null;
 
 interface ProjectFolderSidebarProps {
   onNewThread: ((options?: StartNewChatOptions) => void) | null;
-  onOpenProjectDetail: (tab: SelectedProjectDetailTab) => void;
+  onOpenProjectDetail: (
+    projectId: string,
+    tab: SelectedProjectDetailTab,
+  ) => void;
 }
 
 const DEFAULT_VISIBLE_THREAD_COUNT = 5;
-
-function projectIdentity(project: ProjectRead): ProjectNavigationProject {
-  return { id: project.id, name: project.name };
-}
-
-function normalizeProjectNameDraft(value: string): string | null {
-  const name = value.trim();
-  return name || null;
-}
 
 export function ProjectFolderSidebar({
   onNewThread,
@@ -63,20 +56,11 @@ export function ProjectFolderSidebar({
   );
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(
-    null,
-  );
-  const [renameName, setRenameName] = useState("");
-  const [pendingDeleteProject, setPendingDeleteProject] =
-    useState<ProjectNavigationProject | null>(null);
-  const renameRequestRef = useRef<{
-    apiUrl: string;
-    projectId: string;
-  } | null>(null);
-  const deleteRequestRef = useRef<{
-    apiUrl: string;
-    projectId: string;
-  } | null>(null);
+  const projectActionController = useProjectActionController({
+    apiUrl,
+    projectActions,
+    projects,
+  });
   const requiresProject = !loading && projects.length === 0;
 
   const createAndSelectProject = useCallback(
@@ -111,34 +95,12 @@ export function ProjectFolderSidebar({
           nextCounts[projectId] = visibleCount;
         }
       }
-      return Object.keys(nextCounts).length === Object.keys(currentCounts).length
+      return Object.keys(nextCounts).length ===
+        Object.keys(currentCounts).length
         ? currentCounts
         : nextCounts;
     });
-    if (
-      renamingProjectId &&
-      !projects.some((project) => project.id === renamingProjectId)
-    ) {
-      setRenamingProjectId(null);
-      setRenameName("");
-      renameRequestRef.current = null;
-    }
-    if (
-      pendingDeleteProject &&
-      !projects.some((project) => project.id === pendingDeleteProject.id)
-    ) {
-      setPendingDeleteProject(null);
-      deleteRequestRef.current = null;
-    }
-  }, [pendingDeleteProject, projects, renamingProjectId]);
-
-  useEffect(() => {
-    setRenamingProjectId(null);
-    setRenameName("");
-    setPendingDeleteProject(null);
-    renameRequestRef.current = null;
-    deleteRequestRef.current = null;
-  }, [apiUrl]);
+  }, [projects]);
 
   const toggleProjectExpanded = useCallback((projectId: string) => {
     setExpandedProjectIds((currentProjectIds) => {
@@ -162,118 +124,12 @@ export function ProjectFolderSidebar({
     [],
   );
 
-  const startRename = useCallback((project: ProjectRead) => {
-    renameRequestRef.current = null;
-    setPendingDeleteProject(null);
-    setRenamingProjectId(project.id);
-    setRenameName(project.name);
-  }, []);
-
-  const cancelRename = useCallback(() => {
-    renameRequestRef.current = null;
-    setRenamingProjectId(null);
-    setRenameName("");
-  }, []);
-
-  const submitRename = useCallback(
-    (project: ProjectRead) => {
-      if (
-        renamingProjectId !== project.id ||
-        projectActions.isRenamingProject ||
-        renameRequestRef.current
-      ) {
-        return;
-      }
-      const projectName = normalizeProjectNameDraft(renameName);
-      if (!projectName || projectName === normalizeProjectNameDraft(project.name)) {
-        cancelRename();
-        return;
-      }
-
-      const action = { apiUrl, projectId: project.id };
-      renameRequestRef.current = action;
-      void projectActions
-        .renameProject(project.id, projectName)
-        .then(() => {
-          if (renameRequestRef.current !== action) {
-            return;
-          }
-          renameRequestRef.current = null;
-          setRenamingProjectId(null);
-          setRenameName("");
-        })
-        .catch((error) => {
-          if (renameRequestRef.current !== action) {
-            return;
-          }
-          renameRequestRef.current = null;
-          logApiError("Failed to rename project", error);
-          const message =
-            error instanceof Error ? error.message : "Project rename failed.";
-          toast.error("Could not rename project", {
-            description: message,
-          });
-        });
-    },
-    [
-      apiUrl,
-      cancelRename,
-      projectActions,
-      renameName,
-      renamingProjectId,
-    ],
-  );
-
-  const startDelete = useCallback((project: ProjectRead) => {
-    setRenamingProjectId(null);
-    setRenameName("");
-    renameRequestRef.current = null;
-    setPendingDeleteProject(projectIdentity(project));
-  }, []);
-
-  const confirmDelete = useCallback(() => {
-    if (
-      !pendingDeleteProject ||
-      projectActions.isDeletingProject ||
-      deleteRequestRef.current
-    ) {
-      return;
-    }
-
-    const action = { apiUrl, projectId: pendingDeleteProject.id };
-    deleteRequestRef.current = action;
-    void projectActions
-      .deleteProject(pendingDeleteProject.id)
-      .then(() => {
-        if (deleteRequestRef.current !== action) {
-          return;
-        }
-        deleteRequestRef.current = null;
-        setPendingDeleteProject(null);
-        toast.success("Project deleted", {
-          description: "The project and its project threads were removed.",
-        });
-      })
-      .catch((error) => {
-        if (deleteRequestRef.current !== action) {
-          return;
-        }
-        deleteRequestRef.current = null;
-        logApiError("Failed to delete project", error);
-        const message =
-          error instanceof Error ? error.message : "Project deletion failed.";
-        toast.error("Could not delete project", {
-          description: message,
-        });
-      });
-  }, [apiUrl, pendingDeleteProject, projectActions]);
-
   const selectThread = useCallback(
     (project: ProjectRead, nextThreadId: string) => {
       void projectActions
         .selectProjectThread(project.id, nextThreadId)
         .then(() => {
-          onOpenProjectDetail("chats");
+          onOpenProjectDetail(project.id, "chats");
         })
         .catch((error) => {
           logApiError("Failed to select project thread", error);
@@ -291,7 +147,7 @@ export function ProjectFolderSidebar({
       void projectActions
         .selectProjectForNewThread(project.id)
         .then(() => {
-          onOpenProjectDetail(null);
+          onOpenProjectDetail(project.id, null);
         })
         .catch((error) => {
           logApiError("Failed to start project thread", error);
@@ -367,20 +223,22 @@ export function ProjectFolderSidebar({
               expanded={expandedProjectIds.has(project.id)}
               newThreadDisabled={!onNewThread}
               project={project}
-              renamePending={projectActions.isRenamingProject}
-              renaming={renamingProjectId === project.id}
-              renameName={renameName}
+              renamePending={projectActionController.renamePending}
+              renaming={
+                projectActionController.renamingProjectId === project.id
+              }
+              renameName={projectActionController.renameName}
               visibleThreadCount={
                 visibleThreadCountByProject[project.id] ??
                 DEFAULT_VISIBLE_THREAD_COUNT
               }
-              onDeleteProject={startDelete}
+              onDeleteProject={projectActionController.startDelete}
               onNewThread={startNewThread}
-              onRenameCancel={cancelRename}
-              onRenameNameChange={setRenameName}
-              onRenameSubmit={submitRename}
+              onRenameCancel={projectActionController.cancelRename}
+              onRenameNameChange={projectActionController.setRenameName}
+              onRenameSubmit={projectActionController.submitRename}
               onSelectThread={selectThread}
-              onStartRename={startRename}
+              onStartRename={projectActionController.startRename}
               onToggleExpanded={toggleProjectExpanded}
               onVisibleThreadCountChange={setProjectVisibleThreadCount}
             />
@@ -389,15 +247,10 @@ export function ProjectFolderSidebar({
       </div>
 
       <DeleteProjectDialog
-        deleting={projectActions.isDeletingProject}
-        project={pendingDeleteProject}
-        onConfirm={confirmDelete}
-        onOpenChange={(open) => {
-          if (!open && !projectActions.isDeletingProject) {
-            setPendingDeleteProject(null);
-            deleteRequestRef.current = null;
-          }
-        }}
+        deleting={projectActionController.deletePending}
+        project={projectActionController.pendingDeleteProject}
+        onConfirm={projectActionController.confirmDelete}
+        onOpenChange={projectActionController.handleDeleteDialogOpenChange}
       />
     </>
   );

@@ -10,11 +10,12 @@ import {
   type SidebarWorkflowState,
 } from "./state";
 import { apiRoutes, matchApiRoute } from "../api-routes";
+import type { ChatThreadWorkspaceStateRead } from "../../../src/lib/api-client/types.gen";
 
 export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
     async (context) => {
-      const { request, route } = context;
+      const { request, route, url } = context;
       const threadsMatch = matchApiRoute(
         context,
         apiRoutes.listProjectChatThreads,
@@ -29,7 +30,11 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        await fulfillJson(route, projectThreads);
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        const limit = Number(
+          url.searchParams.get("limit") ?? String(projectThreads.length),
+        );
+        await fulfillJson(route, projectThreads.slice(offset, offset + limit));
         return true;
       }
 
@@ -57,6 +62,42 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
         );
         projectThreads.unshift(thread);
         await fulfillJson(route, thread, 201);
+        return true;
+      }
+
+      const updateWorkspaceMatch = matchApiRoute(
+        context,
+        apiRoutes.updateChatThreadWorkspaceState,
+      );
+      if (updateWorkspaceMatch) {
+        const body = (request.postDataJSON() ?? undefined) as
+          | Omit<ChatThreadWorkspaceStateRead, "schemaVersion">
+          | undefined;
+        for (const projectThreads of Object.values(state.threadsByProject)) {
+          const threadIndex = (projectThreads ?? []).findIndex(
+            (thread) => thread.id === updateWorkspaceMatch.threadId,
+          );
+          if (!projectThreads || threadIndex < 0) {
+            continue;
+          }
+          const workspaceState: ChatThreadWorkspaceStateRead = {
+            activeDocumentId: body?.activeDocumentId ?? null,
+            openDocumentIds: body?.openDocumentIds ?? [],
+            pageByDocumentId: body?.pageByDocumentId ?? {},
+            schemaVersion: 1,
+          };
+          projectThreads[threadIndex] = {
+            ...projectThreads[threadIndex],
+            workspaceState,
+          };
+          await fulfillJson(route, workspaceState);
+          return true;
+        }
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
         return true;
       }
 

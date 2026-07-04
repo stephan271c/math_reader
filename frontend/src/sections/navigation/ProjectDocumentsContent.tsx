@@ -1,6 +1,5 @@
 "use client";
 
-import { useActiveProject } from "@/hooks/use-active-project";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
@@ -10,12 +9,15 @@ import { useDocumentProcessingRetry } from "@/sections/navigation/hooks/use-docu
 import { ProjectDocumentList } from "@/sections/navigation/project-document-list";
 
 export function ProjectDocumentsContent({
+  apiUrl,
   className = "",
+  projectId,
 }: {
+  apiUrl: string;
   className?: string;
+  projectId: string;
 }) {
-  const { apiUrl, activeProjectId } = useActiveProject();
-  const projectDocumentsQuery = useProjectDocuments(apiUrl, activeProjectId);
+  const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
   const projectDocuments = projectDocumentsQuery.data ?? [];
   const {
     activateDocument,
@@ -34,7 +36,7 @@ export function ProjectDocumentsContent({
   const { retryingDocumentIds, retryProcessing } = useDocumentProcessingRetry({
     apiUrl,
     extractionSettings,
-    projectId: activeProjectId,
+    projectId,
   });
 
   return (

@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { threadPreview } from "@/lib/thread-preview";
@@ -23,18 +22,23 @@ type PendingThreadDelete = {
 };
 
 export function ProjectThreadHistory({
+  activeThreadId,
+  apiUrl,
   className = "min-h-0 flex-1 overflow-y-auto px-3 py-3",
+  projectId,
   onSelectThread,
 }: {
+  activeThreadId: string | null;
+  apiUrl: string;
   className?: string;
+  projectId: string;
   onSelectThread?: (threadId: string) => Promise<unknown> | unknown;
 }) {
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const loadMoreMarkerRef = useRef<HTMLDivElement>(null);
-  const { apiUrl, setThreadId, threadId } = useWorkspaceRouteState();
-  const { activeProjectId: projectId } = useActiveProject();
+  const { setThreadId } = useWorkspaceRouteState();
   const {
     hasMore,
     isLoadingInitial,
@@ -49,7 +53,7 @@ export function ProjectThreadHistory({
     apiUrl,
     clearActiveThreadId: () => setThreadId(null),
     projectId,
-    threadId: threadId ?? null,
+    threadId: activeThreadId,
   });
 
   const visibleThreadPendingDelete =
@@ -105,7 +109,7 @@ export function ProjectThreadHistory({
     <>
       <div ref={scrollContainerRef} className={className}>
         <ThreadList
-          activeThreadId={threadId}
+          activeThreadId={activeThreadId}
           deletingThreadId={deletingThreadId}
           loading={isLoadingInitial}
           threads={threadItems}

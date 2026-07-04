@@ -6,6 +6,7 @@ import {
   type ComponentProps,
   type ComponentType,
   type ReactNode,
+  act,
   createElement,
   useCallback,
   useEffect,
@@ -27,7 +28,7 @@ import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { SelectionProvider } from "@/providers/selection";
 import type { ChatThread } from "@/lib/chat-types";
-import type { ProjectRead } from "@/lib/backend-api";
+import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 
 const now = "2026-06-22T12:00:00.000Z";
 type NuqsAdapterProps = Omit<
@@ -56,21 +57,43 @@ function threadFixture(projectId: string, index: number): ChatThread {
   };
 }
 
-function initialData({
-  activeProjectId = "project-1",
-  projects = [{ id: "project-1", name: "Project 1" }],
-  threads = [threadFixture("project-1", 1)],
-}: {
+function documentFixture(id: string, title: string): DocumentRead {
+  return {
+    checksum_sha256: `${id}-checksum`,
+    created_at: now,
+    file_size: 1,
+    id,
+    original_filename: title,
+    project_ids: ["project-1"],
+    status: "indexed",
+    title,
+    updated_at: now,
+  };
+}
+
+interface InitialDataOptions {
   activeProjectId?: string;
+  projectDocuments?: DocumentRead[];
   projects?: ProjectRead[];
   threads?: ChatThread[];
-} = {}): InitialWorkspaceData {
+}
+
+function initialData(options: InitialDataOptions = {}): InitialWorkspaceData {
+  const {
+    activeProjectId = "project-1",
+    projectDocuments = [],
+    projects = [{ id: "project-1", name: "Project 1" }],
+  } = options;
+  const threads = Object.hasOwn(options, "threads")
+    ? options.threads
+    : [threadFixture("project-1", 1)];
+
   return {
     activeProjectId,
     apiUrl: "http://api-a.test",
     assistantId: "assistant",
     hasProjectIdQuery: true,
-    projectDocuments: [],
+    projectDocuments,
     projects,
     requestedProjectId: activeProjectId,
     threads,
@@ -220,7 +243,9 @@ function installSidebarFetchMock({
       return Response.json(project, { status: 201 });
     }
 
-    const projectPathMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)$/);
+    const projectPathMatch = url.pathname.match(
+      /^\/api\/v1\/projects\/([^/]+)$/,
+    );
     if (projectPathMatch && request.method === "PATCH") {
       const projectId = projectPathMatch[1];
       const body = (await request.json()) as { name?: string };
@@ -490,6 +515,137 @@ test("project plus clears same-project no-thread draft state and preserves docum
   );
 });
 
+test("documents toggle renders upload and selected project document rows", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const data = initialData({
+    projectDocuments: [documentFixture("doc-1", "Project Document.pdf")],
+  });
+  let latestSearchParams = new URLSearchParams({
+    apiUrl: data.apiUrl,
+    assistantId: data.assistantId,
+    documentIds: "doc-a",
+    projectId: "project-1",
+  });
+  const restoreFetch = installSidebarFetchMock({
+    projects: data.projects,
+    threadsByProject: { "project-1": data.threads ?? [] },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: latestSearchParams.toString(),
+      onNewChatCommand: () => undefined,
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+
+  await user.click(await view.findByLabelText("New thread in Project 1"));
+  await user.click(view.getByRole("button", { name: "Documents" }));
+
+  assert.equal(
+    view
+      .getByRole("button", { name: "Documents" })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.ok(view.getByRole("button", { name: "Upload PDF" }));
+  assert.ok(await view.findByText("Project Document.pdf"));
+  assert.equal(latestSearchParams.get("threadId"), null);
+  assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+});
+
+test("selected project history fetches fifty then appends ten near the bottom", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const originalIntersectionObserver = globalThis.IntersectionObserver;
+  const intersectionTriggers: Array<() => void> = [];
+  class ControlledIntersectionObserver {
+    readonly root = null;
+    readonly rootMargin = "";
+    readonly thresholds = [];
+
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+
+    disconnect() {}
+    observe(target: Element) {
+      intersectionTriggers.push(() =>
+        this.callback(
+          [{ isIntersecting: true, target } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        ),
+      );
+    }
+    takeRecords() {
+      return [];
+    }
+    unobserve() {}
+  }
+  Object.defineProperty(globalThis, "IntersectionObserver", {
+    configurable: true,
+    value: ControlledIntersectionObserver,
+    writable: true,
+  });
+  t.after(() => {
+    if (originalIntersectionObserver) {
+      Object.defineProperty(globalThis, "IntersectionObserver", {
+        configurable: true,
+        value: originalIntersectionObserver,
+        writable: true,
+      });
+    } else {
+      delete (globalThis as { IntersectionObserver?: unknown })
+        .IntersectionObserver;
+    }
+  });
+
+  const data = initialData({ threads: undefined });
+  const threadRequests: URL[] = [];
+  const restoreFetch = installSidebarFetchMock({
+    projects: data.projects,
+    threadsByProject: {
+      "project-1": Array.from({ length: 60 }, (_, index) =>
+        threadFixture("project-1", index),
+      ),
+    },
+    onThreadRequest: (url) => threadRequests.push(url),
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onNewChatCommand: () => undefined,
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("New thread in Project 1"));
+
+  await view.findByText("Preview project-1 49");
+  assert.equal(view.queryByText("Preview project-1 50"), null);
+  await act(async () => {
+    for (const trigger of intersectionTriggers) {
+      trigger();
+    }
+  });
+  await view.findByText("Preview project-1 59");
+  assert.equal(threadRequests[0].searchParams.get("offset"), "0");
+  assert.equal(threadRequests[0].searchParams.get("limit"), "51");
+  assert.equal(threadRequests[1].searchParams.get("offset"), "50");
+  assert.equal(threadRequests[1].searchParams.get("limit"), "11");
+  assert.equal(view.queryByText("Preview project-1 60"), null);
+});
+
 test("cross-project project plus writes the target new-thread route atomically", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
@@ -560,6 +716,62 @@ test("cross-project project plus writes the target new-thread route atomically",
   );
 });
 
+test("selected project header delete returns to the project list", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const deleteCalls: string[] = [];
+  let latestSearchParams = new URLSearchParams({
+    apiUrl: data.apiUrl,
+    assistantId: data.assistantId,
+    projectId: "project-1",
+  });
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [],
+      "project-2": [],
+    },
+    onDeleteProject: (projectId) => {
+      deleteCalls.push(projectId);
+      const index = projects.findIndex((project) => project.id === projectId);
+      if (index >= 0) {
+        projects.splice(index, 1);
+      }
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: latestSearchParams.toString(),
+      onNewChatCommand: () => undefined,
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+
+  await user.click(await view.findByLabelText("New thread in Project 1"));
+  await view.findByLabelText("Back to projects");
+  await user.click(view.getByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Delete" }));
+  await user.click(view.getByRole("button", { name: "Delete" }));
+
+  await waitFor(() => {
+    assert.deepEqual(deleteCalls, ["project-1"]);
+    assert.ok(view.getByRole("heading", { name: "Projects" }));
+  });
+  assert.equal(view.queryByLabelText("Back to projects"), null);
+  assert.equal(latestSearchParams.get("projectId"), "project-2");
+  assert.equal(latestSearchParams.get("threadId"), null);
+});
+
 test("project row menu rename and delete target a non-active project", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
@@ -605,9 +817,7 @@ test("project row menu rename and delete target a non-active project", async (t)
     }),
   );
 
-  await user.click(
-    await view.findByLabelText("Project actions for Project 2"),
-  );
+  await user.click(await view.findByLabelText("Project actions for Project 2"));
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
   const renameInput = view.getByLabelText("Rename project Project 2");
   await user.clear(renameInput);

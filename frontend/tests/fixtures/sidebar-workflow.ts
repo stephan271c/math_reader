@@ -19,6 +19,7 @@ export {
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
   samplePdfBase64,
+  THREAD_CREATED_ID,
   THREAD_FIRST_ID,
   type SidebarWorkflowRequestLog,
 } from "./sidebar-workflow/state";

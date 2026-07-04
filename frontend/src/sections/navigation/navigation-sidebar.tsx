@@ -16,6 +16,9 @@ export function NavigationSidebar(props: {
   onNewThread: StartNewThreadCommand | null;
 }) {
   const [sidebarView, setSidebarView] = useState<SidebarView>("projects");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
+    null,
+  );
   const [selectedProjectDetailTab, setSelectedProjectDetailTab] =
     useState<SelectedProjectDetailTab>(null);
 
@@ -24,14 +27,17 @@ export function NavigationSidebar(props: {
       {sidebarView === "projects" ? (
         <ProjectFolderSidebar
           onNewThread={props.onNewThread}
-          onOpenProjectDetail={(tab) => {
+          onOpenProjectDetail={(projectId, tab) => {
+            setSelectedProjectId(projectId);
             setSelectedProjectDetailTab(tab);
             setSidebarView("project-detail");
           }}
         />
       ) : (
         <SelectedProjectNavigationPane
+          selectedProjectId={selectedProjectId}
           selectedTab={selectedProjectDetailTab}
+          onNewThread={props.onNewThread}
           onBack={() => setSidebarView("projects")}
           onSelectedTabChange={setSelectedProjectDetailTab}
         />

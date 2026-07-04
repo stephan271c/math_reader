@@ -10,6 +10,7 @@ import {
   PROJECT_ALPHA_ID,
   samplePdfBase64,
   setupSidebarWorkflowMocks,
+  THREAD_CREATED_ID,
   THREAD_FIRST_ID,
 } from "./fixtures/sidebar-workflow";
 
@@ -21,7 +22,10 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
 
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { name: "Threads" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
   await expect(page.getByText("First thread preview")).toBeVisible();
 
   await page.getByText("First thread preview").click();
@@ -39,27 +43,26 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page).not.toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
-  await page.getByRole("button", { name: "Projects" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Documents", exact: true }),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "Documents" }).click();
   await expect(page.getByText("Indexed Paper", { exact: true })).toBeVisible();
 
+  await page.getByLabel("Back to projects").click();
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByPlaceholder("Project name").fill("Created Project");
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(
-    page.getByRole("button", { name: "Rename project Created Project" }),
+    page.getByRole("button", { name: "Created Project", exact: true }),
   ).toBeVisible();
+
+  await page.getByLabel("New thread in Created Project").click();
+  await page.getByRole("button", { name: "Documents" }).click();
   await expect(
     page.getByText("No documents are linked to this project yet."),
   ).toBeVisible();
 
-  const projectScope = page
-    .getByRole("complementary")
-    .filter({ hasText: "Project Scope" });
+  const navigationPanel = page.locator("aside").first();
   const fileChooserPromise = page.waitForEvent("filechooser");
-  await projectScope.getByRole("button", { name: "Upload PDF" }).click();
+  await navigationPanel.getByRole("button", { name: "Upload PDF" }).click();
   const fileChooser = await fileChooserPromise;
   await fileChooser.setFiles({
     buffer: Buffer.from(samplePdfBase64, "base64"),
@@ -68,8 +71,47 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   });
   await expect.poll(() => log.uploadedFiles).toEqual(["local-upload.pdf"]);
   await expect(
-    projectScope.getByText("local-upload.pdf", { exact: true }).first(),
+    navigationPanel.getByText("local-upload.pdf", { exact: true }).first(),
   ).toBeVisible();
+});
+
+test("selected project detail keeps chat active when project plus starts a new thread", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page);
+
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await page.getByLabel("New thread in Beta Project").click();
+  await expect(page.getByRole("heading", { name: "Beta Project" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Chats" }),
+  ).toHaveAttribute("aria-pressed", "false");
+
+  await page
+    .getByPlaceholder("Ask about the open PDFs...")
+    .fill("Beta detail question");
+  await page.keyboard.press("Enter");
+
+  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_CREATED_ID}`));
+  const chatPanel = page.locator("aside").last();
+  await expect(
+    chatPanel.getByText("Beta detail question", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Streamed answer for Beta detail question"),
+  ).toBeVisible();
+
+  const navigationPanel = page.locator("aside").first();
+  await expect(
+    navigationPanel.getByRole("button", {
+      name: "Delete thread Beta detail question",
+    }),
+  ).toBeVisible();
+  await expect
+    .poll(() => log.streamBodies.length)
+    .toBe(1);
 });
 
 test("chat composition workflows preserve send, cancel, edit, rerun, toggles, and citation clicks", async ({
@@ -89,7 +131,11 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
   await page.getByLabel("Show Reasoning").click();
   await expect(page).toHaveURL(/showReasoning=true/);
 
-  await page.getByRole("button", { name: "Projects" }).click();
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page.getByText("First thread preview").click();
+  await page.getByRole("button", { name: "Documents" }).click();
   const openSelectionDocumentCard = page
     .getByText("Indexed Paper", { exact: true })
     .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
@@ -230,7 +276,11 @@ test("pdf chat anchors render, select their thread, and move with PDF zoom", asy
   await setupSidebarWorkflowMocks(page);
 
   await page.goto("/");
-  await page.getByRole("button", { name: "Projects" }).click();
+  await page
+    .getByRole("button", { name: "Alpha Project", exact: true })
+    .click();
+  await page.getByText("First thread preview").click();
+  await page.getByRole("button", { name: "Documents" }).click();
 
   const indexedCard = page
     .getByText("Indexed Paper", { exact: true })
@@ -272,16 +322,14 @@ test("empty project switcher exits auto-create mode after creating the first pro
   await seedExtractionSettings(page);
 
   await page.goto("/");
-  await page.getByRole("button", { name: "Projects" }).click();
 
   await expect(page.getByPlaceholder("Project name")).toBeVisible();
-  await expect(page.getByRole("button", { name: "New project" })).toBeHidden();
 
   await page.getByPlaceholder("Project name").fill("First Project");
   await page.getByRole("button", { name: "Create project" }).click();
 
   await expect(
-    page.getByRole("button", { name: "Rename project First Project" }),
+    page.getByRole("button", { name: "First Project", exact: true }),
   ).toBeVisible();
   await expect(page.getByPlaceholder("Project name")).toBeHidden();
 });
