@@ -21,9 +21,7 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectActions } from "@/hooks/use-project-actions";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { logApiError } from "@/lib/frontend-logger";
 import { ProjectDocumentsContent } from "@/sections/navigation/ProjectDocumentsContent";
 import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory";
@@ -32,6 +30,7 @@ import { DeleteProjectDialog } from "@/sections/navigation/project-management-co
 import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
 import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
 import { cn } from "@/lib/utils";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 
 export type SelectedProjectDetailTab = "chats" | "documents" | null;
 type StartNewThreadCommand = (options?: StartNewChatOptions) => void;
@@ -81,16 +80,16 @@ export function SelectedProjectNavigationPane({
     activeProjectId,
     apiUrl,
     loading,
+    navigationInputs,
     projects,
     requestedProjectId,
-    setProjectScopedRouteState,
-  } = useActiveProject();
-  const { threadId } = useWorkspaceRouteState();
+    threadId,
+  } = useWorkspaceScope();
   const projectActions = useProjectActions({
     activeProjectId,
     apiUrl,
     projectId: requestedProjectId,
-    setProjectScopedRouteState,
+    setProjectScopedRouteState: navigationInputs.setProjectScopedRouteState,
   });
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,

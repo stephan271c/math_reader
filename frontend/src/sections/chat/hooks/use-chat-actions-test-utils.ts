@@ -35,6 +35,7 @@ import {
   useChatActions,
   type ChatActions,
 } from "@/sections/chat/hooks/use-chat-actions";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 
@@ -376,6 +377,10 @@ export function defaultFetchResponse(request: Request): Response | null {
   ) {
     return Response.json([]);
   }
+  const threadMatch = url.pathname.match(/^\/api\/v1\/chat\/threads\/([^/]+)$/);
+  if (request.method === "GET" && threadMatch) {
+    return Response.json(threadFixture(threadMatch[1], "project-1"));
+  }
   return null;
 }
 
@@ -558,16 +563,20 @@ export function ChatRuntimeTestHarness({
           null,
           createElement(ProjectWorkspaceSyncProbe),
           createElement(
-            PdfCurrentContext.Provider,
-            {
-              value: currentPdfContext,
-            },
+            WorkspaceScopeProvider,
+            null,
             createElement(
-              PdfViewerHighlightContext.Provider,
+              PdfCurrentContext.Provider,
               {
-                value: pdfHighlights,
+                value: currentPdfContext,
               },
-              children,
+              createElement(
+                PdfViewerHighlightContext.Provider,
+                {
+                  value: pdfHighlights,
+                },
+                children,
+              ),
             ),
           ),
         ),

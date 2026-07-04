@@ -1,4 +1,3 @@
-import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
@@ -17,6 +16,7 @@ interface UsePdfWorkspaceSyncOptions {
   apiUrl: string;
   closeDocument: (documentId: string) => Promise<void>;
   currentPageByDocument: Record<string, number>;
+  hasDocumentIdsQuery: boolean;
   hydrationScopeKey: string;
   isReady: boolean;
   openDocument: (
@@ -24,7 +24,7 @@ interface UsePdfWorkspaceSyncOptions {
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   projectDocuments: DocumentRead[];
-  projectDocumentsLoaded: boolean;
+  projectDocumentsReadyForWorkspaceSync: boolean;
   projectId: string;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
@@ -40,11 +40,12 @@ export function usePdfWorkspaceSync({
   apiUrl,
   closeDocument,
   currentPageByDocument,
+  hasDocumentIdsQuery,
   hydrationScopeKey,
   isReady,
   openDocument,
   projectDocuments,
-  projectDocumentsLoaded,
+  projectDocumentsReadyForWorkspaceSync,
   projectId,
   selectedDocumentIds,
   setSelectedDocumentIds,
@@ -54,7 +55,6 @@ export function usePdfWorkspaceSync({
   viewerIdentity,
   viewerState,
 }: UsePdfWorkspaceSyncOptions) {
-  const searchParams = useSearchParams();
   const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
   const consumedHandoffScopeKeyRef = useRef<string | null>(null);
   const { clearThreadWorkspaceHandoff, threadWorkspaceHandoff } =
@@ -71,7 +71,6 @@ export function usePdfWorkspaceSync({
     ? hydrationScopeKey
     : hydratedScopeKey;
   const isWorkspaceHydrated = effectiveHydratedScopeKey === hydrationScopeKey;
-  const hasDocumentIdsQuery = searchParams.has("documentIds");
   const persistedWorkspace = useWorkspaceStateStore((state) =>
     projectId ? state.projects[projectId] : undefined,
   );
@@ -103,7 +102,8 @@ export function usePdfWorkspaceSync({
     openDocument,
     persistedWorkspace: workspaceForHydration,
     projectDocuments,
-    projectDocumentsLoaded: projectDocumentsLoaded && threadWorkspaceLoaded,
+    projectDocumentsLoaded:
+      projectDocumentsReadyForWorkspaceSync && threadWorkspaceLoaded,
     projectId,
     reconcileOpenDocuments: Boolean(threadId),
     selectedDocumentIds,
@@ -116,7 +116,8 @@ export function usePdfWorkspaceSync({
     closeDocument,
     currentPageByDocument,
     hydrationScopeKey,
-    isWorkspaceHydrated,
+    isWorkspaceHydrated:
+      isWorkspaceHydrated && projectDocumentsReadyForWorkspaceSync,
     projectDocuments,
     projectId,
     seededThreadWorkspacePayload,

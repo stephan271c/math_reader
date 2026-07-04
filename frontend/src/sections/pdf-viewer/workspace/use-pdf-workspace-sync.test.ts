@@ -101,13 +101,14 @@ function SyncHarness({
       "backend-doc": 2,
       "local-viewer-doc": 10,
     },
+    hasDocumentIdsQuery: false,
     hydrationScopeKey: HYDRATION_SCOPE_KEY,
     isReady: true,
     openDocument: async (document) => {
       onOpenDocument(document.id);
     },
     projectDocuments: [documentFixture("backend-doc")],
-    projectDocumentsLoaded: true,
+    projectDocumentsReadyForWorkspaceSync: true,
     projectId: PROJECT_ID,
     selectedDocumentIds: [],
     setSelectedDocumentIds: () => undefined,

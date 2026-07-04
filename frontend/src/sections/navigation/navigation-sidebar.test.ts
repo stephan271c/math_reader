@@ -28,6 +28,7 @@ import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { SelectionProvider } from "@/providers/selection";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import type { ChatThread } from "@/lib/chat-types";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 
@@ -158,12 +159,16 @@ function SidebarHarness({
     SelectionProvider,
     null,
     createElement(
-      PdfViewerProvider,
+      WorkspaceScopeProvider,
       null,
-      createElement(NavigationSidebarUnderTest, {
-        onNewThread: onNewChatCommand ?? null,
-        routeBackedNewChatCommand,
-      }),
+      createElement(
+        PdfViewerProvider,
+        null,
+        createElement(NavigationSidebarUnderTest, {
+          onNewThread: onNewChatCommand ?? null,
+          routeBackedNewChatCommand,
+        }),
+      ),
     ),
   );
   const portalAwareNavigationContent = withOverlayPortalContainer
@@ -293,6 +298,29 @@ function installSidebarFetchMock({
       const limit = Number(url.searchParams.get("limit") ?? "1000");
       return Response.json(
         (threadsByProject[projectId] ?? []).slice(offset, offset + limit),
+      );
+    }
+
+    const selectedThreadPathMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)$/,
+    );
+    if (request.method === "GET" && selectedThreadPathMatch) {
+      const threadId = selectedThreadPathMatch[1];
+      const thread = Object.values(threadsByProject)
+        .flat()
+        .find((item) => item.id === threadId);
+      if (thread) {
+        return Response.json(thread);
+      }
+      return Response.json(
+        {
+          error: {
+            code: "chat_thread_not_found",
+            message: "Thread not found",
+            request_id: "req_thread_not_found",
+          },
+        },
+        { status: 404 },
       );
     }
 
@@ -818,7 +846,7 @@ test("selected project header delete returns to the project list", async (t) => 
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
-      "project-1": [],
+      "project-1": [threadFixture("project-1", 1)],
       "project-2": [],
     },
     onDeleteProject: (projectId) => {
@@ -869,7 +897,7 @@ test("project row action menu supports keyboard navigation", async (t) => {
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
-      "project-1": [],
+      "project-1": [threadFixture("project-1", 1)],
       "project-2": [],
     },
     onRenameProject: (projectId, name) => {
@@ -962,7 +990,7 @@ test("project row menu rename active project keeps selection and delete falls ba
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
-      "project-1": [],
+      "project-1": [threadFixture("project-1", 1)],
       "project-2": [],
     },
     onDeleteProject: (projectId) => {
@@ -1042,7 +1070,7 @@ test("project row menu rename and delete target a non-active project", async (t)
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
-      "project-1": [],
+      "project-1": [threadFixture("project-1", 1)],
       "project-2": [],
     },
     onDeleteProject: (projectId) => {

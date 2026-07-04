@@ -1,0 +1,907 @@
+import "@/test/dom-test-setup";
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createElement,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+} from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+
+import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
+import type { ChatThread } from "@/lib/chat-types";
+import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import {
+  createLocalUploadViewerDocumentSnapshot,
+  createProjectViewerDocumentSnapshot,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
+import { queryKeys } from "@/lib/query-keys";
+import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { projectThreadInfiniteData } from "@/lib/project-thread-pagination";
+import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
+import { ThreadWorkspaceHandoffProvider } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
+import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
+import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
+
+type NuqsAdapterProps = Omit<
+  ComponentProps<typeof NuqsTestingAdapter>,
+  "children"
+> & {
+  children?: ReactNode;
+};
+
+const OptionalChildrenNuqsTestingAdapter =
+  NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
+
+const API_URL = "http://api.test";
+const now = "2026-07-04T12:00:00.000Z";
+
+type ScopeSnapshot = {
+  activeProjectId: string;
+  documentIds: string[];
+  hasDocumentIdsQuery: boolean;
+  loading: boolean;
+  projectDocumentIds: string[];
+  projectDocumentsLoaded: boolean;
+  projectDocumentsReadyForWorkspaceSync: boolean;
+  projectIds: string[];
+  selectedThreadAuthoritative: boolean;
+  selectedThreadErrorCode: string | null;
+  selectedThreadId: string | null;
+  selectedThreadLoaded: boolean;
+  selectedThreadProjectId: string | null;
+  selectedThreadWorkspaceLoaded: boolean;
+  selectedThreadWorkspaceOpenDocumentIds: string[] | null;
+  threadId: string | null;
+};
+
+function projectFixture(id: string): ProjectRead {
+  return { id, name: id };
+}
+
+function documentFixture(id: string): DocumentRead {
+  return {
+    checksum_sha256: `${id}-checksum`,
+    created_at: now,
+    file_size: 1,
+    id,
+    original_filename: `${id}.pdf`,
+    project_ids: ["project-1"],
+    status: "indexed",
+    title: `${id}.pdf`,
+    updated_at: now,
+  };
+}
+
+function threadFixture(
+  id: string,
+  projectId: string,
+  workspaceState: ChatThread["workspaceState"] = {
+    activeDocumentId: null,
+    openDocumentIds: [],
+    pageByDocumentId: {},
+    schemaVersion: 1,
+  },
+): ChatThread {
+  return {
+    created_at: now,
+    id,
+    preview: id,
+    project_id: projectId,
+    title: id,
+    updated_at: now,
+    workspaceState,
+  };
+}
+
+function createQueryClient(initialData: InitialWorkspaceData): QueryClient {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { gcTime: Infinity, retry: false },
+      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+    },
+  });
+  seedInitialWorkspaceQueryData(queryClient, initialData);
+  return queryClient;
+}
+
+function initialData({
+  projectDocuments = [documentFixture("doc-active")],
+  projects = [projectFixture("project-1"), projectFixture("project-2")],
+}: {
+  projectDocuments?: DocumentRead[] | null;
+  projects?: ProjectRead[];
+} = {}): InitialWorkspaceData {
+  const documentData =
+    projectDocuments === null ? {} : { projectDocuments };
+  return {
+    activeProjectId: "project-1",
+    apiUrl: API_URL,
+    assistantId: "assistant",
+    hasProjectIdQuery: true,
+    ...documentData,
+    projects,
+    requestedProjectId: "project-1",
+  };
+}
+
+function WorkspaceScopeHarness({
+  applyUrlUpdates = true,
+  children,
+  initialSearchParams,
+  onUrlUpdate = () => undefined,
+  queryClient,
+}: {
+  applyUrlUpdates?: boolean;
+  children?: ReactNode;
+  initialSearchParams: string;
+  onUrlUpdate?: (event: UrlUpdateEvent) => void;
+  queryClient: QueryClient;
+}) {
+  const [searchParams, setSearchParams] = useState(
+    () => new URLSearchParams(initialSearchParams),
+  );
+
+  useEffect(
+    () => () => {
+      queryClient.clear();
+    },
+    [queryClient],
+  );
+
+  return createElement(
+    OptionalChildrenNuqsTestingAdapter,
+    {
+      hasMemory: true,
+      onUrlUpdate: (event) => {
+        if (applyUrlUpdates) {
+          setSearchParams(new URLSearchParams(event.searchParams));
+        }
+        onUrlUpdate(event);
+      },
+      searchParams,
+    },
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        SearchParamsContext.Provider,
+        { value: searchParams },
+        createElement(WorkspaceScopeProvider, null, children),
+      ),
+    ),
+  );
+}
+
+function ScopeProbe({
+  onSnapshot,
+}: {
+  onSnapshot: (snapshot: ScopeSnapshot) => void;
+}) {
+  const scope = useWorkspaceScope();
+
+  useEffect(() => {
+    const selectedThreadErrorCode =
+      typeof scope.selectedThreadError === "object" &&
+      scope.selectedThreadError !== null &&
+      "code" in scope.selectedThreadError &&
+      typeof scope.selectedThreadError.code === "string"
+        ? scope.selectedThreadError.code
+        : null;
+    onSnapshot({
+      activeProjectId: scope.activeProjectId,
+      documentIds: scope.documentIds,
+      hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
+      loading: scope.loading,
+      projectDocumentIds: scope.projectDocuments.map((document) => document.id),
+      projectDocumentsLoaded: scope.projectDocumentsLoaded,
+      projectDocumentsReadyForWorkspaceSync:
+        scope.projectDocumentsReadyForWorkspaceSync,
+      projectIds: scope.projects.map((project) => project.id),
+      selectedThreadAuthoritative: scope.selectedThreadAuthoritative,
+      selectedThreadErrorCode,
+      selectedThreadId: scope.selectedThread?.id ?? null,
+      selectedThreadLoaded: scope.selectedThreadLoaded,
+      selectedThreadProjectId: scope.selectedThread?.project_id ?? null,
+      selectedThreadWorkspaceLoaded: scope.selectedThreadWorkspace.loaded,
+      selectedThreadWorkspaceOpenDocumentIds:
+        scope.selectedThreadWorkspace.workspaceState?.openDocumentIds ?? null,
+      threadId: scope.threadId,
+    });
+  }, [onSnapshot, scope]);
+
+  return null;
+}
+
+function installFetchMock(
+  handler: (request: Request) => Promise<Response> | Response,
+) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    return handler(request);
+  };
+  return () => {
+    globalThis.fetch = originalFetch;
+  };
+}
+
+function errorResponse(code: string, status: number): Response {
+  return Response.json(
+    {
+      error: {
+        code,
+        message: code,
+        request_id: `req_${code}`,
+      },
+    },
+    { status },
+  );
+}
+
+function viewerStateWithOpenThreadDocuments(): ViewerState {
+  return {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["local-viewer-doc", "backend-doc"],
+    documents: {
+      "local-viewer-doc": createLocalUploadViewerDocumentSnapshot({
+        viewerId: "local-viewer-doc",
+        name: "Local.pdf",
+        status: "loaded",
+        error: null,
+      }),
+      "backend-doc": createProjectViewerDocumentSnapshot({
+        id: "backend-doc",
+        name: "Backend.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+}
+
+function PdfWorkspaceScopeProbe({
+  onCloseDocument,
+  onOpenDocument,
+}: {
+  onCloseDocument: (documentId: string) => void;
+  onOpenDocument: (documentId: string) => void;
+}) {
+  const scope = useWorkspaceScope();
+  const viewerState = useMemo(() => viewerStateWithOpenThreadDocuments(), []);
+  const viewerIdentity = useMemo(
+    () =>
+      createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => ({}),
+        getViewerState: () => viewerState,
+      }),
+    [viewerState],
+  );
+
+  usePdfWorkspaceSync({
+    activateDocument: () => undefined,
+    apiUrl: scope.apiUrl,
+    closeDocument: async (documentId) => {
+      onCloseDocument(documentId);
+    },
+    currentPageByDocument: {
+      "backend-doc": 2,
+      "local-viewer-doc": 10,
+    },
+    hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
+    hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
+      scope.threadId ?? ""
+    }`,
+    isReady: true,
+    openDocument: async (document) => {
+      onOpenDocument(document.id);
+    },
+    projectDocuments: scope.projectDocuments,
+    projectDocumentsReadyForWorkspaceSync:
+      scope.projectDocumentsReadyForWorkspaceSync,
+    projectId: scope.activeProjectId,
+    selectedDocumentIds: scope.documentIds,
+    setSelectedDocumentIds: () => undefined,
+    threadId: scope.threadId,
+    threadWorkspace: scope.selectedThreadWorkspace.workspaceState,
+    threadWorkspaceLoaded: scope.selectedThreadWorkspace.loaded,
+    viewerIdentity,
+    viewerState,
+  });
+  return null;
+}
+
+test("workspace scope exposes project, document, and selected-thread load state", async (t) => {
+  const data = initialData();
+  const queryClient = createQueryClient(data);
+  const snapshots: ScopeSnapshot[] = [];
+  const restoreFetch = installFetchMock(() => {
+    throw new Error("No network request expected for no-thread scope.");
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          documentIds: "doc-active",
+          projectId: "project-1",
+        }).toString(),
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.deepEqual(snapshot.projectIds, ["project-1", "project-2"]);
+    assert.equal(snapshot.loading, false);
+    assert.deepEqual(snapshot.projectDocumentIds, ["doc-active"]);
+    assert.equal(snapshot.projectDocumentsLoaded, true);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
+    assert.deepEqual(snapshot.documentIds, ["doc-active"]);
+    assert.equal(snapshot.hasDocumentIdsQuery, true);
+    assert.equal(snapshot.threadId, null);
+    assert.equal(snapshot.selectedThreadLoaded, true);
+    assert.equal(snapshot.selectedThreadAuthoritative, true);
+    assert.equal(snapshot.selectedThreadErrorCode, null);
+    assert.equal(snapshot.selectedThreadWorkspaceLoaded, true);
+    assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
+  });
+});
+
+test("cached selected-thread data waits for authoritative fetch before route normalization", async (t) => {
+  const cachedThread = threadFixture("thread-cross", "project-2");
+  const queryClient = createQueryClient(initialData());
+  queryClient.setQueryData(queryKeys.projectThreads(API_URL, "project-2"), [
+    cachedThread,
+  ]);
+  queryClient.setQueryData(
+    queryKeys.projectThreadsInfinite(API_URL, "project-2", "selectedHistory"),
+    projectThreadInfiniteData("selectedHistory", [cachedThread]),
+  );
+  let resolveThreadFetch: (response: Response) => void = () => undefined;
+  const threadFetch = new Promise<Response>((resolve) => {
+    resolveThreadFetch = resolve;
+  });
+  let selectedThreadRequestCount = 0;
+  const urlUpdates: string[] = [];
+  const snapshots: ScopeSnapshot[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross"
+    ) {
+      selectedThreadRequestCount += 1;
+      return threadFetch;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          documentIds: "doc-a",
+          projectId: "project-1",
+          threadId: "thread-cross",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.equal(selectedThreadRequestCount, 1);
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.selectedThreadId, null);
+    assert.equal(snapshot.selectedThreadProjectId, null);
+    assert.equal(snapshot.selectedThreadAuthoritative, false);
+  });
+  assert.deepEqual(urlUpdates, []);
+
+  resolveThreadFetch(Response.json(cachedThread));
+
+  await waitFor(() => {
+    const latestParams = new URLSearchParams(urlUpdates.at(-1));
+    assert.equal(latestParams.get("projectId"), "project-2");
+    assert.equal(latestParams.get("threadId"), "thread-cross");
+    assert.equal(latestParams.get("documentIds"), null);
+  });
+});
+
+test("cached cross-project selected-thread data does not normalize route after server error", async (t) => {
+  const cachedThread = threadFixture("thread-cross", "project-2");
+  const queryClient = createQueryClient(initialData());
+  queryClient.setQueryData(queryKeys.projectThreads(API_URL, "project-2"), [
+    cachedThread,
+  ]);
+  queryClient.setQueryData(
+    queryKeys.projectThreadsInfinite(API_URL, "project-2", "selectedHistory"),
+    projectThreadInfiniteData("selectedHistory", [cachedThread]),
+  );
+  const urlUpdates: string[] = [];
+  const snapshots: ScopeSnapshot[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross"
+    ) {
+      return new Response("Server failed", { status: 500 });
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "thread-cross",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.threadId, "thread-cross");
+    assert.equal(snapshot.selectedThreadId, null);
+    assert.equal(snapshot.selectedThreadProjectId, null);
+    assert.equal(snapshot.selectedThreadAuthoritative, true);
+    assert.equal(snapshot.selectedThreadLoaded, false);
+    assert.equal(snapshot.selectedThreadWorkspaceLoaded, false);
+    assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
+  });
+  assert.deepEqual(urlUpdates, []);
+});
+
+test("cached selected-thread server errors do not hydrate an empty PDF thread workspace", async (t) => {
+  const cachedThread = threadFixture("thread-cross", "project-2");
+  const queryClient = createQueryClient(
+    initialData({ projectDocuments: [documentFixture("backend-doc")] }),
+  );
+  queryClient.setQueryData(queryKeys.projectThreads(API_URL, "project-2"), [
+    cachedThread,
+  ]);
+  queryClient.setQueryData(
+    queryKeys.projectThreadsInfinite(API_URL, "project-2", "selectedHistory"),
+    projectThreadInfiniteData("selectedHistory", [cachedThread]),
+  );
+  const closedDocumentIds: string[] = [];
+  const openedDocumentIds: string[] = [];
+  const snapshots: ScopeSnapshot[] = [];
+  const urlUpdates: string[] = [];
+  const workspacePatchRequests: Array<{
+    body: string;
+    method: string;
+    pathname: string;
+  }> = [];
+  const restoreFetch = installFetchMock(async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross"
+    ) {
+      return new Response("Server failed", { status: 500 });
+    }
+    if (
+      request.method === "PATCH" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross/workspace-state"
+    ) {
+      workspacePatchRequests.push({
+        body: await request.text(),
+        method: request.method,
+        pathname: url.pathname,
+      });
+      return Response.json({
+        activeDocumentId: "backend-doc",
+        openDocumentIds: ["backend-doc"],
+        pageByDocumentId: { "backend-doc": 2 },
+        schemaVersion: 1,
+      });
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "thread-cross",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(
+        ThreadWorkspaceHandoffProvider,
+        null,
+        createElement(ScopeProbe, {
+          onSnapshot: (snapshot) => snapshots.push(snapshot),
+        }),
+        createElement(PdfWorkspaceScopeProbe, {
+          onCloseDocument: (documentId) => closedDocumentIds.push(documentId),
+          onOpenDocument: (documentId) => openedDocumentIds.push(documentId),
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.threadId, "thread-cross");
+    assert.equal(snapshot.selectedThreadId, null);
+    assert.equal(snapshot.selectedThreadProjectId, null);
+    assert.equal(snapshot.selectedThreadAuthoritative, true);
+    assert.equal(snapshot.selectedThreadLoaded, false);
+    assert.equal(snapshot.selectedThreadWorkspaceLoaded, false);
+    assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 600));
+
+  assert.deepEqual(urlUpdates, []);
+  assert.deepEqual(closedDocumentIds, []);
+  assert.deepEqual(openedDocumentIds, []);
+  assert.deepEqual(workspacePatchRequests, []);
+});
+
+test("successful selected-thread fetch does not hydrate PDF workspace when project documents fail", async (t) => {
+  const selectedThread = threadFixture("thread-with-docs", "project-1", {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc"],
+    pageByDocumentId: { "backend-doc": 2 },
+    schemaVersion: 1,
+  });
+  const queryClient = createQueryClient(initialData({ projectDocuments: null }));
+  const closedDocumentIds: string[] = [];
+  const openedDocumentIds: string[] = [];
+  const snapshots: ScopeSnapshot[] = [];
+  const workspacePatchRequests: Array<{
+    body: string;
+    method: string;
+    pathname: string;
+  }> = [];
+  const restoreFetch = installFetchMock(async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-with-docs"
+    ) {
+      return Response.json(selectedThread);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-1/documents"
+    ) {
+      return new Response("Project documents failed", { status: 500 });
+    }
+    if (
+      request.method === "PATCH" &&
+      url.pathname === "/api/v1/chat/threads/thread-with-docs/workspace-state"
+    ) {
+      workspacePatchRequests.push({
+        body: await request.text(),
+        method: request.method,
+        pathname: url.pathname,
+      });
+      return Response.json({
+        activeDocumentId: null,
+        openDocumentIds: [],
+        pageByDocumentId: {},
+        schemaVersion: 1,
+      });
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "thread-with-docs",
+        }).toString(),
+        queryClient,
+      },
+      createElement(
+        ThreadWorkspaceHandoffProvider,
+        null,
+        createElement(ScopeProbe, {
+          onSnapshot: (snapshot) => snapshots.push(snapshot),
+        }),
+        createElement(PdfWorkspaceScopeProbe, {
+          onCloseDocument: (documentId) => closedDocumentIds.push(documentId),
+          onOpenDocument: (documentId) => openedDocumentIds.push(documentId),
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.threadId, "thread-with-docs");
+    assert.equal(snapshot.selectedThreadId, "thread-with-docs");
+    assert.equal(snapshot.selectedThreadLoaded, true);
+    assert.equal(snapshot.selectedThreadWorkspaceLoaded, true);
+    assert.deepEqual(snapshot.selectedThreadWorkspaceOpenDocumentIds, [
+      "backend-doc",
+    ]);
+    assert.equal(snapshot.projectDocumentsLoaded, true);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 600));
+
+  assert.deepEqual(closedDocumentIds, []);
+  assert.deepEqual(openedDocumentIds, []);
+  assert.deepEqual(workspacePatchRequests, []);
+});
+
+test("project document failure preserves project workspace without a selected thread", async (t) => {
+  const originalProjectWorkspace = {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc"],
+    pageByDocumentId: { "backend-doc": 2 },
+    updatedAt: "2026-07-04T12:00:00.000Z",
+  };
+  useWorkspaceStateStore.setState({
+    activeProjectId: null,
+    projects: { "project-1": originalProjectWorkspace },
+  });
+  const queryClient = createQueryClient(initialData({ projectDocuments: null }));
+  const snapshots: ScopeSnapshot[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-1/documents"
+    ) {
+      return new Response("Project documents failed", { status: 500 });
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(() => {
+    restoreFetch();
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        queryClient,
+      },
+      createElement(
+        ThreadWorkspaceHandoffProvider,
+        null,
+        createElement(ScopeProbe, {
+          onSnapshot: (snapshot) => snapshots.push(snapshot),
+        }),
+        createElement(PdfWorkspaceScopeProbe, {
+          onCloseDocument: () => undefined,
+          onOpenDocument: () => undefined,
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.threadId, null);
+    assert.equal(snapshot.projectDocumentsLoaded, true);
+    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 600));
+
+  assert.deepEqual(
+    useWorkspaceStateStore.getState().projects["project-1"],
+    originalProjectWorkspace,
+  );
+});
+
+test("cross-project selected-thread workspace stays unloaded until project route catches up", async (t) => {
+  const crossProjectThread = threadFixture("thread-cross", "project-2");
+  const queryClient = createQueryClient(initialData());
+  const urlUpdates: string[] = [];
+  const snapshots: ScopeSnapshot[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross"
+    ) {
+      return Response.json(crossProjectThread);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        applyUrlUpdates: false,
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "thread-cross",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.ok(urlUpdates.length >= 1);
+    const gatedSnapshot = snapshots.find(
+      (snapshot) =>
+        snapshot.activeProjectId === "project-1" &&
+        snapshot.selectedThreadId === "thread-cross" &&
+        snapshot.selectedThreadProjectId === "project-2" &&
+        snapshot.selectedThreadAuthoritative &&
+        !snapshot.selectedThreadLoaded &&
+        !snapshot.selectedThreadWorkspaceLoaded,
+    );
+    assert.ok(gatedSnapshot);
+  });
+});
+
+test("workspace scope clears stale thread only for authoritative not-found errors", async (t) => {
+  const queryClient = createQueryClient(initialData());
+  const urlUpdates: string[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/missing-thread"
+    ) {
+      return errorResponse("chat_thread_not_found", 404);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "missing-thread",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: () => undefined,
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const latestParams = new URLSearchParams(urlUpdates.at(-1));
+    assert.equal(latestParams.get("threadId"), null);
+  });
+});
+
+test("workspace scope keeps thread route on transient selected-thread errors", async (t) => {
+  const queryClient = createQueryClient(initialData());
+  const snapshots: ScopeSnapshot[] = [];
+  const urlUpdates: string[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/server-error-thread"
+    ) {
+      return new Response("Server failed", { status: 500 });
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "server-error-thread",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.ok(snapshot);
+    assert.equal(snapshot.threadId, "server-error-thread");
+    assert.equal(snapshot.selectedThreadAuthoritative, true);
+    assert.equal(snapshot.selectedThreadLoaded, false);
+    assert.equal(snapshot.selectedThreadWorkspaceLoaded, false);
+  });
+  assert.deepEqual(urlUpdates, []);
+});

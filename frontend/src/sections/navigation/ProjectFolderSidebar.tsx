@@ -8,9 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectRead } from "@/lib/backend-api";
 import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
-import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectActions } from "@/hooks/use-project-actions";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { ProjectFolderRow } from "@/sections/navigation/ProjectFolderRow";
 import {
   CreateProjectInlineForm,
@@ -40,16 +39,16 @@ export function ProjectFolderSidebar({
     activeProjectId,
     apiUrl,
     loading,
+    navigationInputs,
     projects,
     requestedProjectId,
-    setProjectScopedRouteState,
-  } = useActiveProject();
-  const { threadId } = useWorkspaceRouteState();
+    threadId,
+  } = useWorkspaceScope();
   const projectActions = useProjectActions({
     activeProjectId,
     apiUrl,
     projectId: requestedProjectId,
-    setProjectScopedRouteState,
+    setProjectScopedRouteState: navigationInputs.setProjectScopedRouteState,
   });
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(
     () => new Set(),

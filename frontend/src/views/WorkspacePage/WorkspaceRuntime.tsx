@@ -5,6 +5,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
 import { SelectionProvider } from "@/providers/selection";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 export function WorkspaceRuntime() {
@@ -12,19 +13,21 @@ export function WorkspaceRuntime() {
     <>
       <Toaster />
       <SelectionProvider>
-        <WorkspaceSelectionRuntime />
+        <WorkspaceLifecycleRuntime />
       </SelectionProvider>
     </>
   );
 }
 
-function WorkspaceSelectionRuntime() {
+function WorkspaceLifecycleRuntime() {
   useProjectWorkspaceSync();
 
   return (
-    <PdfViewerProvider>
-      {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
-      <ReaderWorkspace />
-    </PdfViewerProvider>
+    <WorkspaceScopeProvider>
+      <PdfViewerProvider>
+        {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
+        <ReaderWorkspace />
+      </PdfViewerProvider>
+    </WorkspaceScopeProvider>
   );
 }

@@ -16,9 +16,7 @@ import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
-import { useActiveProject } from "@/hooks/use-active-project";
-import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
@@ -132,18 +130,12 @@ function WorkspaceChatCaptureBridge({
 }: {
   captureWorkspaceStateRef: RefObject<CaptureWorkspaceState | null>;
 }) {
-  const { activeProjectId, apiUrl } = useActiveProject();
-  const { threadId } = useWorkspaceRouteState();
-  const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
-    enabled: Boolean(threadId),
-  });
-  const projectId = selectedThreadQuery.data?.project_id ?? activeProjectId;
-  const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
-  const projectDocuments = projectDocumentsQuery.data ?? [];
+  const { projectDocuments, projectDocumentsReadyForWorkspaceSync } =
+    useWorkspaceScope();
   const pdfViewerDocument = useOptionalPdfViewerDocument();
 
   useLayoutEffect(() => {
-    if (!pdfViewerDocument) {
+    if (!pdfViewerDocument || !projectDocumentsReadyForWorkspaceSync) {
       captureWorkspaceStateRef.current = null;
       return;
     }
@@ -159,7 +151,12 @@ function WorkspaceChatCaptureBridge({
     return () => {
       captureWorkspaceStateRef.current = null;
     };
-  }, [captureWorkspaceStateRef, pdfViewerDocument, projectDocuments]);
+  }, [
+    captureWorkspaceStateRef,
+    pdfViewerDocument,
+    projectDocuments,
+    projectDocumentsReadyForWorkspaceSync,
+  ]);
 
   return null;
 }

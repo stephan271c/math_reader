@@ -10,11 +10,12 @@ export function usePdfViewerWorkspaceController({
   apiUrl,
   closeDocument,
   currentPageByDocument,
+  hasDocumentIdsQuery,
   hydrationScopeKey,
   isReady,
   openDocument,
   projectDocuments,
-  projectDocumentsLoaded,
+  projectDocumentsReadyForWorkspaceSync,
   projectId,
   selectedDocumentIds,
   setSelectedDocumentIds,
@@ -28,6 +29,7 @@ export function usePdfViewerWorkspaceController({
   apiUrl: string;
   closeDocument: (documentId: string) => Promise<void>;
   currentPageByDocument: Record<string, number>;
+  hasDocumentIdsQuery: boolean;
   hydrationScopeKey: string;
   isReady: boolean;
   openDocument: (
@@ -35,7 +37,7 @@ export function usePdfViewerWorkspaceController({
     options?: OpenDocumentOptions,
   ) => Promise<void>;
   projectDocuments: DocumentRead[];
-  projectDocumentsLoaded: boolean;
+  projectDocumentsReadyForWorkspaceSync: boolean;
   projectId: string;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
@@ -50,11 +52,12 @@ export function usePdfViewerWorkspaceController({
     apiUrl,
     closeDocument,
     currentPageByDocument,
+    hasDocumentIdsQuery,
     hydrationScopeKey,
     isReady,
     openDocument,
     projectDocuments,
-    projectDocumentsLoaded,
+    projectDocumentsReadyForWorkspaceSync,
     projectId,
     selectedDocumentIds,
     setSelectedDocumentIds,

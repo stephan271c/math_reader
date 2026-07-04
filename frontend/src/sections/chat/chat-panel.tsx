@@ -27,15 +27,14 @@ import {
 } from "@/lib/chat-scope";
 import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-transforms";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { useActiveProject } from "@/hooks/use-active-project";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
 import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { useThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
@@ -51,7 +50,13 @@ export function ChatPanel({
   captureWorkspaceState,
   onStartNewChatCommandChange,
 }: ChatPanelProps) {
-  const { setThreadId, threadId } = useWorkspaceRouteState();
+  const {
+    activeProjectId: projectId,
+    apiUrl,
+    projectDocuments,
+    threadId,
+  } = useWorkspaceScope();
+  const { setThreadId } = useWorkspaceRouteState();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -65,13 +70,6 @@ export function ChatPanel({
     useState(false);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const { activeProjectId, apiUrl } = useActiveProject();
-  const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
-    enabled: Boolean(threadId),
-  });
-  const projectId = selectedThreadQuery.data?.project_id ?? activeProjectId;
-  const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
-  const projectDocuments = projectDocumentsQuery.data ?? [];
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerHighlights();
   const { recordThreadWorkspaceHandoff } = useThreadWorkspaceHandoff();
