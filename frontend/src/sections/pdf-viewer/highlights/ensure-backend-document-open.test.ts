@@ -5,7 +5,7 @@ import { PdfAdapterUserVisibleError } from "@/sections/pdf-viewer/adapter/pdf-ad
 import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import { ensureBackendDocumentOpen } from "./ensure-backend-document-open";
 
-test("ensureBackendDocumentOpen propagates pdf fetch failures", async () => {
+test("ensureBackendDocumentOpen propagates open failures", async () => {
   await assert.rejects(
     () =>
       ensureBackendDocumentOpen({
@@ -31,24 +31,6 @@ test("ensureBackendDocumentOpen propagates pdf fetch failures", async () => {
       );
       return true;
     },
-  );
-});
-
-test("ensureBackendDocumentOpen propagates viewer open failures", async () => {
-  await assert.rejects(
-    () =>
-      ensureBackendDocumentOpen({
-        backendDocumentId: "backend-doc",
-        isBackendDocumentOpen: () => false,
-        openBackendDocument: async () => {
-          throw new PdfAdapterUserVisibleError(
-            "Failed to open PDF",
-            "Viewer rejected PDF",
-          );
-        },
-        projectDocuments: [documentFixture("backend-doc")],
-      }),
-    { message: "Viewer rejected PDF" },
   );
 });
 

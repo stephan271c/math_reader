@@ -155,6 +155,7 @@ test("annotation autosave successful save commits, exports, and uploads the view
     transientHighlightOwner.wasRestoredAfterCurrentSave("doc-1"),
     true,
   );
+  assert.deepEqual(transientHighlightOwner.restoredDocumentIds(), ["doc-1"]);
   assert.equal(
     calls[0].url,
     "http://api.test/api/v1/documents/backend-doc-1/pdf/annotated",
@@ -610,47 +611,4 @@ test("unmounting autosave aborts uploads without completion side effects", async
   await waitFor(() => assert.equal(uploadSignals[0].aborted, true));
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("annotation autosave restores transient highlights after a current save", async (t) => {
-  const timers = installWindowTimers(t);
-  const transientHighlightOwner = createTransientHighlightVisibilityProbe();
-  const calls = installAnnotationSaveFetch(t, (callCount) => {
-    assert.equal(transientHighlightOwner.highlightsVisible("doc-1"), false);
-    return annotatedPdfUploadResponse(callCount);
-  });
-  const exportedDocumentIds: string[] = [];
-  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
-    exportApi: {
-      forDocument: (documentId) => ({
-        saveAsCopy: () => ({
-          toPromise: async () => {
-            assert.equal(
-              transientHighlightOwner.highlightsVisible(documentId),
-              false,
-            );
-            exportedDocumentIds.push(documentId);
-            return new ArrayBuffer(4);
-          },
-        }),
-      }),
-      saveAsCopy: () => ({ toPromise: async () => new ArrayBuffer(0) }),
-    },
-    withTransientHighlightsSuspended:
-      transientHighlightOwner.withTransientHighlightsSuspended,
-  });
-
-  emitDirtyAnnotationEvent();
-  assert.equal(timers.flushNextAutosaveTimer(), true);
-
-  await waitFor(() => assert.equal(calls.length, 1));
-  assert.deepEqual(transientHighlightOwner.suspendedDocumentIds(), ["doc-1"]);
-  assert.equal(transientHighlightOwner.wasHiddenDuringRun("doc-1"), true);
-  assert.deepEqual(exportedDocumentIds, ["doc-1"]);
-  assert.equal(transientHighlightOwner.highlightsVisible(), true);
-  assert.equal(
-    transientHighlightOwner.wasRestoredAfterCurrentSave("doc-1"),
-    true,
-  );
-  assert.deepEqual(transientHighlightOwner.restoredDocumentIds(), ["doc-1"]);
 });

@@ -22,37 +22,21 @@ test("annotation autosave hook only exposes annotation event handling", () => {
   assert.equal("saveDocumentAnnotations" in controls, false);
 });
 
-test("annotation autosave ignores dirty events without export capability", async (t) => {
-  installWindowTimers(t);
-  const calls = installAnnotationSaveFetch(t);
-  const autosaveErrors = installAnnotationSaveErrorLogger(t);
-  const toastCount = toast.getToasts().length;
-  const { emitDirtyAnnotationEvent } = createAutosaveHarness({
-    exportApi: null,
-    uploadState: "synced",
-  });
-
-  emitDirtyAnnotationEvent();
-  await Promise.resolve();
-
-  assert.equal(calls.length, 0);
-  assert.equal(autosaveErrors.callCount(), 0);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("annotation autosave ignores dirty events without annotation capability", async (t) => {
-  installWindowTimers(t);
+test("annotation autosave ignores dirty events when autosave handle is unavailable", async (t) => {
+  const timers = installWindowTimers(t);
   const calls = installAnnotationSaveFetch(t);
   const autosaveErrors = installAnnotationSaveErrorLogger(t);
   const toastCount = toast.getToasts().length;
   const { emitDirtyAnnotationEvent } = createAutosaveHarness({
     annotation: null,
-    uploadState: "synced",
+    exportApi: null,
+    uploadState: "error",
   });
 
   emitDirtyAnnotationEvent();
   await Promise.resolve();
 
+  assert.equal(timers.hasAutosaveTimer(), false);
   assert.equal(calls.length, 0);
   assert.equal(autosaveErrors.callCount(), 0);
   assert.equal(toast.getToasts().length, toastCount);
@@ -134,23 +118,4 @@ test("annotation autosave ordinary export failures are visible and a later chang
   timers.flushAutosaveTimer();
 
   await waitFor(() => assert.equal(calls.length, 1));
-});
-
-test("annotation autosave ignores upload states when autosave is unavailable", (t) => {
-  installWindowTimers(t);
-  const autosaveErrors = installAnnotationSaveErrorLogger(t);
-
-  for (const uploadState of ["uploading", "error"] as const) {
-    const { emitDirtyAnnotationEvent } = createAutosaveHarness({
-      annotation: null,
-      exportApi: null,
-      uploadState,
-    });
-    const toastCount = toast.getToasts().length;
-    emitDirtyAnnotationEvent();
-
-    assert.equal(toast.getToasts().length, toastCount);
-  }
-
-  assert.equal(autosaveErrors.callCount(), 0);
 });

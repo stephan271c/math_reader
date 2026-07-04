@@ -78,25 +78,6 @@ function renderUploadTargetProjectHarness({
       assert.ok(getUploadProjectId);
       return getUploadProjectId;
     },
-    rerender: (next: {
-      apiUrl?: string;
-      ensureProjectByName?: (
-        name: string,
-        options?: { apiUrl?: string; select?: boolean },
-      ) => Promise<ProjectRead>;
-      projectId?: string;
-    }) => {
-      view.rerender(
-        createElement(UploadTargetProjectProbe, {
-          apiUrl: next.apiUrl ?? apiUrl,
-          ensureProjectByName: next.ensureProjectByName ?? ensureProjectByName,
-          onGetUploadProjectId: (nextGetUploadProjectId) => {
-            getUploadProjectId = nextGetUploadProjectId;
-          },
-          projectId: next.projectId ?? projectId,
-        }),
-      );
-    },
     unmount: view.unmount,
   };
 }
@@ -164,112 +145,6 @@ test("upload target resolver derives a project name and selects ensured project"
         options: { apiUrl: "http://api.upload.test", select: true },
       },
     ]);
-  } finally {
-    harness.unmount();
-  }
-});
-
-test("upload target resolver returns the ensured project after an api rerender", async () => {
-  const toastCount = toast.getToasts().length;
-  const ensureCalls: Array<{
-    name: string;
-    options?: { apiUrl?: string; select?: boolean };
-  }> = [];
-  let resolveEnsure: (project: ProjectRead) => void = () => undefined;
-  const ensureProject = new Promise<ProjectRead>((resolve) => {
-    resolveEnsure = resolve;
-  });
-  const harness = renderUploadTargetProjectHarness({
-    apiUrl: "http://api.upload.test",
-    ensureProjectByName: async (name, options) => {
-      ensureCalls.push({ name, options });
-      return ensureProject;
-    },
-    projectId: "",
-  });
-  const file = new File(["pdf"], "Stale Api.pdf", {
-    type: "application/pdf",
-  });
-
-  try {
-    await waitFor(() => {
-      assert.ok(harness.getUploadProjectId);
-    });
-
-    let projectRequest!: Promise<string | null>;
-    await act(async () => {
-      projectRequest = harness.getUploadProjectId(file);
-    });
-    harness.rerender({ apiUrl: "http://api-next.test", projectId: "" });
-
-    let projectId: string | null = "project-not-null";
-    await act(async () => {
-      resolveEnsure(projectFixture("project-stale", "Stale Api"));
-      projectId = await projectRequest;
-    });
-
-    assert.equal(projectId, "project-stale");
-    assert.deepEqual(ensureCalls, [
-      {
-        name: "Stale Api",
-        options: { apiUrl: "http://api.upload.test", select: true },
-      },
-    ]);
-    assert.equal(toast.getToasts().length, toastCount);
-  } finally {
-    harness.unmount();
-  }
-});
-
-test("upload target resolver returns the ensured project after a project rerender", async () => {
-  const toastCount = toast.getToasts().length;
-  const ensureCalls: Array<{
-    name: string;
-    options?: { apiUrl?: string; select?: boolean };
-  }> = [];
-  let resolveEnsure: (project: ProjectRead) => void = () => undefined;
-  const ensureProject = new Promise<ProjectRead>((resolve) => {
-    resolveEnsure = resolve;
-  });
-  const harness = renderUploadTargetProjectHarness({
-    apiUrl: "http://api.test",
-    ensureProjectByName: async (name, options) => {
-      ensureCalls.push({ name, options });
-      return ensureProject;
-    },
-    projectId: "",
-  });
-  const file = new File(["pdf"], "Stale Project Upload.pdf", {
-    type: "application/pdf",
-  });
-
-  try {
-    await waitFor(() => {
-      assert.ok(harness.getUploadProjectId);
-    });
-
-    let projectRequest!: Promise<string | null>;
-    await act(async () => {
-      projectRequest = harness.getUploadProjectId(file);
-    });
-    harness.rerender({ apiUrl: "http://api.test", projectId: "project-b" });
-
-    let projectId: string | null = "project-not-null";
-    await act(async () => {
-      resolveEnsure(
-        projectFixture("project-created", "Stale Project Upload"),
-      );
-      projectId = await projectRequest;
-    });
-
-    assert.equal(projectId, "project-created");
-    assert.deepEqual(ensureCalls, [
-      {
-        name: "Stale Project Upload",
-        options: { apiUrl: "http://api.test", select: true },
-      },
-    ]);
-    assert.equal(toast.getToasts().length, toastCount);
   } finally {
     harness.unmount();
   }

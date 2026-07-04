@@ -178,74 +178,70 @@ test("expanded selection highlights roll back successful creates before rethrowi
   assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
 });
 
-test("replacement rollback throws and keeps inventory truthful when cleanup purge is refused", () => {
-  const documentId = "backend-doc";
-  let createAttempts = 0;
-  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
-    createAnnotation: () => {
-      createAttempts += 1;
-      return createAttempts === 1;
-    },
+for (const cleanupFailure of [
+  {
+    name: "purge is refused",
+    purgeError: null,
     purgeAnnotation: () => false,
-  });
-  const controls = renderTransientHighlights({
-    createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
-    documentId,
-    purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
-  });
-
-  assert.throws(
-    () =>
-      controls.highlightOpenDocumentRegions(documentId, [
-        { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-      ]),
-    /PDF annotations are still initializing/,
-  );
-
-  const visibleRefs = visibleAnnotationAdapter.visibleRefsFor(documentId);
-  assert.equal(visibleRefs.length, 1);
-  assert.deepEqual(controls.getTransientHighlightRefs(documentId), visibleRefs);
-});
-
-test("replacement rollback throws and keeps inventory truthful when cleanup purge throws", (t) => {
-  const documentId = "backend-doc";
-  const purgeError = new Error("purge failed");
-  const consoleErrors = captureConsoleError(t);
-  let createAttempts = 0;
-  const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
-    createAnnotation: () => {
-      createAttempts += 1;
-      return createAttempts === 1;
-    },
+  },
+  {
+    name: "purge throws",
+    purgeError: new Error("purge failed"),
     purgeAnnotation: () => {
-      throw purgeError;
+      throw new Error("purge failed");
     },
-  });
-  const controls = renderTransientHighlights({
-    createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
-    documentId,
-    purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
-  });
+  },
+]) {
+  test(`replacement rollback throws and keeps inventory truthful when cleanup ${cleanupFailure.name}`, (t) => {
+    const documentId = "backend-doc";
+    const consoleErrors = captureConsoleError(t);
+    let createAttempts = 0;
+    const visibleAnnotationAdapter = createVisibleAnnotationAdapter({
+      createAnnotation: () => {
+        createAttempts += 1;
+        return createAttempts === 1;
+      },
+      purgeAnnotation: cleanupFailure.purgeAnnotation,
+    });
+    const controls = renderTransientHighlights({
+      createAnnotation: visibleAnnotationAdapter.adapter.createAnnotation,
+      documentId,
+      purgeAnnotation: visibleAnnotationAdapter.adapter.purgeAnnotation,
+    });
 
-  assert.throws(
-    () =>
-      controls.highlightOpenDocumentRegions(documentId, [
-        { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-      ]),
-    /PDF annotations are still initializing/,
-  );
+    assert.throws(
+      () =>
+        controls.highlightOpenDocumentRegions(documentId, [
+          { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+          { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+        ]),
+      /PDF annotations are still initializing/,
+    );
 
-  const visibleRefs = visibleAnnotationAdapter.visibleRefsFor(documentId);
-  assert.equal(visibleRefs.length, 1);
-  assert.deepEqual(controls.getTransientHighlightRefs(documentId), visibleRefs);
-  assert.equal(consoleErrors.length, 1);
-  assert.equal(consoleErrors[0][0], "Failed to roll back transient highlights");
-  const loggedError = consoleErrors[0][1] as {
-    error_message?: string;
-    error_name?: string;
-  };
-  assert.equal(loggedError.error_message, purgeError.message);
-  assert.equal(loggedError.error_name, purgeError.name);
-});
+    const visibleRefs = visibleAnnotationAdapter.visibleRefsFor(documentId);
+    assert.equal(visibleRefs.length, 1);
+    assert.deepEqual(
+      controls.getTransientHighlightRefs(documentId),
+      visibleRefs,
+    );
+
+    if (cleanupFailure.purgeError) {
+      assert.equal(consoleErrors.length, 1);
+      assert.equal(
+        consoleErrors[0][0],
+        "Failed to roll back transient highlights",
+      );
+      const loggedError = consoleErrors[0][1] as {
+        error_message?: string;
+        error_name?: string;
+      };
+      assert.equal(
+        loggedError.error_message,
+        cleanupFailure.purgeError.message,
+      );
+      assert.equal(loggedError.error_name, cleanupFailure.purgeError.name);
+    } else {
+      assert.equal(consoleErrors.length, 0);
+    }
+  });
+}
