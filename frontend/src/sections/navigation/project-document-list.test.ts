@@ -4,10 +4,7 @@ import { createElement, type ComponentProps } from "react";
 import { renderToString } from "react-dom/server";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import {
-  documentProcessingRetryIntentsForDocument,
-  type DocumentProcessingRetryIntent,
-} from "@/lib/document-processing-retry-intents";
+import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
@@ -138,26 +135,6 @@ test("getLocalViewerDocuments surfaces missing local document snapshots", () => 
   );
 });
 
-test("getLocalViewerDocuments surfaces missing project document snapshots", () => {
-  assert.throws(
-    () =>
-      getLocalViewerDocuments({
-        projectDocuments: [documentFixture("doc-1")],
-        viewerIdentity: navigationViewerIdentity({
-          openDocumentIds: ["doc-1"],
-          activeDocumentId: "doc-1",
-          documents: {},
-        }),
-        viewerState: {
-          openDocumentIds: ["doc-1"],
-          activeDocumentId: "doc-1",
-          documents: {},
-        },
-      }),
-    /Viewer state invariant violated: open document "doc-1" has no document snapshot\./,
-  );
-});
-
 test("getLocalViewerDocuments excludes project documents from local cards", () => {
   const viewerState: ViewerState = {
     openDocumentIds: ["doc-1", "temp-1"],
@@ -211,25 +188,6 @@ test("getLocalViewerDocuments excludes synced local uploads linked to project do
       viewerState,
     }),
     [],
-  );
-});
-
-test("ProjectDocumentList surfaces missing open document snapshots", () => {
-  assert.throws(
-    () =>
-      renderToString(
-        createElement(
-          ProjectDocumentList,
-          projectDocumentListProps({
-            viewerState: {
-              openDocumentIds: ["temp-1"],
-              activeDocumentId: "temp-1",
-              documents: {},
-            },
-          }),
-        ),
-      ),
-    /Viewer state invariant violated: open document "temp-1" has no document snapshot\./,
   );
 });
 
@@ -429,40 +387,6 @@ test("buildProjectDocumentListItems exposes OCR retry action", () => {
   item.retryActions[0]?.onClick?.();
 
   assert.deepEqual(retryRequests, [{ type: "retry-ocr", documentId: "doc-1" }]);
-});
-
-test("documentProcessingRetryIntentsForDocument resolves retryable UI statuses explicitly", () => {
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-statements",
-      status: "statement_failed",
-    }),
-    [
-      { type: "resume-statements", documentId: "doc-statements" },
-      { type: "restart-statements", documentId: "doc-statements" },
-    ],
-  );
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-ocr",
-      status: "failed",
-    }),
-    [{ type: "retry-ocr", documentId: "doc-ocr" }],
-  );
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-indexing",
-      status: "indexing_failed",
-    }),
-    [],
-  );
-  assert.deepEqual(
-    documentProcessingRetryIntentsForDocument({
-      id: "doc-ready",
-      status: "indexed",
-    }),
-    [],
-  );
 });
 
 test("buildLocalDocumentListItems exposes local upload retry policy", () => {

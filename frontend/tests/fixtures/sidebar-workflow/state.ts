@@ -40,10 +40,7 @@ export { samplePdfBase64 };
 
 export type SidebarWorkflowRequestLog = {
   editBodies: unknown[];
-  retryOcrDocumentIds: string[];
   rerunBodies: unknown[];
-  resumeBodies: ExtractionPipelineConfig[];
-  resumeRequests: string[];
   streamBodies: unknown[];
   uploadedFiles: string[];
 };
@@ -122,10 +119,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     ),
     log: {
       editBodies: [],
-      retryOcrDocumentIds: [],
       rerunBodies: [],
-      resumeBodies: [],
-      resumeRequests: [],
       streamBodies: [],
       uploadedFiles: [],
     },

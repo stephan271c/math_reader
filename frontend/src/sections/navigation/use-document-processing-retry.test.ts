@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import type { ExtractionPipelineSettings } from "@/lib/backend-api";
+import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import { queryKeys } from "@/lib/query-keys";
 import {
   captureFetchRequest,
@@ -29,6 +30,15 @@ const extractionSettings: ExtractionPipelineSettings = {
   baseUrl: "https://openrouter.ai/api/v1",
   chunkLimit: 30000,
   reasoningEffort: "high",
+};
+
+const extractionRequestBody = {
+  api_key: "frontend-key",
+  model: "openrouter/owl-alpha",
+  provider: "openrouter",
+  base_url: "https://openrouter.ai/api/v1",
+  chunk_limit: 30000,
+  reasoning_effort: "high",
 };
 
 function createQueryClient() {
@@ -96,121 +106,80 @@ function retryingDocumentIds(controls: LiveRetryControls): string[] {
   return Array.from(controls.current.retryingDocumentIds).sort();
 }
 
-test("useDocumentProcessingRetry resumes statement extraction without force refresh", async (t) => {
-  const calls: RecordedFetchRequest[] = [];
-  const invalidations: unknown[] = [];
-  const { controls } = renderRetryHarness({
-    configureQueryClient: (queryClient) => {
-      t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
-        invalidations.push(filters);
-        return Promise.resolve();
-      });
-    },
-  });
-
-  await withMockFetch(
-    async (input) => {
-      calls.push(await captureFetchRequest(input));
-      return jsonResponse({
-        id: "doc-1",
-        title: "Doc",
-        status: "statements_pending",
-      });
-    },
-    async () => {
-      await act(async () => {
-        await controls.current.retryProcessing({
-          type: "resume-statements",
-          documentId: "doc-1",
-        });
-      });
-    },
-  );
-
-  assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].url,
-    `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
-      document_id: "doc-1",
-    })}`,
-  );
-  assert.deepEqual(calls[0].jsonBody, {
-    api_key: "frontend-key",
-    model: "openrouter/owl-alpha",
-    provider: "openrouter",
-    base_url: "https://openrouter.ai/api/v1",
-    chunk_limit: 30000,
-    reasoning_effort: "high",
-  });
-  assert.deepEqual(invalidations, [
+test("useDocumentProcessingRetry dispatches success paths from retry intents", async (t) => {
+  const cases: Array<{
+    intent: DocumentProcessingRetryIntent;
+    expectedStatus: string;
+    expectedToast: string;
+    expectedUrl: string;
+  }> = [
     {
-      exact: true,
-      queryKey: queryKeys.projectDocuments("http://api.test", "project-1"),
+      intent: { type: "resume-statements", documentId: "doc-1" },
+      expectedStatus: "statements_pending",
+      expectedToast: "Statement extraction queued",
+      expectedUrl: `http://api.test${buildApiPath(
+        apiRoutes.resumeDocumentStatements,
+        { document_id: "doc-1" },
+      )}`,
     },
-  ]);
-  assert.equal(lastToast().title, "Statement extraction queued");
-});
-
-test("useDocumentProcessingRetry restarts statement extraction with force refresh", async () => {
-  const calls: RecordedFetchRequest[] = [];
-  const { controls } = renderRetryHarness();
-
-  await withMockFetch(
-    async (input) => {
-      calls.push(await captureFetchRequest(input));
-      return jsonResponse({
-        id: "doc-1",
-        title: "Doc",
-        status: "statements_pending",
-      });
+    {
+      intent: { type: "restart-statements", documentId: "doc-1" },
+      expectedStatus: "statements_pending",
+      expectedToast: "Statement extraction restarted",
+      expectedUrl: `http://api.test${buildApiPath(
+        apiRoutes.resumeDocumentStatements,
+        { document_id: "doc-1" },
+      )}?force_refresh=true`,
     },
-    async () => {
-      await act(async () => {
-        await controls.current.retryProcessing({
-          type: "restart-statements",
-          documentId: "doc-1",
+    {
+      intent: { type: "retry-ocr", documentId: "doc-1" },
+      expectedStatus: "ocr_pending",
+      expectedToast: "OCR queued",
+      expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
+        document_id: "doc-1",
+      })}`,
+    },
+  ];
+
+  for (const retryCase of cases) {
+    const calls: RecordedFetchRequest[] = [];
+    const invalidations: unknown[] = [];
+    const { controls } = renderRetryHarness({
+      configureQueryClient: (queryClient) => {
+        t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
+          invalidations.push(filters);
+          return Promise.resolve();
         });
-      });
-    },
-  );
+      },
+    });
 
-  assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].url,
-    `http://api.test${buildApiPath(apiRoutes.resumeDocumentStatements, {
-      document_id: "doc-1",
-    })}?force_refresh=true`,
-  );
-  assert.equal(lastToast().title, "Statement extraction restarted");
-});
-
-test("useDocumentProcessingRetry retries OCR from retry intent", async () => {
-  const calls: RecordedFetchRequest[] = [];
-  const { controls } = renderRetryHarness();
-
-  await withMockFetch(
-    async (input) => {
-      calls.push(await captureFetchRequest(input));
-      return jsonResponse({ id: "doc-1", title: "Doc", status: "ocr_pending" });
-    },
-    async () => {
-      await act(async () => {
-        await controls.current.retryProcessing({
-          type: "retry-ocr",
-          documentId: "doc-1",
+    await withMockFetch(
+      async (input) => {
+        calls.push(await captureFetchRequest(input));
+        return jsonResponse({
+          id: retryCase.intent.documentId,
+          title: "Doc",
+          status: retryCase.expectedStatus,
         });
-      });
-    },
-  );
+      },
+      async () => {
+        await act(async () => {
+          await controls.current.retryProcessing(retryCase.intent);
+        });
+      },
+    );
 
-  assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].url,
-    `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
-      document_id: "doc-1",
-    })}`,
-  );
-  assert.equal(lastToast().title, "OCR queued");
+    assert.equal(calls.length, 1, retryCase.intent.type);
+    assert.equal(calls[0].url, retryCase.expectedUrl, retryCase.intent.type);
+    assert.deepEqual(calls[0].jsonBody, extractionRequestBody);
+    assert.deepEqual(invalidations, [
+      {
+        exact: true,
+        queryKey: queryKeys.projectDocuments("http://api.test", "project-1"),
+      },
+    ]);
+    assert.equal(lastToast().title, retryCase.expectedToast);
+  }
 });
 
 test("useDocumentProcessingRetry exposes concurrent pending document ids and clears them independently", async () => {

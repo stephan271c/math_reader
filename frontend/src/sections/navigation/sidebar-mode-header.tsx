@@ -6,7 +6,7 @@ import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import { Button } from "@/components/ui/button";
 
 interface ThreadsHeaderProps {
-  onNewThread?: (() => void) | null;
+  onNewThread: (() => void) | null;
   onShowProjects: () => void;
 }
 

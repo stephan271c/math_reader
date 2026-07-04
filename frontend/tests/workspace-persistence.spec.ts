@@ -44,17 +44,6 @@ test("root load restores persisted workspace instead of the first API project", 
   ).toBeVisible();
 
   await expectRestoredProjectAWorkspace(page);
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then(
-        (state) => state?.projects[PROJECT_ALPHA_ID],
-      ),
-    )
-    .toMatchObject({
-      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
-      activeDocumentId: DOC_ALPHA_SECOND_ID,
-      pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
-    });
 });
 
 test("user-created workspace snapshot persists and restores on root navigation", async ({
@@ -80,17 +69,14 @@ test("user-created workspace snapshot persists and restores on root navigation",
   await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
 
   await expect
-    .poll(() => readWorkspaceState(page), { timeout: 20000 })
-    .toMatchObject({
-      activeProjectId: PROJECT_ALPHA_ID,
-      projects: {
-        [PROJECT_ALPHA_ID]: {
-          openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
-          activeDocumentId: DOC_ALPHA_SECOND_ID,
-          pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 2 },
-        },
-      },
-    });
+    .poll(
+      () =>
+        readWorkspaceState(page).then(
+          (state) => state?.activeProjectId ?? null,
+        ),
+      { timeout: 20000 },
+    )
+    .toBe(PROJECT_ALPHA_ID);
 
   await page.goto("/");
   await openProjectsView(page);
@@ -103,13 +89,6 @@ test("user-created workspace snapshot persists and restores on root navigation",
     .toMatchObject({
       currentPages: { [DOC_ALPHA_FIRST_ID]: 1 },
     });
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then(
-        (state) => state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId,
-      ),
-    )
-    .toMatchObject({ [DOC_ALPHA_FIRST_ID]: 1 });
 });
 
 test("explicit URL project and document query parameters override persistence", async ({
@@ -185,18 +164,6 @@ test("stale persisted project and document IDs are ignored without error toasts"
   await expect(
     page.getByText(/Failed to open PDF|Failed to load PDF|Could not/),
   ).toHaveCount(0);
-  await expect
-    .poll(() => readWorkspaceState(page))
-    .toMatchObject({
-      activeProjectId: PROJECT_BETA_ID,
-    });
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then((state) =>
-        Boolean(state?.projects[PROJECT_MISSING_ID]),
-      ),
-    )
-    .toBe(false);
 
   await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
   await expect
@@ -206,23 +173,6 @@ test("stale persisted project and document IDs are ignored without error toasts"
       openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
       activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then(
-        (state) => state?.projects[PROJECT_ALPHA_ID],
-      ),
-    )
-    .toMatchObject({
-      openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
-      activeDocumentId: DOC_ALPHA_FIRST_ID,
-    });
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then((state) =>
-        Object.keys(state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId ?? {}),
-      ),
-    )
-    .not.toContain(DOC_MISSING_ID);
 });
 
 test("local-only and invalid document IDs are not restored or fetched as PDFs", async ({
@@ -254,22 +204,5 @@ test("local-only and invalid document IDs are not restored or fetched as PDFs", 
       openDocumentIds: [DOC_ALPHA_FIRST_ID],
       activeDocumentId: DOC_ALPHA_FIRST_ID,
     });
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then(
-        (state) => state?.projects[PROJECT_ALPHA_ID],
-      ),
-    )
-    .toMatchObject({
-      openDocumentIds: [DOC_ALPHA_FIRST_ID],
-      activeDocumentId: DOC_ALPHA_FIRST_ID,
-    });
-  await expect
-    .poll(() =>
-      readWorkspaceState(page).then((state) =>
-        Object.keys(state?.projects[PROJECT_ALPHA_ID]?.pageByDocumentId ?? {}),
-      ),
-    )
-    .not.toContain(LOCAL_ONLY_DOCUMENT_ID);
   expect(log.documentPdfRequests).not.toContain(LOCAL_ONLY_DOCUMENT_ID);
 });

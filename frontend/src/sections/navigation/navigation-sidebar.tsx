@@ -9,7 +9,7 @@ type SidebarMode = "threads" | "projects";
 
 export function NavigationSidebar(props: {
   onNavigate?: () => void;
-  onNewThread?: (() => void) | null;
+  onNewThread: (() => void) | null;
 }) {
   const [mode, setMode] = useState<SidebarMode>("threads");
 

@@ -2,6 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { ComponentProps } from "react";
 import { createElement, Fragment, useEffect, useRef, useState } from "react";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -285,8 +286,10 @@ test("whitespace-only create submit does not call createAndSelectProject", async
   assert.ok(projectNameInput(view.getByLabelText("Current Project")));
 });
 
-test("create pending UI follows provider mutation state", async () => {
-  const props = {
+function pendingProjectSwitcherProps(
+  overrides: Partial<ComponentProps<typeof ProjectSwitcher>> = {},
+): ComponentProps<typeof ProjectSwitcher> {
+  return {
     activeProject: alpha,
     apiUrl: "http://api.test",
     createAndSelectProject: async (name: string) =>
@@ -299,8 +302,14 @@ test("create pending UI follows provider mutation state", async () => {
     renameProject: async (projectId: string, name: string) =>
       projectFixture(projectId, name),
     setProjectId: () => {},
+    ...overrides,
   };
-  const view = render(createElement(ProjectSwitcher, props));
+}
+
+test("create pending disables the draft input and create action", async () => {
+  const view = render(
+    createElement(ProjectSwitcher, pendingProjectSwitcherProps()),
+  );
   const user = userEvent.setup();
 
   await user.click(view.getByRole("button", { name: "New project" }));
@@ -310,44 +319,36 @@ test("create pending UI follows provider mutation state", async () => {
   );
 
   view.rerender(
-    createElement(ProjectSwitcher, {
-      ...props,
-      isCreatingProject: true,
-    }),
+    createElement(
+      ProjectSwitcher,
+      pendingProjectSwitcherProps({ isCreatingProject: true }),
+    ),
   );
 
-  const input = projectNameInput(view.getByLabelText("Current Project"));
-  const createButton = view.getByRole("button", { name: "Create project" });
-  assert.equal(input.disabled, true);
+  const createInput = projectNameInput(view.getByLabelText("Current Project"));
+  const createButton = view.getByRole("button", {
+    name: "Create project",
+  });
+  assert.equal(createInput.disabled, true);
   assert.ok(createButton instanceof HTMLButtonElement);
   assert.equal(createButton.disabled, true);
 });
 
-test("rename pending UI follows provider mutation state", async () => {
-  const props = {
-    activeProject: alpha,
-    apiUrl: "http://api.test",
-    createAndSelectProject: async (name: string) =>
-      projectFixture("created", name),
-    deleteProject: async () => {},
-    ...idleProjectMutationState,
-    loading: false,
-    projectId: alpha.id,
-    projects: [alpha],
-    renameProject: async (projectId: string, name: string) =>
-      projectFixture(projectId, name),
-    setProjectId: () => {},
-  };
-  const view = render(createElement(ProjectSwitcher, props));
+test("rename pending disables the active project input", async () => {
+  const view = render(
+    createElement(ProjectSwitcher, pendingProjectSwitcherProps()),
+  );
   const user = userEvent.setup();
 
-  await user.click(view.getByRole("button", { name: "Rename project Alpha" }));
+  await user.click(
+    view.getByRole("button", { name: "Rename project Alpha" }),
+  );
 
   view.rerender(
-    createElement(ProjectSwitcher, {
-      ...props,
-      isRenamingProject: true,
-    }),
+    createElement(
+      ProjectSwitcher,
+      pendingProjectSwitcherProps({ isRenamingProject: true }),
+    ),
   );
 
   assert.equal(
@@ -356,27 +357,20 @@ test("rename pending UI follows provider mutation state", async () => {
   );
 });
 
-test("delete pending UI follows provider mutation state", () => {
+test("delete pending disables project creation, deletion, and selection", () => {
   const view = render(
-    createElement(ProjectSwitcher, {
-      activeProject: alpha,
-      apiUrl: "http://api.test",
-      createAndSelectProject: async (name: string) =>
-        projectFixture("created", name),
-      deleteProject: async () => {},
-      ...idleProjectMutationState,
-      isDeletingProject: true,
-      loading: false,
-      projectId: alpha.id,
-      projects: [alpha],
-      renameProject: async (projectId: string, name: string) =>
-        projectFixture(projectId, name),
-      setProjectId: () => {},
-    }),
+    createElement(
+      ProjectSwitcher,
+      pendingProjectSwitcherProps({ isDeletingProject: true }),
+    ),
   );
 
-  const newProjectButton = view.getByRole("button", { name: "New project" });
-  const deleteButton = view.getByRole("button", { name: "Delete project" });
+  const newProjectButton = view.getByRole("button", {
+    name: "New project",
+  });
+  const deleteButton = view.getByRole("button", {
+    name: "Delete project",
+  });
   const select = view.getByLabelText("Switch project");
   assert.ok(newProjectButton instanceof HTMLButtonElement);
   assert.ok(deleteButton instanceof HTMLButtonElement);

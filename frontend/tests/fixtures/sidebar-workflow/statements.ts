@@ -16,7 +16,7 @@ export function statementHandlers(
 ): MockApiHandler[] {
   return [
     async (context) => {
-      const { request, route, url } = context;
+      const { request, route } = context;
       const resumeMatch = matchApiRoute(
         context,
         apiRoutes.resumeDocumentStatements,
@@ -54,10 +54,6 @@ export function statementHandlers(
           );
           return true;
         }
-        state.log.resumeRequests.push(
-          `${resumeMatch.documentId}?${url.searchParams.toString()}`,
-        );
-        state.log.resumeBodies.push(body);
         await fulfillJson(
           route,
           documentFixture(

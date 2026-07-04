@@ -25,7 +25,7 @@ type PendingThreadDelete = {
 
 interface ThreadNavigationPaneProps {
   onNavigate?: () => void;
-  onNewThread?: (() => void) | null;
+  onNewThread: (() => void) | null;
   onShowProjects: () => void;
 }
 

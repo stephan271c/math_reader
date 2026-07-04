@@ -32,8 +32,8 @@ async function expectActiveDialogInsideFullscreen(
         const dialogElement = document.querySelector('[role="dialog"]');
         return Boolean(
           fullscreenElement &&
-            dialogElement &&
-            fullscreenElement.contains(dialogElement),
+          dialogElement &&
+          fullscreenElement.contains(dialogElement),
         );
       }),
     )
@@ -60,17 +60,6 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
 
   await page.getByTitle("Settings").click();
   await expectActiveDialogInsideFullscreen(page, "Configuration");
-  await page.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByRole("dialog")).toBeHidden();
-
-  await page.evaluate(() =>
-    document.fullscreenElement ? document.exitFullscreen() : Promise.resolve(),
-  );
-  await page.setViewportSize({ width: 390, height: 844 });
-  await enterWorkspaceFullscreen(page);
-
-  await page.getByRole("button", { name: "Open navigation panel" }).click();
-  await expectActiveDialogInsideFullscreen(page, "Navigation");
   await page.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
 

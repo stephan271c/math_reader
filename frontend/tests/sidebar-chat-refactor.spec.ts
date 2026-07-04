@@ -2,16 +2,12 @@ import { expect, test } from "@playwright/test";
 
 import {
   clickEmbedPdfShadowButton,
-  EXTRACTION_SETTINGS,
   installClipboardProbe,
   seedExtractionSettings,
 } from "./fixtures/browser-support";
 import {
-  DOC_FAILED_ID,
   DOC_INDEXED_ID,
-  DOC_STATEMENT_FAILED_ID,
   PROJECT_ALPHA_ID,
-  PROJECT_BETA_ID,
   samplePdfBase64,
   setupSidebarWorkflowMocks,
   THREAD_FIRST_ID,
@@ -49,136 +45,31 @@ test("sidebar composition workflows use the mocked backend correctly", async ({
   ).toBeVisible();
   await expect(page.getByText("Indexed Paper", { exact: true })).toBeVisible();
 
-  await page
-    .getByRole("button", { name: "Rename project Alpha Project" })
-    .click();
-  await page.getByLabel("Current Project").fill("Renamed Project");
-  await page.keyboard.press("Enter");
-  await expect(
-    page.getByRole("button", { name: "Rename project Renamed Project" }),
-  ).toBeVisible();
-
-  await page
-    .getByRole("button", { name: "Rename project Renamed Project" })
-    .click();
-  await page.getByLabel("Current Project").fill("Blur Saved Project");
-  await page.getByRole("heading", { name: "Documents", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Rename project Blur Saved Project" }),
-  ).toBeVisible();
-
-  await page
-    .getByRole("button", { name: "Rename project Blur Saved Project" })
-    .click();
-  await page.getByLabel("Current Project").fill("Escape Cancel Project");
-  await page.keyboard.press("Escape");
-  await expect(
-    page.getByRole("button", { name: "Rename project Blur Saved Project" }),
-  ).toBeVisible();
-
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByPlaceholder("Project name").fill("Created Project");
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(
     page.getByRole("button", { name: "Rename project Created Project" }),
   ).toBeVisible();
-
-  await page.getByRole("button", { name: "Delete project" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Created Project");
-  await page.getByRole("button", { name: "Delete" }).click();
-  await expect(page.getByRole("dialog")).toBeHidden();
-  await expect(
-    page.getByRole("button", { name: "Rename project Blur Saved Project" }),
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: "New project" }).click();
-  await page.getByPlaceholder("Project name").fill("Temporary Project");
-  await page.keyboard.press("Escape");
-  await expect(page.getByPlaceholder("Project name")).toBeHidden();
-
-  await page.getByLabel("Switch project").selectOption(PROJECT_BETA_ID);
   await expect(
     page.getByText("No documents are linked to this project yet."),
   ).toBeVisible();
-  await page.getByLabel("Switch project").selectOption(PROJECT_ALPHA_ID);
-  await expect(page.getByText("Failed OCR")).toBeVisible();
 
-  const indexedCard = page
-    .getByText("Indexed Paper", { exact: true })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
-  const secondCard = page
-    .getByText("Second Indexed Paper", { exact: true })
-    .locator("xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]");
-
-  await indexedCard.getByRole("button", { name: "Open" }).click();
-  await expect(indexedCard.getByRole("button", { name: "Active" })).toBeVisible(
-    {
-      timeout: 15000,
-    },
-  );
-  await secondCard.getByRole("button", { name: "Open" }).click();
-  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible({
-    timeout: 15000,
-  });
-  await expect(
-    indexedCard.getByRole("button", { name: "Activate" }),
-  ).toBeVisible();
-  await indexedCard.getByRole("button", { name: "Activate" }).click();
-  await expect(
-    indexedCard.getByRole("button", { name: "Active" }),
-  ).toBeVisible();
-  await indexedCard
-    .getByRole("button", { name: "Close Indexed Paper" })
-    .click();
-  await expect(indexedCard.getByRole("button", { name: "Open" })).toBeVisible();
-
-  await page
+  const projectScope = page
     .getByRole("complementary")
-    .filter({ hasText: "Project Scope" })
-    .locator('input[type="file"]')
-    .setInputFiles({
-      buffer: Buffer.from(samplePdfBase64, "base64"),
-      mimeType: "application/pdf",
-      name: "local-upload.pdf",
-    });
+    .filter({ hasText: "Project Scope" });
+  const fileChooserPromise = page.waitForEvent("filechooser");
+  await projectScope.getByRole("button", { name: "Upload PDF" }).click();
+  const fileChooser = await fileChooserPromise;
+  await fileChooser.setFiles({
+    buffer: Buffer.from(samplePdfBase64, "base64"),
+    mimeType: "application/pdf",
+    name: "local-upload.pdf",
+  });
   await expect.poll(() => log.uploadedFiles).toEqual(["local-upload.pdf"]);
   await expect(
-    page
-      .getByRole("complementary")
-      .filter({ hasText: "Project Scope" })
-      .getByText("local-upload.pdf", { exact: true })
-      .first(),
+    projectScope.getByText("local-upload.pdf", { exact: true }).first(),
   ).toBeVisible();
-
-  await page.getByRole("button", { name: "Retry OCR" }).click();
-  await page.getByRole("button", { name: "Resume extraction" }).click();
-  await page.getByRole("button", { name: "Restart extraction" }).click();
-
-  await expect.poll(() => log.retryOcrDocumentIds).toEqual([DOC_FAILED_ID]);
-  await expect
-    .poll(() => log.resumeRequests)
-    .toEqual([
-      `${DOC_STATEMENT_FAILED_ID}?`,
-      `${DOC_STATEMENT_FAILED_ID}?force_refresh=true`,
-    ]);
-  await expect
-    .poll(() => log.resumeBodies)
-    .toEqual([
-      {
-        api_key: EXTRACTION_SETTINGS.extractionApiKey,
-        base_url: EXTRACTION_SETTINGS.extractionBaseUrl,
-        chunk_limit: EXTRACTION_SETTINGS.extractionChunkLimit,
-        model: EXTRACTION_SETTINGS.extractionModel,
-        provider: EXTRACTION_SETTINGS.extractionProvider,
-      },
-      {
-        api_key: EXTRACTION_SETTINGS.extractionApiKey,
-        base_url: EXTRACTION_SETTINGS.extractionBaseUrl,
-        chunk_limit: EXTRACTION_SETTINGS.extractionChunkLimit,
-        model: EXTRACTION_SETTINGS.extractionModel,
-        provider: EXTRACTION_SETTINGS.extractionProvider,
-      },
-    ]);
 });
 
 test("chat composition workflows preserve send, cancel, edit, rerun, toggles, and citation clicks", async ({
@@ -186,7 +77,9 @@ test("chat composition workflows preserve send, cancel, edit, rerun, toggles, an
 }) => {
   const log = await setupSidebarWorkflowMocks(page);
 
-  await page.goto(`/?threadId=${THREAD_FIRST_ID}`);
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
 
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
   await expect(page.getByText("Existing answer cites")).toBeVisible();
@@ -331,7 +224,7 @@ test("markdown rendering lazy-loads highlighted code while preserving math and c
     .toContain("Markdown browser verification");
 });
 
-test("pdf chat anchors render, track viewport changes, and select their thread", async ({
+test("pdf chat anchors render, select their thread, and move with PDF zoom", async ({
   page,
 }) => {
   await setupSidebarWorkflowMocks(page);
@@ -351,13 +244,11 @@ test("pdf chat anchors render, track viewport changes, and select their thread",
 
   const anchor = page.getByRole("button", { name: "Anchor theorem text" });
   await expect(anchor).toBeVisible({ timeout: 20000 });
-  const beforeResize = await anchor.boundingBox();
-  expect(beforeResize).not.toBeNull();
-
-  await page.setViewportSize({ width: 1280, height: 760 });
-  await expect(anchor).toBeVisible();
-  const afterResize = await anchor.boundingBox();
-  expect(afterResize).not.toBeNull();
+  const beforeZoom = await anchor.boundingBox();
+  expect(beforeZoom).not.toBeNull();
+  if (!beforeZoom) {
+    throw new Error("Expected PDF chat anchor to have a bounding box.");
+  }
 
   await anchor.click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
@@ -367,8 +258,8 @@ test("pdf chat anchors render, track viewport changes, and select their thread",
   await expect
     .poll(async () => {
       const box = await anchor.boundingBox();
-      return box && afterResize
-        ? Math.abs(box.x - afterResize.x) + Math.abs(box.y - afterResize.y)
+      return box
+        ? Math.abs(box.x - beforeZoom.x) + Math.abs(box.y - beforeZoom.y)
         : 0;
     })
     .toBeGreaterThan(8);

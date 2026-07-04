@@ -77,7 +77,6 @@ export function documentHandlers(
           );
           return true;
         }
-        state.log.retryOcrDocumentIds.push(retryMatch.documentId);
         await fulfillJson(
           route,
           documentFixture(retryMatch.documentId, "Failed OCR", "ocr_ready"),
