@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, type FormEvent } from "react";
+import { useId, type FormEvent, type Ref } from "react";
 import { LoaderCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ interface ChatComposerProps {
   input: string;
   isLoading: boolean;
   showReasoning: boolean;
+  textareaRef?: Ref<HTMLTextAreaElement>;
   onCancel: () => void;
   onHideToolCallsChange: (value: boolean) => void;
   onInputChange: (value: string) => void;
@@ -30,6 +31,7 @@ export function ChatComposer(props: ChatComposerProps) {
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
         <form id={formId} onSubmit={props.onSubmit}>
           <textarea
+            ref={props.textareaRef}
             value={props.input}
             onChange={(event) => props.onInputChange(event.target.value)}
             onKeyDown={(event) => {

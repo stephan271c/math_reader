@@ -126,6 +126,7 @@ test("workspace wires the chat-owned New Chat command to header and sidebar entr
     assert.equal(view.queryByText("header path prompt"), null);
     assert.equal(view.queryByText("Hello stream"), null);
   });
+  await waitForComposerFocus(view);
 
   await submitDraftPrompt(view, user, "sidebar path prompt");
 
@@ -143,6 +144,7 @@ test("workspace wires the chat-owned New Chat command to header and sidebar entr
     assert.equal(view.queryByText("sidebar path prompt"), null);
     assert.equal(view.queryByRole("button", { name: "Cancel" }), null);
   });
+  await waitForComposerFocus(view);
 });
 
 async function submitPrompt(
@@ -168,6 +170,13 @@ async function submitDraftPrompt(
   await user.click(view.getByRole("button", { name: "Send" }));
 
   assert.ok(await view.findByText(prompt));
+}
+
+async function waitForComposerFocus(view: RenderResult) {
+  const input = await view.findByPlaceholderText("Ask about the open PDFs...");
+  await waitFor(() => {
+    assert.equal(document.activeElement, input);
+  });
 }
 
 function RouteThreadProbe({

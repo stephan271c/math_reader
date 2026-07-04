@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FolderPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -56,6 +56,7 @@ export function ProjectFolderSidebar({
   );
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
+  const routeActionSequenceRef = useRef(0);
   const projectActionController = useProjectActionController({
     apiUrl,
     projectActions,
@@ -124,18 +125,27 @@ export function ProjectFolderSidebar({
     [],
   );
 
+  const nextRouteActionSequence = useCallback(() => {
+    routeActionSequenceRef.current += 1;
+    return routeActionSequenceRef.current;
+  }, []);
+
   const selectThread = useCallback(
     (project: ProjectRead, nextThreadId: string) => {
+      const actionSequence = nextRouteActionSequence();
       void projectActions
         .selectProjectThread(project.id, nextThreadId)
         .then(() => {
+          if (routeActionSequenceRef.current !== actionSequence) {
+            return;
+          }
           onOpenProjectDetail(project.id, "chats");
         })
         .catch((error) => {
           logApiError("Failed to select project thread", error);
         });
     },
-    [onOpenProjectDetail, projectActions],
+    [nextRouteActionSequence, onOpenProjectDetail, projectActions],
   );
 
   const startNewThread = useCallback(
@@ -143,17 +153,21 @@ export function ProjectFolderSidebar({
       if (!onNewThread) {
         return;
       }
+      const actionSequence = nextRouteActionSequence();
       onNewThread({ updateRoute: false });
       void projectActions
         .selectProjectForNewThread(project.id)
         .then(() => {
+          if (routeActionSequenceRef.current !== actionSequence) {
+            return;
+          }
           onOpenProjectDetail(project.id, null);
         })
         .catch((error) => {
           logApiError("Failed to start project thread", error);
         });
     },
-    [onNewThread, onOpenProjectDetail, projectActions],
+    [nextRouteActionSequence, onNewThread, onOpenProjectDetail, projectActions],
   );
 
   return (

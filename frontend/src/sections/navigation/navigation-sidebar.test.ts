@@ -14,7 +14,7 @@ import {
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { render, waitFor } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -731,6 +731,75 @@ test("cross-project project plus writes the target new-thread route atomically",
       .getAttribute("aria-pressed"),
     "false",
   );
+});
+
+test("rapid thread and project plus clicks leave detail on the latest action", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  let latestSearchParams = new URLSearchParams({
+    apiUrl: data.apiUrl,
+    assistantId: data.assistantId,
+    documentIds: "doc-a",
+    projectId: "project-1",
+    threadId: "project-1-thread-1",
+  });
+  const newChatCommandOptions: Array<StartNewChatOptions | undefined> = [];
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [threadFixture("project-1", 1)],
+      "project-2": [threadFixture("project-2", 1)],
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: latestSearchParams.toString(),
+      onNewChatCommand: (options) => {
+        newChatCommandOptions.push(options);
+      },
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+
+  await user.click(await view.findByRole("button", { name: "Project 2" }));
+  const projectTwoThread = await view.findByText("Preview project-2 1");
+  const projectOnePlus = await view.findByLabelText("New thread in Project 1");
+
+  await act(async () => {
+    fireEvent.click(projectTwoThread);
+    fireEvent.click(projectOnePlus);
+  });
+
+  await waitFor(() => {
+    assert.equal(latestSearchParams.get("projectId"), "project-1");
+    assert.equal(latestSearchParams.get("threadId"), null);
+    assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+  });
+  assert.equal(
+    view.getByRole("heading", { name: "Project 1" }).textContent,
+    "Project 1",
+  );
+  assert.equal(
+    view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),
+    "false",
+  );
+  assert.equal(
+    view
+      .getByRole("button", { name: "Documents" })
+      .getAttribute("aria-pressed"),
+    "false",
+  );
+  assert.deepEqual(newChatCommandOptions, [{ updateRoute: false }]);
 });
 
 test("selected project header delete returns to the project list", async (t) => {

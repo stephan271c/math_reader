@@ -63,6 +63,7 @@ export function ChatPanel({
   const [input, setInput] = useState("");
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const { activeProjectId, apiUrl } = useActiveProject();
   const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
@@ -86,9 +87,19 @@ export function ChatPanel({
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
   const startNewChatRef = useLatestRef(chatActions.startNewChat);
-  const startNewChatCommand = useCallback((options?: StartNewChatOptions) => {
-    startNewChatRef.current(options);
-  }, [startNewChatRef]);
+  const focusComposer = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      composerTextareaRef.current?.focus();
+    });
+  }, []);
+  const startNewChatCommand = useCallback(
+    (options?: StartNewChatOptions) => {
+      startNewChatRef.current(options);
+      setInput("");
+      focusComposer();
+    },
+    [focusComposer, startNewChatRef],
+  );
   const handleHeaderNewThread = useCallback(() => {
     startNewChatCommand();
   }, [startNewChatCommand]);
@@ -254,6 +265,7 @@ export function ChatPanel({
               input={input}
               isLoading={isLoading}
               showReasoning={showReasoning ?? false}
+              textareaRef={composerTextareaRef}
               onCancel={() => chatActions.stop()}
               onHideToolCallsChange={handleHideToolCallsChange}
               onInputChange={setInput}

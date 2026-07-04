@@ -107,6 +107,7 @@ export function SelectedProjectNavigationPane({
     resetKey: selectedProjectId,
   });
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const routeActionSequenceRef = useRef(0);
   const projectTitle = selectedProject?.name ?? "Project";
   const renamingSelectedProject =
     !!selectedProject &&
@@ -122,20 +123,68 @@ export function SelectedProjectNavigationPane({
     return () => window.cancelAnimationFrame(animationFrame);
   }, [renamingSelectedProject]);
 
+  const nextRouteActionSequence = useCallback(() => {
+    routeActionSequenceRef.current += 1;
+    return routeActionSequenceRef.current;
+  }, []);
+
+  const selectDetailTab = useCallback(
+    (tab: SelectedProjectDetailTab) => {
+      nextRouteActionSequence();
+      onSelectedTabChange(tab);
+    },
+    [nextRouteActionSequence, onSelectedTabChange],
+  );
+
   const startNewThread = useCallback(() => {
     if (!selectedProject || !onNewThread) {
       return;
     }
+    const actionSequence = nextRouteActionSequence();
     onNewThread({ updateRoute: false });
+    onSelectedTabChange(null);
     void projectActions
       .selectProjectForNewThread(selectedProject.id)
-      .then(() => {
-        onSelectedTabChange(null);
-      })
       .catch((error) => {
+        if (routeActionSequenceRef.current !== actionSequence) {
+          return;
+        }
         logApiError("Failed to start project thread", error);
       });
-  }, [onNewThread, onSelectedTabChange, projectActions, selectedProject]);
+  }, [
+    nextRouteActionSequence,
+    onNewThread,
+    onSelectedTabChange,
+    projectActions,
+    selectedProject,
+  ]);
+
+  const selectThread = useCallback(
+    (nextThreadId: string) => {
+      if (!selectedProject) {
+        return undefined;
+      }
+      const actionSequence = nextRouteActionSequence();
+      onSelectedTabChange("chats");
+      const routeUpdate = projectActions.selectProjectThread(
+        selectedProject.id,
+        nextThreadId,
+      );
+      void routeUpdate.catch((error) => {
+        if (routeActionSequenceRef.current !== actionSequence) {
+          return;
+        }
+        logApiError("Failed to select project thread", error);
+      });
+      return routeUpdate;
+    },
+    [
+      nextRouteActionSequence,
+      onSelectedTabChange,
+      projectActions,
+      selectedProject,
+    ],
+  );
 
   const handleRenameSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -235,14 +284,14 @@ export function SelectedProjectNavigationPane({
         <div className="flex gap-2">
           <DetailTabButton
             active={selectedTab === "chats"}
-            onClick={() => onSelectedTabChange("chats")}
+            onClick={() => selectDetailTab("chats")}
           >
             <MessageSquareText className="size-4" />
             Chats
           </DetailTabButton>
           <DetailTabButton
             active={selectedTab === "documents"}
-            onClick={() => onSelectedTabChange("documents")}
+            onClick={() => selectDetailTab("documents")}
           >
             <FileText className="size-4" />
             Documents
@@ -267,13 +316,7 @@ export function SelectedProjectNavigationPane({
           apiUrl={apiUrl}
           className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
           projectId={selectedProject.id}
-          onSelectThread={(nextThreadId) => {
-            onSelectedTabChange("chats");
-            return projectActions.selectProjectThread(
-              selectedProject.id,
-              nextThreadId,
-            );
-          }}
+          onSelectThread={selectThread}
         />
       ) : (
         <div className="min-h-0 flex-1 px-3 py-3" />

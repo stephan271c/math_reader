@@ -36,6 +36,7 @@ import {
   type ChatActions,
 } from "@/sections/chat/hooks/use-chat-actions";
 import { queryKeys } from "@/lib/query-keys";
+import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
@@ -768,12 +769,16 @@ export function assertProjectThreadAbsent(
   threadId: string,
   cacheApiUrl = apiUrl,
 ): void {
-  const projectThreads = queryClient.getQueryData<ChatThread[]>(
-    queryKeys.projectThreads(cacheApiUrl, projectId),
-  );
-  assert.ok(projectThreads);
+  const projectThreadCaches = queryClient.getQueriesData<unknown>({
+    queryKey: queryKeys.projectThreadsRoot(cacheApiUrl, projectId),
+  });
+  assert.ok(projectThreadCaches.length > 0);
   assert.equal(
-    projectThreads.some((thread) => thread.id === threadId),
+    projectThreadCaches.some(([, cachedData]) =>
+      projectThreadsFromCachedQueryData(cachedData).some(
+        (thread) => thread.id === threadId,
+      ),
+    ),
     false,
   );
 }
@@ -784,11 +789,15 @@ export function assertProjectThreadAbsentIfCacheExists(
   threadId: string,
   cacheApiUrl = apiUrl,
 ): void {
-  const projectThreads = queryClient.getQueryData<ChatThread[]>(
-    queryKeys.projectThreads(cacheApiUrl, projectId),
-  );
+  const projectThreadCaches = queryClient.getQueriesData<unknown>({
+    queryKey: queryKeys.projectThreadsRoot(cacheApiUrl, projectId),
+  });
   assert.equal(
-    projectThreads?.some((thread) => thread.id === threadId) ?? false,
+    projectThreadCaches.some(([, cachedData]) =>
+      projectThreadsFromCachedQueryData(cachedData).some(
+        (thread) => thread.id === threadId,
+      ),
+    ),
     false,
   );
 }
