@@ -3,9 +3,11 @@
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
+  useMutation,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseQueryOptions,
 } from "@tanstack/react-query";
 
@@ -25,12 +27,17 @@ import {
   getChatThreadForApi,
   listChatThreadMessagesForApi,
   listProjectChatThreadsForApi,
+  updateChatThreadWorkspaceStateForApi,
+  type ChatThreadWorkspaceStateUpdateForApi,
 } from "@/lib/chat-api";
+import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat-types";
 import { isDocumentProcessing } from "@/lib/document-status";
+import { clearThreadWorkspaceStatePendingPersistence } from "@/lib/thread-workspace-state";
 import {
   appendProjectThreadPageParam,
   initialProjectThreadPageParam,
+  projectThreadPageHasContinuation,
   type ProjectThreadPaginationProfile,
   renderedProjectThreadsFromInfiniteData,
   renderedProjectThreadsFromPages,
@@ -140,13 +147,19 @@ export function useProjectThreadsInfinite(
         offset: pageParam.offset,
         signal,
       }),
-    getNextPageParam: (lastPage, allPages, lastPageParam, allPageParams) => {
-      if (lastPage.length <= lastPageParam.visibleCount) {
+    getNextPageParam: (lastPage, allPages) => {
+      if (
+        !projectThreadPageHasContinuation(
+          profile.pagination,
+          lastPage,
+          allPages.length - 1,
+        )
+      ) {
         return undefined;
       }
       return appendProjectThreadPageParam(
         profile.pagination,
-        renderedProjectThreadsFromPages(allPages, allPageParams).length,
+        renderedProjectThreadsFromPages(profile.pagination, allPages).length,
       );
     },
   });
@@ -167,8 +180,8 @@ export function useProjectThreadsInfinite(
   }, [enabled, fetchNextPage, hasNextPage, isFetchingNextPage]);
 
   const threads = useMemo(
-    () => renderedProjectThreadsFromInfiniteData(data),
-    [data],
+    () => renderedProjectThreadsFromInfiniteData(profile.pagination, data),
+    [data, profile.pagination],
   );
 
   return {
@@ -194,6 +207,64 @@ export function useChatThread(
     queryFn: ({ signal }) => getChatThreadForApi(apiUrl, threadId, { signal }),
     enabled: queryEnabled([apiUrl, threadId], options?.enabled),
     initialData: () => findCachedChatThread(queryClient, apiUrl, threadId),
+  });
+}
+
+export function setChatThreadDetailCache(
+  queryClient: QueryClient,
+  apiUrl: string,
+  thread: ChatThread,
+): void {
+  queryClient.setQueryData<ChatThread>(
+    queryKeys.chatThread(apiUrl, thread.id),
+    thread,
+  );
+}
+
+export function patchChatThreadWorkspaceStateInDetailCache(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: string,
+  workspaceState: ChatThreadWorkspaceStateRead,
+): void {
+  queryClient.setQueryData<ChatThread | undefined>(
+    queryKeys.chatThread(apiUrl, threadId),
+    (thread) => (thread ? { ...thread, workspaceState } : thread),
+  );
+}
+
+export function useUpdateChatThreadWorkspaceState() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      apiUrl,
+      signal,
+      threadId,
+      workspaceState,
+    }: {
+      apiUrl: string;
+      signal?: AbortSignal;
+      threadId: string;
+      workspaceState: ChatThreadWorkspaceStateUpdateForApi;
+    }) =>
+      updateChatThreadWorkspaceStateForApi(
+        apiUrl,
+        threadId,
+        workspaceState,
+        signal,
+      ),
+    onSuccess: (workspaceState, { apiUrl, threadId }) => {
+      clearThreadWorkspaceStatePendingPersistence({
+        apiUrl,
+        threadId,
+      });
+      patchChatThreadWorkspaceStateInDetailCache(
+        queryClient,
+        apiUrl,
+        threadId,
+        workspaceState,
+      );
+    },
   });
 }
 

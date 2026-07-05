@@ -6,6 +6,7 @@ export const queryKeys = {
     ["backend", apiUrl, "projects", projectId, "threads"] as const,
   projectThreads: (apiUrl: string, projectId: string) =>
     queryKeys.projectThreadsRoot(apiUrl, projectId),
+  // `profile` is a stable pagination cache contract, not display copy.
   projectThreadsInfinite: (
     apiUrl: string,
     projectId: string,

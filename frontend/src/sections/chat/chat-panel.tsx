@@ -14,7 +14,10 @@ import { toast } from "sonner";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast";
-import { MessageList, ScrollToBottom } from "@/sections/chat/messages/message-list";
+import {
+  MessageList,
+  ScrollToBottom,
+} from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
 import { latestRenderableMessageId } from "@/sections/chat/messages/renderable-message-id";
 import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
@@ -31,7 +34,6 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
-import { useThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -71,12 +73,10 @@ export function ChatPanel({
 
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerHighlights();
-  const { recordThreadWorkspaceHandoff } = useThreadWorkspaceHandoff();
   const chatActions = useChatActions({
     apiUrl,
     captureWorkspaceState,
     onRestoreSubmittedText: setInput,
-    recordThreadWorkspaceHandoff,
     projectId,
     setThreadId,
     threadId: threadId ?? null,
@@ -89,14 +89,11 @@ export function ChatPanel({
       composerTextareaRef.current?.focus();
     });
   }, []);
-  const startNewChatCommand = useCallback(
-    () => {
-      startNewChatRef.current();
-      setInput("");
-      focusComposer();
-    },
-    [focusComposer, startNewChatRef],
-  );
+  const startNewChatCommand = useCallback(() => {
+    startNewChatRef.current();
+    setInput("");
+    focusComposer();
+  }, [focusComposer, startNewChatRef]);
   const handleHeaderNewThread = useCallback(() => {
     startNewChatFromHeader();
   }, [startNewChatFromHeader]);

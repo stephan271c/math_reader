@@ -424,6 +424,42 @@ test("project folder expands latest threads and Show more appends ten", async (t
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
 });
 
+test("project folder hides Show more without an over-fetch row", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const data = initialData({ threads: undefined });
+  const threadRequests: URL[] = [];
+  const restoreFetch = installSidebarFetchMock({
+    projects: data.projects,
+    threadsByProject: {
+      "project-1": Array.from({ length: 5 }, (_, index) =>
+        threadFixture("project-1", index),
+      ),
+    },
+    onThreadRequest: (url) => threadRequests.push(url),
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByRole("button", { name: "Project 1" }));
+
+  await view.findByText("Preview project-1 4");
+  assert.equal(view.queryByRole("button", { name: "Show more" }), null);
+  assert.equal(threadRequests[0].searchParams.get("offset"), "0");
+  assert.equal(threadRequests[0].searchParams.get("limit"), "6");
+});
+
 test("cross-project thread click writes project and thread together and opens Chats detail", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [

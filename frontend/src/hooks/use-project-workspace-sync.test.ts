@@ -2,7 +2,13 @@ import "@/test/dom-test-setup";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { type ReactNode, createElement, useCallback, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  createElement,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { act, render, waitFor } from "@testing-library/react";
@@ -72,7 +78,11 @@ function WorkspaceSyncHarness({
   return createElement(NuqsTestingAdapter, {
     children: createElement(QueryClientProvider, {
       children: createElement(SearchParamsContext.Provider, {
-        children: createElement(TestFragment, null, createElement(WorkspaceSyncProbe)),
+        children: createElement(
+          TestFragment,
+          null,
+          createElement(WorkspaceSyncProbe),
+        ),
         value: searchParams,
       }),
       client: queryClient,
@@ -219,7 +229,7 @@ test("api url switch waits for resolved projects before normalizing project rout
     await waitFor(() => {
       const latestParams = new URLSearchParams(urlUpdates.at(-1));
       assert.equal(latestParams.get("projectId"), "project-b");
-      assert.equal(latestParams.get("threadId"), "old-thread");
+      assert.equal(latestParams.get("threadId"), null);
       assert.equal(latestParams.get("documentIds"), null);
     });
   } finally {

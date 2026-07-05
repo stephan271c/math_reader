@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createElement,
+  Fragment,
   useEffect,
   useMemo,
   useState,
@@ -32,7 +33,6 @@ import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
-import { ThreadWorkspaceHandoffProvider } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
 import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
 
@@ -125,8 +125,7 @@ function initialData({
   projectDocuments?: DocumentRead[] | null;
   projects?: ProjectRead[];
 } = {}): InitialWorkspaceData {
-  const documentData =
-    projectDocuments === null ? {} : { projectDocuments };
+  const documentData = projectDocuments === null ? {} : { projectDocuments };
   return {
     activeProjectId: "project-1",
     apiUrl: API_URL,
@@ -578,7 +577,7 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
         queryClient,
       },
       createElement(
-        ThreadWorkspaceHandoffProvider,
+        Fragment,
         null,
         createElement(ScopeProbe, {
           onSnapshot: (snapshot) => snapshots.push(snapshot),
@@ -618,7 +617,9 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
     pageByDocumentId: { "backend-doc": 2 },
     schemaVersion: 1,
   });
-  const queryClient = createQueryClient(initialData({ projectDocuments: null }));
+  const queryClient = createQueryClient(
+    initialData({ projectDocuments: null }),
+  );
   const closedDocumentIds: string[] = [];
   const openedDocumentIds: string[] = [];
   const snapshots: ScopeSnapshot[] = [];
@@ -674,7 +675,7 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
         queryClient,
       },
       createElement(
-        ThreadWorkspaceHandoffProvider,
+        Fragment,
         null,
         createElement(ScopeProbe, {
           onSnapshot: (snapshot) => snapshots.push(snapshot),
@@ -719,7 +720,9 @@ test("project document failure preserves project workspace without a selected th
     activeProjectId: null,
     projects: { "project-1": originalProjectWorkspace },
   });
-  const queryClient = createQueryClient(initialData({ projectDocuments: null }));
+  const queryClient = createQueryClient(
+    initialData({ projectDocuments: null }),
+  );
   const snapshots: ScopeSnapshot[] = [];
   const restoreFetch = installFetchMock((request) => {
     const url = new URL(request.url);
@@ -748,7 +751,7 @@ test("project document failure preserves project workspace without a selected th
         queryClient,
       },
       createElement(
-        ThreadWorkspaceHandoffProvider,
+        Fragment,
         null,
         createElement(ScopeProbe, {
           onSnapshot: (snapshot) => snapshots.push(snapshot),

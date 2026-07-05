@@ -151,6 +151,55 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
   await expect(page.getByText("First thread preview")).toBeHidden();
 });
 
+test("selected project history loads fifty rows and appends ten on scroll", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page);
+  await page.setViewportSize({ width: 1280, height: 760 });
+
+  await page.goto("/");
+
+  const alphaProject = page.getByRole("button", {
+    exact: true,
+    name: "Alpha Project",
+  });
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await alphaProject.hover();
+  await page.getByLabel("New thread in Alpha Project").click();
+
+  await expect(
+    page.getByRole("heading", { name: "Alpha Project" }),
+  ).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 50 preview")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 51 preview")).toBeHidden();
+  await expect
+    .poll(() =>
+      log.threadListRequests.filter(
+        (request) => request.projectId === PROJECT_ALPHA_ID,
+      ),
+    )
+    .toContainEqual({ limit: 51, offset: 0, projectId: PROJECT_ALPHA_ID });
+
+  const historyScroller = page
+    .locator("aside")
+    .first()
+    .locator(".overflow-y-auto")
+    .last();
+  await historyScroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+
+  await expect(page.getByText("Alpha extra thread 60 preview")).toBeVisible();
+  await expect(page.getByText("Alpha extra thread 61 preview")).toBeHidden();
+  await expect
+    .poll(() =>
+      log.threadListRequests.filter(
+        (request) => request.projectId === PROJECT_ALPHA_ID,
+      ),
+    )
+    .toContainEqual({ limit: 11, offset: 50, projectId: PROJECT_ALPHA_ID });
+});
+
 test("selected project detail keeps the right panel as chat across navigation actions", async ({
   page,
 }) => {

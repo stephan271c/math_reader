@@ -10,7 +10,7 @@ import {
   createViewerIdentityTestResolver,
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
-import { createWorkspacePreferencesFromViewerState } from "./use-workspace-persistence";
+import { createThreadWorkspacePayloadFromViewerState } from "@/lib/thread-workspace-state";
 
 test("closed synced local preview removes backend workspace preferences", () => {
   const viewerDocumentId = "local-viewer-doc";
@@ -43,7 +43,7 @@ test("closed synced local preview removes backend workspace preferences", () => 
   };
 
   assert.deepEqual(
-    createWorkspacePreferencesFromViewerState({
+    createThreadWorkspacePayloadFromViewerState({
       currentPageByDocument: {
         [viewerDocumentId]: 8,
         [remainingDocumentId]: 3,
@@ -66,7 +66,7 @@ test("closed synced local preview removes backend workspace preferences", () => 
   );
 
   assert.deepEqual(
-    createWorkspacePreferencesFromViewerState({
+    createThreadWorkspacePayloadFromViewerState({
       currentPageByDocument: {
         [remainingDocumentId]: 3,
       },
@@ -77,16 +77,14 @@ test("closed synced local preview removes backend workspace preferences", () => 
           activeDocumentId: remainingDocumentId,
           openDocumentIds: [remainingDocumentId],
           documents: {
-            [remainingDocumentId]: openViewerState.documents[remainingDocumentId],
+            [remainingDocumentId]:
+              openViewerState.documents[remainingDocumentId],
           },
         }),
       }),
       viewerState: {
         activeDocumentId: remainingDocumentId,
         openDocumentIds: [remainingDocumentId],
-        documents: {
-          [remainingDocumentId]: openViewerState.documents[remainingDocumentId],
-        },
       },
     }),
     {
@@ -122,7 +120,7 @@ test("unresolved local preview IDs are excluded from workspace preferences", () 
   };
 
   assert.deepEqual(
-    createWorkspacePreferencesFromViewerState({
+    createThreadWorkspacePayloadFromViewerState({
       currentPageByDocument: {
         [backendDocumentId]: 4,
         [localViewerDocumentId]: 7,

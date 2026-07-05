@@ -6,37 +6,58 @@ import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
+import type { ChatThread } from "@/lib/chat-types";
 import {
   createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import {
+  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
+  selectedProjectThreadHistoryInfiniteData,
+} from "@/lib/project-thread-history-cache";
+import { queryKeys } from "@/lib/query-keys";
+import {
   createViewerIdentityTestResolver,
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
 import { useWorkspacePersistence } from "./use-workspace-persistence";
 
-function QueryHarness({ children }: { children: ReactNode }) {
-  const queryClient = new QueryClient({
+const API_URL = "http://api.test";
+const PROJECT_ID = "project-1";
+const THREAD_ID = "thread-1";
+const HYDRATION_SCOPE_KEY = `${API_URL}:${PROJECT_ID}:${THREAD_ID}`;
+
+function createTestQueryClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
+}
 
+function QueryHarness({
+  children,
+  queryClient = createTestQueryClient(),
+}: {
+  children?: ReactNode;
+  queryClient?: QueryClient;
+}) {
   return createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
 function PersistenceHarness({
-  closeDocument = async () => undefined,
   currentPageByDocument,
+  onThreadWorkspacePatchError,
   projectDocuments = [documentFixture("backend-doc")],
   seededThreadWorkspacePayload = null,
   viewerState,
 }: {
-  closeDocument?: (documentId: string) => Promise<void>;
   currentPageByDocument: Record<string, number>;
+  onThreadWorkspacePatchError?: Parameters<
+    typeof useWorkspacePersistence
+  >[0]["onThreadWorkspacePatchError"];
   projectDocuments?: ReturnType<typeof documentFixture>[];
   seededThreadWorkspacePayload?: Parameters<
     typeof useWorkspacePersistence
@@ -44,15 +65,15 @@ function PersistenceHarness({
   viewerState: ViewerState;
 }) {
   useWorkspacePersistence({
-    apiUrl: "http://api.test",
-    closeDocument,
+    apiUrl: API_URL,
     currentPageByDocument,
-    hydrationScopeKey: "http://api.test:project-1:thread-1",
+    hydrationScopeKey: HYDRATION_SCOPE_KEY,
     isWorkspaceHydrated: true,
+    onThreadWorkspacePatchError,
     projectDocuments,
-    projectId: "project-1",
+    projectId: PROJECT_ID,
     seededThreadWorkspacePayload,
-    threadId: "thread-1",
+    threadId: THREAD_ID,
     viewerIdentity: createViewerIdentityTestResolver({
       getLocalUploadBackendDocumentIds: () => ({}),
       getViewerState: () => viewerState,
@@ -80,6 +101,20 @@ function viewerStateWithLocalUpload(): ViewerState {
         error: null,
       }),
     },
+  };
+}
+
+function chatThreadFixture(
+  workspaceState: ChatThread["workspaceState"],
+): ChatThread {
+  return {
+    created_at: "2026-01-01T00:00:00.000Z",
+    id: THREAD_ID,
+    preview: THREAD_ID,
+    project_id: PROJECT_ID,
+    title: THREAD_ID,
+    updated_at: "2026-01-01T00:00:00.000Z",
+    workspaceState,
   };
 }
 
@@ -160,7 +195,28 @@ test("thread workspace persistence skips an already seeded first-submit payload"
 
 test("thread workspace persistence debounces page changes and skips local-only viewer IDs", async (t) => {
   const originalFetch = globalThis.fetch;
+  const queryClient = createTestQueryClient();
   const requests: unknown[] = [];
+  const staleWorkspaceState = {
+    activeDocumentId: "stale-doc",
+    openDocumentIds: ["stale-doc"],
+    pageByDocumentId: { "stale-doc": 1 },
+    schemaVersion: 1 as const,
+  };
+  const listKey = queryKeys.projectThreads(API_URL, PROJECT_ID);
+  const infiniteKey = queryKeys.projectThreadsInfinite(
+    API_URL,
+    PROJECT_ID,
+    SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
+  );
+  const cachedList = [chatThreadFixture(staleWorkspaceState)];
+  const cachedInfinite = selectedProjectThreadHistoryInfiniteData(cachedList);
+  queryClient.setQueryData(
+    queryKeys.chatThread(API_URL, THREAD_ID),
+    chatThreadFixture(staleWorkspaceState),
+  );
+  queryClient.setQueryData(listKey, cachedList);
+  queryClient.setQueryData(infiniteKey, cachedInfinite);
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
@@ -179,7 +235,7 @@ test("thread workspace persistence debounces page changes and skips local-only v
   const view = render(
     createElement(
       QueryHarness,
-      null,
+      { queryClient },
       createElement(PersistenceHarness, {
         currentPageByDocument: {
           "backend-doc": 1,
@@ -193,7 +249,7 @@ test("thread workspace persistence debounces page changes and skips local-only v
   view.rerender(
     createElement(
       QueryHarness,
-      null,
+      { queryClient },
       createElement(PersistenceHarness, {
         currentPageByDocument: {
           "backend-doc": 2,
@@ -206,7 +262,7 @@ test("thread workspace persistence debounces page changes and skips local-only v
   view.rerender(
     createElement(
       QueryHarness,
-      null,
+      { queryClient },
       createElement(PersistenceHarness, {
         currentPageByDocument: {
           "backend-doc": 3,
@@ -229,12 +285,25 @@ test("thread workspace persistence debounces page changes and skips local-only v
     },
     { timeout: 1500 },
   );
+  assert.deepEqual(
+    queryClient.getQueryData<ChatThread>(
+      queryKeys.chatThread(API_URL, THREAD_ID),
+    )?.workspaceState,
+    {
+      activeDocumentId: "backend-doc",
+      openDocumentIds: ["backend-doc"],
+      pageByDocumentId: { "backend-doc": 3 },
+      schemaVersion: 1,
+    },
+  );
+  assert.strictEqual(queryClient.getQueryData(listKey), cachedList);
+  assert.strictEqual(queryClient.getQueryData(infiniteKey), cachedInfinite);
 });
 
-test("thread workspace recovery closes rejected and local-only docs without retrying invalid payloads", async (t) => {
+test("thread workspace persistence reports recoverable rejections without retrying invalid payloads", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: unknown[] = [];
-  const closedDocumentIds: string[] = [];
+  const recoverableErrors: unknown[] = [];
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
@@ -253,12 +322,13 @@ test("thread workspace recovery closes rejected and local-only docs without retr
       QueryHarness,
       null,
       createElement(PersistenceHarness, {
-        closeDocument: async (documentId) => {
-          closedDocumentIds.push(documentId);
-        },
         currentPageByDocument: {
           "backend-doc": 1,
           "local-viewer-doc": 10,
+        },
+        onThreadWorkspacePatchError: ({ error }) => {
+          recoverableErrors.push(error);
+          return { recoverable: true };
         },
         viewerState,
       }),
@@ -274,10 +344,7 @@ test("thread workspace recovery closes rejected and local-only docs without retr
           pageByDocumentId: { "backend-doc": 1 },
         },
       ]);
-      assert.deepEqual(closedDocumentIds.sort(), [
-        "backend-doc",
-        "local-viewer-doc",
-      ]);
+      assert.equal(recoverableErrors.length, 1);
     },
     { timeout: 1500 },
   );
@@ -287,12 +354,13 @@ test("thread workspace recovery closes rejected and local-only docs without retr
       QueryHarness,
       null,
       createElement(PersistenceHarness, {
-        closeDocument: async (documentId) => {
-          closedDocumentIds.push(documentId);
-        },
         currentPageByDocument: {
           "backend-doc": 1,
           "local-viewer-doc": 10,
+        },
+        onThreadWorkspacePatchError: ({ error }) => {
+          recoverableErrors.push(error);
+          return { recoverable: true };
         },
         viewerState,
       }),
@@ -301,12 +369,13 @@ test("thread workspace recovery closes rejected and local-only docs without retr
 
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(requests.length, 1);
+  assert.equal(recoverableErrors.length, 1);
 });
 
-test("thread workspace 404 recovery disables retry loops without closing resolved project docs", async (t) => {
+test("thread workspace 404 recovery disables retry loops for the current scope", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: unknown[] = [];
-  const closedDocumentIds: string[] = [];
+  const recoverableErrors: unknown[] = [];
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
@@ -325,12 +394,13 @@ test("thread workspace 404 recovery disables retry loops without closing resolve
       QueryHarness,
       null,
       createElement(PersistenceHarness, {
-        closeDocument: async (documentId) => {
-          closedDocumentIds.push(documentId);
-        },
         currentPageByDocument: {
           "backend-doc": 1,
           "local-viewer-doc": 10,
+        },
+        onThreadWorkspacePatchError: ({ error }) => {
+          recoverableErrors.push(error);
+          return { disableThreadPatchForScope: true, recoverable: true };
         },
         viewerState,
       }),
@@ -340,7 +410,7 @@ test("thread workspace 404 recovery disables retry loops without closing resolve
   await waitFor(
     () => {
       assert.equal(requests.length, 1);
-      assert.deepEqual(closedDocumentIds, ["local-viewer-doc"]);
+      assert.equal(recoverableErrors.length, 1);
     },
     { timeout: 1500 },
   );
@@ -350,12 +420,13 @@ test("thread workspace 404 recovery disables retry loops without closing resolve
       QueryHarness,
       null,
       createElement(PersistenceHarness, {
-        closeDocument: async (documentId) => {
-          closedDocumentIds.push(documentId);
-        },
         currentPageByDocument: {
           "backend-doc": 2,
           "local-viewer-doc": 11,
+        },
+        onThreadWorkspacePatchError: ({ error }) => {
+          recoverableErrors.push(error);
+          return { disableThreadPatchForScope: true, recoverable: true };
         },
         viewerState,
       }),
@@ -364,4 +435,5 @@ test("thread workspace 404 recovery disables retry loops without closing resolve
 
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(requests.length, 1);
+  assert.equal(recoverableErrors.length, 1);
 });

@@ -150,7 +150,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       [PROJECT_ALPHA_ID]: [
         threadFixture(THREAD_FIRST_ID, "First thread", "First thread preview"),
         threadFixture(THREAD_SECOND_ID, "Second thread", "Second thread preview"),
-        ...Array.from({ length: 15 }, (_, index) =>
+        ...Array.from({ length: 59 }, (_, index) =>
           alphaExtraThread(index + 3),
         ),
       ],

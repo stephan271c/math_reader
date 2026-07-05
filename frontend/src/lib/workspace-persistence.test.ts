@@ -8,7 +8,11 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
-import { createWorkspacePreferencesFromViewerState } from "@/sections/pdf-viewer/workspace/use-workspace-persistence";
+import {
+  createThreadWorkspacePayloadFromViewerState,
+  threadWorkspacePayloadSignature,
+  threadWorkspaceStateWithSchemaVersion,
+} from "@/lib/thread-workspace-state";
 
 function documentFixture(id: string, title: string): DocumentRead {
   return {
@@ -49,7 +53,7 @@ test("workspace preferences persist only backend project documents", () => {
   const localUploadBackendDocumentIds = {
     "temp-1": "doc-1",
   };
-  const preferences = createWorkspacePreferencesFromViewerState({
+  const preferences = createThreadWorkspacePayloadFromViewerState({
     currentPageByDocument: {
       "temp-1": 6,
       "doc-2": 9,
@@ -86,7 +90,7 @@ test("workspace preferences fall back active document when resolved active is in
       }),
     },
   };
-  const preferences = createWorkspacePreferencesFromViewerState({
+  const preferences = createThreadWorkspacePayloadFromViewerState({
     currentPageByDocument: {},
     projectDocuments: [documentFixture("doc-1", "One.pdf")],
     viewerIdentity: createViewerIdentityTestResolver({
@@ -96,4 +100,30 @@ test("workspace preferences fall back active document when resolved active is in
   });
 
   assert.equal(preferences.activeDocumentId, "doc-1");
+});
+
+test("thread workspace contract adds schema version and uses stable signatures", () => {
+  const payload = {
+    activeDocumentId: "doc-2",
+    openDocumentIds: ["doc-1", "doc-2"],
+    pageByDocumentId: {
+      "doc-2": 9,
+      "doc-1": 6,
+    },
+  };
+
+  assert.deepEqual(threadWorkspaceStateWithSchemaVersion(payload), {
+    ...payload,
+    schemaVersion: 1,
+  });
+  assert.equal(
+    threadWorkspacePayloadSignature(payload),
+    threadWorkspacePayloadSignature({
+      ...payload,
+      pageByDocumentId: {
+        "doc-1": 6,
+        "doc-2": 9,
+      },
+    }),
+  );
 });

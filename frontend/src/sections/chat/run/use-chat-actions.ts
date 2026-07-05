@@ -15,7 +15,6 @@ import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
-import type { ThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { createSubmitAnchorPlan } from "@/sections/chat/run/chat-submit-anchor";
 import {
   runChatStream,
@@ -63,7 +62,6 @@ export type UseChatActionsOptions = {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
-  recordThreadWorkspaceHandoff?: (handoff: ThreadWorkspaceHandoff) => void;
   threadId: string | null;
   setThreadId: (threadId: string | null) => Promise<unknown>;
 };
@@ -75,7 +73,6 @@ export function useChatActions({
   captureWorkspaceState,
   onRestoreSubmittedText,
   projectId,
-  recordThreadWorkspaceHandoff,
   setThreadId,
   threadId,
 }: UseChatActionsOptions): ChatActions {
@@ -155,7 +152,6 @@ export function useChatActions({
     onRestoreSubmittedText,
     projectId,
     queryClient,
-    recordThreadWorkspaceHandoff,
     requestThreadNavigation,
     runStream,
     startRun,
@@ -207,15 +203,12 @@ export function useChatActions({
     (visibleRun !== null && visibleRun.error === null) ||
     (visibleFirstThreadDraft?.isLoading ?? false);
 
-  const startNewChat = useCallback(
-    () => {
-      if (visibleRun) {
-        abortRun(visibleRun);
-      }
-      clearVisibleFirstThreadDraft();
-    },
-    [abortRun, clearVisibleFirstThreadDraft, visibleRun],
-  );
+  const startNewChat = useCallback(() => {
+    if (visibleRun) {
+      abortRun(visibleRun);
+    }
+    clearVisibleFirstThreadDraft();
+  }, [abortRun, clearVisibleFirstThreadDraft, visibleRun]);
 
   useEffect(() => {
     const cleanupScope = routeScope;

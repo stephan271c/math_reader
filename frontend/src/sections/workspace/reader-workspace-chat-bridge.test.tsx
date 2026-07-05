@@ -25,11 +25,6 @@ import {
   PdfViewerDocumentProvider,
   type PdfViewerDocumentContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import {
-  ThreadWorkspaceHandoffProvider,
-  type ThreadWorkspaceHandoff,
-  useThreadWorkspaceHandoff,
-} from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { WorkspaceRuntime } from "@/views/WorkspacePage/WorkspaceRuntime";
 import { ReaderWorkspaceContent } from "@/sections/workspace/reader-workspace";
 import {
@@ -353,7 +348,6 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
 
   let projectDocumentGetCount = 0;
   const workspacePatchBodies: ChatThreadWorkspaceStateUpdateForApi[] = [];
-  const handoffs: Array<ThreadWorkspaceHandoff | null> = [];
 
   installFetchMock(t, async (request) => {
     const url = new URL(request.url);
@@ -412,16 +406,11 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
       initialSearchParams={initialSearchParams}
       queryClient={queryClient}
     >
-      <ThreadWorkspaceHandoffProvider>
-        <ThreadWorkspaceHandoffProbe
-          onHandoff={(handoff) => handoffs.push(handoff)}
+      <PdfViewerDocumentProvider value={pdfViewerDocument}>
+        <ReaderWorkspaceContent
+          center={<div data-testid="pdf-center">PDF center</div>}
         />
-        <PdfViewerDocumentProvider value={pdfViewerDocument}>
-          <ReaderWorkspaceContent
-            center={<div data-testid="pdf-center">PDF center</div>}
-          />
-        </PdfViewerDocumentProvider>
-      </ThreadWorkspaceHandoffProvider>
+      </PdfViewerDocumentProvider>
     </ChatPanelHarness>,
   );
 
@@ -432,10 +421,6 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
   await submitPrompt(view, user, "capture waits for project docs");
 
   assert.deepEqual(workspacePatchBodies, []);
-  assert.equal(
-    handoffs.some((handoff) => handoff !== null),
-    false,
-  );
 });
 
 test("workspace runtime provider order mounts shell and E2E bridge", async (t) => {
@@ -579,20 +564,6 @@ function ThreadIdOnlyNavigationButton() {
       Open anchor thread
     </button>
   );
-}
-
-function ThreadWorkspaceHandoffProbe({
-  onHandoff,
-}: {
-  onHandoff: (handoff: ThreadWorkspaceHandoff | null) => void;
-}) {
-  const { threadWorkspaceHandoff } = useThreadWorkspaceHandoff();
-
-  useEffect(() => {
-    onHandoff(threadWorkspaceHandoff);
-  }, [onHandoff, threadWorkspaceHandoff]);
-
-  return null;
 }
 
 function WorkspaceRuntimeHarness({

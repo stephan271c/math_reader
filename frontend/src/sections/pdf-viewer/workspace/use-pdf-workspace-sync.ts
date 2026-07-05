@@ -1,14 +1,26 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
+import { ApiError, isApiErrorCode, isApiErrorStatus } from "@/lib/api-errors";
+import type {
+  ChatThreadWorkspaceStateForApi,
+  ChatThreadWorkspaceStateUpdateForApi,
+} from "@/lib/chat-api";
+import { logApiError } from "@/lib/frontend-logger";
+import {
+  createThreadWorkspacePayloadFromViewerState,
+  isThreadWorkspaceStatePendingPersistence,
+  sameThreadWorkspaceState,
+  threadWorkspaceReadToProjectWorkspace,
+  threadWorkspaceUpdateFromRead,
+} from "@/lib/thread-workspace-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import { useProjectDocumentHydration } from "./use-project-document-hydration";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
-import { useThreadWorkspaceHandoff } from "./thread-workspace-handoff";
 import { useWorkspacePersistence } from "./use-workspace-persistence";
 
 interface UsePdfWorkspaceSyncOptions {
@@ -35,6 +47,51 @@ interface UsePdfWorkspaceSyncOptions {
   viewerState: ViewerState;
 }
 
+function isRecoverableWorkspacePatchError(error: unknown): boolean {
+  return (
+    isApiErrorCode(error, "chat_workspace_state_invalid") ||
+    isApiErrorStatus(error, 404) ||
+    isApiErrorStatus(error, 422)
+  );
+}
+
+function stringArrayFromErrorDetail(value: unknown): string[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const documentIds = value.filter(
+    (documentId): documentId is string =>
+      typeof documentId === "string" && documentId.length > 0,
+  );
+  return documentIds.length > 0 ? documentIds : null;
+}
+
+function rejectedBackendDocumentIdsForError(
+  error: unknown,
+  payload: ChatThreadWorkspaceStateUpdateForApi,
+): Set<string> {
+  if (error instanceof ApiError) {
+    const details = error.details ?? {};
+    const explicitDocumentIds =
+      stringArrayFromErrorDetail(details.invalidDocumentIds) ??
+      stringArrayFromErrorDetail(details.invalid_document_ids) ??
+      stringArrayFromErrorDetail(details.documentIds) ??
+      stringArrayFromErrorDetail(details.document_ids);
+    if (explicitDocumentIds) {
+      return new Set(explicitDocumentIds);
+    }
+  }
+
+  if (
+    isApiErrorCode(error, "chat_workspace_state_invalid") ||
+    isApiErrorStatus(error, 422)
+  ) {
+    return new Set(payload.openDocumentIds);
+  }
+
+  return new Set();
+}
+
 export function usePdfWorkspaceSync({
   activateDocument,
   apiUrl,
@@ -56,18 +113,41 @@ export function usePdfWorkspaceSync({
   viewerState,
 }: UsePdfWorkspaceSyncOptions) {
   const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
-  const consumedHandoffScopeKeyRef = useRef<string | null>(null);
-  const { clearThreadWorkspaceHandoff, threadWorkspaceHandoff } =
-    useThreadWorkspaceHandoff();
-  const matchingThreadWorkspaceHandoff =
-    threadWorkspaceHandoff &&
-    threadWorkspaceHandoff.apiUrl === apiUrl &&
-    threadWorkspaceHandoff.projectId === projectId &&
-    threadWorkspaceHandoff.threadId === threadId &&
-    consumedHandoffScopeKeyRef.current !== hydrationScopeKey
-      ? threadWorkspaceHandoff
-      : null;
-  const effectiveHydratedScopeKey = matchingThreadWorkspaceHandoff
+  const threadWorkspacePayload = useMemo(
+    () =>
+      threadWorkspace ? threadWorkspaceUpdateFromRead(threadWorkspace) : null,
+    [threadWorkspace],
+  );
+  const viewerThreadWorkspacePayload = useMemo(
+    () =>
+      threadId && projectDocumentsReadyForWorkspaceSync
+        ? createThreadWorkspacePayloadFromViewerState({
+            currentPageByDocument,
+            projectDocuments,
+            viewerIdentity,
+            viewerState,
+          })
+        : null,
+    [
+      currentPageByDocument,
+      projectDocuments,
+      projectDocumentsReadyForWorkspaceSync,
+      threadId,
+      viewerIdentity,
+      viewerState,
+    ],
+  );
+  const canSkipThreadHydration = Boolean(
+    threadId &&
+    threadWorkspaceLoaded &&
+    threadWorkspacePayload &&
+    viewerThreadWorkspacePayload &&
+    sameThreadWorkspaceState(
+      threadWorkspacePayload,
+      viewerThreadWorkspacePayload,
+    ),
+  );
+  const effectiveHydratedScopeKey = canSkipThreadHydration
     ? hydrationScopeKey
     : hydratedScopeKey;
   const isWorkspaceHydrated = effectiveHydratedScopeKey === hydrationScopeKey;
@@ -76,19 +156,81 @@ export function usePdfWorkspaceSync({
   );
   const workspaceForHydration = threadId
     ? threadWorkspace
-      ? { ...threadWorkspace, updatedAt: "" }
+      ? threadWorkspaceReadToProjectWorkspace(threadWorkspace)
       : undefined
     : persistedWorkspace;
   const useRouteDocumentIds = !threadId && hasDocumentIdsQuery;
   const seededThreadWorkspacePayload = useMemo(
     () =>
-      matchingThreadWorkspaceHandoff?.seedPersistenceSignature
+      canSkipThreadHydration &&
+      threadWorkspacePayload &&
+      threadId &&
+      !isThreadWorkspaceStatePendingPersistence({
+        apiUrl,
+        state: threadWorkspace,
+        threadId,
+      })
         ? {
-            payload: matchingThreadWorkspaceHandoff.workspaceState,
+            payload: threadWorkspacePayload,
             scopeKey: hydrationScopeKey,
           }
         : null,
-    [hydrationScopeKey, matchingThreadWorkspaceHandoff],
+    [
+      canSkipThreadHydration,
+      apiUrl,
+      hydrationScopeKey,
+      threadId,
+      threadWorkspace,
+      threadWorkspacePayload,
+    ],
+  );
+  const handleThreadWorkspacePatchError = useCallback(
+    async ({
+      error,
+      payload,
+    }: {
+      error: unknown;
+      payload: ChatThreadWorkspaceStateUpdateForApi;
+      scopeKey: string;
+    }) => {
+      logApiError("Failed to update thread workspace", error);
+      if (!isRecoverableWorkspacePatchError(error)) {
+        return { recoverable: false };
+      }
+
+      const rejectedDocumentIds = rejectedBackendDocumentIdsForError(
+        error,
+        payload,
+      );
+      try {
+        await Promise.all(
+          viewerState.openDocumentIds.map(async (viewerDocumentId) => {
+            const backendDocumentId =
+              viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
+            if (
+              !backendDocumentId ||
+              rejectedDocumentIds.has(backendDocumentId)
+            ) {
+              await closeDocument(viewerDocumentId);
+            }
+          }),
+        );
+      } catch (closeError) {
+        logApiError(
+          "Failed to reconcile rejected thread workspace",
+          closeError,
+        );
+      }
+      toast.message("Some PDFs were removed from this thread workspace.", {
+        description:
+          "The server rejected stale or unavailable document references.",
+      });
+      return {
+        disableThreadPatchForScope: isApiErrorStatus(error, 404),
+        recoverable: true,
+      };
+    },
+    [closeDocument, viewerIdentity, viewerState.openDocumentIds],
   );
 
   useProjectDocumentHydration({
@@ -113,11 +255,11 @@ export function usePdfWorkspaceSync({
 
   useWorkspacePersistence({
     apiUrl,
-    closeDocument,
     currentPageByDocument,
     hydrationScopeKey,
     isWorkspaceHydrated:
       isWorkspaceHydrated && projectDocumentsReadyForWorkspaceSync,
+    onThreadWorkspacePatchError: handleThreadWorkspacePatchError,
     projectDocuments,
     projectId,
     seededThreadWorkspacePayload,
@@ -127,18 +269,12 @@ export function usePdfWorkspaceSync({
   });
 
   useEffect(() => {
-    if (!matchingThreadWorkspaceHandoff) {
+    if (!canSkipThreadHydration) {
       return;
     }
 
-    consumedHandoffScopeKeyRef.current = hydrationScopeKey;
     setHydratedScopeKey(hydrationScopeKey);
-    clearThreadWorkspaceHandoff(matchingThreadWorkspaceHandoff);
-  }, [
-    clearThreadWorkspaceHandoff,
-    hydrationScopeKey,
-    matchingThreadWorkspaceHandoff,
-  ]);
+  }, [canSkipThreadHydration, hydrationScopeKey]);
 
   useSelectedDocumentIdsSync({
     isWorkspaceHydrated: isWorkspaceHydrated && !threadId,

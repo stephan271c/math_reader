@@ -17,8 +17,10 @@ import {
 import { useCreateProjectDraft } from "@/sections/navigation/use-create-project-draft";
 import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
 import { SettingsDialog } from "@/sections/navigation/settings-dialog";
+import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 
-const DEFAULT_VISIBLE_THREAD_COUNT = 5;
+const DEFAULT_VISIBLE_THREAD_COUNT =
+  PROJECT_FOLDER_THREAD_PREVIEW_PROFILE.pagination.initialVisibleCount;
 
 export function ProjectFolderSidebar() {
   const {

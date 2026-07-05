@@ -20,11 +20,13 @@ import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navi
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { createWorkspacePreferencesFromViewerState } from "@/sections/pdf-viewer/workspace/use-workspace-persistence";
+import { createThreadWorkspacePayloadFromViewerState } from "@/lib/thread-workspace-state";
 
 const PdfViewerCenter = dynamic(
   () =>
-    import("@/sections/pdf-viewer/pdf-viewer-center").then((mod) => mod.PdfViewerCenter),
+    import("@/sections/pdf-viewer/pdf-viewer-center").then(
+      (mod) => mod.PdfViewerCenter,
+    ),
   {
     ssr: false,
     loading: () => <PdfViewerCenterLoading />,
@@ -51,11 +53,7 @@ export function ReaderWorkspace() {
   return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
 }
 
-export function ReaderWorkspaceContent({
-  center,
-}: {
-  center: ReactNode;
-}) {
+export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const [startNewChatCommand, setStartNewChatCommand] =
@@ -143,7 +141,7 @@ function WorkspaceChatCaptureBridge({
     }
 
     captureWorkspaceStateRef.current = () =>
-      createWorkspacePreferencesFromViewerState({
+      createThreadWorkspacePayloadFromViewerState({
         currentPageByDocument: pdfViewerDocument.currentPageByDocument,
         projectDocuments,
         viewerIdentity: pdfViewerDocument.viewerIdentity,

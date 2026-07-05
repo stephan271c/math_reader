@@ -17,7 +17,6 @@ export interface ProjectThreadPaginationProfile {
 export type ProjectThreadPageParam = {
   limit: number;
   offset: number;
-  visibleCount: number;
 };
 
 export type ProjectThreadInfiniteData = InfiniteData<
@@ -31,7 +30,6 @@ export function initialProjectThreadPageParam(
   return {
     limit: config.initialLimit,
     offset: 0,
-    visibleCount: config.initialVisibleCount,
   };
 }
 
@@ -42,8 +40,24 @@ export function appendProjectThreadPageParam(
   return {
     limit: config.appendLimit,
     offset: renderedThreadCount,
-    visibleCount: config.appendVisibleCount,
   };
+}
+
+export function projectThreadPageVisibleCount(
+  config: ProjectThreadPaginationConfig,
+  pageIndex: number,
+): number {
+  return pageIndex === 0
+    ? config.initialVisibleCount
+    : config.appendVisibleCount;
+}
+
+export function projectThreadPageHasContinuation(
+  config: ProjectThreadPaginationConfig,
+  page: ChatThread[],
+  pageIndex: number,
+): boolean {
+  return page.length > projectThreadPageVisibleCount(config, pageIndex);
 }
 
 export function projectThreadInfiniteData(
@@ -57,14 +71,14 @@ export function projectThreadInfiniteData(
 }
 
 export function renderedProjectThreadsFromPages(
+  config: ProjectThreadPaginationConfig,
   pages: ChatThread[][],
-  pageParams: ProjectThreadPageParam[],
 ): ChatThread[] {
   const seenThreadIds = new Set<string>();
   const renderedThreads: ChatThread[] = [];
 
   pages.forEach((page, index) => {
-    const visibleCount = pageParams[index]?.visibleCount ?? page.length;
+    const visibleCount = projectThreadPageVisibleCount(config, index);
     let renderedFromPage = 0;
     for (const thread of page) {
       if (seenThreadIds.has(thread.id)) {
@@ -83,10 +97,11 @@ export function renderedProjectThreadsFromPages(
 }
 
 export function renderedProjectThreadsFromInfiniteData(
+  config: ProjectThreadPaginationConfig,
   data: ProjectThreadInfiniteData | undefined,
 ): ChatThread[] {
   if (!data) {
     return [];
   }
-  return renderedProjectThreadsFromPages(data.pages, data.pageParams);
+  return renderedProjectThreadsFromPages(config, data.pages);
 }

@@ -27,6 +27,7 @@ export function ProjectFolderThreadList({
   onSelectThread,
   onVisibleThreadCountChange,
 }: ProjectFolderThreadListProps) {
+  const pagination = PROJECT_FOLDER_THREAD_PREVIEW_PROFILE.pagination;
   const threadsQuery = useProjectThreadsInfinite(
     apiUrl,
     projectId,
@@ -41,7 +42,8 @@ export function ProjectFolderThreadList({
   const canShowMore = hasCachedHiddenThreads || threadsQuery.hasMore;
 
   const handleShowMore = () => {
-    const nextVisibleCount = visibleThreadCount + 10;
+    const nextVisibleCount =
+      visibleThreadCount + pagination.appendVisibleCount;
     onVisibleThreadCountChange(nextVisibleCount);
     if (!hasCachedHiddenThreads && threadsQuery.hasMore) {
       threadsQuery.loadMore();
@@ -51,9 +53,11 @@ export function ProjectFolderThreadList({
   return (
     <div className="ml-8 mt-1 flex flex-col gap-1 border-l border-slate-200 pl-3">
       {threadsQuery.isLoadingInitial &&
-        Array.from({ length: 5 }).map((_, index) => (
-          <Skeleton key={index} className="h-9 w-full rounded-lg" />
-        ))}
+        Array.from({ length: pagination.initialVisibleCount }).map(
+          (_, index) => (
+            <Skeleton key={index} className="h-9 w-full rounded-lg" />
+          ),
+        )}
 
       {!threadsQuery.isLoadingInitial && visibleThreads.length === 0 && (
         <div className="px-2 py-2 text-xs text-slate-500">

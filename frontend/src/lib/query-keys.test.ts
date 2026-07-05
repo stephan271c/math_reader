@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY } from "@/lib/project-thread-history-cache";
+import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY } from "@/sections/navigation/thread-pagination-profile";
 import { mutationKeys, queryKeys } from "./query-keys";
 
 test("query keys include backend api url and scoped ids", () => {
@@ -24,7 +26,7 @@ test("query keys include backend api url and scoped ids", () => {
     queryKeys.projectThreadsInfinite(
       "http://api-a.test",
       "project-1",
-      "selectedHistory",
+      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
     ),
     [
       "backend",
@@ -33,7 +35,7 @@ test("query keys include backend api url and scoped ids", () => {
       "project-1",
       "threads",
       "infinite",
-      "selectedHistory",
+      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
     ],
   );
   assert.deepEqual(queryKeys.threadMessages("http://api-a.test", "thread-1"), [
@@ -91,24 +93,51 @@ test("query keys keep different api origins isolated", () => {
     queryKeys.projectThreadsInfinite(
       "http://api-a.test",
       "project-1",
-      "folderPreview",
+      PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
     ),
     queryKeys.projectThreadsInfinite(
       "http://api-a.test",
       "project-1",
-      "selectedHistory",
+      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
     ),
   );
   assert.notDeepEqual(
     queryKeys.projectThreadsInfinite(
       "http://api-a.test",
       "project-1",
-      "folderPreview",
+      PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
     ),
     queryKeys.projectThreadsInfinite(
       "http://api-a.test",
       "project-2",
-      "folderPreview",
+      PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
+    ),
+  );
+});
+
+test("project thread infinite keys use stable pagination profile contracts", () => {
+  assert.deepEqual(
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-1",
+      PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
+    ),
+    [
+      "backend",
+      "http://api-a.test",
+      "projects",
+      "project-1",
+      "threads",
+      "infinite",
+      PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
+    ],
+  );
+  assert.notDeepEqual(
+    queryKeys.projectThreads("http://api-a.test", "project-1"),
+    queryKeys.projectThreadsInfinite(
+      "http://api-a.test",
+      "project-1",
+      PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY,
     ),
   );
 });

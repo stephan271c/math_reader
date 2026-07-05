@@ -4,6 +4,7 @@ import {
   getChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
+  updateChatThreadWorkspaceState,
 } from "./api-client/sdk.gen";
 import { createClient } from "./api-client/client";
 import type {
@@ -80,9 +81,6 @@ function projectThreadListQuery(
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
-
-const updateChatThreadWorkspaceStateUrl: UpdateChatThreadWorkspaceStateData["url"] =
-  "/api/v1/chat/threads/{thread_id}/workspace-state";
 
 function toMessage(message: ChatMessageRead): PdfChatMessage {
   const selection = decodeMessageSelection(message);
@@ -189,32 +187,23 @@ export async function updateChatThreadWorkspaceStateForApi(
   workspaceState: ChatThreadWorkspaceStateUpdateForApi,
   signal?: AbortSignal,
 ): Promise<UpdateChatThreadWorkspaceStateResponseForApi> {
-  const url = createClient({ baseUrl: apiUrl }).buildUrl({
-    path: {
-      thread_id: threadId,
-    } satisfies UpdateChatThreadWorkspaceStateData["path"],
-    url: updateChatThreadWorkspaceStateUrl,
-  });
-  const response = await fetch(url, {
-    body: JSON.stringify(workspaceState),
-    headers: { "Content-Type": "application/json" },
-    method: "PATCH",
-    signal,
-  });
-  const text = await response.text();
-  const body = parseJsonText(text);
-  if (!response.ok) {
-    const apiError = toApiError(body, "Failed to update thread workspace");
-    if (apiError instanceof ApiError) {
-      apiError.status = response.status;
-      throw apiError;
-    }
-    throw new ApiError(apiError.message, {
-      cause: body,
-      status: response.status,
+  const client = createClient({ baseUrl: apiUrl });
+  client.interceptors.error.use((error, response) =>
+    toApiErrorWithStatus(error, "Failed to update thread workspace", response),
+  );
+  try {
+    return await updateChatThreadWorkspaceState({
+      body: workspaceState,
+      client,
+      path: {
+        thread_id: threadId,
+      } satisfies UpdateChatThreadWorkspaceStateData["path"],
+      signal,
+      throwOnError: true,
     });
+  } catch (error) {
+    throw toApiError(error, "Failed to update thread workspace");
   }
-  return body as UpdateChatThreadWorkspaceStateResponseForApi;
 }
 
 export async function deleteProjectChatThreadForApi(
@@ -293,6 +282,25 @@ function parseJsonText(text: string): unknown {
   } catch {
     return text;
   }
+}
+
+function toApiErrorWithStatus(
+  error: unknown,
+  fallback: string,
+  response?: Response,
+): Error {
+  const apiError = toApiError(error, fallback);
+  if (!response) {
+    return apiError;
+  }
+  if (apiError instanceof ApiError) {
+    apiError.status = response.status;
+    return apiError;
+  }
+  return new ApiError(apiError.message, {
+    cause: error,
+    status: response.status,
+  });
 }
 
 function isAbortError(error: unknown): boolean {
