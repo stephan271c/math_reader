@@ -6,7 +6,9 @@ import { act, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 
 import type { Message } from "@/lib/chat-types";
+import { removeDeletedThreadFromCache } from "@/lib/destructive-query-cache";
 import { queryKeys } from "@/lib/query-keys";
+import { retireChatRunsForThread } from "@/sections/chat/run/chat-run-retirement";
 import {
   apiUrl,
   assistantMessage,
@@ -14,6 +16,7 @@ import {
   createQueryClient,
   defaultFetchResponse,
   emptyUiStream,
+  finishedUiStream,
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
@@ -25,7 +28,12 @@ import {
   type RuntimeSnapshot,
 } from "./use-chat-actions-test-utils";
 
-test("api url switch aborts active stream and aborted work does not patch visible state", async (t) => {
+function requireAbortSignal(signal: AbortSignal | null): AbortSignal {
+  assert.ok(signal);
+  return signal;
+}
+
+test("api url switch hides active stream without aborting durable thread run", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
   ]);
@@ -131,6 +139,7 @@ test("api url switch aborts active stream and aborted work does not patch visibl
     assert.equal(currentSearchParams.get("apiUrl"), nextApiUrl);
     assert.equal(snapshots.at(-1)?.isLoading, false);
   });
+  assert.equal(requireAbortSignal(streamSignal).aborted, false);
 
   assert.deepEqual(
     queryClient
@@ -149,7 +158,7 @@ test("api url switch aborts active stream and aborted work does not patch visibl
   );
 });
 
-test("thread switch clears visible loading and hides stale run failure", async (t) => {
+test("thread switch hides background loading and stores failure on original thread", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
     threadFixture("thread-2", "project-1"),
@@ -266,7 +275,247 @@ test("thread switch clears visible loading and hides stale run failure", async (
   assert.equal(toast.getToasts().length, toastCount);
   assert.equal(
     consoleErrors.some((args) => args[0] === "Chat request failed"),
-    false,
+    true,
+  );
+
+  await act(async () => {
+    routeControls?.setThreadId("thread-1");
+  });
+
+  await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-1");
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.match(snapshots.at(-1)?.error?.message ?? "", /stale thread failed/);
+  });
+});
+
+test("thread B run and stop do not abort background thread A stream", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+    threadFixture("thread-2", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), [
+    humanMessage("human-a-old", "old A prompt"),
+  ]);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-2"), [
+    humanMessage("human-b-old", "old B prompt"),
+  ]);
+  const threadAStream = createDeferred<Response>();
+  const snapshots: RuntimeSnapshot[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+    threadId: "thread-1",
+  });
+  let routeControls: RouteControls | null = null;
+  let runtimeControls: RuntimeControls | null = null;
+  let threadASignal: AbortSignal | null = null;
+  let threadBSignal: AbortSignal | null = null;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      threadASignal = request.signal;
+      return threadAStream.promise;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-2/runs/stream"
+    ) {
+      threadBSignal = request.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      });
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: currentSearchParams.toString(),
+    onRouteControls: (controls) => {
+      routeControls = controls;
+    },
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      snapshots.push(snapshot);
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    queryClient,
+  });
+
+  await waitFor(() => {
+    assert.ok(routeControls);
+    assert.ok(runtimeControls);
+  });
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-a-new", "new A prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.ok(threadASignal);
+    assert.equal(snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    routeControls?.setThreadId("thread-2");
+  });
+
+  await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-2");
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+  });
+  assert.equal(requireAbortSignal(threadASignal).aborted, false);
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-b-new", "new B prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.ok(threadBSignal);
+    assert.equal(snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    runtimeControls?.stop();
+  });
+
+  await waitFor(() => {
+    assert.equal(requireAbortSignal(threadBSignal).aborted, true);
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+  });
+  assert.equal(requireAbortSignal(threadASignal).aborted, false);
+
+  await act(async () => {
+    threadAStream.resolve(finishedUiStream("assistant-a"));
+    await threadAStream.promise;
+  });
+
+  await waitFor(() =>
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-1"))
+        ?.map((message) => message.id),
+      ["human-a-old", "human-a-new", "assistant-a"],
+    ),
+  );
+
+  await act(async () => {
+    routeControls?.setThreadId("thread-1");
+  });
+
+  await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-1");
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-a-old", "human-a-new", "assistant-a"],
+    );
+  });
+});
+
+test("deleted thread retirement prevents late stream chunks from recreating message cache", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), [
+    humanMessage("human-old", "old prompt"),
+  ]);
+  const streamResponse = createDeferred<Response>();
+  let runtimeControls: RuntimeControls | null = null;
+  let streamSignal: AbortSignal | null = null;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      streamSignal = request.signal;
+      return streamResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-new", "new prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => assert.ok(streamSignal));
+
+  await act(async () => {
+    retireChatRunsForThread({
+      apiUrl,
+      projectId: "project-1",
+      threadId: "thread-1",
+    });
+    removeDeletedThreadFromCache(queryClient, {
+      apiUrl,
+      projectId: "project-1",
+      threadId: "thread-1",
+    });
+  });
+
+  assert.equal(requireAbortSignal(streamSignal).aborted, true);
+  assert.equal(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-1")),
+    undefined,
+  );
+
+  await act(async () => {
+    streamResponse.resolve(finishedUiStream("assistant-late"));
+    await streamResponse.promise;
+  });
+
+  assert.equal(
+    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-1")),
+    undefined,
   );
 });
 
@@ -561,6 +810,7 @@ test("new chat clears old thread loading state", async (t) => {
     assert.equal(snapshots.at(-1)?.error, null);
     assert.deepEqual(snapshots.at(-1)?.messages, []);
   });
+  assert.equal(requireAbortSignal(streamSignal).aborted, false);
 });
 
 test("stale run failure does not rollback cache after a newer run starts", async (t) => {

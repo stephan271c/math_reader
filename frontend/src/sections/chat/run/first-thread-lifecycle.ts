@@ -1,10 +1,8 @@
 import {
   sameChatRunScope,
-  type ActiveThreadChatRun,
   type ChatRunResultOwnership,
   type ChatRunScope,
   type ThreadChatRunScope,
-  type ChatRunReleaseReason,
 } from "@/sections/chat/run/chat-run-lifecycle";
 
 export type NoThreadChatRunScope = ChatRunScope & { threadId: null };
@@ -31,7 +29,6 @@ type PromotedFirstThreadOwner = {
   owner: FirstThreadOwner;
   phase: "promoted";
   requestId: string;
-  run: ActiveThreadChatRun | null;
   submittedText: string;
   threadScope: ThreadChatRunScope;
 };
@@ -148,33 +145,12 @@ export function firstThreadOwnerSubmittedText(
   return current && current.phase !== "released" ? current.submittedText : null;
 }
 
-export function firstThreadOwnerRun(
+export function firstThreadOwnerThreadScope(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
-): ActiveThreadChatRun | null {
+): ThreadChatRunScope | null {
   const current = findFirstThreadOwner(lifecycle, owner);
-  return current && current.phase === "promoted" ? current.run : null;
-}
-
-export function firstThreadRunForScope(
-  lifecycle: FirstThreadLifecycle,
-  scope: ChatRunScope,
-): { owner: FirstThreadOwner; run: ActiveThreadChatRun } | null {
-  const owners = lifecycleState(lifecycle).owners;
-  for (let index = owners.length - 1; index >= 0; index -= 1) {
-    const current = owners[index];
-    if (
-      current.phase === "promoted" &&
-      current.run !== null &&
-      sameChatRunScope(current.threadScope, scope)
-    ) {
-      return {
-        owner: current.owner,
-        run: current.run,
-      };
-    }
-  }
-  return null;
+  return current && current.phase === "promoted" ? current.threadScope : null;
 }
 
 export function firstThreadCreationCanContinue(
@@ -207,10 +183,8 @@ export function promoteFirstThreadOwner(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
   {
-    run,
     threadScope,
   }: {
-    run: ActiveThreadChatRun;
     threadScope: ThreadChatRunScope;
   },
 ): { lifecycle: FirstThreadLifecycle; owner: FirstThreadOwner | null } {
@@ -225,7 +199,6 @@ export function promoteFirstThreadOwner(
     owner: current.owner,
     phase: "promoted",
     requestId: current.requestId,
-    run,
     submittedText: current.submittedText,
     threadScope,
   };
@@ -240,59 +213,6 @@ export function promoteFirstThreadOwner(
     }),
     owner: promotedOwner.owner,
   };
-}
-
-export function releaseFirstThreadRun(
-  lifecycle: FirstThreadLifecycle,
-  owner: FirstThreadOwner,
-  reason: ChatRunReleaseReason,
-): FirstThreadLifecycle {
-  const current = findFirstThreadOwner(lifecycle, owner);
-  if (!current || current.phase !== "promoted") {
-    return lifecycle;
-  }
-
-  const keepAnchor = reason === "finish" || reason === "failure";
-  const nextOwner = {
-    ...current,
-    anchorScope: keepAnchor ? current.anchorScope : null,
-    run: null,
-  };
-  return toLifecycle({
-    ...lifecycleState(lifecycle),
-    owners: replaceFirstThreadOwner(
-      lifecycleState(lifecycle).owners,
-      owner,
-      nextOwner,
-    ),
-  });
-}
-
-export function failFirstThreadRun(
-  lifecycle: FirstThreadLifecycle,
-  owner: FirstThreadOwner,
-  error: Error,
-): FirstThreadLifecycle {
-  const current = findFirstThreadOwner(lifecycle, owner);
-  if (!current || current.phase !== "promoted" || current.run === null) {
-    return lifecycle;
-  }
-
-  const failedRun: ActiveThreadChatRun = {
-    ...current.run,
-    error,
-    releaseState: {
-      ...current.run.releaseState,
-      released: true,
-    },
-  };
-  return toLifecycle({
-    ...lifecycleState(lifecycle),
-    owners: replaceFirstThreadOwner(lifecycleState(lifecycle).owners, owner, {
-      ...current,
-      run: failedRun,
-    }),
-  });
 }
 
 export function releaseFirstThreadOwner(

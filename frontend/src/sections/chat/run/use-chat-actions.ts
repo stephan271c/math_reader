@@ -29,7 +29,7 @@ import {
   type ChatRunScope,
   type ThreadChatRunScope,
 } from "@/sections/chat/run/chat-run-lifecycle";
-import { useActiveChatRun } from "@/sections/chat/run/active-chat-run";
+import { useChatRunRegistry } from "@/sections/chat/run/active-chat-run";
 import { useChatAnchorActions } from "@/sections/chat/run/chat-anchor-actions";
 import { useFirstThreadSubmit } from "@/sections/chat/run/first-thread-submit";
 import {
@@ -87,14 +87,14 @@ export function useChatActions({
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
   const {
-    activeRun,
+    abortRunForScope,
     abortRun,
-    abortCurrentRunUnlessScope,
-    createActiveRunStreamOwnership,
+    createRunStreamOwnership,
     failRun,
     finishRun,
-    startRun,
-  } = useActiveChatRun();
+    startThreadRun,
+    visibleRunForScope,
+  } = useChatRunRegistry();
   const { createAnchorForSubmittedMessage } = useChatAnchorActions();
 
   const requestThreadNavigationSafely = useCallback(
@@ -167,11 +167,16 @@ export function useChatActions({
     apiUrl,
     captureWorkspaceState,
     createAnchorForSubmittedMessage,
+    createRunStreamOwnership,
+    failRun,
+    finishRun,
     onRestoreSubmittedText,
     projectId,
     queryClient,
     requestThreadNavigation: requestThreadNavigationSafely,
     runStream,
+    startThreadRun,
+    abortRunForScope,
     visibleScope: routeScope,
     visibleScopeRef: routeScopeRef,
   });
@@ -179,10 +184,8 @@ export function useChatActions({
     cleanupFirstThreadScope,
     detachVisibleFirstThreadSurface,
     stopFirstThreadAttempt,
-    stopVisibleFirstThreadRun,
     submitFirstThread,
     visibleFirstThreadDraft,
-    visibleFirstThreadRun,
   } = firstThreadSubmit;
   const displayThreadId = threadId ?? null;
   const displayScope = useMemo<ChatRunScope>(
@@ -195,11 +198,8 @@ export function useChatActions({
     enabled: shouldFetchMessagesForRoute,
   });
   const visibleRun = useMemo(
-    () =>
-      activeRun && sameChatRunScope(activeRun.scope, displayScope)
-        ? activeRun
-        : (visibleFirstThreadRun?.run ?? null),
-    [activeRun, displayScope, visibleFirstThreadRun],
+    () => visibleRunForScope(displayScope),
+    [displayScope, visibleRunForScope],
   );
 
   const messages = useMemo(() => {
@@ -226,22 +226,12 @@ export function useChatActions({
   const startNewChat = useCallback(() => {
     detachVisibleFirstThreadSurface();
     if (displayThreadId) {
-      if (visibleRun && !visibleFirstThreadRun) {
-        abortRun(visibleRun);
-      }
       requestThreadNavigationSafely(null);
-      return;
-    }
-    if (visibleRun && !visibleFirstThreadRun) {
-      abortRun(visibleRun);
     }
   }, [
-    abortRun,
     detachVisibleFirstThreadSurface,
     displayThreadId,
     requestThreadNavigationSafely,
-    visibleFirstThreadRun,
-    visibleRun,
   ]);
 
   useEffect(() => {
@@ -261,15 +251,9 @@ export function useChatActions({
         pdfContextSnapshots.clear();
       }
 
-      abortCurrentRunUnlessScope(currentScope);
       cleanupFirstThreadScope({ cleanupScope });
     };
-  }, [
-    abortCurrentRunUnlessScope,
-    cleanupFirstThreadScope,
-    routeScope,
-    routeScopeRef,
-  ]);
+  }, [cleanupFirstThreadScope, routeScope, routeScopeRef]);
 
   const stop = useCallback(() => {
     if (
@@ -280,27 +264,17 @@ export function useChatActions({
       return;
     }
 
-    const runToStop = visibleRun ?? activeRun;
-    if (visibleFirstThreadRun) {
-      stopVisibleFirstThreadRun({ restoreSubmittedText: true });
+    if (visibleRun) {
+      abortRun(visibleRun, { userStop: true });
       return;
-    }
-    if (runToStop) {
-      const stoppedRun = abortRun(runToStop, { userStop: true });
-      if (visibleRun && stoppedRun) {
-        return;
-      }
     }
 
     stopFirstThreadAttempt();
   }, [
-    activeRun,
     abortRun,
     displayThreadId,
     stopFirstThreadAttempt,
-    stopVisibleFirstThreadRun,
     visibleFirstThreadDraft,
-    visibleFirstThreadRun,
     visibleRun,
   ]);
 
@@ -321,23 +295,21 @@ export function useChatActions({
 
       const concreteThreadId = displayThreadId;
       if (concreteThreadId) {
-        if (visibleFirstThreadRun && isLoading) {
+        if (visibleRun?.blocksSameThreadSubmit && isLoading) {
           return;
-        }
-        if (visibleFirstThreadRun?.run.releaseState.released) {
-          stopVisibleFirstThreadRun({ restoreSubmittedText: false });
         }
         const runScope: ThreadChatRunScope = {
           apiUrl,
           projectId,
           threadId: concreteThreadId,
         };
-        const run = startRun(runScope, {
+        const run = startThreadRun(runScope, {
+          humanMessageId: submitPlan.humanMessage.id,
           onUserStop: () => {
             onRestoreSubmittedText?.(submitPlan.trimmedMessage);
           },
         });
-        const streamOwnership = createActiveRunStreamOwnership(run);
+        const streamOwnership = createRunStreamOwnership(run);
         const anchorOwnership = createVisibleChatRunResultOwnership(
           streamOwnership.scope,
           displayScopeRef,
@@ -387,7 +359,7 @@ export function useChatActions({
     },
     [
       apiUrl,
-      createActiveRunStreamOwnership,
+      createRunStreamOwnership,
       createAnchorForSubmittedMessage,
       displayScopeRef,
       displayThreadId,
@@ -396,10 +368,9 @@ export function useChatActions({
       projectId,
       queryClient,
       runVisibleStream,
-      startRun,
-      stopVisibleFirstThreadRun,
+      startThreadRun,
       submitFirstThread,
-      visibleFirstThreadRun,
+      visibleRun,
     ],
   );
 
@@ -414,8 +385,8 @@ export function useChatActions({
         threadId: concreteThreadId,
       };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
-      const run = startRun(runScope);
-      const ownership = createActiveRunStreamOwnership(run);
+      const run = startThreadRun(runScope);
+      const ownership = createRunStreamOwnership(run);
       setThreadMessages(
         queryClient,
         apiUrl,
@@ -438,14 +409,14 @@ export function useChatActions({
     },
     [
       apiUrl,
-      createActiveRunStreamOwnership,
+      createRunStreamOwnership,
       displayThreadId,
       isLoading,
       messages,
       projectId,
       queryClient,
       runVisibleStream,
-      startRun,
+      startThreadRun,
     ],
   );
 
@@ -460,8 +431,8 @@ export function useChatActions({
         projectId,
         threadId: concreteThreadId,
       };
-      const run = startRun(runScope);
-      const ownership = createActiveRunStreamOwnership(run);
+      const run = startThreadRun(runScope);
+      const ownership = createRunStreamOwnership(run);
       setThreadMessages(
         queryClient,
         apiUrl,
@@ -485,14 +456,14 @@ export function useChatActions({
     },
     [
       apiUrl,
-      createActiveRunStreamOwnership,
+      createRunStreamOwnership,
       displayThreadId,
       isLoading,
       messages,
       projectId,
       queryClient,
       runVisibleStream,
-      startRun,
+      startThreadRun,
     ],
   );
 

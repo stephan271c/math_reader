@@ -13,6 +13,7 @@ import {
 import { removeDeletedProjectFromCache } from "@/lib/destructive-query-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectsQueryOptions } from "@/hooks/use-server-state";
+import { retireChatRunsForProject } from "@/sections/chat/run/chat-run-retirement";
 
 export interface ProjectMutationOptions {
   apiUrl?: string;
@@ -243,6 +244,10 @@ export function useProjectMutations({
         queryKey: projectsKey,
       });
       try {
+        retireChatRunsForProject({
+          apiUrl: requestApiUrl,
+          projectId: targetProjectId,
+        });
         removeDeletedProjectFromCache(queryClient, {
           apiUrl: requestApiUrl,
           projectId: targetProjectId,

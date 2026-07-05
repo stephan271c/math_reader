@@ -6,6 +6,7 @@ import {
   invalidateProjectThreads,
   type ProjectThreadScope,
 } from "@/lib/thread-list-cache";
+import { retireChatRunsForThread } from "@/sections/chat/run/chat-run-retirement";
 
 export type DeleteThreadRequest = ProjectThreadScope & {
   threadId: string;
@@ -46,6 +47,7 @@ export async function deleteThreadWithCache({
   }
 
   try {
+    retireChatRunsForThread(request);
     removeDeletedThreadFromCache(queryClient, request);
     await invalidateProjectThreads(queryClient, scope);
   } catch {

@@ -10,6 +10,10 @@ export type ChatRunScopeRef = {
   current: ChatRunScope;
 };
 
+export type ChatRunId = string;
+
+export type ChatRunStatus = "streaming" | "failed" | "completed" | "aborted";
+
 export type ChatRunResultOwnership = {
   scope: ThreadChatRunScope;
   canApplyResult: () => boolean;
@@ -37,19 +41,26 @@ type ChatRunReleaseState = {
 };
 
 export type ActiveThreadChatRun = {
-  scope: ThreadChatRunScope;
+  blocksSameThreadSubmit: boolean;
   controller: AbortController;
   error: Error | null;
+  humanMessageId: string | null;
+  id: ChatRunId;
   onFailureDismissed?: () => void;
   onRelease?: (reason: ChatRunReleaseReason) => void;
   onUserStop?: () => void;
   releaseState: ChatRunReleaseState;
+  scope: ThreadChatRunScope;
+  status: ChatRunStatus;
 };
 
 export type StartChatRunOptions = Pick<
   ActiveThreadChatRun,
   "onFailureDismissed" | "onRelease" | "onUserStop"
->;
+> & {
+  blocksSameThreadSubmit?: boolean;
+  humanMessageId?: string | null;
+};
 
 export type AbortChatRunOptions = {
   userStop?: boolean;
@@ -64,6 +75,10 @@ export function sameChatRunScope(
     left.projectId === right.projectId &&
     left.threadId === right.threadId
   );
+}
+
+export function chatRunScopeKey(scope: ThreadChatRunScope): string {
+  return `${scope.apiUrl}\u0000${scope.projectId}\u0000${scope.threadId}`;
 }
 
 export function createVisibleChatRunResultOwnership(

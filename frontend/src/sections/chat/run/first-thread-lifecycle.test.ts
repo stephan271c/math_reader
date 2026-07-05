@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { ActiveThreadChatRun } from "@/sections/chat/run/chat-run-lifecycle";
+import type { ThreadChatRunScope } from "@/sections/chat/run/chat-run-lifecycle";
 import {
   createFirstThreadAnchorOwnership,
   createFirstThreadLifecycle,
   firstThreadCreationCanContinue,
   firstThreadDraftCanBePublished,
   firstThreadOwnerHasActiveRequest,
-  firstThreadOwnerRun,
   firstThreadOwnerSubmittedText,
+  firstThreadOwnerThreadScope,
   promoteFirstThreadOwner,
   releaseFirstThreadOwner,
-  releaseFirstThreadRun,
   startFirstThreadOwner,
   type NoThreadChatRunScope,
 } from "./first-thread-lifecycle";
@@ -23,20 +22,15 @@ const draftScope: NoThreadChatRunScope = {
   threadId: null,
 };
 
-function activeRun(threadId: string): ActiveThreadChatRun {
+function threadScope(threadId: string): ThreadChatRunScope {
   return {
-    controller: new AbortController(),
-    error: null,
-    releaseState: { failureDismissed: false, released: false },
-    scope: {
-      apiUrl: "http://api.test",
-      projectId: "project-1",
-      threadId,
-    },
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId,
   };
 }
 
-test("first-thread owner carries draft, stream, and anchor authorization through promotion", () => {
+test("first-thread owner carries draft, thread, and anchor authorization through promotion", () => {
   let lifecycle = createFirstThreadLifecycle();
   const started = startFirstThreadOwner(lifecycle, {
     createController: new AbortController(),
@@ -50,10 +44,9 @@ test("first-thread owner carries draft, stream, and anchor authorization through
     true,
   );
 
-  const run = activeRun("thread-1");
+  const promotedScope = threadScope("thread-1");
   const promoted = promoteFirstThreadOwner(lifecycle, started.owner, {
-    run,
-    threadScope: run.scope,
+    threadScope: promotedScope,
   });
   lifecycle = promoted.lifecycle;
   assert.ok(promoted.owner);
@@ -62,7 +55,10 @@ test("first-thread owner carries draft, stream, and anchor authorization through
     firstThreadCreationCanContinue(lifecycle, started.owner, draftScope),
     false,
   );
-  assert.equal(firstThreadOwnerRun(lifecycle, started.owner), run);
+  assert.deepEqual(
+    firstThreadOwnerThreadScope(lifecycle, started.owner),
+    promotedScope,
+  );
   assert.equal(
     firstThreadOwnerSubmittedText(lifecycle, started.owner),
     "first prompt",
@@ -72,18 +68,13 @@ test("first-thread owner carries draft, stream, and anchor authorization through
   const anchorOwnership = createFirstThreadAnchorOwnership(
     lifecycleRef,
     started.owner,
-    run.scope,
+    promotedScope,
   );
   assert.equal(anchorOwnership.canApplyResult(), true);
   assert.equal(
     firstThreadDraftCanBePublished(lifecycle, started.owner, draftScope),
     true,
   );
-
-  lifecycle = releaseFirstThreadRun(lifecycle, started.owner, "finish");
-  lifecycleRef.current = lifecycle;
-  assert.equal(firstThreadOwnerRun(lifecycle, started.owner), null);
-  assert.equal(anchorOwnership.canApplyResult(), true);
 
   const released = releaseFirstThreadOwner(lifecycle, started.owner, {
     retireAnchor: false,
@@ -94,7 +85,7 @@ test("first-thread owner carries draft, stream, and anchor authorization through
     firstThreadOwnerHasActiveRequest(lifecycle, started.owner),
     false,
   );
-  assert.equal(firstThreadOwnerRun(lifecycle, started.owner), null);
+  assert.equal(firstThreadOwnerThreadScope(lifecycle, started.owner), null);
   assert.equal(firstThreadOwnerSubmittedText(lifecycle, started.owner), null);
   assert.equal(anchorOwnership.canApplyResult(), true);
 });
@@ -107,10 +98,9 @@ test("starting another first-thread owner does not supersede an existing owner",
     submittedText: "old prompt",
   });
   lifecycle = first.lifecycle;
-  const firstRun = activeRun("thread-old");
+  const firstScope = threadScope("thread-old");
   const firstPromotion = promoteFirstThreadOwner(lifecycle, first.owner, {
-    run: firstRun,
-    threadScope: firstRun.scope,
+    threadScope: firstScope,
   });
   lifecycle = firstPromotion.lifecycle;
   assert.ok(firstPromotion.owner);
@@ -119,7 +109,7 @@ test("starting another first-thread owner does not supersede an existing owner",
   const firstAnchorOwnership = createFirstThreadAnchorOwnership(
     lifecycleRef,
     firstPromotion.owner,
-    firstRun.scope,
+    firstScope,
   );
   assert.equal(firstAnchorOwnership.canApplyResult(), true);
 
@@ -135,7 +125,10 @@ test("starting another first-thread owner does not supersede an existing owner",
     firstThreadCreationCanContinue(lifecycle, first.owner, draftScope),
     false,
   );
-  assert.equal(firstThreadOwnerRun(lifecycle, first.owner), firstRun);
+  assert.deepEqual(
+    firstThreadOwnerThreadScope(lifecycle, first.owner),
+    firstScope,
+  );
   assert.equal(firstAnchorOwnership.canApplyResult(), true);
   assert.equal(
     firstThreadDraftCanBePublished(lifecycle, firstPromotion.owner, draftScope),
@@ -147,7 +140,7 @@ test("starting another first-thread owner does not supersede an existing owner",
   );
 });
 
-test("stale promoted owner cannot authorize run or retired anchor after release", () => {
+test("stale promoted owner cannot authorize retired anchor after release", () => {
   let lifecycle = createFirstThreadLifecycle();
   const started = startFirstThreadOwner(lifecycle, {
     createController: new AbortController(),
@@ -155,10 +148,9 @@ test("stale promoted owner cannot authorize run or retired anchor after release"
     submittedText: "prompt",
   });
   lifecycle = started.lifecycle;
-  const run = activeRun("thread-1");
+  const promotedScope = threadScope("thread-1");
   const promoted = promoteFirstThreadOwner(lifecycle, started.owner, {
-    run,
-    threadScope: run.scope,
+    threadScope: promotedScope,
   });
   lifecycle = promoted.lifecycle;
   assert.ok(promoted.owner);
@@ -167,9 +159,12 @@ test("stale promoted owner cannot authorize run or retired anchor after release"
   const anchorOwnership = createFirstThreadAnchorOwnership(
     lifecycleRef,
     promoted.owner,
-    run.scope,
+    promotedScope,
   );
-  assert.equal(firstThreadOwnerRun(lifecycle, promoted.owner), run);
+  assert.deepEqual(
+    firstThreadOwnerThreadScope(lifecycle, promoted.owner),
+    promotedScope,
+  );
   assert.equal(anchorOwnership.canApplyResult(), true);
 
   const released = releaseFirstThreadOwner(lifecycle, promoted.owner, {
@@ -182,7 +177,7 @@ test("stale promoted owner cannot authorize run or retired anchor after release"
     firstThreadOwnerHasActiveRequest(lifecycle, promoted.owner),
     false,
   );
-  assert.equal(firstThreadOwnerRun(lifecycle, promoted.owner), null);
+  assert.equal(firstThreadOwnerThreadScope(lifecycle, promoted.owner), null);
   assert.equal(anchorOwnership.canApplyResult(), false);
 });
 
@@ -216,21 +211,22 @@ test("promotion only succeeds while the matching owner is currently creating", (
     submittedText: "prompt",
   });
   lifecycle = started.lifecycle;
-  const firstRun = activeRun("thread-1");
+  const firstScope = threadScope("thread-1");
   const promoted = promoteFirstThreadOwner(lifecycle, started.owner, {
-    run: firstRun,
-    threadScope: firstRun.scope,
+    threadScope: firstScope,
   });
   lifecycle = promoted.lifecycle;
   assert.ok(promoted.owner);
 
-  const secondRun = activeRun("thread-2");
+  const secondScope = threadScope("thread-2");
   const repeatedPromotion = promoteFirstThreadOwner(lifecycle, started.owner, {
-    run: secondRun,
-    threadScope: secondRun.scope,
+    threadScope: secondScope,
   });
   assert.equal(repeatedPromotion.owner, null);
-  assert.equal(firstThreadOwnerRun(lifecycle, started.owner), firstRun);
+  assert.deepEqual(
+    firstThreadOwnerThreadScope(lifecycle, started.owner),
+    firstScope,
+  );
 
   const released = releaseFirstThreadOwner(lifecycle, started.owner, {
     retireAnchor: true,
@@ -240,8 +236,7 @@ test("promotion only succeeds while the matching owner is currently creating", (
     lifecycle,
     started.owner,
     {
-      run: secondRun,
-      threadScope: secondRun.scope,
+      threadScope: secondScope,
     },
   );
   assert.equal(promotionAfterRelease.owner, null);
@@ -253,8 +248,7 @@ test("promotion only succeeds while the matching owner is currently creating", (
   });
   lifecycle = next.lifecycle;
   const stalePromotion = promoteFirstThreadOwner(lifecycle, started.owner, {
-    run: secondRun,
-    threadScope: secondRun.scope,
+    threadScope: secondScope,
   });
   assert.equal(stalePromotion.owner, null);
 });
