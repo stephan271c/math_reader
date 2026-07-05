@@ -8,7 +8,7 @@ import {
   annotationAutosaveShouldSchedule,
   cleanAnnotationAutosaveDocumentState,
   completeAnnotationAutosaveAttempt,
-  consumeAnnotationAutosaveDebounce,
+  clearAnnotationAutosaveDebounce,
   markAnnotationAutosaveDebouncing,
   markAnnotationAutosaveDirty,
   startAnnotationAutosaveAttempt,
@@ -31,7 +31,7 @@ test("autosave lifecycle replays edits captured during a successful save", () =>
   );
   state = markAnnotationAutosaveDebouncing(state, 12);
   assert.equal(annotationAutosaveDebounceTimer(state), 12);
-  state = consumeAnnotationAutosaveDebounce(state);
+  state = clearAnnotationAutosaveDebounce(state);
 
   const attempt = autosaveAttempt();
   state = startAnnotationAutosaveAttempt(state, attempt);

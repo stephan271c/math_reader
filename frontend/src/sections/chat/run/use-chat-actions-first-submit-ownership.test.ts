@@ -9,12 +9,15 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
   assistantMessage,
+  assertDocumentChatAnchorCacheMissing,
   assertThreadCacheMissing,
   assertThreadMessageIds,
   createDeferred,
   createPublicRuntimeCapture,
   createQueryClient,
   defaultFetchResponse,
+  firstSubmitAnchorContext,
+  firstSubmitAnchorResponse,
   finishedUiStream,
   humanMessage,
   initialWorkspaceData,
@@ -211,11 +214,13 @@ test("first submit streams against created thread while URL still shows no threa
   });
 });
 
-test("new chat clears a route-lagged created-thread surface while URL is already no-thread", async (t) => {
+test("new chat clears a route-lagged created-thread surface and retires pending anchor while URL is already no-thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
+  const anchorResponse = createDeferred<Response>();
   const capture = createPublicRuntimeCapture();
   const requestedThreadIds: (string | null)[] = [];
+  let anchorRequests = 0;
   let createRequestCount = 0;
 
   installFetchMock(t, (request) => {
@@ -234,6 +239,14 @@ test("new chat clears a route-lagged created-thread surface while URL is already
       url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
     ) {
       return finishedUiStream("assistant-first");
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests += 1;
+      return anchorResponse.promise;
     }
 
     const defaultResponse = defaultFetchResponse(request);
@@ -258,12 +271,13 @@ test("new chat clears a route-lagged created-thread surface while URL is already
   await act(async () => {
     requireRuntimeControls(capture.runtimeControls).submit(
       humanMessage("human-first", "first prompt"),
-      runContext("project-1"),
+      firstSubmitAnchorContext(),
     );
   });
 
   await waitFor(() => {
     assert.deepEqual(requestedThreadIds, ["thread-first"]);
+    assert.equal(anchorRequests, 1);
     assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(createRequestCount, 1);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
@@ -284,6 +298,22 @@ test("new chat clears a route-lagged created-thread surface while URL is already
     assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
   });
   assert.deepEqual(capture.restoredTexts, []);
+
+  await act(async () => {
+    anchorResponse.resolve(
+      Response.json(
+        firstSubmitAnchorResponse({
+          id: "anchor-route-lagged-new-chat-late",
+          messageId: "human-first",
+          threadId: "thread-first",
+        }),
+      ),
+    );
+    await anchorResponse.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  assertDocumentChatAnchorCacheMissing(queryClient);
 });
 
 test("new chat aborts a route-lagged displayed follow-up without restoring text", async (t) => {

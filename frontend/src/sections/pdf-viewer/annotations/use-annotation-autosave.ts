@@ -15,7 +15,6 @@ import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/hig
 import {
   annotationAutosaveAttempt,
   annotationAutosaveAttemptIsCurrent,
-  annotationAutosaveCanStart,
   annotationAutosaveDebounceTimer,
   annotationAutosaveDocumentIsTracked,
   annotationAutosaveIsSaving,
@@ -23,7 +22,6 @@ import {
   cleanAnnotationAutosaveDocumentState,
   clearAnnotationAutosaveDebounce,
   completeAnnotationAutosaveAttempt,
-  consumeAnnotationAutosaveDebounce,
   markAnnotationAutosaveDebouncing,
   markAnnotationAutosaveDirty,
   startAnnotationAutosaveAttempt,
@@ -177,7 +175,7 @@ export function useAnnotationAutosave({
       const timer = window.setTimeout(() => {
         commitDocumentAutosaveState(
           viewerDocumentId,
-          consumeAnnotationAutosaveDebounce(
+          clearAnnotationAutosaveDebounce(
             documentAutosaveState(viewerDocumentId),
           ),
         );
@@ -193,7 +191,11 @@ export function useAnnotationAutosave({
 
   const runAutosave = useCallback(
     async (viewerDocumentId: string) => {
-      if (!annotationAutosaveCanStart(documentAutosaveState(viewerDocumentId))) {
+      if (
+        !annotationAutosaveShouldSchedule(
+          documentAutosaveState(viewerDocumentId),
+        )
+      ) {
         return;
       }
       const autosaveHandle = annotationAutosavePort.getAutosaveHandle();

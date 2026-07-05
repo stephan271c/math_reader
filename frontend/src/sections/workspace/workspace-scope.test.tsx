@@ -463,10 +463,14 @@ test("workspace scope exposes project, document, and selected-thread load state"
 test("stale PDF document sync cannot write document route after project/thread navigation", async (t) => {
   const data = initialData();
   const queryClient = createQueryClient(data);
-  let capturedDocumentRouteWrite: (() => Promise<void>) | null = null;
-  let selectProjectThread:
-    | ((projectId: string, threadId: string) => Promise<void>)
-    | null = null;
+  const capturedDocumentRouteWrite: {
+    current: (() => Promise<void>) | null;
+  } = { current: null };
+  const selectProjectThread: {
+    current:
+      | ((projectId: string, threadId: string) => Promise<void>)
+      | null;
+  } = { current: null };
   const urlUpdates: string[] = [];
   const restoreFetch = installFetchMock((request) => {
     const url = new URL(request.url);
@@ -502,22 +506,22 @@ test("stale PDF document sync cannot write document route after project/thread n
       },
       createElement(DeferredPdfDocumentRouteSyncProbe, {
         onCaptureDocumentRouteWrite: (write) => {
-          capturedDocumentRouteWrite ??= write;
+          capturedDocumentRouteWrite.current ??= write;
         },
         onSelectProjectThread: (nextSelectProjectThread) => {
-          selectProjectThread = nextSelectProjectThread;
+          selectProjectThread.current = nextSelectProjectThread;
         },
       }),
     ),
   );
 
   await waitFor(() => {
-    assert.ok(capturedDocumentRouteWrite);
-    assert.ok(selectProjectThread);
+    assert.ok(capturedDocumentRouteWrite.current);
+    assert.ok(selectProjectThread.current);
   });
 
-  const runSelectProjectThread = selectProjectThread;
-  const runCapturedDocumentRouteWrite = capturedDocumentRouteWrite;
+  const runSelectProjectThread = selectProjectThread.current;
+  const runCapturedDocumentRouteWrite = capturedDocumentRouteWrite.current;
   assert.ok(runSelectProjectThread);
   assert.ok(runCapturedDocumentRouteWrite);
 

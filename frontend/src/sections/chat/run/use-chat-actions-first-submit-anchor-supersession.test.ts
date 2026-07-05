@@ -115,12 +115,10 @@ test("new first submit supersedes a route-lagged first-submit anchor before stop
     assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.equal(
-      queryClient
-        .getQueryData<
-          ChatThread[]
-        >(queryKeys.projectThreads(apiUrl, "project-1"))
-        ?.some((thread) => thread.id === "thread-old"),
-      true,
+      queryClient.getQueryData<ChatThread>(
+        queryKeys.chatThread(apiUrl, "thread-old"),
+      )?.id,
+      "thread-old",
     );
     assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
   });

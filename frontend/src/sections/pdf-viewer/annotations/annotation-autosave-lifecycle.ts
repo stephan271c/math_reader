@@ -80,12 +80,6 @@ export function annotationAutosaveShouldSchedule(
   return state.phase === "dirty" || state.phase === "retryable-dirty";
 }
 
-export function annotationAutosaveCanStart(
-  state: AnnotationAutosaveDocumentState,
-): boolean {
-  return annotationAutosaveShouldSchedule(state);
-}
-
 export function markAnnotationAutosaveDirty(
   state: AnnotationAutosaveDocumentState,
 ): AnnotationAutosaveDocumentState {
@@ -120,17 +114,11 @@ export function clearAnnotationAutosaveDebounce(
   return { phase: "dirty" };
 }
 
-export function consumeAnnotationAutosaveDebounce(
-  state: AnnotationAutosaveDocumentState,
-): AnnotationAutosaveDocumentState {
-  return clearAnnotationAutosaveDebounce(state);
-}
-
 export function startAnnotationAutosaveAttempt(
   state: AnnotationAutosaveDocumentState,
   attempt: AnnotationAutosaveAttempt,
 ): AnnotationAutosaveDocumentState {
-  if (!annotationAutosaveCanStart(state)) {
+  if (!annotationAutosaveShouldSchedule(state)) {
     return state;
   }
   return {

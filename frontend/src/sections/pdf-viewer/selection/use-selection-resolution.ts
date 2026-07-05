@@ -43,8 +43,6 @@ import {
   releaseSelectionResolutionRequest,
   selectionResolutionRequestIsCurrent,
   startSelectionResolutionRequest,
-  transitionSelectionResolutionPhase,
-  type ActiveSelectionResolutionPhase,
 } from "./selection-resolution-lifecycle";
 
 const FALLBACK_TOAST_DESCRIPTION =
@@ -231,14 +229,6 @@ export function useSelectionResolution({
           request,
         );
       };
-      const setCurrentPhase = (phase: ActiveSelectionResolutionPhase) => {
-        selectionLifecycleRef.current = transitionSelectionResolutionPhase(
-          selectionLifecycleRef.current,
-          request,
-          phase,
-        );
-      };
-
       if (!reader) {
         clearSelectionArtifacts(identity);
         releaseIfCurrent();
@@ -284,7 +274,6 @@ export function useSelectionResolution({
 
       const backendDocumentId = identity.backendDocumentId;
       if (!backendDocumentId) {
-        setCurrentPhase("publishing-resolved");
         clearDocumentHighlights({
           type: "viewer",
           viewerDocumentId: identity.viewerDocumentId,
@@ -295,7 +284,6 @@ export function useSelectionResolution({
       }
 
       const publishFallback = (error: unknown) => {
-        setCurrentPhase("publishing-fallback");
         clearDocumentHighlights({
           type: "viewer",
           viewerDocumentId: identity.viewerDocumentId,
@@ -311,7 +299,6 @@ export function useSelectionResolution({
 
       let resolved: ResolvedSelection;
       try {
-        setCurrentPhase("resolving-backend");
         resolved = await resolveSelection({
           apiUrl,
           backendDocumentId,
@@ -356,14 +343,12 @@ export function useSelectionResolution({
           );
         } catch {
           if (isCurrentRequest()) {
-            setCurrentPhase("failed-highlight");
             toast.error("PDF annotations are still initializing.");
             releaseIfCurrent();
           }
           return;
         }
         if (!highlighted) {
-          setCurrentPhase("failed-highlight");
           setPendingSelection(
             fallbackSelectionData(rawSelection, backendDocumentId),
           );
@@ -378,7 +363,6 @@ export function useSelectionResolution({
         });
       }
 
-      setCurrentPhase("publishing-resolved");
       setPendingSelection(resolvedData.pendingSelection);
       releaseIfCurrent();
     },

@@ -3,13 +3,6 @@ import {
   type SelectionDocumentIdentity,
 } from "@/lib/selection-document-identity";
 
-export type ActiveSelectionResolutionPhase =
-  | "formatting-selection"
-  | "resolving-backend"
-  | "publishing-fallback"
-  | "publishing-resolved"
-  | "failed-highlight";
-
 export interface SelectionResolutionRequestOwner {
   apiUrl: string;
   controller: AbortController;
@@ -17,32 +10,15 @@ export interface SelectionResolutionRequestOwner {
   requestId: number;
 }
 
-interface IdleSelectionResolutionLifecycle {
+export type SelectionResolutionLifecycle = {
+  activeRequest: SelectionResolutionRequestOwner | null;
   nextRequestId: number;
-  phase: "idle";
-}
-
-interface ActiveSelectionResolutionLifecycle {
-  nextRequestId: number;
-  phase: ActiveSelectionResolutionPhase;
-  request: SelectionResolutionRequestOwner;
-}
-
-interface CancelledSelectionResolutionLifecycle {
-  nextRequestId: number;
-  phase: "cancelled";
-  request: SelectionResolutionRequestOwner;
-}
-
-export type SelectionResolutionLifecycle =
-  | IdleSelectionResolutionLifecycle
-  | ActiveSelectionResolutionLifecycle
-  | CancelledSelectionResolutionLifecycle;
+};
 
 export function createSelectionResolutionLifecycle(): SelectionResolutionLifecycle {
   return {
+    activeRequest: null,
     nextRequestId: 0,
-    phase: "idle",
   };
 }
 
@@ -69,9 +45,8 @@ export function startSelectionResolutionRequest(
   };
   return {
     lifecycle: {
+      activeRequest: request,
       nextRequestId: request.requestId,
-      phase: "formatting-selection",
-      request,
     },
     request,
   };
@@ -80,15 +55,13 @@ export function startSelectionResolutionRequest(
 export function activeSelectionResolutionRequest(
   lifecycle: SelectionResolutionLifecycle,
 ): SelectionResolutionRequestOwner | null {
-  return isActiveSelectionResolutionLifecycle(lifecycle)
-    ? lifecycle.request
-    : null;
+  return lifecycle.activeRequest;
 }
 
 export function activeSelectionResolutionIdentity(
   lifecycle: SelectionResolutionLifecycle,
 ): SelectionDocumentIdentity | null {
-  return activeSelectionResolutionRequest(lifecycle)?.identity ?? null;
+  return lifecycle.activeRequest?.identity ?? null;
 }
 
 export function cancelSelectionResolutionRequest(
@@ -99,9 +72,8 @@ export function cancelSelectionResolutionRequest(
     return lifecycle;
   }
   return {
+    activeRequest: null,
     nextRequestId: lifecycle.nextRequestId,
-    phase: "cancelled",
-    request,
   };
 }
 
@@ -113,22 +85,8 @@ export function releaseSelectionResolutionRequest(
     return lifecycle;
   }
   return {
+    activeRequest: null,
     nextRequestId: lifecycle.nextRequestId,
-    phase: "idle",
-  };
-}
-
-export function transitionSelectionResolutionPhase(
-  lifecycle: SelectionResolutionLifecycle,
-  request: SelectionResolutionRequestOwner,
-  phase: ActiveSelectionResolutionPhase,
-): SelectionResolutionLifecycle {
-  if (!selectionResolutionRequestsMatch(lifecycle, request)) {
-    return lifecycle;
-  }
-  return {
-    ...lifecycle,
-    phase,
   };
 }
 
@@ -136,10 +94,9 @@ export function activeSelectionResolutionMatchesIdentity(
   lifecycle: SelectionResolutionLifecycle,
   identity: SelectionDocumentIdentity,
 ): boolean {
-  const request = activeSelectionResolutionRequest(lifecycle);
   return (
-    request !== null &&
-    selectionDocumentIdentitiesMatch(request.identity, identity)
+    lifecycle.activeRequest !== null &&
+    selectionDocumentIdentitiesMatch(lifecycle.activeRequest.identity, identity)
   );
 }
 
@@ -156,28 +113,19 @@ export function selectionResolutionRequestIsCurrent(
 ): boolean {
   return (
     selectionResolutionRequestsMatch(lifecycle, request) &&
-    selectionDocumentIdentitiesMatch(
-      lifecycle.request.identity,
-      request.identity,
-    ) &&
     latestApiUrl === request.apiUrl &&
     isSelectionDocumentOpen(request.identity)
   );
 }
 
-function isActiveSelectionResolutionLifecycle(
-  lifecycle: SelectionResolutionLifecycle,
-): lifecycle is ActiveSelectionResolutionLifecycle {
-  return lifecycle.phase !== "idle" && lifecycle.phase !== "cancelled";
-}
-
 function selectionResolutionRequestsMatch(
   lifecycle: SelectionResolutionLifecycle,
   request: SelectionResolutionRequestOwner,
-): lifecycle is ActiveSelectionResolutionLifecycle {
+): boolean {
+  const activeRequest = lifecycle.activeRequest;
   return (
-    isActiveSelectionResolutionLifecycle(lifecycle) &&
-    lifecycle.request.requestId === request.requestId &&
-    lifecycle.request.controller === request.controller
+    activeRequest !== null &&
+    activeRequest.requestId === request.requestId &&
+    activeRequest.controller === request.controller
   );
 }
