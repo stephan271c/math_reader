@@ -81,20 +81,6 @@ function lastToast(): ToastT {
   return toastEntry as ToastT;
 }
 
-function createDeferred<T>(): {
-  promise: Promise<T>;
-  reject: (reason?: unknown) => void;
-  resolve: (value: T | PromiseLike<T>) => void;
-} {
-  let reject!: (reason?: unknown) => void;
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    reject = rejectPromise;
-    resolve = resolvePromise;
-  });
-  return { promise, reject, resolve };
-}
-
 interface InitialDataOptions {
   activeProjectId?: string;
   projectDocuments?: DocumentRead[];
@@ -1110,14 +1096,16 @@ test("selected project header delete cancels active rename before opening dialog
     { id: "project-2", name: "Project 2" },
   ];
   const data = initialData({ projects, threads: undefined });
-  const renameResponse = createDeferred<Response>();
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
       "project-1": [threadFixture("project-1", 1)],
       "project-2": [],
     },
-    onRenameProject: () => renameResponse.promise,
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+    },
   });
   t.after(restoreFetch);
 
@@ -1140,30 +1128,17 @@ test("selected project header delete cancels active rename before opening dialog
   await user.click(view.getByLabelText("Project actions for Project 1"));
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
   const renameInput = view.getByLabelText("Rename project Project 1");
-  await user.clear(renameInput);
-  await user.type(renameInput, "Header Draft");
+  fireEvent.change(renameInput, { target: { value: "Header Draft" } });
 
   await user.click(view.getByLabelText("Project actions for Project 1"));
-  await user.click(view.getByRole("menuitem", { name: "Delete" }));
+  await act(async () => {
+    fireEvent.click(view.getByRole("menuitem", { name: "Delete" }));
+  });
 
-  const dialog = view.getByRole("dialog", { name: "Delete project?" });
+  const dialog = await view.findByRole("dialog", { name: "Delete project?" });
+  assert.deepEqual(renameCalls, []);
   assert.equal(view.queryByLabelText("Rename project Project 1"), null);
   assert.match(dialog.textContent ?? "", /Project 1/);
-
-  renameResponse.resolve(
-    Response.json(
-      {
-        error: {
-          code: "project_name_conflict",
-          message: "Project name already exists.",
-          request_id: "req_project_name_conflict",
-        },
-      },
-      { status: 409 },
-    ),
-  );
-  await renameResponse.promise;
-  await Promise.resolve();
 });
 
 test("project row action menu supports keyboard navigation", async (t) => {
@@ -1440,14 +1415,16 @@ test("project row delete cancels active row rename before opening dialog", async
     { id: "project-2", name: "Project 2" },
   ];
   const data = initialData({ projects, threads: undefined });
-  const renameResponse = createDeferred<Response>();
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
   const restoreFetch = installSidebarFetchMock({
     projects,
     threadsByProject: {
       "project-1": [threadFixture("project-1", 1)],
       "project-2": [],
     },
-    onRenameProject: () => renameResponse.promise,
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+    },
   });
   t.after(restoreFetch);
 
@@ -1467,32 +1444,17 @@ test("project row delete cancels active row rename before opening dialog", async
   await user.click(await view.findByLabelText("Project actions for Project 2"));
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
   const renameInput = view.getByLabelText("Rename project Project 2");
-  await user.clear(renameInput);
-  await user.type(renameInput, "Row Draft");
+  fireEvent.change(renameInput, { target: { value: "Row Draft" } });
 
+  await user.click(view.getByLabelText("Project actions for Project 1"));
   await act(async () => {
-    await user.click(view.getByLabelText("Project actions for Project 1"));
+    fireEvent.click(view.getByRole("menuitem", { name: "Delete" }));
   });
-  await user.click(view.getByRole("menuitem", { name: "Delete" }));
 
   const dialog = view.getByRole("dialog", { name: "Delete project?" });
+  assert.deepEqual(renameCalls, []);
   assert.equal(view.queryByLabelText("Rename project Project 2"), null);
   assert.match(dialog.textContent ?? "", /Project 1/);
-
-  renameResponse.resolve(
-    Response.json(
-      {
-        error: {
-          code: "project_name_conflict",
-          message: "Project name already exists.",
-          request_id: "req_project_name_conflict",
-        },
-      },
-      { status: 409 },
-    ),
-  );
-  await renameResponse.promise;
-  await Promise.resolve();
 });
 
 test("project row menu rename and delete target a non-active project", async (t) => {

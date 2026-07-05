@@ -38,7 +38,11 @@ export function ProjectActionMenu({
 
   return (
     <DropdownMenu modal={false}>
-      <div onClick={stopRowClick} onMouseDown={stopRowClick}>
+      <div
+        data-project-action-menu
+        onClick={stopRowClick}
+        onMouseDown={stopRowClick}
+      >
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
@@ -56,6 +60,7 @@ export function ProjectActionMenu({
         align="end"
         collisionPadding={8}
         loop
+        data-project-action-menu
         onClick={stopRowClick}
         onCloseAutoFocus={(event) => {
           if (!preventCloseAutoFocusRef.current) {

@@ -27,7 +27,7 @@ type ThreadWorkspaceShape = Pick<
   "activeDocumentId" | "openDocumentIds" | "pageByDocumentId"
 >;
 
-type FirstThreadWorkspaceHandoffApplication = {
+export type FirstThreadWorkspaceSnapshotApplication = {
   apply: () => Promise<void>;
   seededWorkspaceState: ThreadWorkspaceReadState | null;
   thread: ChatThread;
@@ -155,7 +155,7 @@ function patchInitialWorkspaceCache({
   );
 }
 
-export function createFirstThreadWorkspaceHandoffApplication({
+export function createFirstThreadWorkspaceSnapshotApplication({
   apiUrl,
   handoff,
   persistWorkspaceState,
@@ -169,8 +169,8 @@ export function createFirstThreadWorkspaceHandoffApplication({
   projectId: string;
   queryClient: QueryClient;
   thread: ChatThread;
-}): FirstThreadWorkspaceHandoffApplication {
-  const capturedWorkspacePayload =
+}): FirstThreadWorkspaceSnapshotApplication {
+  const snapshotWorkspacePayload =
     handoff?.scope.apiUrl === apiUrl &&
     handoff.scope.projectId === projectId &&
     handoff.scope.threadId === null &&
@@ -178,7 +178,7 @@ export function createFirstThreadWorkspaceHandoffApplication({
       ? cloneThreadWorkspacePayload(handoff.payload)
       : null;
 
-  if (!capturedWorkspacePayload) {
+  if (!snapshotWorkspacePayload) {
     return {
       apply: async () => undefined,
       seededWorkspaceState: null,
@@ -187,7 +187,7 @@ export function createFirstThreadWorkspaceHandoffApplication({
   }
 
   const seededWorkspaceState = threadWorkspaceStateWithSchemaVersion(
-    capturedWorkspacePayload,
+    snapshotWorkspacePayload,
   );
   const threadWithSeededWorkspaceState = {
     ...thread,
@@ -197,7 +197,7 @@ export function createFirstThreadWorkspaceHandoffApplication({
   return {
     apply: async () => {
       const persistedWorkspaceState = await persistWorkspaceState(
-        cloneThreadWorkspacePayload(capturedWorkspacePayload),
+        cloneThreadWorkspacePayload(snapshotWorkspacePayload),
       );
       patchInitialWorkspaceCache({
         apiUrl,

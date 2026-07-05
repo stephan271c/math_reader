@@ -29,10 +29,6 @@ export type ChatRunStreamOwnership = ChatRunResultOwnership & {
   signal: AbortSignal;
 };
 
-export type ActiveChatRunStreamOwnership = ChatRunStreamOwnership & {
-  run: ActiveThreadChatRun;
-};
-
 export type ChatRunReleaseReason =
   | "abort"
   | "failure"
@@ -41,25 +37,36 @@ export type ChatRunReleaseReason =
   | "supersede"
   | "user-stop";
 
-export type ActiveThreadChatRun = Readonly<{
-  blocksSameThreadSubmit: boolean;
-  controller: AbortController;
-  error: Error | null;
-  humanMessageId: string | null;
-  id: ChatRunId;
-  lifecycle: ChatRunLifecycle;
-  onFailureDismissed?: () => void;
-  onRelease?: (reason: ChatRunReleaseReason) => void;
-  onUserStop?: () => void;
+export type ChatRunAdmission = Readonly<{
+  assistantMessageId?: string;
+  humanMessageId?: string;
+  runId: ChatRunId;
   scope: ThreadChatRunScope;
 }>;
 
-export type StartChatRunOptions = Pick<
-  ActiveThreadChatRun,
-  "onFailureDismissed" | "onRelease" | "onUserStop"
-> & {
+export type VisibleChatRunState = Readonly<{
+  assistantMessageId?: string;
+  blocksSameThreadSubmit: boolean;
+  error: Error | null;
+  humanMessageId?: string;
+  lifecycle: ChatRunLifecycle;
+  runId: ChatRunId;
+  scope: ThreadChatRunScope;
+}>;
+
+export type ChatRunRetirement = Readonly<
+  Omit<VisibleChatRunState, "blocksSameThreadSubmit" | "error"> & {
+    lifecycle: "retired";
+  }
+>;
+
+export type StartChatRunOptions = {
+  assistantMessageId?: string | null;
   blocksSameThreadSubmit?: boolean;
   humanMessageId?: string | null;
+  onFailureDismissed?: () => void;
+  onRelease?: (reason: ChatRunReleaseReason) => void;
+  onUserStop?: () => void;
 };
 
 export type AbortChatRunOptions = {

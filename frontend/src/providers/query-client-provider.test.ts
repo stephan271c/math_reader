@@ -180,6 +180,40 @@ test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () 
   );
 });
 
+test("seedInitialWorkspaceQueryData ignores selected-shaped data under a non-canonical profile", () => {
+  const queryClient = new QueryClient();
+  const otherProfileKey = queryKeys.projectThreadsInfinite(
+    DEFAULT_API_URL,
+    "project-1",
+    "nonCanonicalSelectedShape",
+  );
+  const otherProfileData = selectedProjectThreadHistoryInfiniteData([
+    threadFixture("thread-other-profile", "project-1"),
+  ]);
+  const seededThreads = [threadFixture("thread-selected", "project-1")];
+
+  queryClient.setQueryData(otherProfileKey, otherProfileData);
+
+  seedInitialWorkspaceQueryData(
+    queryClient,
+    initialWorkspaceData({ threads: undefined }),
+  );
+
+  assert.equal(queryClient.getQueryData(initialThreadHistoryKey()), undefined);
+  assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
+
+  seedInitialWorkspaceQueryData(
+    queryClient,
+    initialWorkspaceData({ threads: seededThreads }),
+  );
+
+  assert.deepEqual(
+    queryClient.getQueryData(initialThreadHistoryKey()),
+    selectedProjectThreadHistoryInfiniteData(seededThreads),
+  );
+  assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
+});
+
 test("initialWorkspaceSeedKey distinguishes same-count payloads with different ids", () => {
   const first = initialWorkspaceData();
   const second = initialWorkspaceData({

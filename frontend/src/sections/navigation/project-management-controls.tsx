@@ -139,6 +139,11 @@ export function RenameProjectInlineForm({
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
       return;
     }
+    const nextFocus =
+      event.relatedTarget instanceof Element ? event.relatedTarget : null;
+    if (nextFocus?.closest("[data-project-action-menu]")) {
+      return;
+    }
     submitOrCancel();
   };
 

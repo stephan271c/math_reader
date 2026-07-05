@@ -23,7 +23,7 @@ import {
 } from "@/sections/chat/run/chat-stream-runner";
 import {
   sameChatRunScope,
-  type ActiveChatRunStreamOwnership,
+  type ChatRunAdmission,
   type ChatRunStreamOwnership,
   type ChatRunScope,
   type ThreadChatRunScope,
@@ -88,11 +88,11 @@ export function useChatActions({
   >(new Map());
   const {
     abortRun,
+    admitThreadRun,
     createRunResultOwnership,
     createRunStreamOwnership,
     failRun,
     finishRun,
-    startThreadRun,
     visibleRunForScope,
   } = useChatRunRegistry();
   const { createAnchorForSubmittedMessage } = useChatAnchorActions();
@@ -144,8 +144,9 @@ export function useChatActions({
 
   const runVisibleStream = useCallback(
     async (options: {
+      admission: ChatRunAdmission;
       context: ChatRunContext;
-      ownership: ActiveChatRunStreamOwnership;
+      ownership: ChatRunStreamOwnership;
       request: ChatStreamRequest;
       rollbackMessages?: Message[];
     }) => {
@@ -154,9 +155,9 @@ export function useChatActions({
         return streamError;
       }
       if (streamError === null) {
-        finishRun(options.ownership.run);
+        finishRun(options.admission);
       } else {
-        failRun(options.ownership.run, streamError);
+        failRun(options.admission, streamError);
       }
       return streamError;
     },
@@ -164,6 +165,7 @@ export function useChatActions({
   );
 
   const firstThreadSubmit = useFirstThreadSubmit({
+    admitThreadRun,
     apiUrl,
     captureWorkspaceHandoff,
     createAnchorForSubmittedMessage,
@@ -176,7 +178,6 @@ export function useChatActions({
     queryClient,
     requestThreadNavigation: requestThreadNavigationSafely,
     runStream,
-    startThreadRun,
     visibleScope: routeScope,
     visibleScopeRef: routeScopeRef,
   });
@@ -185,11 +186,11 @@ export function useChatActions({
     detachVisibleFirstThreadSurface,
     stopFirstThreadAttempt,
     submitFirstThread,
-    visibleDurableFirstThreadAttachment,
+    visibleDurableFirstThreadDisplayAttachment,
     visibleFirstThreadDraft,
   } = firstThreadSubmit;
   const displayThreadId =
-    threadId ?? visibleDurableFirstThreadAttachment?.threadId ?? null;
+    threadId ?? visibleDurableFirstThreadDisplayAttachment?.threadId ?? null;
   const displayScope = useMemo<ChatRunScope>(
     () => ({ apiUrl, projectId, threadId: displayThreadId }),
     [apiUrl, displayThreadId, projectId],
@@ -260,7 +261,7 @@ export function useChatActions({
     }
 
     if (visibleRun) {
-      abortRun(visibleRun, { userStop: true });
+      abortRun(visibleRun.runId, { userStop: true });
       return;
     }
 
@@ -298,14 +299,14 @@ export function useChatActions({
           projectId,
           threadId: concreteThreadId,
         };
-        const run = startThreadRun(runScope, {
+        const admission = admitThreadRun(runScope, {
           humanMessageId: submitPlan.humanMessage.id,
           onUserStop: () => {
             onRestoreSubmittedText?.(submitPlan.trimmedMessage);
           },
         });
-        const streamOwnership = createRunStreamOwnership(run);
-        const anchorOwnership = createRunResultOwnership(run);
+        const streamOwnership = createRunStreamOwnership(admission);
+        const anchorOwnership = createRunResultOwnership(admission);
         patchThreadMessages(
           queryClient,
           apiUrl,
@@ -327,6 +328,7 @@ export function useChatActions({
           });
         }
         void runVisibleStream({
+          admission,
           context,
           ownership: streamOwnership,
           request: (nextContext, signal) =>
@@ -359,7 +361,7 @@ export function useChatActions({
       projectId,
       queryClient,
       runVisibleStream,
-      startThreadRun,
+      admitThreadRun,
       submitFirstThread,
       visibleRun,
     ],
@@ -376,8 +378,10 @@ export function useChatActions({
         threadId: concreteThreadId,
       };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
-      const run = startThreadRun(runScope);
-      const ownership = createRunStreamOwnership(run);
+      const admission = admitThreadRun(runScope, {
+        assistantMessageId,
+      });
+      const ownership = createRunStreamOwnership(admission);
       setThreadMessages(
         queryClient,
         apiUrl,
@@ -385,6 +389,7 @@ export function useChatActions({
         rerunPlan.nextMessages,
       );
       void runVisibleStream({
+        admission,
         context,
         ownership,
         request: (nextContext, signal) =>
@@ -407,7 +412,7 @@ export function useChatActions({
       projectId,
       queryClient,
       runVisibleStream,
-      startThreadRun,
+      admitThreadRun,
     ],
   );
 
@@ -422,8 +427,10 @@ export function useChatActions({
         projectId,
         threadId: concreteThreadId,
       };
-      const run = startThreadRun(runScope);
-      const ownership = createRunStreamOwnership(run);
+      const admission = admitThreadRun(runScope, {
+        humanMessageId,
+      });
+      const ownership = createRunStreamOwnership(admission);
       setThreadMessages(
         queryClient,
         apiUrl,
@@ -431,6 +438,7 @@ export function useChatActions({
         editPlan.nextMessages,
       );
       void runVisibleStream({
+        admission,
         context,
         ownership,
         request: (nextContext, signal) =>
@@ -454,7 +462,7 @@ export function useChatActions({
       projectId,
       queryClient,
       runVisibleStream,
-      startThreadRun,
+      admitThreadRun,
     ],
   );
 
