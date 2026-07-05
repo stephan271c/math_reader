@@ -35,7 +35,6 @@ import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
 const STREAM_STALL_MS = 500;
@@ -56,8 +55,11 @@ export function ChatPanel({
     projectDocuments,
     threadId,
   } = useWorkspaceScope();
-  const { setThreadId } = useWorkspaceRouteState();
-  const { startNewChatFromHeader } = useWorkspaceNavigation();
+  const {
+    clearThreadForCurrentProject,
+    selectProjectThread,
+    startNewChatFromHeader,
+  } = useWorkspaceNavigation();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -73,12 +75,22 @@ export function ChatPanel({
 
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerHighlights();
+  const requestThreadNavigation = useCallback(
+    (nextThreadId: string | null) => {
+      if (nextThreadId) {
+        selectProjectThread(projectId, nextThreadId);
+      } else {
+        void clearThreadForCurrentProject();
+      }
+    },
+    [clearThreadForCurrentProject, projectId, selectProjectThread],
+  );
   const chatActions = useChatActions({
     apiUrl,
     captureWorkspaceState,
     onRestoreSubmittedText: setInput,
     projectId,
-    setThreadId,
+    requestThreadNavigation,
     threadId: threadId ?? null,
   });
   const messages = chatActions.messages;

@@ -53,10 +53,9 @@ test("createProject composes mutation cache updates with optional route selectio
       harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
       [createdProject, projectOne],
     );
-    assert.deepEqual(harness.routeUpdates.at(-1), {
-      documentIds: null,
-      projectId: "project-created",
-      threadId: null,
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, "project-created");
+      assert.equal(harness.routeState.threadId, null);
     });
   } finally {
     globalThis.fetch = originalFetch;
@@ -103,7 +102,7 @@ test("createProject can preserve no-thread draft workspace by skipping route sel
       harness.queryClient.getQueryData(queryKeys.projects(apiUrl)),
       [createdProject, projectOne],
     );
-    assert.deepEqual(harness.routeUpdates, []);
+    assert.equal(harness.routeState.projectId, "project-1");
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -112,10 +111,15 @@ test("createProject can preserve no-thread draft workspace by skipping route sel
 
 test("selectProjectForNewThread preserves document route params by omission", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
   const harness = renderProjectActionsHarness({
     activeProjectId: "project-1",
-    apiUrl: "http://api.test",
+    apiUrl,
   });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectFixture("project-1"),
+    projectFixture("project-2"),
+  ]);
 
   try {
     await waitFor(() => {
@@ -126,12 +130,10 @@ test("selectProjectForNewThread preserves document route params by omission", as
       await harness.controls.selectProjectForNewThread("project-2");
     });
 
-    assert.deepEqual(harness.routeUpdates, [
-      {
-        projectId: "project-2",
-        threadId: null,
-      },
-    ]);
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, "project-2");
+      assert.equal(harness.routeState.threadId, null);
+    });
     assert.equal(
       useWorkspaceStateStore.getState().activeProjectId,
       "project-2",
@@ -143,10 +145,15 @@ test("selectProjectForNewThread preserves document route params by omission", as
 
 test("selectProjectThread writes project and thread in one route update", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
   const harness = renderProjectActionsHarness({
     activeProjectId: "project-1",
-    apiUrl: "http://api.test",
+    apiUrl,
   });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectFixture("project-1"),
+    projectFixture("project-2"),
+  ]);
 
   try {
     await waitFor(() => {
@@ -157,12 +164,10 @@ test("selectProjectThread writes project and thread in one route update", async 
       await harness.controls.selectProjectThread("project-2", "thread-2");
     });
 
-    assert.deepEqual(harness.routeUpdates, [
-      {
-        projectId: "project-2",
-        threadId: "thread-2",
-      },
-    ]);
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, "project-2");
+      assert.equal(harness.routeState.threadId, "thread-2");
+    });
     assert.equal(
       useWorkspaceStateStore.getState().activeProjectId,
       "project-2",
@@ -237,13 +242,11 @@ test("ensureProjectByName composes creation with the stale route guard", async (
       harness.queryClient.getQueryData(queryKeys.projects(apiUrlB)),
       [projectB],
     );
+    assert.notEqual(harness.routeState.projectId, "project-created");
     assert.equal(
-      harness.routeUpdates.some(
-        (routeState) => routeState.projectId === "project-created",
-      ),
-      false,
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-b",
     );
-    assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
@@ -259,26 +262,17 @@ test("deleteProject removes visible project state and persists fallback workspac
   const projectAThreadsKey = queryKeys.projectThreads(apiUrl, "project-a");
   const projectBDocumentsKey = queryKeys.projectDocuments(apiUrl, "project-b");
   const projectBThreadsKey = queryKeys.projectThreads(apiUrl, "project-b");
-  const routeWrite = createDeferred<void>();
-  let harness!: ReturnType<typeof renderProjectActionsHarness>;
-  harness = renderProjectActionsHarness(
-    {
-      activeProjectId: "project-a",
-      apiUrl,
-    },
-    {
-      onRouteUpdate: async () => {
-        await routeWrite.promise;
-      },
-    },
-  );
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-a",
+    apiUrl,
+  });
   harness.queryClient.setQueryData(projectsKey, [projectA, projectB]);
   harness.queryClient.setQueryData(projectADocumentsKey, [
-    { id: "document-a" },
+    { id: "document-a", status: "indexed" },
   ]);
   harness.queryClient.setQueryData(projectAThreadsKey, [{ id: "thread-a" }]);
   harness.queryClient.setQueryData(projectBDocumentsKey, [
-    { id: "document-b" },
+    { id: "document-b", status: "indexed" },
   ]);
   harness.queryClient.setQueryData(projectBThreadsKey, [{ id: "thread-b" }]);
   useWorkspaceStateStore.setState({
@@ -319,23 +313,8 @@ test("deleteProject removes visible project state and persists fallback workspac
       assert.ok(harness.controls);
     });
 
-    let deleteRequest: Promise<void> | undefined;
     await act(async () => {
-      deleteRequest = harness.controls.deleteProject("project-a");
-    });
-    await waitFor(() => {
-      assert.equal(harness.routeUpdates.length, 1);
-    });
-
-    harness.rerenderActions({
-      activeProjectId: "project-b",
-      apiUrl,
-    });
-
-    await act(async () => {
-      routeWrite.resolve();
-      assert.ok(deleteRequest);
-      await deleteRequest;
+      await harness.controls.deleteProject("project-a");
     });
 
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [projectB]);
@@ -348,15 +327,14 @@ test("deleteProject removes visible project state and persists fallback workspac
       undefined,
     );
     assert.deepEqual(harness.queryClient.getQueryData(projectBDocumentsKey), [
-      { id: "document-b" },
+      { id: "document-b", status: "indexed" },
     ]);
     assert.deepEqual(harness.queryClient.getQueryData(projectBThreadsKey), [
       { id: "thread-b" },
     ]);
-    assert.deepEqual(harness.routeUpdates.at(-1), {
-      documentIds: null,
-      projectId: "project-b",
-      threadId: null,
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, "project-b");
+      assert.equal(harness.routeState.threadId, null);
     });
     assert.equal(
       useWorkspaceStateStore.getState().projects["project-a"],
@@ -382,22 +360,10 @@ test("deleteProject clears visible project and durable preference when deleting 
   const apiUrl = "http://api.test";
   const projectA = projectFixture("project-a");
   const projectsKey = queryKeys.projects(apiUrl);
-  let harness!: ReturnType<typeof renderProjectActionsHarness>;
-  harness = renderProjectActionsHarness(
-    {
-      activeProjectId: "project-a",
-      apiUrl,
-    },
-    {
-      onRouteUpdate: () => {
-        harness.rerenderActions({
-          activeProjectId: "",
-          apiUrl,
-          projectId: "",
-        });
-      },
-    },
-  );
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-a",
+    apiUrl,
+  });
   harness.queryClient.setQueryData(projectsKey, [projectA]);
   useWorkspaceStateStore.setState({
     activeProjectId: "project-a",
@@ -436,10 +402,9 @@ test("deleteProject clears visible project and durable preference when deleting 
     });
 
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), []);
-    assert.deepEqual(harness.routeUpdates.at(-1), {
-      documentIds: null,
-      projectId: null,
-      threadId: null,
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, "");
+      assert.equal(harness.routeState.threadId, null);
     });
     assert.equal(
       useWorkspaceStateStore.getState().projects["project-a"],

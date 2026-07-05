@@ -12,13 +12,13 @@ import type {
 import { logApiError } from "@/lib/frontend-logger";
 import {
   createThreadWorkspacePayloadFromViewerState,
-  isThreadWorkspaceStatePendingPersistence,
   sameThreadWorkspaceState,
   threadWorkspaceReadToProjectWorkspace,
   threadWorkspaceUpdateFromRead,
 } from "@/lib/thread-workspace-state";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
 import { useProjectDocumentHydration } from "./use-project-document-hydration";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
 import { useWorkspacePersistence } from "./use-workspace-persistence";
@@ -39,7 +39,10 @@ interface UsePdfWorkspaceSyncOptions {
   projectDocumentsReadyForWorkspaceSync: boolean;
   projectId: string;
   selectedDocumentIds: string[];
-  setSelectedDocumentIds: (documentIds: string[]) => void;
+  setSelectedDocumentIds: (input: {
+    documentIds: string[];
+    visibleScope: VisibleWorkspaceScope;
+  }) => void | Promise<void>;
   threadId: string | null;
   threadWorkspace: ChatThreadWorkspaceStateForApi | null;
   threadWorkspaceLoaded: boolean;
@@ -164,12 +167,7 @@ export function usePdfWorkspaceSync({
     () =>
       canSkipThreadHydration &&
       threadWorkspacePayload &&
-      threadId &&
-      !isThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        state: threadWorkspace,
-        threadId,
-      })
+      threadId
         ? {
             payload: threadWorkspacePayload,
             scopeKey: hydrationScopeKey,
@@ -177,12 +175,22 @@ export function usePdfWorkspaceSync({
         : null,
     [
       canSkipThreadHydration,
-      apiUrl,
       hydrationScopeKey,
       threadId,
-      threadWorkspace,
       threadWorkspacePayload,
     ],
+  );
+  const setSelectedDocumentIdsForVisibleScope = useCallback(
+    (documentIds: string[]) =>
+      setSelectedDocumentIds({
+        documentIds,
+        visibleScope: {
+          apiUrl,
+          projectId,
+          threadId,
+        },
+      }),
+    [apiUrl, projectId, setSelectedDocumentIds, threadId],
   );
   const handleThreadWorkspacePatchError = useCallback(
     async ({
@@ -279,7 +287,7 @@ export function usePdfWorkspaceSync({
   useSelectedDocumentIdsSync({
     isWorkspaceHydrated: isWorkspaceHydrated && !threadId,
     selectedDocumentIds,
-    setSelectedDocumentIds,
+    setSelectedDocumentIds: setSelectedDocumentIdsForVisibleScope,
     viewerIdentity,
     viewerState,
   });

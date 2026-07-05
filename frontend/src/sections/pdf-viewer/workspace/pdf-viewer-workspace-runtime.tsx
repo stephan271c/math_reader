@@ -1,10 +1,9 @@
 "use client";
 
-import { useCallback } from "react";
-
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
 export function PdfViewerWorkspaceRuntime() {
@@ -12,22 +11,16 @@ export function PdfViewerWorkspaceRuntime() {
     apiUrl,
     activeProjectId: projectId,
     documentIds: selectedDocumentIds,
-    documentRouteInput,
     hasDocumentIdsQuery,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
     selectedThreadWorkspace,
     threadId,
   } = useWorkspaceScope();
-  const { setDocumentIds } = documentRouteInput;
+  const { setSelectedDocumentIds: setRouteDocumentIds } =
+    useWorkspaceNavigation();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();
-  const setSelectedDocumentIds = useCallback(
-    (nextDocumentIds: string[]) => {
-      void setDocumentIds(nextDocumentIds);
-    },
-    [setDocumentIds],
-  );
   usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
@@ -41,7 +34,7 @@ export function PdfViewerWorkspaceRuntime() {
     projectDocumentsReadyForWorkspaceSync,
     projectId,
     selectedDocumentIds,
-    setSelectedDocumentIds,
+    setSelectedDocumentIds: setRouteDocumentIds,
     threadId: threadId ?? null,
     threadWorkspace: selectedThreadWorkspace.workspaceState,
     threadWorkspaceLoaded: selectedThreadWorkspace.loaded,

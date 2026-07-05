@@ -27,19 +27,12 @@ export function ProjectFolderSidebar() {
     activeProjectId,
     apiUrl,
     loading,
-    navigationInputs,
     projects,
-    requestedProjectId,
     threadId,
   } = useWorkspaceScope();
   const { selectProjectThread, startNewThreadInProject } =
     useWorkspaceNavigation();
-  const projectActions = useProjectActions({
-    activeProjectId,
-    apiUrl,
-    projectId: requestedProjectId,
-    setProjectScopedRouteState: navigationInputs.setProjectScopedRouteState,
-  });
+  const projectActions = useProjectActions();
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(
     () => new Set(),
   );

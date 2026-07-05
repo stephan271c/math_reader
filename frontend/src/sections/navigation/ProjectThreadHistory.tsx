@@ -3,9 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { threadPreview } from "@/sections/navigation/thread-preview";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
 import {
@@ -39,7 +39,7 @@ export function ProjectThreadHistory({
     useState<PendingThreadDelete | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const loadMoreMarkerRef = useRef<HTMLDivElement>(null);
-  const { setThreadId } = useWorkspaceRouteState();
+  const { clearThreadForDeletedThread } = useWorkspaceNavigation();
   const {
     hasMore,
     isLoadingInitial,
@@ -52,7 +52,7 @@ export function ProjectThreadHistory({
   );
   const { deleteThread, deletingThreadId } = useThreadDelete({
     apiUrl,
-    clearActiveThreadId: () => setThreadId(null),
+    clearActiveThreadId: clearThreadForDeletedThread,
     projectId,
     threadId: activeThreadId,
   });

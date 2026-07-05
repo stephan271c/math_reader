@@ -26,17 +26,21 @@ import {
   PdfViewerHighlightContext,
   type PdfViewerHighlightContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { useActiveProject } from "@/hooks/use-active-project";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import {
   useChatActions,
   type ChatActions,
 } from "@/sections/chat/run/use-chat-actions";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
-import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import {
+  WorkspaceScopeProvider,
+  useWorkspaceScope,
+} from "@/sections/workspace/workspace-scope";
+import {
+  WorkspaceNavigationProvider,
+  useWorkspaceNavigation,
+} from "@/sections/workspace/workspace-navigation";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 
@@ -411,18 +415,7 @@ function ProjectProbe({
 }: {
   onControls: (controls: ProjectControls) => void;
 }) {
-  const {
-    activeProjectId,
-    apiUrl,
-    requestedProjectId,
-    setProjectScopedRouteState,
-  } = useActiveProject();
-  const projectActions = useProjectActions({
-    activeProjectId,
-    apiUrl,
-    projectId: requestedProjectId,
-    setProjectScopedRouteState,
-  });
+  const projectActions = useProjectActions();
 
   useEffect(() => {
     onControls({
@@ -470,21 +463,33 @@ function ChatActionsProbe({
   onRestoreSubmittedText?: (text: string) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
-  const { activeProjectId, apiUrl } = useActiveProject();
-  const { setThreadId, threadId } = useWorkspaceRouteState();
-  const setChatThreadId = useCallback(
-    (nextThreadId: string | null) =>
-      onThreadNavigation
-        ? onThreadNavigation(nextThreadId, setThreadId)
-        : setThreadId(nextThreadId),
-    [onThreadNavigation, setThreadId],
+  const { activeProjectId, apiUrl, threadId } = useWorkspaceScope();
+  const { clearThreadForCurrentProject, selectProjectThread } =
+    useWorkspaceNavigation();
+  const commitThreadNavigation = useCallback(
+    async (nextThreadId: string | null) => {
+      if (nextThreadId) {
+        selectProjectThread(activeProjectId, nextThreadId);
+      } else {
+        await clearThreadForCurrentProject();
+      }
+    },
+    [activeProjectId, clearThreadForCurrentProject, selectProjectThread],
+  );
+  const requestThreadNavigation = useCallback(
+    (nextThreadId: string | null) => {
+      void (onThreadNavigation
+        ? onThreadNavigation(nextThreadId, commitThreadNavigation)
+        : commitThreadNavigation(nextThreadId));
+    },
+    [commitThreadNavigation, onThreadNavigation],
   );
   const chatActions = useChatActions({
     apiUrl,
     captureWorkspaceState,
     onRestoreSubmittedText,
     projectId: activeProjectId,
-    setThreadId: setChatThreadId,
+    requestThreadNavigation,
     threadId,
   });
 
@@ -562,7 +567,6 @@ export function ChatRuntimeTestHarness({
         createElement(
           VisibleRuntimeFragment,
           null,
-          createElement(ProjectWorkspaceSyncProbe),
           createElement(
             WorkspaceScopeProvider,
             null,
@@ -594,11 +598,6 @@ export function ChatRuntimeTestHarness({
     },
     searchParams,
   });
-}
-
-function ProjectWorkspaceSyncProbe() {
-  useProjectWorkspaceSync();
-  return null;
 }
 
 export function createQueryClient(

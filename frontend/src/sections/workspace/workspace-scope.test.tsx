@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   createElement,
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -13,7 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -35,6 +36,11 @@ import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
 import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
+import {
+  WorkspaceNavigationProvider,
+  useWorkspaceNavigation,
+  type VisibleWorkspaceScope,
+} from "./workspace-navigation";
 
 type NuqsAdapterProps = Omit<
   ComponentProps<typeof NuqsTestingAdapter>,
@@ -179,7 +185,15 @@ function WorkspaceScopeHarness({
       createElement(
         SearchParamsContext.Provider,
         { value: searchParams },
-        createElement(WorkspaceScopeProvider, null, children),
+        createElement(
+          WorkspaceScopeProvider,
+          null,
+          createElement(
+            WorkspaceNavigationProvider,
+            { resetChatDraft: null },
+            children,
+          ),
+        ),
       ),
     ),
   );
@@ -323,6 +337,83 @@ function PdfWorkspaceScopeProbe({
   return null;
 }
 
+function DeferredPdfDocumentRouteSyncProbe({
+  onCaptureDocumentRouteWrite,
+  onSelectProjectThread,
+}: {
+  onCaptureDocumentRouteWrite: (write: () => Promise<void>) => void;
+  onSelectProjectThread: (
+    selectProjectThread: (projectId: string, threadId: string) => Promise<void>,
+  ) => void;
+}) {
+  const scope = useWorkspaceScope();
+  const navigation = useWorkspaceNavigation();
+  const viewerState = useMemo<ViewerState>(
+    () => ({
+      activeDocumentId: "doc-active",
+      openDocumentIds: ["doc-active"],
+      documents: {
+        "doc-active": createProjectViewerDocumentSnapshot({
+          error: null,
+          id: "doc-active",
+          name: "Active.pdf",
+          status: "loaded",
+        }),
+      },
+    }),
+    [],
+  );
+  const viewerIdentity = useMemo(
+    () =>
+      createViewerIdentityTestResolver({
+        getLocalUploadBackendDocumentIds: () => ({}),
+        getViewerState: () => viewerState,
+      }),
+    [viewerState],
+  );
+  const setSelectedDocumentIds = useCallback(
+    (input: {
+      documentIds: string[];
+      visibleScope: VisibleWorkspaceScope;
+    }) => {
+      onCaptureDocumentRouteWrite(() =>
+        navigation.setSelectedDocumentIds(input),
+      );
+    },
+    [navigation, onCaptureDocumentRouteWrite],
+  );
+
+  useEffect(() => {
+    onSelectProjectThread(navigation.selectProjectThread);
+  }, [navigation.selectProjectThread, onSelectProjectThread]);
+
+  usePdfWorkspaceSync({
+    activateDocument: () => undefined,
+    apiUrl: scope.apiUrl,
+    closeDocument: async () => undefined,
+    currentPageByDocument: {},
+    hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
+    hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
+      scope.threadId ?? ""
+    }`,
+    isReady: true,
+    openDocument: async () => undefined,
+    projectDocuments: scope.projectDocuments,
+    projectDocumentsReadyForWorkspaceSync:
+      scope.projectDocumentsReadyForWorkspaceSync,
+    projectId: scope.activeProjectId,
+    selectedDocumentIds: scope.documentIds,
+    setSelectedDocumentIds,
+    threadId: scope.threadId,
+    threadWorkspace: scope.selectedThreadWorkspace.workspaceState,
+    threadWorkspaceLoaded: scope.selectedThreadWorkspace.loaded,
+    viewerIdentity,
+    viewerState,
+  });
+
+  return null;
+}
+
 test("workspace scope exposes project, document, and selected-thread load state", async (t) => {
   const data = initialData();
   const queryClient = createQueryClient(data);
@@ -367,6 +458,91 @@ test("workspace scope exposes project, document, and selected-thread load state"
     assert.equal(snapshot.selectedThreadWorkspaceLoaded, true);
     assert.equal(snapshot.selectedThreadWorkspaceOpenDocumentIds, null);
   });
+});
+
+test("stale PDF document sync cannot write document route after project/thread navigation", async (t) => {
+  const data = initialData();
+  const queryClient = createQueryClient(data);
+  let capturedDocumentRouteWrite: (() => Promise<void>) | null = null;
+  let selectProjectThread:
+    | ((projectId: string, threadId: string) => Promise<void>)
+    | null = null;
+  const urlUpdates: string[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-2"
+    ) {
+      return Response.json(threadFixture("thread-2", "project-2"));
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-2/documents"
+    ) {
+      return Response.json([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(DeferredPdfDocumentRouteSyncProbe, {
+        onCaptureDocumentRouteWrite: (write) => {
+          capturedDocumentRouteWrite ??= write;
+        },
+        onSelectProjectThread: (nextSelectProjectThread) => {
+          selectProjectThread = nextSelectProjectThread;
+        },
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.ok(capturedDocumentRouteWrite);
+    assert.ok(selectProjectThread);
+  });
+
+  const runSelectProjectThread = selectProjectThread;
+  const runCapturedDocumentRouteWrite = capturedDocumentRouteWrite;
+  assert.ok(runSelectProjectThread);
+  assert.ok(runCapturedDocumentRouteWrite);
+
+  await act(async () => {
+    await runSelectProjectThread("project-2", "thread-2");
+  });
+
+  await waitFor(() => {
+    const latestParams = new URLSearchParams(urlUpdates.at(-1));
+    assert.equal(latestParams.get("projectId"), "project-2");
+    assert.equal(latestParams.get("threadId"), "thread-2");
+    assert.equal(latestParams.get("documentIds"), null);
+  });
+  const navigationUpdateCount = urlUpdates.length;
+
+  await act(async () => {
+    await runCapturedDocumentRouteWrite();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  const latestParams = new URLSearchParams(urlUpdates.at(-1));
+  assert.equal(urlUpdates.length, navigationUpdateCount);
+  assert.equal(latestParams.get("projectId"), "project-2");
+  assert.equal(latestParams.get("threadId"), "thread-2");
+  assert.equal(latestParams.get("documentIds"), null);
 });
 
 test("cached selected-thread data waits for authoritative fetch before route normalization", async (t) => {

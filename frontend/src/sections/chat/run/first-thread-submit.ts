@@ -12,15 +12,11 @@ import {
 } from "@/lib/chat-api";
 import { setChatThreadDetailCache } from "@/hooks/use-server-state";
 import type { ChatRunContext } from "@/lib/chat-scope";
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
-import { queryKeys } from "@/lib/query-keys";
 import { invalidateProjectThreads } from "@/lib/thread-list-cache";
 import {
-  clearThreadWorkspaceStatePendingPersistence,
   cloneThreadWorkspacePayload,
-  markThreadWorkspaceStateAsPendingPersistence,
-  sameThreadWorkspaceState,
   threadWorkspaceStateWithSchemaVersion,
 } from "@/lib/thread-workspace-state";
 import type { SubmitAnchorPlan } from "@/sections/chat/run/chat-submit-anchor";
@@ -64,23 +60,12 @@ type FirstThreadRunOwner = {
   run: ActiveThreadChatRun;
 };
 
-type FirstThreadWorkspaceCacheOwnerReleaseOptions = {
-  clearPendingPersistence?: boolean;
-};
-
-type FirstThreadWorkspaceCacheOwner = {
-  release: (options?: FirstThreadWorkspaceCacheOwnerReleaseOptions) => void;
-  requestId: string;
-  scope: ThreadChatRunScope;
-};
-
 type FirstThreadLifecycle = {
   anchorOwner: FirstThreadAnchorOwner | null;
   createController: AbortController | null;
   currentRequestId: string | null;
   runOwner: FirstThreadRunOwner | null;
   submittedText: string | null;
-  workspaceCacheOwner: FirstThreadWorkspaceCacheOwner | null;
 };
 
 type CreateAnchorForSubmittedMessage = (input: {
@@ -148,7 +133,6 @@ export function useFirstThreadSubmit({
     currentRequestId: null,
     runOwner: null,
     submittedText: null,
-    workspaceCacheOwner: null,
   });
   const firstThreadRequestSequenceRef = useRef(0);
 
@@ -166,19 +150,6 @@ export function useFirstThreadSubmit({
       lifecycle.anchorOwner = null;
     }
   }, []);
-
-  const releaseFirstThreadWorkspaceCacheOwner = useCallback(
-    (requestId: string) => {
-      const lifecycle = firstThreadLifecycleRef.current;
-      if (lifecycle.workspaceCacheOwner?.requestId !== requestId) {
-        return;
-      }
-      const { release } = lifecycle.workspaceCacheOwner;
-      lifecycle.workspaceCacheOwner = null;
-      release({ clearPendingPersistence: true });
-    },
-    [],
-  );
 
   const clearFirstThreadRequest = useCallback(
     (
@@ -198,16 +169,13 @@ export function useFirstThreadSubmit({
       lifecycle.createController = null;
       lifecycle.submittedText = null;
       if (clearDraft) {
-        releaseFirstThreadWorkspaceCacheOwner(requestId);
-      }
-      if (clearDraft) {
         setFirstThreadDraft((currentDraft) =>
           currentDraft?.requestId === requestId ? null : currentDraft,
         );
       }
       return true;
     },
-    [releaseFirstThreadWorkspaceCacheOwner],
+    [],
   );
 
   const clearFirstThreadRunOwner = useCallback((requestId: string) => {
@@ -221,13 +189,8 @@ export function useFirstThreadSubmit({
     (requestId: string) => {
       clearFirstThreadRunOwner(requestId);
       clearFirstThreadAnchorOwner(requestId);
-      releaseFirstThreadWorkspaceCacheOwner(requestId);
     },
-    [
-      clearFirstThreadAnchorOwner,
-      clearFirstThreadRunOwner,
-      releaseFirstThreadWorkspaceCacheOwner,
-    ],
+    [clearFirstThreadAnchorOwner, clearFirstThreadRunOwner],
   );
 
   const releaseFirstThreadRunOwner = useCallback(
@@ -239,19 +202,6 @@ export function useFirstThreadSubmit({
       clearFirstThreadRunAndAnchorOwner(requestId);
     },
     [clearFirstThreadRunAndAnchorOwner, clearFirstThreadRunOwner],
-  );
-
-  const replaceFirstThreadWorkspaceCacheOwner = useCallback(
-    (owner: FirstThreadWorkspaceCacheOwner) => {
-      const lifecycle = firstThreadLifecycleRef.current;
-      const previousOwner = lifecycle.workspaceCacheOwner;
-      if (previousOwner) {
-        lifecycle.workspaceCacheOwner = null;
-        previousOwner.release({ clearPendingPersistence: true });
-      }
-      lifecycle.workspaceCacheOwner = owner;
-    },
-    [],
   );
 
   const dismissFailedFirstThreadRun = useCallback(
@@ -285,94 +235,6 @@ export function useFirstThreadSubmit({
     [],
   );
 
-  const preserveCreatedThreadWorkspaceCacheUntilSelectedThreadRefetch =
-    useCallback(
-      ({
-        requestId,
-        thread,
-      }: {
-        requestId: string;
-        thread: ChatThread;
-      }): FirstThreadWorkspaceCacheOwner => {
-        const queryKey = queryKeys.chatThread(apiUrl, thread.id);
-        let released = false;
-        let unsubscribe: () => void = () => undefined;
-
-        const release = ({
-          clearPendingPersistence = false,
-        }: FirstThreadWorkspaceCacheOwnerReleaseOptions = {}) => {
-          if (clearPendingPersistence) {
-            clearThreadWorkspaceStatePendingPersistence({
-              apiUrl,
-              threadId: thread.id,
-            });
-          }
-          if (released) {
-            return;
-          }
-          released = true;
-          unsubscribe();
-        };
-
-        unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-          if (released || event.type !== "updated") {
-            return;
-          }
-          if (event.action.type !== "success" || event.action.manual === true) {
-            return;
-          }
-          const updatedKey = event.query.queryKey;
-          if (
-            !Array.isArray(updatedKey) ||
-            updatedKey.length !== queryKey.length ||
-            updatedKey.some((value, index) => value !== queryKey[index])
-          ) {
-            return;
-          }
-
-          const visibleScope = visibleScopeRef.current;
-          if (
-            visibleScope.apiUrl !== apiUrl ||
-            visibleScope.projectId !== projectId
-          ) {
-            release();
-            return;
-          }
-          if (visibleScope.threadId === null) {
-            return;
-          }
-          if (visibleScope.threadId !== thread.id) {
-            release();
-            return;
-          }
-
-          const currentThread = queryClient.getQueryData<ChatThread>(queryKey);
-          if (
-            currentThread &&
-            sameThreadWorkspaceState(
-              currentThread.workspaceState,
-              thread.workspaceState,
-            )
-          ) {
-            release();
-            return;
-          }
-          release();
-          setChatThreadDetailCache(queryClient, apiUrl, {
-            ...(currentThread ?? thread),
-            workspaceState: thread.workspaceState,
-          });
-        });
-
-        return {
-          release,
-          requestId,
-          scope: { apiUrl, projectId, threadId: thread.id },
-        };
-      },
-      [apiUrl, projectId, queryClient, visibleScopeRef],
-    );
-
   const cleanupFirstThreadScope = useCallback(
     ({ cleanupScope }: { cleanupScope: ChatRunScope }) => {
       const currentDraft = firstThreadDraftRef.current;
@@ -384,21 +246,6 @@ export function useFirstThreadSubmit({
         !sameChatRunScope(firstThreadAnchorOwner.scope, visibleScopeRef.current)
       ) {
         clearFirstThreadAnchorOwner(firstThreadAnchorOwner.requestId);
-      }
-
-      const firstThreadWorkspaceCacheOwner =
-        firstThreadLifecycleRef.current.workspaceCacheOwner;
-      if (
-        firstThreadWorkspaceCacheOwner &&
-        sameChatRunScope(firstThreadWorkspaceCacheOwner.scope, cleanupScope) &&
-        !sameChatRunScope(
-          firstThreadWorkspaceCacheOwner.scope,
-          visibleScopeRef.current,
-        )
-      ) {
-        releaseFirstThreadWorkspaceCacheOwner(
-          firstThreadWorkspaceCacheOwner.requestId,
-        );
       }
 
       if (
@@ -461,7 +308,6 @@ export function useFirstThreadSubmit({
       clearFirstThreadAnchorOwner,
       clearFirstThreadRequest,
       firstThreadDraftRef,
-      releaseFirstThreadWorkspaceCacheOwner,
       visibleScopeRef,
     ],
   );
@@ -627,30 +473,15 @@ export function useFirstThreadSubmit({
             firstThreadLifecycleRef.current.createController = null;
           }
 
-          let threadForDetailCache = thread;
-          let pendingWorkspaceThreadId: string | null = null;
-          const clearPendingCapturedWorkspace = () => {
-            if (!pendingWorkspaceThreadId) {
-              return;
-            }
-            clearThreadWorkspaceStatePendingPersistence({
-              apiUrl,
-              threadId: pendingWorkspaceThreadId,
-            });
-            pendingWorkspaceThreadId = null;
-          };
-          if (capturedWorkspacePayload) {
-            pendingWorkspaceThreadId = thread.id;
-            threadForDetailCache = {
-              ...threadForDetailCache,
-              workspaceState: markThreadWorkspaceStateAsPendingPersistence({
-                apiUrl,
-                state: threadWorkspaceStateWithSchemaVersion(
+          let threadForDetailCache = capturedWorkspacePayload
+            ? {
+                ...thread,
+                workspaceState: threadWorkspaceStateWithSchemaVersion(
                   capturedWorkspacePayload,
                 ),
-                threadId: thread.id,
-              }),
-            };
+              }
+            : thread;
+          if (capturedWorkspacePayload) {
             try {
               const persistedWorkspaceState =
                 await updateChatThreadWorkspaceStateForApi(
@@ -659,7 +490,6 @@ export function useFirstThreadSubmit({
                   capturedWorkspacePayload,
                   createController.signal,
                 );
-              clearPendingCapturedWorkspace();
               if (
                 firstThreadLifecycleRef.current.currentRequestId !==
                   requestId ||
@@ -674,7 +504,6 @@ export function useFirstThreadSubmit({
               };
             } catch (error) {
               if (createController.signal.aborted) {
-                clearPendingCapturedWorkspace();
                 return;
               }
               logApiError("Failed to persist initial thread workspace", error);
@@ -683,7 +512,6 @@ export function useFirstThreadSubmit({
               firstThreadLifecycleRef.current.currentRequestId !== requestId ||
               !sameChatRunScope(visibleScopeRef.current, runScope)
             ) {
-              clearPendingCapturedWorkspace();
               return;
             }
           }
@@ -743,14 +571,6 @@ export function useFirstThreadSubmit({
             threadScope,
           );
 
-          if (capturedWorkspacePayload) {
-            replaceFirstThreadWorkspaceCacheOwner(
-              preserveCreatedThreadWorkspaceCacheUntilSelectedThreadRefetch({
-                requestId,
-                thread: threadForDetailCache,
-              }),
-            );
-          }
           requestThreadNavigation(thread.id);
           if (
             submitAnchor &&
@@ -826,12 +646,10 @@ export function useFirstThreadSubmit({
       queryClient,
       requestThreadNavigation,
       releaseFirstThreadRunOwner,
-      replaceFirstThreadWorkspaceCacheOwner,
       runStream,
       startRun,
       supersedeFirstThreadAttempt,
       visibleScopeRef,
-      preserveCreatedThreadWorkspaceCacheUntilSelectedThreadRefetch,
     ],
   );
 

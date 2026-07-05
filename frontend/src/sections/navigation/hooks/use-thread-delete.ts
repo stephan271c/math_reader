@@ -19,7 +19,11 @@ type ThreadDeleteRouteScope = {
 
 interface UseThreadDeleteOptions {
   apiUrl: string;
-  clearActiveThreadId: () => Promise<unknown> | unknown;
+  clearActiveThreadId: (input: {
+    apiUrl: string;
+    projectId: string;
+    threadId: string;
+  }) => Promise<unknown> | unknown;
   projectId: string;
   threadId: string | null;
 }
@@ -67,7 +71,11 @@ export function useThreadDelete({
           ) {
             return;
           }
-          await clearActiveThreadId();
+          await clearActiveThreadId({
+            apiUrl: request.apiUrl,
+            projectId: request.projectId,
+            threadId: request.threadId,
+          });
         },
         getCurrentThreadId: () => latestRouteScopeRef.current.threadId,
         queryClient,

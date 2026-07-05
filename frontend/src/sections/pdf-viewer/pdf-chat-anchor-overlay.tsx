@@ -9,7 +9,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
@@ -17,7 +17,7 @@ import { useChatAnchorPositions } from "./use-chat-anchor-positions";
 const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 
 export function ChatAnchorOverlay() {
-  const { apiUrl } = useWorkspaceRouteState();
+  const { apiUrl } = useWorkspaceScope();
   const { selectThreadById } = useWorkspaceNavigation();
   const {
     activeViewerDocumentId,

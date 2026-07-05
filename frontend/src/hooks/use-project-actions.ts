@@ -5,19 +5,8 @@ import { useCallback, useMemo } from "react";
 import type { ProjectRead } from "@/lib/backend-api";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProjectMutations } from "@/hooks/use-project-mutations";
-import { useProjectRouteActions } from "@/hooks/use-project-route-actions";
-import type { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-
-type SetProjectScopedRouteState = ReturnType<
-  typeof useWorkspaceRouteState
->["setProjectScopedRouteState"];
-
-interface UseProjectActionsOptions {
-  activeProjectId: string;
-  apiUrl: string;
-  projectId: string;
-  setProjectScopedRouteState: SetProjectScopedRouteState;
-}
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
 interface ProjectActionOptions {
   apiUrl?: string;
@@ -52,20 +41,12 @@ export interface ProjectActions {
   selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
 }
 
-export function useProjectActions({
-  activeProjectId,
-  apiUrl,
-  projectId,
-  setProjectScopedRouteState,
-}: UseProjectActionsOptions): ProjectActions {
+export function useProjectActions(): ProjectActions {
+  const { activeProjectId, apiUrl, requestedProjectId } = useWorkspaceScope();
+  const navigation = useWorkspaceNavigation();
   const mutations = useProjectMutations({
     activeProjectId,
     apiUrl,
-  });
-  const routeActions = useProjectRouteActions({
-    apiUrl,
-    visibleProjectId: activeProjectId || projectId,
-    setProjectScopedRouteState,
   });
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
@@ -77,19 +58,19 @@ export function useProjectActions({
       options?: CreateProjectOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const requestProjectId = activeProjectId || projectId;
+      const requestProjectId = activeProjectId || requestedProjectId;
       const project = await mutations.createProject(name, {
         apiUrl: requestApiUrl,
       });
       if (options?.select && !options.preserveNoThreadDraft) {
-        await routeActions.selectProjectForVisibleScope(project.id, {
+        await navigation.selectProjectForVisibleScope(project.id, {
           apiUrl: requestApiUrl,
           projectId: requestProjectId,
         });
       }
       return project;
     },
-    [activeProjectId, apiUrl, mutations, projectId, routeActions],
+    [activeProjectId, apiUrl, mutations, navigation, requestedProjectId],
   );
 
   const ensureProjectByName = useCallback(
@@ -98,25 +79,25 @@ export function useProjectActions({
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const requestProjectId = activeProjectId || projectId;
+      const requestProjectId = activeProjectId || requestedProjectId;
       const project = await mutations.ensureProjectByName(name, {
         apiUrl: requestApiUrl,
       });
       if (options?.select) {
-        await routeActions.selectProjectForVisibleScope(project.id, {
+        await navigation.selectProjectForVisibleScope(project.id, {
           apiUrl: requestApiUrl,
           projectId: requestProjectId,
         });
       }
       return project;
     },
-    [activeProjectId, apiUrl, mutations, projectId, routeActions],
+    [activeProjectId, apiUrl, mutations, navigation, requestedProjectId],
   );
 
   const deleteProject = useCallback(
     async (targetProjectId: string): Promise<void> => {
       const requestApiUrl = apiUrl;
-      const visibleProjectIdAtRequest = activeProjectId || projectId;
+      const visibleProjectIdAtRequest = activeProjectId || requestedProjectId;
       const targetWasVisible = visibleProjectIdAtRequest === targetProjectId;
       const remainingProjects = await mutations.deleteProject(targetProjectId);
       removeProjectWorkspace(targetProjectId);
@@ -125,7 +106,7 @@ export function useProjectActions({
         return;
       }
 
-      await routeActions.applyProjectDeleteRouteFallback({
+      await navigation.applyProjectDeleteRouteFallback({
         deletedProjectId: targetProjectId,
         fallbackProjectId: remainingProjects?.[0]?.id ?? null,
         requestApiUrl,
@@ -136,9 +117,9 @@ export function useProjectActions({
       activeProjectId,
       apiUrl,
       mutations,
-      projectId,
+      navigation,
+      requestedProjectId,
       removeProjectWorkspace,
-      routeActions,
     ],
   );
 
@@ -152,9 +133,11 @@ export function useProjectActions({
       isRenamingProject: mutations.isRenamingProject,
       refreshProjectDocuments: mutations.refreshProjectDocuments,
       renameProject: mutations.renameProject,
-      selectProject: routeActions.selectProject,
-      selectProjectForNewThread: routeActions.selectProjectForNewThread,
-      selectProjectThread: routeActions.selectProjectThread,
+      selectProject: navigation.selectProject,
+      selectProjectForNewThread: (projectId: string) =>
+        navigation.startNewThreadInProject(projectId),
+      selectProjectThread: (projectId: string, threadId: string) =>
+        navigation.selectProjectThread(projectId, threadId),
     }),
     [
       createProject,
@@ -165,9 +148,9 @@ export function useProjectActions({
       mutations.isRenamingProject,
       mutations.refreshProjectDocuments,
       mutations.renameProject,
-      routeActions.selectProject,
-      routeActions.selectProjectForNewThread,
-      routeActions.selectProjectThread,
+      navigation.selectProject,
+      navigation.selectProjectThread,
+      navigation.startNewThreadInProject,
     ],
   );
 }

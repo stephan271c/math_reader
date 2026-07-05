@@ -16,7 +16,7 @@ import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
@@ -56,8 +56,7 @@ export function ReaderWorkspace() {
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
-  const [startNewChatCommand, setStartNewChatCommand] =
-    useState<StartNewChatCommand | null>(null);
+  const { setResetChatDraftCommand } = useWorkspaceNavigation();
   const captureWorkspaceStateRef = useRef<CaptureWorkspaceState | null>(null);
   const {
     adjustLeftPanelWidth,
@@ -76,9 +75,9 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
 
   const handleStartNewChatCommandChange = useCallback(
     (command: StartNewChatCommand | null) => {
-      setStartNewChatCommand(() => command);
+      setResetChatDraftCommand(command);
     },
-    [],
+    [setResetChatDraftCommand],
   );
   const captureWorkspaceState = useCallback(
     () => captureWorkspaceStateRef.current?.() ?? null,
@@ -90,37 +89,35 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
       <WorkspaceChatCaptureBridge
         captureWorkspaceStateRef={captureWorkspaceStateRef}
       />
-      <WorkspaceNavigationProvider resetChatDraft={startNewChatCommand}>
-        <div
-          ref={workspaceRef}
-          data-testid="reader-workspace"
-          className={cn(
-            "grid h-screen w-full overflow-hidden bg-workspace-gradient text-slate-950",
-            resizingTarget && "cursor-col-resize",
-          )}
-          style={workspaceStyle}
-        >
-          <ReaderWorkspaceShell
-            center={center}
-            chat={
-              <ChatPanel
-                captureWorkspaceState={captureWorkspaceState}
-                onStartNewChatCommandChange={handleStartNewChatCommandChange}
-              />
-            }
-            leftPanelCollapsed={leftPanelCollapsed}
-            navigation={<NavigationSidebar />}
-            resizingTarget={resizingTarget}
-            onAdjustLeftPanelWidth={adjustLeftPanelWidth}
-            onAdjustRightPanelWidth={adjustRightPanelWidth}
-            onCollapseNavigation={() => setLeftPanelCollapsed(true)}
-            onExpandNavigation={() => setLeftPanelCollapsed(false)}
-            onStartResize={startResize}
-          />
+      <div
+        ref={workspaceRef}
+        data-testid="reader-workspace"
+        className={cn(
+          "grid h-screen w-full overflow-hidden bg-workspace-gradient text-slate-950",
+          resizingTarget && "cursor-col-resize",
+        )}
+        style={workspaceStyle}
+      >
+        <ReaderWorkspaceShell
+          center={center}
+          chat={
+            <ChatPanel
+              captureWorkspaceState={captureWorkspaceState}
+              onStartNewChatCommandChange={handleStartNewChatCommandChange}
+            />
+          }
+          leftPanelCollapsed={leftPanelCollapsed}
+          navigation={<NavigationSidebar />}
+          resizingTarget={resizingTarget}
+          onAdjustLeftPanelWidth={adjustLeftPanelWidth}
+          onAdjustRightPanelWidth={adjustRightPanelWidth}
+          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
+          onExpandNavigation={() => setLeftPanelCollapsed(false)}
+          onStartResize={startResize}
+        />
 
-          <div ref={setOverlayPortalRef} className="contents" />
-        </div>
-      </WorkspaceNavigationProvider>
+        <div ref={setOverlayPortalRef} className="contents" />
+      </div>
     </OverlayPortalContainerContext.Provider>
   );
 }

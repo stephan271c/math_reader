@@ -15,11 +15,6 @@ import {
 } from "@/lib/pdf-viewer-state";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
 import {
-  clearThreadWorkspaceStatePendingPersistence,
-  isThreadWorkspaceStatePendingPersistence,
-  markThreadWorkspaceStateAsPendingPersistence,
-} from "@/lib/thread-workspace-state";
-import {
   createViewerIdentityTestResolver,
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
@@ -29,20 +24,6 @@ const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
 const THREAD_ID = "thread-1";
 const HYDRATION_SCOPE_KEY = `${API_URL}:${PROJECT_ID}:${THREAD_ID}`;
-
-function createWorkspacePatchErrorResponse() {
-  return new Response(
-    JSON.stringify({
-      error: {
-        code: "chat_workspace_state_invalid",
-        details: { invalidDocumentIds: ["backend-doc"] },
-        message: "Workspace patch rejected.",
-        request_id: "req-workspace-rejected",
-      },
-    }),
-    { headers: { "content-type": "application/json" }, status: 422 },
-  );
-}
 
 function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -221,165 +202,6 @@ test("matching thread detail workspace marks the new thread scope hydrated and s
   assert.deepEqual(closedDocumentIds, []);
   assert.deepEqual(openedDocuments, []);
   assert.deepEqual(requests, []);
-});
-
-test("failed first-submit workspace patch can skip hydration without seeding autosave", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const requests: unknown[] = [];
-  const closedDocumentIds: string[] = [];
-  const openedDocuments: Array<{
-    documentId: string;
-    initialPageNumber?: number;
-  }> = [];
-  const pendingThreadWorkspace = markThreadWorkspaceStateAsPendingPersistence({
-    apiUrl: API_URL,
-    state: {
-      activeDocumentId: "backend-doc",
-      openDocumentIds: ["backend-doc"],
-      pageByDocumentId: { "backend-doc": 2 },
-      schemaVersion: 1,
-    },
-    threadId: THREAD_ID,
-  });
-  t.after(() => {
-    clearThreadWorkspaceStatePendingPersistence({
-      apiUrl: API_URL,
-      state: pendingThreadWorkspace,
-      threadId: THREAD_ID,
-    });
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    requests.push(JSON.parse(await request.text()));
-    return createWorkspacePatchErrorResponse();
-  };
-
-  render(
-    createElement(
-      SearchParamsContext.Provider,
-      { value: new URLSearchParams() },
-      createElement(
-        QueryClientProvider,
-        { client: createQueryClient() },
-        createElement(SyncHarness, {
-          onCloseDocument: (documentId) => closedDocumentIds.push(documentId),
-          onOpenDocument: (documentId, options) =>
-            openedDocuments.push({
-              documentId,
-              initialPageNumber: options?.initialPageNumber,
-            }),
-          threadWorkspace: pendingThreadWorkspace,
-        }),
-      ),
-    ),
-  );
-
-  await waitFor(
-    () => {
-      assert.deepEqual(requests[0], {
-        activeDocumentId: "backend-doc",
-        openDocumentIds: ["backend-doc"],
-        pageByDocumentId: { "backend-doc": 2 },
-      });
-      assert.deepEqual(closedDocumentIds, [
-        "local-viewer-doc",
-        "backend-doc",
-      ]);
-    },
-    { timeout: 1500 },
-  );
-  assert.deepEqual(openedDocuments, []);
-});
-
-test("successful recovery autosave clears stale first-submit pending workspace", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const requests: unknown[] = [];
-  const closedDocumentIds: string[] = [];
-  const openedDocuments: Array<{
-    documentId: string;
-    initialPageNumber?: number;
-  }> = [];
-  const pendingThreadWorkspace = markThreadWorkspaceStateAsPendingPersistence({
-    apiUrl: API_URL,
-    state: {
-      activeDocumentId: "backend-doc",
-      openDocumentIds: ["backend-doc"],
-      pageByDocumentId: { "backend-doc": 2 },
-      schemaVersion: 1,
-    },
-    threadId: THREAD_ID,
-  });
-  t.after(() => {
-    clearThreadWorkspaceStatePendingPersistence({
-      apiUrl: API_URL,
-      threadId: THREAD_ID,
-    });
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const body = JSON.parse(await request.text());
-    requests.push(body);
-    if (requests.length === 1) {
-      return createWorkspacePatchErrorResponse();
-    }
-    return Response.json({
-      ...body,
-      schemaVersion: 1,
-    });
-  };
-
-  render(
-    createElement(
-      SearchParamsContext.Provider,
-      { value: new URLSearchParams() },
-      createElement(
-        QueryClientProvider,
-        { client: createQueryClient() },
-        createElement(SyncHarness, {
-          onCloseDocument: (documentId) => closedDocumentIds.push(documentId),
-          onOpenDocument: (documentId, options) =>
-            openedDocuments.push({
-              documentId,
-              initialPageNumber: options?.initialPageNumber,
-            }),
-          threadWorkspace: pendingThreadWorkspace,
-        }),
-      ),
-    ),
-  );
-
-  await waitFor(
-    () => {
-      assert.deepEqual(requests, [
-        {
-          activeDocumentId: "backend-doc",
-          openDocumentIds: ["backend-doc"],
-          pageByDocumentId: { "backend-doc": 2 },
-        },
-        {
-          activeDocumentId: null,
-          openDocumentIds: [],
-          pageByDocumentId: {},
-        },
-      ]);
-      assert.deepEqual(closedDocumentIds, [
-        "local-viewer-doc",
-        "backend-doc",
-      ]);
-      assert.equal(
-        isThreadWorkspaceStatePendingPersistence({
-          apiUrl: API_URL,
-          state: pendingThreadWorkspace,
-          threadId: THREAD_ID,
-        }),
-        false,
-      );
-    },
-    { timeout: 2500 },
-  );
-  assert.deepEqual(openedDocuments, []);
 });
 
 test("thread detail workspace hydrates stale viewer state without close/open churn afterward", async (t) => {

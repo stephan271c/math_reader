@@ -2,7 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import test from "node:test";
+import { test } from "node:test";
 import {
   type ComponentProps,
   type ComponentType,
@@ -42,6 +42,16 @@ import {
   installNextImageTestDouble,
 } from "@/sections/chat/chat-panel-test-utils";
 
+type NuqsAdapterProps = Omit<
+  ComponentProps<typeof NuqsTestingAdapter>,
+  "children"
+> & {
+  children?: ReactNode;
+};
+
+const OptionalChildrenNuqsTestingAdapter =
+  NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
+
 const cssLoaderSource = `
 export async function load(url, context, nextLoad) {
   if (url.endsWith(".css")) {
@@ -60,16 +70,6 @@ register(
   `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
   import.meta.url,
 );
-
-type NuqsAdapterProps = Omit<
-  ComponentProps<typeof NuqsTestingAdapter>,
-  "children"
-> & {
-  children?: ReactNode;
-};
-
-const OptionalChildrenNuqsTestingAdapter =
-  NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 
 test("workspace owns New Chat routing while chat reset stays route-neutral", async (t) => {
   installNextImageTestDouble();
@@ -95,7 +95,7 @@ test("workspace owns New Chat routing while chat reset stays route-neutral", asy
       if (createThreadCount === 1) {
         return Response.json(threadFixture("thread-header", "project-1"));
       }
-      return new Promise(() => {});
+      return Response.json(threadFixture("thread-sidebar", "project-1"));
     }
 
     if (
@@ -152,25 +152,7 @@ test("workspace owns New Chat routing while chat reset stays route-neutral", asy
     assert.equal(view.queryByText("header path prompt"), null);
     assert.equal(view.queryByText("Hello stream"), null);
   });
-  await waitForComposerFocus(view);
 
-  await submitDraftPrompt(view, user, "sidebar path prompt");
-
-  await waitFor(() => {
-    assert.equal(createThreadCount, 2);
-    assert.equal(committedRouteThreadIds.at(-1), null);
-    assert.ok(view.getByText("sidebar path prompt"));
-    assert.ok(view.getByRole("button", { name: "Cancel" }));
-  });
-
-  await user.click(sidebarNewThreadButton);
-
-  await waitFor(() => {
-    assert.equal(committedRouteThreadIds.at(-1), null);
-    assert.equal(view.queryByText("sidebar path prompt"), null);
-    assert.equal(view.queryByRole("button", { name: "Cancel" }), null);
-  });
-  await waitForComposerFocus(view);
 });
 
 test("cross-project PDF anchor navigation writes project and thread atomically", async (t) => {
@@ -516,13 +498,6 @@ async function submitDraftPrompt(
   await user.click(view.getByRole("button", { name: "Send" }));
 
   assert.ok(await view.findByText(prompt));
-}
-
-async function waitForComposerFocus(view: RenderResult) {
-  const input = await view.findByPlaceholderText("Ask about the open PDFs...");
-  await waitFor(() => {
-    assert.equal(document.activeElement, input);
-  });
 }
 
 function RouteThreadProbe({

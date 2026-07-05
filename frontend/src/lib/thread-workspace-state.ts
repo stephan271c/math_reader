@@ -15,16 +15,6 @@ type ThreadWorkspaceShape = Pick<
   "activeDocumentId" | "openDocumentIds" | "pageByDocumentId"
 >;
 
-type ThreadWorkspacePersistenceScope = {
-  apiUrl: string;
-  threadId: string;
-};
-
-const pendingPersistenceThreadWorkspaceSignatures = new Map<
-  string,
-  Set<string>
->();
-
 export const EMPTY_THREAD_WORKSPACE_STATE: ThreadWorkspaceReadState = {
   activeDocumentId: null,
   openDocumentIds: [],
@@ -71,45 +61,6 @@ export function threadWorkspaceStateWithSchemaVersion(
   };
 }
 
-export function markThreadWorkspaceStateAsPendingPersistence<
-  T extends ThreadWorkspaceReadState,
->({
-  apiUrl,
-  state,
-  threadId,
-}: ThreadWorkspacePersistenceScope & { state: T }): T {
-  const scopeKey = threadWorkspacePersistenceScopeKey({ apiUrl, threadId });
-  const signatures =
-    pendingPersistenceThreadWorkspaceSignatures.get(scopeKey) ?? new Set();
-  signatures.add(threadWorkspacePayloadSignature(state));
-  pendingPersistenceThreadWorkspaceSignatures.set(scopeKey, signatures);
-  return state;
-}
-
-export function clearThreadWorkspaceStatePendingPersistence({
-  apiUrl,
-  threadId,
-}: ThreadWorkspacePersistenceScope & { state?: ThreadWorkspaceShape }): void {
-  pendingPersistenceThreadWorkspaceSignatures.delete(
-    threadWorkspacePersistenceScopeKey({ apiUrl, threadId }),
-  );
-}
-
-export function isThreadWorkspaceStatePendingPersistence(
-  input: ThreadWorkspacePersistenceScope & {
-    state: ThreadWorkspaceShape | null | undefined;
-  },
-): boolean {
-  if (!input.state) {
-    return false;
-  }
-  return (
-    pendingPersistenceThreadWorkspaceSignatures
-      .get(threadWorkspacePersistenceScopeKey(input))
-      ?.has(threadWorkspacePayloadSignature(input.state)) ?? false
-  );
-}
-
 export function threadWorkspaceUpdateFromRead(
   state: ChatThreadWorkspaceStateRead,
 ): ChatThreadWorkspaceStateUpdate {
@@ -138,13 +89,6 @@ export function sameThreadWorkspaceState(
     threadWorkspacePayloadSignature(left) ===
     threadWorkspacePayloadSignature(right)
   );
-}
-
-function threadWorkspacePersistenceScopeKey({
-  apiUrl,
-  threadId,
-}: ThreadWorkspacePersistenceScope): string {
-  return `${apiUrl}\u0000${threadId}`;
 }
 
 export function createThreadWorkspacePayloadFromViewerState({

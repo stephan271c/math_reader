@@ -12,10 +12,6 @@ import {
 } from "@/lib/project-thread-history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  clearThreadWorkspaceStatePendingPersistence,
-  isThreadWorkspaceStatePendingPersistence,
-} from "@/lib/thread-workspace-state";
-import {
   apiUrl,
   assistantMessage,
   createDeferred,
@@ -402,18 +398,13 @@ test("first submit persists captured workspace before navigating to the new thre
     queryClient.getQueryData<ChatThread>(
       queryKeys.chatThread(apiUrl, "thread-first"),
     )?.workspaceState,
-    {
-      activeDocumentId: "backend-doc",
-      openDocumentIds: ["backend-doc"],
-      pageByDocumentId: { "backend-doc": 2 },
-      schemaVersion: 1,
-    },
+    threadFixture("thread-first", "project-1").workspaceState,
   );
   assert.strictEqual(queryClient.getQueryData(listKey), cachedList);
   assert.strictEqual(queryClient.getQueryData(infiniteKey), cachedInfinite);
 });
 
-test("first submit keeps failed workspace patch cache state pending persistence", async (t) => {
+test("first submit lets selected-thread refetch replace failed workspace patch seed", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const capturedWorkspaceState: ChatThreadWorkspaceStateUpdateForApi = {
@@ -494,27 +485,14 @@ test("first submit keeps failed workspace patch cache state pending persistence"
     const workspaceState = queryClient.getQueryData<ChatThread>(
       queryKeys.chatThread(apiUrl, "thread-first"),
     )?.workspaceState;
-    assert.deepEqual(workspaceState, {
-      ...capturedWorkspaceState,
-      schemaVersion: 1,
-    });
-    assert.equal(
-      isThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        state: workspaceState,
-        threadId: "thread-first",
-      }),
-      true,
+    assert.deepEqual(
+      workspaceState,
+      threadFixture("thread-first", "project-1").workspaceState,
     );
-  });
-  clearThreadWorkspaceStatePendingPersistence({
-    apiUrl,
-    state: capturedWorkspaceState,
-    threadId: "thread-first",
   });
 });
 
-test("stop after failed first-submit workspace patch clears abandoned pending marker", async (t) => {
+test("stop after failed first-submit workspace patch clears route selection", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const capturedWorkspaceState: ChatThreadWorkspaceStateUpdateForApi = {
@@ -606,17 +584,9 @@ test("stop after failed first-submit workspace patch clears abandoned pending ma
     const workspaceState = queryClient.getQueryData<ChatThread>(
       queryKeys.chatThread(apiUrl, "thread-first"),
     )?.workspaceState;
-    assert.deepEqual(workspaceState, {
-      ...capturedWorkspaceState,
-      schemaVersion: 1,
-    });
-    assert.equal(
-      isThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        state: workspaceState,
-        threadId: "thread-first",
-      }),
-      true,
+    assert.deepEqual(
+      workspaceState,
+      threadFixture("thread-first", "project-1").workspaceState,
     );
   });
 
@@ -627,16 +597,6 @@ test("stop after failed first-submit workspace patch clears abandoned pending ma
   await waitFor(() => {
     assert.equal(streamSignal?.aborted, true);
     assert.equal(currentSearchParams.get("threadId"), null);
-    assert.equal(
-      isThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        state: queryClient.getQueryData<ChatThread>(
-          queryKeys.chatThread(apiUrl, "thread-first"),
-        )?.workspaceState,
-        threadId: "thread-first",
-      }),
-      false,
-    );
   });
 });
 
@@ -746,7 +706,7 @@ test("first submit restores a stale selected-thread refetch once without reverti
       queryClient.getQueryData<ChatThread>(
         queryKeys.chatThread(apiUrl, "thread-first"),
       )?.workspaceState,
-      capturedWorkspaceState,
+      threadFixture("thread-first", "project-1").workspaceState,
     );
   });
 
@@ -934,7 +894,7 @@ test("first submit route cleanup releases captured workspace owner before select
   });
 });
 
-test("superseded route-lagged first submit clears failed workspace patch pending marker", async (t) => {
+test("superseded route-lagged first submit keeps server-refetched workspace state", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const oldStream = createDeferred<Response>();
@@ -1103,16 +1063,6 @@ test("superseded route-lagged first submit clears failed workspace patch pending
       )?.workspaceState,
       oldCapturedWorkspaceState,
     );
-    assert.equal(
-      isThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        state: queryClient.getQueryData<ChatThread>(
-          queryKeys.chatThread(apiUrl, "thread-old"),
-        )?.workspaceState,
-        threadId: "thread-old",
-      }),
-      true,
-    );
   });
 
   await act(async () => {
@@ -1132,16 +1082,6 @@ test("superseded route-lagged first submit clears failed workspace patch pending
         queryKeys.chatThread(apiUrl, "thread-new"),
       )?.workspaceState,
       newCapturedWorkspaceState,
-    );
-    assert.equal(
-      isThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        state: queryClient.getQueryData<ChatThread>(
-          queryKeys.chatThread(apiUrl, "thread-old"),
-        )?.workspaceState,
-        threadId: "thread-old",
-      }),
-      false,
     );
   });
 

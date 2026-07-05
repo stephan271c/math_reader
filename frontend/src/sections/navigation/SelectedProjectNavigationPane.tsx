@@ -63,12 +63,9 @@ export function SelectedProjectNavigationPane({
   onBack,
 }: SelectedProjectNavigationPaneProps) {
   const {
-    activeProjectId,
     apiUrl,
     loading,
-    navigationInputs,
     projects,
-    requestedProjectId,
     threadId,
   } = useWorkspaceScope();
   const {
@@ -77,12 +74,7 @@ export function SelectedProjectNavigationPane({
     showProjectThreadHistory,
     startNewThreadInProject,
   } = useWorkspaceNavigation();
-  const projectActions = useProjectActions({
-    activeProjectId,
-    apiUrl,
-    projectId: requestedProjectId,
-    setProjectScopedRouteState: navigationInputs.setProjectScopedRouteState,
-  });
+  const projectActions = useProjectActions();
   const selectedProjectId = detailState?.projectId ?? null;
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,

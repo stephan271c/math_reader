@@ -24,7 +24,6 @@ import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
-import { useProjectWorkspaceSync } from "@/hooks/use-project-workspace-sync";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
@@ -109,11 +108,6 @@ function initialData(options: InitialDataOptions = {}): InitialWorkspaceData {
   };
 }
 
-function WorkspaceSyncProbe() {
-  useProjectWorkspaceSync();
-  return null;
-}
-
 function SidebarHarness({
   initialData,
   initialSearchParams,
@@ -169,11 +163,11 @@ function SidebarHarness({
       WorkspaceScopeProvider,
       null,
       createElement(
-        PdfViewerProvider,
-        null,
+        WorkspaceNavigationProvider,
+        { resetChatDraft: onNewChatCommand ?? null },
         createElement(
-          WorkspaceNavigationProvider,
-          { resetChatDraft: onNewChatCommand ?? null },
+          PdfViewerProvider,
+          null,
           createElement(NavigationSidebar),
         ),
       ),
@@ -204,12 +198,7 @@ function SidebarHarness({
       createElement(
         SearchParamsContext.Provider,
         { value: searchParams },
-        createElement(
-          TestFragment,
-          null,
-          createElement(WorkspaceSyncProbe),
-          portalAwareNavigationContent,
-        ),
+        portalAwareNavigationContent,
       ),
     ),
   );
@@ -1449,7 +1438,3 @@ test("project delete dialog renders in the overlay portal container", async (t) 
   const dialog = view.getByRole("dialog", { name: "Delete project?" });
   assert.equal(portalContainer.contains(dialog), true);
 });
-
-function TestFragment({ children }: { children: ReactNode }) {
-  return createElement("div", null, children);
-}

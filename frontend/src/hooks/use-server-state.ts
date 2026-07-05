@@ -33,7 +33,6 @@ import {
 import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat-types";
 import { isDocumentProcessing } from "@/lib/document-status";
-import { clearThreadWorkspaceStatePendingPersistence } from "@/lib/thread-workspace-state";
 import {
   appendProjectThreadPageParam,
   initialProjectThreadPageParam,
@@ -254,10 +253,6 @@ export function useUpdateChatThreadWorkspaceState() {
         signal,
       ),
     onSuccess: (workspaceState, { apiUrl, threadId }) => {
-      clearThreadWorkspaceStatePendingPersistence({
-        apiUrl,
-        threadId,
-      });
       patchChatThreadWorkspaceStateInDetailCache(
         queryClient,
         apiUrl,

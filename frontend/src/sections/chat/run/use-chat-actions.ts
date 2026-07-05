@@ -62,8 +62,8 @@ export type UseChatActionsOptions = {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
+  requestThreadNavigation: (threadId: string | null) => void;
   threadId: string | null;
-  setThreadId: (threadId: string | null) => Promise<unknown>;
 };
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -73,7 +73,7 @@ export function useChatActions({
   captureWorkspaceState,
   onRestoreSubmittedText,
   projectId,
-  setThreadId,
+  requestThreadNavigation,
   threadId,
 }: UseChatActionsOptions): ChatActions {
   const routeScope = useMemo<ChatRunScope>(
@@ -96,15 +96,15 @@ export function useChatActions({
   } = useActiveChatRun();
   const { createAnchorForSubmittedMessage } = useChatAnchorActions();
 
-  const requestThreadNavigation = useCallback(
+  const requestThreadNavigationSafely = useCallback(
     (nextThreadId: string | null) => {
       try {
-        void setThreadId(nextThreadId).catch(() => {});
+        requestThreadNavigation(nextThreadId);
       } catch {
         // Navigation cancellation should not surface as a chat failure.
       }
     },
-    [setThreadId],
+    [requestThreadNavigation],
   );
 
   const runStream = useCallback(
@@ -152,7 +152,7 @@ export function useChatActions({
     onRestoreSubmittedText,
     projectId,
     queryClient,
-    requestThreadNavigation,
+    requestThreadNavigation: requestThreadNavigationSafely,
     runStream,
     startRun,
     visibleScope: routeScope,

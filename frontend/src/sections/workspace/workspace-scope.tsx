@@ -10,17 +10,11 @@ import {
 } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
-import { useProjectRouteActions } from "@/hooks/use-project-route-actions";
 import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
-import {
-  useWorkspaceRouteState,
-} from "@/hooks/use-workspace-route-state";
-import { isApiErrorCode } from "@/lib/api-errors";
+import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
-
-type WorkspaceRouteState = ReturnType<typeof useWorkspaceRouteState>;
 type ActiveProjectState = ReturnType<typeof useActiveProject>;
 
 export type WorkspaceScopeThreadWorkspace =
@@ -43,11 +37,9 @@ export interface WorkspaceScope {
   activeProjectId: string;
   apiUrl: string;
   documentIds: string[];
-  documentRouteInput: Pick<WorkspaceRouteState, "setDocumentIds">;
   hasDocumentIdsQuery: boolean;
   hasProjectIdQuery: boolean;
   loading: boolean;
-  navigationInputs: Pick<WorkspaceRouteState, "setProjectScopedRouteState">;
   projectDocuments: DocumentRead[];
   projectDocumentsError: Error | null;
   projectDocumentsLoaded: boolean;
@@ -86,15 +78,8 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
   const {
     documentIds,
     hasDocumentIdsQuery,
-    setDocumentIds,
-    setProjectScopedRouteState,
     threadId,
   } = routeState;
-  const selectedThreadRepairRouteActions = useProjectRouteActions({
-    apiUrl,
-    visibleProjectId: activeProjectId || requestedProjectId,
-    setProjectScopedRouteState,
-  });
   const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
     enabled: false,
     retry: false,
@@ -128,10 +113,6 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
     selectedThreadResolution.status === "error"
       ? selectedThreadResolution.error
       : null;
-  const selectedThreadNotFound = isApiErrorCode(
-    selectedThreadError,
-    "chat_thread_not_found",
-  );
   const selectedThreadResolutionSucceeded =
     selectedThreadResolution.key === selectedThreadKey &&
     selectedThreadResolution.status === "success";
@@ -206,48 +187,15 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
     };
   }, [refetchSelectedThread, selectedThreadKey, threadId]);
 
-  useEffect(() => {
-    if (!threadId) {
-      return;
-    }
-
-    if (selectedThreadNotFound) {
-      void selectedThreadRepairRouteActions.clearThreadForCurrentProject();
-      return;
-    }
-
-    if (
-      !selectedThreadResolutionSucceeded ||
-      !authoritativeSelectedThread ||
-      authoritativeSelectedThread.project_id === activeProjectId
-    ) {
-      return;
-    }
-
-    void selectedThreadRepairRouteActions.repairSelectedThreadProject(
-      authoritativeSelectedThread.project_id,
-      authoritativeSelectedThread.id,
-    );
-  }, [
-    activeProjectId,
-    authoritativeSelectedThread,
-    selectedThreadNotFound,
-    selectedThreadResolutionSucceeded,
-    selectedThreadRepairRouteActions,
-    threadId,
-  ]);
-
   const value = useMemo<WorkspaceScope>(
     () => ({
       activeProject,
       activeProjectId,
       apiUrl,
       documentIds,
-      documentRouteInput: { setDocumentIds },
       hasDocumentIdsQuery,
       hasProjectIdQuery,
       loading,
-      navigationInputs: { setProjectScopedRouteState },
       projectDocuments,
       projectDocumentsError: projectDocumentsQuery.error ?? null,
       projectDocumentsLoaded,
@@ -282,8 +230,6 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
       selectedThreadError,
       selectedThreadLoaded,
       selectedThreadWorkspace,
-      setDocumentIds,
-      setProjectScopedRouteState,
       threadId,
     ],
   );

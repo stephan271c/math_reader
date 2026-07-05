@@ -8,8 +8,6 @@ import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProjects } from "@/hooks/use-server-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 
-type WorkspaceRouteState = ReturnType<typeof useWorkspaceRouteState>;
-
 export interface ActiveProjectIdentity {
   activeProjectId: string;
 }
@@ -22,7 +20,6 @@ export interface ActiveProjectState extends ActiveProjectIdentity {
   projects: ProjectRead[];
   projectsQuery: ReturnType<typeof useProjects>;
   requestedProjectId: string;
-  setProjectScopedRouteState: WorkspaceRouteState["setProjectScopedRouteState"];
 }
 
 export function useActiveProject(): ActiveProjectState {
@@ -30,7 +27,6 @@ export function useActiveProject(): ActiveProjectState {
     apiUrl,
     hasProjectIdQuery,
     projectId: requestedProjectId,
-    setProjectScopedRouteState,
   } = useWorkspaceRouteState();
   const persistedProjectId = useWorkspaceStateStore(
     (state) => state.activeProjectId,
@@ -66,6 +62,5 @@ export function useActiveProject(): ActiveProjectState {
     projects,
     projectsQuery,
     requestedProjectId,
-    setProjectScopedRouteState,
   };
 }
