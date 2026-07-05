@@ -86,7 +86,6 @@ export function useChatActions({
     Map<string, ChatPdfContextSnapshot>
   >(new Map());
   const {
-    abortRunForScope,
     abortRun,
     createRunResultOwnership,
     createRunStreamOwnership,
@@ -167,6 +166,7 @@ export function useChatActions({
     apiUrl,
     captureWorkspaceState,
     createAnchorForSubmittedMessage,
+    createRunResultOwnership,
     createRunStreamOwnership,
     failRun,
     finishRun,
@@ -176,7 +176,6 @@ export function useChatActions({
     requestThreadNavigation: requestThreadNavigationSafely,
     runStream,
     startThreadRun,
-    abortRunForScope,
     visibleScope: routeScope,
     visibleScopeRef: routeScopeRef,
   });

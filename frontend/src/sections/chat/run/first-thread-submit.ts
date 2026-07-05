@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
@@ -39,41 +33,30 @@ import {
 import { setThreadMessages } from "@/sections/chat/messages/chat-message-cache";
 import {
   sameChatRunScope,
-  type AbortChatRunOptions,
   type ActiveThreadChatRun,
   type ActiveChatRunStreamOwnership,
-  type ChatRunReleaseReason,
   type ChatRunStreamOwnership,
   type ChatRunResultOwnership,
   type ChatRunScope,
   type StartChatRunOptions,
   type ThreadChatRunScope,
 } from "@/sections/chat/run/chat-run-lifecycle";
-import {
-  createFirstThreadAnchorOwnership,
-  createFirstThreadLifecycle,
-  currentFirstThreadOwnerForRequest,
-  firstThreadCreationCanContinue,
-  firstThreadDraftCanBePublished,
-  firstThreadOwnerHasActiveRequest,
-  firstThreadOwnerRequestId,
-  firstThreadOwnerThreadScope,
-  firstThreadOwnerSubmittedText,
-  promoteFirstThreadOwner,
-  releaseFirstThreadOwner,
-  startFirstThreadOwner,
-  type FirstThreadOwner,
-  type NoThreadChatRunScope,
-} from "@/sections/chat/run/first-thread-lifecycle";
 import type { SubmittedHumanMessage } from "@/sections/chat/messages/chat-message-transforms";
+
+export type NoThreadChatRunScope = ChatRunScope & { threadId: null };
 
 export type FirstThreadDraft = {
   error: Error | null;
   isLoading: boolean;
   messages: Message[];
   promotedThreadId: string | null;
-  requestId: string;
   scope: NoThreadChatRunScope;
+};
+
+type FirstThreadCreateAttempt = {
+  createController: AbortController;
+  draft: FirstThreadDraft;
+  submittedText: string;
 };
 
 type CreateAnchorForSubmittedMessage = (input: {
@@ -93,22 +76,6 @@ type StartThreadRun = (
   scope: ThreadChatRunScope,
   options?: StartChatRunOptions,
 ) => ActiveThreadChatRun;
-
-function shouldReleasePromotedFirstThreadOwner(
-  reason: ChatRunReleaseReason,
-): boolean {
-  return (
-    reason === "abort" ||
-    reason === "scope-cleanup" ||
-    reason === "supersede" ||
-    reason === "user-stop"
-  );
-}
-
-type AbortRunForScope = (
-  scope: ChatRunScope,
-  options?: AbortChatRunOptions,
-) => ActiveThreadChatRun | null;
 
 function seedCreatedThreadDetailCache({
   apiUrl,
@@ -158,10 +125,10 @@ function patchInitialWorkspaceCache({
 }
 
 export function useFirstThreadSubmit({
-  abortRunForScope,
   apiUrl,
   captureWorkspaceState,
   createAnchorForSubmittedMessage,
+  createRunResultOwnership,
   createRunStreamOwnership,
   failRun,
   finishRun,
@@ -174,10 +141,12 @@ export function useFirstThreadSubmit({
   visibleScope,
   visibleScopeRef,
 }: {
-  abortRunForScope: AbortRunForScope;
   apiUrl: string;
   captureWorkspaceState?: CaptureWorkspaceState;
   createAnchorForSubmittedMessage: CreateAnchorForSubmittedMessage;
+  createRunResultOwnership: (
+    run: ActiveThreadChatRun,
+  ) => ChatRunResultOwnership;
   createRunStreamOwnership: (
     run: ActiveThreadChatRun,
   ) => ActiveChatRunStreamOwnership;
@@ -194,13 +163,8 @@ export function useFirstThreadSubmit({
 }) {
   const [firstThreadDraft, setFirstThreadDraft] =
     useState<FirstThreadDraft | null>(null);
-  const [, setFirstThreadLifecycleVersion] = useState(0);
   const firstThreadDraftRef = useLatestRef(firstThreadDraft);
-  const firstThreadLifecycleRef = useRef(createFirstThreadLifecycle());
-
-  const publishFirstThreadLifecycleChange = useCallback(() => {
-    setFirstThreadLifecycleVersion((version) => version + 1);
-  }, []);
+  const createAttemptsRef = useRef<Set<FirstThreadCreateAttempt>>(new Set());
 
   const visibleFirstThreadDraft = useMemo(
     () =>
@@ -210,49 +174,37 @@ export function useFirstThreadSubmit({
     [firstThreadDraft, visibleScope],
   );
 
-  const clearFirstThreadRequest = useCallback(
-    (
-      owner: FirstThreadOwner,
-      {
-        clearDraft,
-        retireAnchor: shouldRetireAnchor,
-      }: {
-        clearDraft: boolean;
-        retireAnchor: boolean;
-      },
-    ) => {
-      const released = releaseFirstThreadOwner(
-        firstThreadLifecycleRef.current,
-        owner,
-        { retireAnchor: shouldRetireAnchor },
-      );
-      firstThreadLifecycleRef.current = released.lifecycle;
-      if (!released.released) {
-        return false;
-      }
-      publishFirstThreadLifecycleChange();
-      released.controllerToAbort?.abort();
-      if (clearDraft) {
-        const requestId = firstThreadOwnerRequestId(owner);
-        setFirstThreadDraft((currentDraft) =>
-          currentDraft?.requestId === requestId ? null : currentDraft,
-        );
-      }
-      return true;
-    },
-    [publishFirstThreadLifecycleChange],
+  const createAttemptCanContinue = useCallback(
+    (attempt: FirstThreadCreateAttempt) =>
+      createAttemptsRef.current.has(attempt) &&
+      !attempt.createController.signal.aborted,
+    [],
   );
 
-  const visibleDraftMatchesRequest = useCallback(
-    (requestId: string) => {
-      const currentDraft = firstThreadDraftRef.current;
-      return (
-        currentDraft?.requestId === requestId &&
-        sameChatRunScope(currentDraft.scope, visibleScopeRef.current)
-      );
-    },
+  const visibleDraftMatchesInitialDraft = useCallback(
+    (draft: FirstThreadDraft) =>
+      firstThreadDraftRef.current === draft &&
+      sameChatRunScope(draft.scope, visibleScopeRef.current),
     [firstThreadDraftRef, visibleScopeRef],
   );
+
+  const findPreCreateAttemptForDraft = useCallback(
+    (draft: FirstThreadDraft) => {
+      for (const attempt of createAttemptsRef.current) {
+        if (attempt.draft === draft) {
+          return attempt;
+        }
+      }
+      return null;
+    },
+    [],
+  );
+
+  const clearDraftForThread = useCallback((threadId: string) => {
+    setFirstThreadDraft((currentDraft) =>
+      currentDraft?.promotedThreadId === threadId ? null : currentDraft,
+    );
+  }, []);
 
   const cleanupFirstThreadScope = useCallback(
     ({ cleanupScope }: { cleanupScope: ChatRunScope }) => {
@@ -264,9 +216,7 @@ export function useFirstThreadSubmit({
         return;
       }
 
-      setFirstThreadDraft((draft) =>
-        draft?.requestId === currentDraft.requestId ? null : draft,
-      );
+      setFirstThreadDraft((draft) => (draft === currentDraft ? null : draft));
     },
     [firstThreadDraftRef],
   );
@@ -280,47 +230,24 @@ export function useFirstThreadSubmit({
       return false;
     }
 
-    const owner = currentFirstThreadOwnerForRequest(
-      firstThreadLifecycleRef.current,
-      currentDraft.requestId,
-    );
-    if (
-      !owner ||
-      !firstThreadOwnerHasActiveRequest(firstThreadLifecycleRef.current, owner)
-    ) {
+    if (currentDraft.promotedThreadId) {
       return false;
     }
 
-    const submittedText = firstThreadOwnerSubmittedText(
-      firstThreadLifecycleRef.current,
-      owner,
-    );
-    if (submittedText === null) {
+    const attempt = findPreCreateAttemptForDraft(currentDraft);
+    if (!attempt) {
       return false;
     }
 
-    const threadScope = firstThreadOwnerThreadScope(
-      firstThreadLifecycleRef.current,
-      owner,
-    );
-    const stoppedRun = threadScope
-      ? abortRunForScope(threadScope, { userStop: true })
-      : null;
-    const shouldRestoreSubmittedText = !threadScope || !stoppedRun;
-
-    clearFirstThreadRequest(owner, {
-      clearDraft: true,
-      retireAnchor: true,
-    });
-    if (shouldRestoreSubmittedText) {
-      onRestoreSubmittedText?.(submittedText);
-    }
+    createAttemptsRef.current.delete(attempt);
+    attempt.createController.abort();
+    setFirstThreadDraft((draft) => (draft === currentDraft ? null : draft));
+    onRestoreSubmittedText?.(attempt.submittedText);
     requestThreadNavigation(null);
     return true;
   }, [
-    abortRunForScope,
-    clearFirstThreadRequest,
     firstThreadDraftRef,
+    findPreCreateAttemptForDraft,
     onRestoreSubmittedText,
     requestThreadNavigation,
     visibleScopeRef,
@@ -335,24 +262,14 @@ export function useFirstThreadSubmit({
       return false;
     }
 
-    const { requestId } = currentDraft;
-    const owner = currentFirstThreadOwnerForRequest(
-      firstThreadLifecycleRef.current,
-      requestId,
-    );
-    const clearedRequest = owner
-      ? clearFirstThreadRequest(owner, {
-          clearDraft: true,
-          retireAnchor: true,
-        })
-      : false;
-    if (!clearedRequest) {
-      setFirstThreadDraft((draft) =>
-        draft?.requestId === requestId ? null : draft,
-      );
+    const attempt = findPreCreateAttemptForDraft(currentDraft);
+    if (attempt) {
+      createAttemptsRef.current.delete(attempt);
+      attempt.createController.abort();
     }
+    setFirstThreadDraft((draft) => (draft === currentDraft ? null : draft));
     return true;
-  }, [clearFirstThreadRequest, firstThreadDraftRef, visibleScopeRef]);
+  }, [findPreCreateAttemptForDraft, firstThreadDraftRef, visibleScopeRef]);
 
   const detachVisibleFirstThreadSurface = useCallback(() => {
     const currentDraft = firstThreadDraftRef.current;
@@ -363,9 +280,7 @@ export function useFirstThreadSubmit({
       return false;
     }
 
-    setFirstThreadDraft((draft) =>
-      draft?.requestId === currentDraft.requestId ? null : draft,
-    );
+    setFirstThreadDraft((draft) => (draft === currentDraft ? null : draft));
     return true;
   }, [firstThreadDraftRef, visibleScopeRef]);
 
@@ -390,32 +305,24 @@ export function useFirstThreadSubmit({
         : null;
 
       const createController = new AbortController();
-      const started = startFirstThreadOwner(firstThreadLifecycleRef.current, {
-        createController,
-        draftScope: runScope,
-        submittedText: submitPlan.trimmedMessage,
-      });
-      firstThreadLifecycleRef.current = started.lifecycle;
-      const owner = started.owner;
-      const requestId = firstThreadOwnerRequestId(owner);
-
-      setFirstThreadDraft({
+      const draft: FirstThreadDraft = {
         error: null,
         isLoading: true,
         messages: submitPlan.pendingMessages,
         promotedThreadId: null,
-        requestId,
         scope: runScope,
-      });
+      };
+      const attempt: FirstThreadCreateAttempt = {
+        createController,
+        submittedText: submitPlan.trimmedMessage,
+        draft,
+      };
+      createAttemptsRef.current.add(attempt);
+
+      setFirstThreadDraft(draft);
 
       void (async () => {
-        if (
-          !firstThreadCreationCanContinue(
-            firstThreadLifecycleRef.current,
-            owner,
-            visibleScopeRef.current,
-          )
-        ) {
+        if (!createAttemptCanContinue(attempt)) {
           return;
         }
 
@@ -426,15 +333,10 @@ export function useFirstThreadSubmit({
             submitPlan.trimmedMessage,
             createController.signal,
           );
-          if (
-            !firstThreadCreationCanContinue(
-              firstThreadLifecycleRef.current,
-              owner,
-              visibleScopeRef.current,
-            )
-          ) {
+          if (!createAttemptCanContinue(attempt)) {
             return;
           }
+          createAttemptsRef.current.delete(attempt);
 
           const seededWorkspaceState = capturedWorkspacePayload
             ? threadWorkspaceStateWithSchemaVersion(capturedWorkspacePayload)
@@ -465,48 +367,6 @@ export function useFirstThreadSubmit({
             submitPlan.pendingMessages,
           );
 
-          if (capturedWorkspacePayload && seededWorkspaceState) {
-            try {
-              const persistedWorkspaceState =
-                await updateChatThreadWorkspaceStateForApi(
-                  apiUrl,
-                  thread.id,
-                  capturedWorkspacePayload,
-                  createController.signal,
-                );
-              if (
-                !firstThreadCreationCanContinue(
-                  firstThreadLifecycleRef.current,
-                  owner,
-                  visibleScopeRef.current,
-                )
-              ) {
-                return;
-              }
-              patchInitialWorkspaceCache({
-                apiUrl,
-                expectedWorkspaceState: seededWorkspaceState,
-                nextWorkspaceState: persistedWorkspaceState,
-                queryClient,
-                thread,
-              });
-            } catch (error) {
-              if (createController.signal.aborted) {
-                return;
-              }
-              logApiError("Failed to persist initial thread workspace", error);
-            }
-            if (
-              !firstThreadCreationCanContinue(
-                firstThreadLifecycleRef.current,
-                owner,
-                visibleScopeRef.current,
-              )
-            ) {
-              return;
-            }
-          }
-
           void invalidateProjectThreads(queryClient, {
             apiUrl,
             projectId,
@@ -519,58 +379,59 @@ export function useFirstThreadSubmit({
             projectId,
             threadId: thread.id,
           };
-
-          const promoted = promoteFirstThreadOwner(
-            firstThreadLifecycleRef.current,
-            owner,
-            {
-              threadScope,
-            },
-          );
-          firstThreadLifecycleRef.current = promoted.lifecycle;
-          publishFirstThreadLifecycleChange();
-          if (!promoted.owner) {
-            return;
-          }
-          const promotedOwner = promoted.owner;
-          setFirstThreadDraft((currentDraft) =>
-            currentDraft?.requestId === requestId
-              ? {
-                  ...currentDraft,
-                  promotedThreadId: thread.id,
-                }
-              : currentDraft,
-          );
           const threadRun = startThreadRun(threadScope, {
             blocksSameThreadSubmit: true,
             humanMessageId: submitPlan.humanMessage.id,
             onFailureDismissed: () => {
-              clearFirstThreadRequest(promotedOwner, {
-                clearDraft: true,
-                retireAnchor: true,
-              });
-            },
-            onRelease: (reason) => {
-              if (!shouldReleasePromotedFirstThreadOwner(reason)) {
-                return;
-              }
-              clearFirstThreadRequest(promotedOwner, {
-                clearDraft: true,
-                retireAnchor: true,
-              });
+              clearDraftForThread(thread.id);
             },
             onUserStop: () => {
               onRestoreSubmittedText?.(submitPlan.trimmedMessage);
             },
           });
           const streamOwnership = createRunStreamOwnership(threadRun);
-          const anchorOwnership = createFirstThreadAnchorOwnership(
-            firstThreadLifecycleRef,
-            promotedOwner,
-            threadScope,
+          const anchorOwnership = createRunResultOwnership(threadRun);
+          const shouldNavigateToThread = visibleDraftMatchesInitialDraft(draft);
+          setFirstThreadDraft((currentDraft) =>
+            currentDraft === draft
+              ? {
+                  ...currentDraft,
+                  promotedThreadId: thread.id,
+                }
+              : currentDraft,
           );
 
-          if (visibleDraftMatchesRequest(requestId)) {
+          if (capturedWorkspacePayload && seededWorkspaceState) {
+            try {
+              const persistedWorkspaceState =
+                await updateChatThreadWorkspaceStateForApi(
+                  apiUrl,
+                  thread.id,
+                  capturedWorkspacePayload,
+                  streamOwnership.signal,
+                );
+              if (!streamOwnership.canApplyResult()) {
+                return;
+              }
+              patchInitialWorkspaceCache({
+                apiUrl,
+                expectedWorkspaceState: seededWorkspaceState,
+                nextWorkspaceState: persistedWorkspaceState,
+                queryClient,
+                thread,
+              });
+            } catch (error) {
+              if (streamOwnership.signal.aborted) {
+                return;
+              }
+              logApiError("Failed to persist initial thread workspace", error);
+            }
+            if (!streamOwnership.canApplyResult()) {
+              return;
+            }
+          }
+
+          if (shouldNavigateToThread) {
             requestThreadNavigation(thread.id);
           }
           if (
@@ -596,80 +457,23 @@ export function useFirstThreadSubmit({
                 signal,
               ),
           });
+          if (!streamOwnership.canApplyResult()) {
+            return;
+          }
           if (streamError === null) {
             finishRun(threadRun);
           } else {
             failRun(threadRun, streamError);
           }
-          if (
-            firstThreadDraftCanBePublished(
-              firstThreadLifecycleRef.current,
-              promotedOwner,
-              visibleScopeRef.current,
-            ) &&
-            visibleDraftMatchesRequest(requestId)
-          ) {
-            setFirstThreadDraft((currentDraft) =>
-              currentDraft?.requestId === requestId
-                ? {
-                    ...currentDraft,
-                    error: streamError,
-                    isLoading: false,
-                  }
-                : currentDraft,
-            );
-            if (streamError === null) {
-              clearFirstThreadRequest(promotedOwner, {
-                clearDraft: false,
-                retireAnchor: false,
-              });
-            }
-          } else if (
-            streamError !== null &&
-            sameChatRunScope(threadScope, visibleScopeRef.current)
-          ) {
-            return;
-          } else if (
-            firstThreadOwnerHasActiveRequest(
-              firstThreadLifecycleRef.current,
-              promotedOwner,
-            )
-          ) {
-            clearFirstThreadRequest(promotedOwner, {
-              clearDraft: false,
-              retireAnchor: false,
-            });
-          }
         } catch (error) {
-          if (isAbortError(error)) {
-            clearFirstThreadRequest(owner, {
-              clearDraft: true,
-              retireAnchor: true,
-            });
-            return;
-          }
-          if (
-            !firstThreadDraftCanBePublished(
-              firstThreadLifecycleRef.current,
-              owner,
-              visibleScopeRef.current,
-            ) ||
-            !visibleDraftMatchesRequest(requestId)
-          ) {
-            clearFirstThreadRequest(owner, {
-              clearDraft: false,
-              retireAnchor: false,
-            });
+          createAttemptsRef.current.delete(attempt);
+          if (isAbortError(error) || !visibleDraftMatchesInitialDraft(draft)) {
             return;
           }
           const nextError = toError(error);
           logApiError("Chat request failed", error);
-          clearFirstThreadRequest(owner, {
-            clearDraft: false,
-            retireAnchor: false,
-          });
           setFirstThreadDraft((currentDraft) =>
-            currentDraft?.requestId === requestId
+            currentDraft === draft
               ? {
                   ...currentDraft,
                   error: nextError,
@@ -683,20 +487,20 @@ export function useFirstThreadSubmit({
     [
       apiUrl,
       captureWorkspaceState,
-      clearFirstThreadRequest,
+      clearDraftForThread,
       createAnchorForSubmittedMessage,
+      createAttemptCanContinue,
+      createRunResultOwnership,
       createRunStreamOwnership,
       failRun,
       finishRun,
       onRestoreSubmittedText,
       projectId,
-      publishFirstThreadLifecycleChange,
       queryClient,
       requestThreadNavigation,
       runStream,
       startThreadRun,
-      visibleDraftMatchesRequest,
-      visibleScopeRef,
+      visibleDraftMatchesInitialDraft,
     ],
   );
 
