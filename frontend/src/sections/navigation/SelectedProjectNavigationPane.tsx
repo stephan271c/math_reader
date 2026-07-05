@@ -18,8 +18,7 @@ import {
   DeleteProjectDialog,
   RenameProjectInlineForm,
 } from "@/sections/navigation/project-management-controls";
-import { useProjectDeleteDialog } from "@/sections/navigation/use-project-delete-dialog";
-import { useProjectRenameAction } from "@/sections/navigation/use-project-rename-action";
+import { useProjectManagementActions } from "@/sections/navigation/use-project-management-actions";
 import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
@@ -84,13 +83,11 @@ export function SelectedProjectNavigationPane({
   const handleDeleteSuccess = useCallback(() => {
     onBack();
   }, [onBack]);
-  const renameAction = useProjectRenameAction({
-    apiUrl,
-    projectActions,
-    projects,
-    resetKey: selectedProjectId,
-  });
-  const deleteDialog = useProjectDeleteDialog({
+  const {
+    deleteDialog,
+    renameAction,
+    requestDelete,
+  } = useProjectManagementActions({
     apiUrl,
     onDeleteSuccess: handleDeleteSuccess,
     projectActions,
@@ -184,10 +181,7 @@ export function SelectedProjectNavigationPane({
               <ProjectActionMenu
                 disabled={renameAction.renamePending}
                 projectName={selectedProject.name}
-                onDelete={() => {
-                  renameAction.cancelRename();
-                  deleteDialog.startDelete(selectedProject);
-                }}
+                onDelete={() => requestDelete(selectedProject)}
                 onRename={() => renameAction.startRename(selectedProject)}
               />
             )}

@@ -43,7 +43,11 @@ function routeSetterUsages(source: string): string[] {
   );
 }
 
-test("workspace navigation owns raw project/thread/document route mutations", () => {
+test("secondary leak detector keeps raw route setters owned by workspace navigation", () => {
+  // Behavior-level route transaction tests in workspace-scope.test.tsx are the
+  // primary boundary. This source fence is intentionally narrow: it only guards
+  // public raw setter reachability outside the route-state hook and navigation
+  // transaction module.
   const srcRoot = join(process.cwd(), "src");
   const violations = sourceFiles(srcRoot).flatMap((file) => {
     const relativePath = relative(srcRoot, file).split(sep).join("/");

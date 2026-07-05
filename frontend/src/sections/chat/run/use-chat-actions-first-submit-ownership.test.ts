@@ -3,6 +3,7 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { act, waitFor } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
 
 import type { ChatThread } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
@@ -32,6 +33,147 @@ import {
   waitForRuntimeControls,
   type StreamRequestRecord,
 } from "./use-chat-actions-test-utils";
+
+function threadMessageCacheWrites(queryClient: QueryClient) {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["backend", apiUrl, "threads"] })
+    .flatMap((query) => {
+      const queryKey = query.queryKey;
+      if (
+        queryKey.length === 5 &&
+        queryKey[0] === "backend" &&
+        queryKey[1] === apiUrl &&
+        queryKey[2] === "threads" &&
+        queryKey[4] === "messages" &&
+        query.state.data !== undefined
+      ) {
+        return [
+          {
+            data: query.state.data,
+            queryKey,
+          },
+        ];
+      }
+      return [];
+    });
+}
+
+function assertNoThreadMessageCacheWrites(queryClient: QueryClient): void {
+  assert.deepEqual(threadMessageCacheWrites(queryClient), []);
+}
+
+test("first submit does not use backend-owned thread effects before durable creation", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const createThread = createDeferred<Response>();
+  const streamRequests: StreamRequestRecord[] = [];
+  const anchorRequests: string[] = [];
+  const workspacePatchRequests: string[] = [];
+  const capture = createPublicRuntimeCapture();
+  let createRequestCount = 0;
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      createRequestCount += 1;
+      return createThread.promise;
+    }
+
+    if (request.method === "PATCH" && url.pathname.includes("workspace-state")) {
+      workspacePatchRequests.push(url.pathname);
+      return Response.json({
+        activeDocumentId: "doc-1",
+        openDocumentIds: ["doc-1"],
+        pageByDocumentId: { "doc-1": 3 },
+        schemaVersion: 1,
+      });
+    }
+
+    if (
+      request.method === "POST" &&
+      /^\/api\/v1\/chat\/threads\/[^/]+\/runs\/stream$/.test(url.pathname)
+    ) {
+      streamRequests.push(streamRequestRecord(request));
+      return finishedUiStream("assistant-first");
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
+    ) {
+      anchorRequests.push(url.pathname);
+      return Response.json(
+        firstSubmitAnchorResponse({
+          id: "anchor-first",
+          messageId: "human-first",
+          threadId: "thread-first",
+        }),
+      );
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({
+    capture,
+    captureWorkspaceState: () => ({
+      activeDocumentId: "doc-1",
+      openDocumentIds: ["doc-1"],
+      pageByDocumentId: { "doc-1": 3 },
+    }),
+    initialData,
+    queryClient,
+  });
+
+  await waitForRuntimeControls(capture);
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    firstSubmitAnchorContext(),
+  );
+
+  await waitFor(() => {
+    assert.equal(createRequestCount, 1);
+    assert.deepEqual(streamRequests, []);
+    assert.deepEqual(anchorRequests, []);
+    assert.deepEqual(workspacePatchRequests, []);
+    assertNoThreadMessageCacheWrites(queryClient);
+    assertThreadCacheMissing(queryClient, "thread-first");
+    assertThreadCacheMissing(queryClient, "null");
+    assertThreadCacheMissing(queryClient, "local-thread-first");
+  });
+
+  await act(async () => {
+    createThread.resolve(
+      Response.json(threadFixture("thread-first", "project-1")),
+    );
+    await createThread.promise;
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(
+      streamRequests.map((request) => request.path),
+      ["/api/v1/chat/threads/thread-first/runs/stream"],
+    );
+    assert.deepEqual(workspacePatchRequests, [
+      "/api/v1/chat/threads/thread-first/workspace-state",
+    ]);
+    assert.deepEqual(anchorRequests, ["/api/v1/documents/doc-1/chat-anchors"]);
+    assertThreadMessageIds(queryClient, "thread-first", [
+      "human-first",
+      "assistant-first",
+    ]);
+  });
+});
 
 test("first submit streams against created thread while URL still shows no thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");

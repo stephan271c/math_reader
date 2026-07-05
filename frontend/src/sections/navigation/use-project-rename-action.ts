@@ -1,19 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
+import { useProjectActionRequestToken } from "@/sections/navigation/use-project-action-request-token";
 import { projectRenameSubmission } from "@/sections/navigation/project-rename-policy";
 
 type ProjectActionTarget = Pick<ProjectRead, "id" | "name">;
-
-interface ProjectActionRequest {
-  apiUrl: string;
-  projectId: string;
-}
 
 interface UseProjectRenameActionOptions {
   apiUrl: string;
@@ -35,14 +31,13 @@ export function useProjectRenameAction({
     null,
   );
   const [renameName, setRenameName] = useState("");
-  const [renameRequest, setRenameRequest] =
-    useState<ProjectActionRequest | null>(null);
-  const renameRequestRef = useRef<ProjectActionRequest | null>(null);
-
-  const clearRenameRequest = useCallback(() => {
-    renameRequestRef.current = null;
-    setRenameRequest(null);
-  }, []);
+  const {
+    begin: beginRenameRequest,
+    clear: clearRenameRequest,
+    hasCurrent: hasRenameRequest,
+    isCurrent: isCurrentRenameRequest,
+    pending: renameRequestPending,
+  } = useProjectActionRequestToken();
 
   const cancelRename = useCallback(() => {
     clearRenameRequest();
@@ -58,13 +53,13 @@ export function useProjectRenameAction({
     const projectIds = new Set(projects.map((project) => project.id));
     if (
       renamingProjectId &&
-      !renameRequest &&
+      !renameRequestPending &&
       !projectIds.has(renamingProjectId)
     ) {
       setRenamingProjectId(null);
       setRenameName("");
     }
-  }, [projects, renameRequest, renamingProjectId]);
+  }, [projects, renameRequestPending, renamingProjectId]);
 
   const startRename = useCallback(
     (project: ProjectActionTarget) => {
@@ -80,7 +75,7 @@ export function useProjectRenameAction({
       if (
         renamingProjectId !== project.id ||
         projectActions.isRenamingProject ||
-        renameRequestRef.current
+        hasRenameRequest()
       ) {
         return;
       }
@@ -91,13 +86,11 @@ export function useProjectRenameAction({
         return;
       }
 
-      const action = { apiUrl, projectId: project.id };
-      renameRequestRef.current = action;
-      setRenameRequest(action);
+      const action = beginRenameRequest({ apiUrl, projectId: project.id });
       void projectActions
         .renameProject(project.id, submission.name)
         .then(() => {
-          if (renameRequestRef.current !== action) {
+          if (!isCurrentRenameRequest(action)) {
             return;
           }
           clearRenameRequest();
@@ -105,7 +98,7 @@ export function useProjectRenameAction({
           setRenameName("");
         })
         .catch((error) => {
-          if (renameRequestRef.current !== action) {
+          if (!isCurrentRenameRequest(action)) {
             return;
           }
           clearRenameRequest();
@@ -119,8 +112,11 @@ export function useProjectRenameAction({
     },
     [
       apiUrl,
+      beginRenameRequest,
       cancelRename,
       clearRenameRequest,
+      hasRenameRequest,
+      isCurrentRenameRequest,
       projectActions,
       renameName,
       renamingProjectId,
@@ -128,7 +124,7 @@ export function useProjectRenameAction({
   );
 
   const renamePending =
-    projectActions.isRenamingProject || renameRequest !== null;
+    projectActions.isRenamingProject || renameRequestPending;
 
   return useMemo(
     () => ({

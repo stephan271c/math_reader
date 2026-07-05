@@ -83,6 +83,20 @@ function lastToast(): ToastT {
   return toastEntry as ToastT;
 }
 
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  reject: (reason?: unknown) => void;
+  resolve: (value: T | PromiseLike<T>) => void;
+} {
+  let reject!: (reason?: unknown) => void;
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    reject = rejectPromise;
+    resolve = resolvePromise;
+  });
+  return { promise, reject, resolve };
+}
+
 interface InitialDataOptions {
   activeProjectId?: string;
   projectDocuments?: DocumentRead[];
@@ -252,7 +266,7 @@ function installSidebarFetchMock({
   onRenameProject?: (
     projectId: string,
     name: string,
-  ) => ProjectRead | Response | void;
+  ) => ProjectRead | Promise<ProjectRead | Response | void> | Response | void;
   onThreadRequest?: (url: URL) => void;
 }) {
   const originalFetch = globalThis.fetch;
@@ -280,7 +294,7 @@ function installSidebarFetchMock({
       const projectId = projectPathMatch[1];
       const body = (await request.json()) as { name?: string };
       const name = body.name ?? "";
-      const response = onRenameProject?.(projectId, name);
+      const response = await onRenameProject?.(projectId, name);
       if (response instanceof Response) {
         return response;
       }
@@ -1105,6 +1119,69 @@ test("selected project header rename no-op closes without mutating", async (t) =
   assert.equal(renameInput.isConnected, false);
 });
 
+test("selected project header delete cancels active rename before opening dialog", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameResponse = createDeferred<Response>();
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [threadFixture("project-1", 1)],
+      "project-2": [],
+    },
+    onRenameProject: () => renameResponse.promise,
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onNewChatCommand: () => undefined,
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("New thread in Project 1"));
+  await view.findByLabelText("Back to projects");
+  await user.click(view.getByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  const renameInput = view.getByLabelText("Rename project Project 1");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Header Draft");
+
+  await user.click(view.getByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Delete" }));
+
+  const dialog = view.getByRole("dialog", { name: "Delete project?" });
+  assert.equal(view.queryByLabelText("Rename project Project 1"), null);
+  assert.match(dialog.textContent ?? "", /Project 1/);
+
+  renameResponse.resolve(
+    Response.json(
+      {
+        error: {
+          code: "project_name_conflict",
+          message: "Project name already exists.",
+          request_id: "req_project_name_conflict",
+        },
+      },
+      { status: 409 },
+    ),
+  );
+  await renameResponse.promise;
+  await Promise.resolve();
+});
+
 test("project row action menu supports keyboard navigation", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
@@ -1370,6 +1447,68 @@ test("project row menu rename active project keeps selection and delete falls ba
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);
   assert.equal(latestSearchParams.get("documentIds"), null);
+});
+
+test("project row delete cancels active row rename before opening dialog", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameResponse = createDeferred<Response>();
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [threadFixture("project-1", 1)],
+      "project-2": [],
+    },
+    onRenameProject: () => renameResponse.promise,
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("Project actions for Project 2"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  const renameInput = view.getByLabelText("Rename project Project 2");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Row Draft");
+
+  await act(async () => {
+    await user.click(view.getByLabelText("Project actions for Project 1"));
+  });
+  await user.click(view.getByRole("menuitem", { name: "Delete" }));
+
+  const dialog = view.getByRole("dialog", { name: "Delete project?" });
+  assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+  assert.match(dialog.textContent ?? "", /Project 1/);
+
+  renameResponse.resolve(
+    Response.json(
+      {
+        error: {
+          code: "project_name_conflict",
+          message: "Project name already exists.",
+          request_id: "req_project_name_conflict",
+        },
+      },
+      { status: 409 },
+    ),
+  );
+  await renameResponse.promise;
+  await Promise.resolve();
 });
 
 test("project row menu rename and delete target a non-active project", async (t) => {

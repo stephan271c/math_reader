@@ -13,8 +13,8 @@ import {
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import {
-  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteData,
+  selectedProjectThreadHistoryInfiniteKey,
 } from "@/lib/project-thread-history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -204,10 +204,9 @@ test("thread workspace persistence debounces page changes and skips local-only v
     schemaVersion: 1 as const,
   };
   const listKey = queryKeys.projectThreads(API_URL, PROJECT_ID);
-  const infiniteKey = queryKeys.projectThreadsInfinite(
+  const infiniteKey = selectedProjectThreadHistoryInfiniteKey(
     API_URL,
     PROJECT_ID,
-    SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   );
   const cachedList = [chatThreadFixture(staleWorkspaceState)];
   const cachedInfinite = selectedProjectThreadHistoryInfiniteData(cachedList);

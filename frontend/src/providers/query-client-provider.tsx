@@ -9,8 +9,8 @@ import {
 
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
-  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteData,
+  selectedProjectThreadHistoryInfiniteKey,
 } from "@/lib/project-thread-history-cache";
 import { queryKeys } from "@/lib/query-keys";
 
@@ -75,10 +75,9 @@ export function seedInitialWorkspaceQueryData(
   if (initialData.activeProjectId && initialData.threads) {
     setQueryDataIfEmpty(
       queryClient,
-      queryKeys.projectThreadsInfinite(
+      selectedProjectThreadHistoryInfiniteKey(
         initialData.apiUrl,
         initialData.activeProjectId,
-        SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
       ),
       selectedProjectThreadHistoryInfiniteData(initialData.threads),
     );

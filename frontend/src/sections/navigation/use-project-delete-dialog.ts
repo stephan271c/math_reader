@@ -1,19 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectNavigationProject } from "@/sections/navigation/project-management-controls";
+import { useProjectActionRequestToken } from "@/sections/navigation/use-project-action-request-token";
 
 type ProjectActionTarget = Pick<ProjectRead, "id" | "name">;
-
-interface ProjectActionRequest {
-  apiUrl: string;
-  projectId: string;
-}
 
 interface UseProjectDeleteDialogOptions {
   apiUrl: string;
@@ -41,14 +37,13 @@ export function useProjectDeleteDialog({
 }: UseProjectDeleteDialogOptions) {
   const [pendingDeleteProject, setPendingDeleteProject] =
     useState<ProjectNavigationProject | null>(null);
-  const [deleteRequest, setDeleteRequest] =
-    useState<ProjectActionRequest | null>(null);
-  const deleteRequestRef = useRef<ProjectActionRequest | null>(null);
-
-  const clearDeleteRequest = useCallback(() => {
-    deleteRequestRef.current = null;
-    setDeleteRequest(null);
-  }, []);
+  const {
+    begin: beginDeleteRequest,
+    clear: clearDeleteRequest,
+    hasCurrent: hasDeleteRequest,
+    isCurrent: isCurrentDeleteRequest,
+    pending: deleteRequestPending,
+  } = useProjectActionRequestToken();
 
   const closeDeleteDialog = useCallback(() => {
     setPendingDeleteProject(null);
@@ -63,12 +58,12 @@ export function useProjectDeleteDialog({
     const projectIds = new Set(projects.map((project) => project.id));
     if (
       pendingDeleteProject &&
-      !deleteRequest &&
+      !deleteRequestPending &&
       !projectIds.has(pendingDeleteProject.id)
     ) {
       setPendingDeleteProject(null);
     }
-  }, [deleteRequest, pendingDeleteProject, projects]);
+  }, [deleteRequestPending, pendingDeleteProject, projects]);
 
   const startDelete = useCallback((project: ProjectActionTarget) => {
     setPendingDeleteProject(projectIdentity(project));
@@ -78,19 +73,17 @@ export function useProjectDeleteDialog({
     if (
       !pendingDeleteProject ||
       projectActions.isDeletingProject ||
-      deleteRequestRef.current
+      hasDeleteRequest()
     ) {
       return;
     }
 
     const project = pendingDeleteProject;
-    const action = { apiUrl, projectId: project.id };
-    deleteRequestRef.current = action;
-    setDeleteRequest(action);
+    const action = beginDeleteRequest({ apiUrl, projectId: project.id });
     void projectActions
       .deleteProject(project.id)
       .then(() => {
-        if (deleteRequestRef.current !== action) {
+        if (!isCurrentDeleteRequest(action)) {
           return;
         }
         clearDeleteRequest();
@@ -101,7 +94,7 @@ export function useProjectDeleteDialog({
         onDeleteSuccess?.(project);
       })
       .catch((error) => {
-        if (deleteRequestRef.current !== action) {
+        if (!isCurrentDeleteRequest(action)) {
           return;
         }
         clearDeleteRequest();
@@ -114,14 +107,17 @@ export function useProjectDeleteDialog({
       });
   }, [
     apiUrl,
+    beginDeleteRequest,
     clearDeleteRequest,
+    hasDeleteRequest,
+    isCurrentDeleteRequest,
     onDeleteSuccess,
     pendingDeleteProject,
     projectActions,
   ]);
 
   const deletePending =
-    projectActions.isDeletingProject || deleteRequest !== null;
+    projectActions.isDeletingProject || deleteRequestPending;
 
   const handleDeleteDialogOpenChange = useCallback(
     (open: boolean) => {

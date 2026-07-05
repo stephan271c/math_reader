@@ -5,6 +5,7 @@ import {
   type ProjectThreadPaginationConfig,
   type ProjectThreadPaginationProfile,
 } from "@/lib/project-thread-pagination";
+import { queryKeys } from "@/lib/query-keys";
 
 export const SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY =
   "selectedHistory" as const;
@@ -22,6 +23,17 @@ export const SELECTED_PROJECT_THREAD_HISTORY_PROFILE = {
   key: SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   pagination: SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
 } satisfies ProjectThreadPaginationProfile;
+
+export function selectedProjectThreadHistoryInfiniteKey(
+  apiUrl: string,
+  projectId: string,
+) {
+  return queryKeys.projectThreadsInfinite(
+    apiUrl,
+    projectId,
+    SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
+  );
+}
 
 export function selectedProjectThreadHistoryInfiniteData(
   threads: ChatThread[],

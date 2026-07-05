@@ -35,6 +35,8 @@ test("first submit with a PDF selection creates the chat anchor for the new thre
   const queryClient = createQueryClient(initialData);
   const createThread = createDeferred<Response>();
   const anchorBodies: unknown[] = [];
+  const streamRequests: string[] = [];
+  let createRequestCount = 0;
   let runtimeControls: RuntimeControls | null = null;
   const context = firstSubmitAnchorContext({
     pageIndex: 1,
@@ -49,12 +51,14 @@ test("first submit with a PDF selection creates the chat anchor for the new thre
       request.method === "POST" &&
       url.pathname === "/api/v1/projects/project-1/chat/threads"
     ) {
+      createRequestCount += 1;
       return createThread.promise;
     }
     if (
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
     ) {
+      streamRequests.push(url.pathname);
       return emptyUiStream();
     }
     if (
@@ -99,6 +103,13 @@ test("first submit with a PDF selection creates the chat anchor for the new thre
       humanMessage("human-first-anchor", "anchored first prompt"),
       context,
     );
+  });
+
+  await waitFor(() => {
+    assert.equal(createRequestCount, 1);
+    assert.deepEqual(anchorBodies, []);
+    assert.deepEqual(streamRequests, []);
+    assertDocumentChatAnchorCacheMissing(queryClient);
   });
 
   await act(async () => {

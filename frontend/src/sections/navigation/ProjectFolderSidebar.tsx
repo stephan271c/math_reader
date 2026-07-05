@@ -15,8 +15,7 @@ import {
   DeleteProjectDialog,
 } from "@/sections/navigation/project-management-controls";
 import { useCreateProjectDraft } from "@/sections/navigation/use-create-project-draft";
-import { useProjectDeleteDialog } from "@/sections/navigation/use-project-delete-dialog";
-import { useProjectRenameAction } from "@/sections/navigation/use-project-rename-action";
+import { useProjectManagementActions } from "@/sections/navigation/use-project-management-actions";
 import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 
@@ -39,12 +38,11 @@ export function ProjectFolderSidebar() {
   );
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
-  const renameAction = useProjectRenameAction({
-    apiUrl,
-    projectActions,
-    projects,
-  });
-  const deleteDialog = useProjectDeleteDialog({
+  const {
+    deleteDialog,
+    renameAction,
+    requestDelete,
+  } = useProjectManagementActions({
     apiUrl,
     projectActions,
     projects,
@@ -200,10 +198,7 @@ export function ProjectFolderSidebar() {
                 visibleThreadCountByProject[project.id] ??
                 DEFAULT_VISIBLE_THREAD_COUNT
               }
-              onDeleteProject={(targetProject) => {
-                renameAction.cancelRename();
-                deleteDialog.startDelete(targetProject);
-              }}
+              onDeleteProject={requestDelete}
               onNewThread={startNewThread}
               onRenameCancel={renameAction.cancelRename}
               onRenameNameChange={renameAction.setRenameName}

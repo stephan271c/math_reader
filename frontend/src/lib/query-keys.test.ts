@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY } from "@/lib/project-thread-history-cache";
+import {
+  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
+  selectedProjectThreadHistoryInfiniteKey,
+} from "@/lib/project-thread-history-cache";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE_KEY } from "@/sections/navigation/thread-pagination-profile";
 import { mutationKeys, queryKeys } from "./query-keys";
 
@@ -23,11 +26,7 @@ test("query keys include backend api url and scoped ids", () => {
     "threads",
   ]);
   assert.deepEqual(
-    queryKeys.projectThreadsInfinite(
-      "http://api-a.test",
-      "project-1",
-      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
-    ),
+    selectedProjectThreadHistoryInfiniteKey("http://api-a.test", "project-1"),
     [
       "backend",
       "http://api-a.test",

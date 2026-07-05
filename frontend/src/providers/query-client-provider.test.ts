@@ -7,8 +7,8 @@ import { DEFAULT_API_URL } from "@/lib/chat-config";
 import type { ChatThread } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
-  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteData,
+  selectedProjectThreadHistoryInfiniteKey,
 } from "@/lib/project-thread-history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import {
@@ -70,11 +70,7 @@ function initialWorkspaceData(
 }
 
 function initialThreadHistoryKey(projectId = "project-1") {
-  return queryKeys.projectThreadsInfinite(
-    DEFAULT_API_URL,
-    projectId,
-    SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
-  );
+  return selectedProjectThreadHistoryInfiniteKey(DEFAULT_API_URL, projectId);
 }
 
 test("seedInitialWorkspaceQueryData seeds projects and active project resources", () => {

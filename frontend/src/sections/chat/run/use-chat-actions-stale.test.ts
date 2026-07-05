@@ -396,6 +396,12 @@ test("thread B run and stop do not abort background thread A stream", async (t) 
   await waitFor(() => {
     assert.ok(threadBSignal);
     assert.equal(snapshots.at(-1)?.isLoading, true);
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
+        ?.map((message) => message.id),
+      ["human-b-old", "human-b-new"],
+    );
   });
 
   await act(async () => {
@@ -420,6 +426,12 @@ test("thread B run and stop do not abort background thread A stream", async (t) 
         ?.map((message) => message.id),
       ["human-a-old", "human-a-new", "assistant-a"],
     ),
+  );
+  assert.deepEqual(
+    queryClient
+      .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
+      ?.map((message) => message.id),
+    ["human-b-old", "human-b-new"],
   );
 
   await act(async () => {

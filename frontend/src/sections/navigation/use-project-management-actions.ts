@@ -1,0 +1,66 @@
+"use client";
+
+import { useCallback, useMemo } from "react";
+
+import type { ProjectActions } from "@/hooks/use-project-actions";
+import type { ProjectRead } from "@/lib/backend-api";
+import type { ProjectNavigationProject } from "@/sections/navigation/project-management-controls";
+import { useProjectDeleteDialog } from "@/sections/navigation/use-project-delete-dialog";
+import { useProjectRenameAction } from "@/sections/navigation/use-project-rename-action";
+
+type ProjectActionTarget = Pick<ProjectRead, "id" | "name">;
+
+interface UseProjectManagementActionsOptions {
+  apiUrl: string;
+  onDeleteSuccess?: (project: ProjectNavigationProject) => void;
+  projectActions: Pick<
+    ProjectActions,
+    | "deleteProject"
+    | "isDeletingProject"
+    | "isRenamingProject"
+    | "renameProject"
+  >;
+  projects: readonly ProjectActionTarget[];
+  resetKey?: string | null;
+}
+
+export function useProjectManagementActions({
+  apiUrl,
+  onDeleteSuccess,
+  projectActions,
+  projects,
+  resetKey = null,
+}: UseProjectManagementActionsOptions) {
+  const renameAction = useProjectRenameAction({
+    apiUrl,
+    projectActions,
+    projects,
+    resetKey,
+  });
+  const deleteDialog = useProjectDeleteDialog({
+    apiUrl,
+    onDeleteSuccess,
+    projectActions,
+    projects,
+    resetKey,
+  });
+  const { cancelRename } = renameAction;
+  const { startDelete } = deleteDialog;
+
+  const requestDelete = useCallback(
+    (project: ProjectActionTarget) => {
+      cancelRename();
+      startDelete(project);
+    },
+    [cancelRename, startDelete],
+  );
+
+  return useMemo(
+    () => ({
+      deleteDialog,
+      renameAction,
+      requestDelete,
+    }),
+    [deleteDialog, renameAction, requestDelete],
+  );
+}

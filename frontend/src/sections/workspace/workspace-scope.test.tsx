@@ -22,8 +22,8 @@ import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
-  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteData,
+  selectedProjectThreadHistoryInfiniteKey,
 } from "@/lib/project-thread-history-cache";
 import {
   createLocalUploadViewerDocumentSnapshot,
@@ -689,11 +689,7 @@ test("cached selected-thread data waits for authoritative fetch before route nor
     cachedThread,
   ]);
   queryClient.setQueryData(
-    queryKeys.projectThreadsInfinite(
-      API_URL,
-      "project-2",
-      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
-    ),
+    selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
   let resolveThreadFetch: (response: Response) => void = () => undefined;
@@ -765,11 +761,7 @@ test("cached cross-project selected-thread data does not normalize route after s
     cachedThread,
   ]);
   queryClient.setQueryData(
-    queryKeys.projectThreadsInfinite(
-      API_URL,
-      "project-2",
-      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
-    ),
+    selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
   const urlUpdates: string[] = [];
@@ -830,11 +822,7 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
     cachedThread,
   ]);
   queryClient.setQueryData(
-    queryKeys.projectThreadsInfinite(
-      API_URL,
-      "project-2",
-      SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
-    ),
+    selectedProjectThreadHistoryInfiniteKey(API_URL, "project-2"),
     selectedProjectThreadHistoryInfiniteData([cachedThread]),
   );
   const closedDocumentIds: string[] = [];

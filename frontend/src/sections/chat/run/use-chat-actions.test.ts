@@ -7,9 +7,10 @@ import { act, waitFor } from "@testing-library/react";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import {
-  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   selectedProjectThreadHistoryInfiniteData,
+  selectedProjectThreadHistoryInfiniteKey,
 } from "@/lib/project-thread-history-cache";
+import { projectThreadInfiniteData } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
@@ -128,10 +129,9 @@ test("first submit exposes pending message, creates a thread, and streams into t
   const createThread = createDeferred<Response>();
   const streamResponse = createDeferred<Response>();
   const listKey = queryKeys.projectThreads(apiUrl, "project-1");
-  const infiniteKey = queryKeys.projectThreadsInfinite(
+  const infiniteKey = selectedProjectThreadHistoryInfiniteKey(
     apiUrl,
     "project-1",
-    SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   );
   const cachedList = [threadFixture("thread-existing", "project-1")];
   const cachedInfinite = selectedProjectThreadHistoryInfiniteData(cachedList);
@@ -284,6 +284,34 @@ test("first submit exposes pending message, creates a thread, and streams into t
   ]);
 });
 
+test("selected-history helper key is isolated from other infinite thread profiles", () => {
+  const queryClient = createQueryClient(initialWorkspaceData(""));
+  const selectedKey = selectedProjectThreadHistoryInfiniteKey(
+    apiUrl,
+    "project-1",
+  );
+  const otherProfileKey = queryKeys.projectThreadsInfinite(
+    apiUrl,
+    "project-1",
+    "unrendered-test-profile",
+  );
+  const otherProfileData = selectedProjectThreadHistoryInfiniteData([
+    threadFixture("thread-other-profile", "project-1"),
+  ]);
+  const selectedData = selectedProjectThreadHistoryInfiniteData([
+    threadFixture("thread-selected", "project-1"),
+  ]);
+
+  queryClient.setQueryData(otherProfileKey, otherProfileData);
+
+  assert.equal(queryClient.getQueryData(selectedKey), undefined);
+
+  queryClient.setQueryData(selectedKey, selectedData);
+
+  assert.deepEqual(queryClient.getQueryData(selectedKey), selectedData);
+  assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
+});
+
 test("first submit persists captured workspace before navigating to the new thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
@@ -295,6 +323,12 @@ test("first submit persists captured workspace before navigating to the new thre
     "project-1",
     "unrendered-test-profile",
   );
+  const unrenderedProfilePagination = {
+    appendLimit: 3,
+    appendVisibleCount: 2,
+    initialLimit: 3,
+    initialVisibleCount: 2,
+  };
   const staleListedThread: ChatThread = {
     ...threadFixture("thread-first", "project-1"),
     workspaceState: {
@@ -305,7 +339,10 @@ test("first submit persists captured workspace before navigating to the new thre
     },
   };
   const cachedList = [staleListedThread];
-  const cachedInfinite = selectedProjectThreadHistoryInfiniteData(cachedList);
+  const cachedInfinite = projectThreadInfiniteData(
+    unrenderedProfilePagination,
+    cachedList,
+  );
   queryClient.setQueryData(listKey, cachedList);
   queryClient.setQueryData(infiniteKey, cachedInfinite);
   const workspacePatchBodies: unknown[] = [];
@@ -441,7 +478,9 @@ test("first submit persists captured workspace before navigating to the new thre
   assert.deepEqual(queryClient.getQueryData(listKey), [expectedListedThread]);
   assert.deepEqual(
     queryClient.getQueryData(infiniteKey),
-    selectedProjectThreadHistoryInfiniteData([expectedListedThread]),
+    projectThreadInfiniteData(unrenderedProfilePagination, [
+      expectedListedThread,
+    ]),
   );
 });
 
