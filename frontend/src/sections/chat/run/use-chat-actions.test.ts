@@ -239,8 +239,13 @@ test("first submit exposes pending message, creates a thread, and streams into t
       },
     ]);
   });
-  assert.deepEqual(queryClient.getQueryData(listKey), cachedList);
-  assert.deepEqual(queryClient.getQueryData(infiniteKey), cachedInfinite);
+  const createdThread = threadFixture("thread-first", "project-1");
+  const expectedThreads = [createdThread, ...cachedList];
+  assert.deepEqual(queryClient.getQueryData(listKey), expectedThreads);
+  assert.deepEqual(
+    queryClient.getQueryData(infiniteKey),
+    selectedProjectThreadHistoryInfiniteData(expectedThreads),
+  );
 
   await act(async () => {
     streamResponse.resolve(finishedUiStream("assistant-first"));
@@ -271,7 +276,7 @@ test("first submit exposes pending message, creates a thread, and streams into t
     queryClient
       .getQueryData<ChatThread[]>(listKey)
       ?.some((thread) => thread.id === "thread-first") ?? false,
-    false,
+    true,
   );
   assert.equal(currentSearchParams.get("threadId"), "thread-first");
   assert.deepEqual(streamRequests, [
@@ -424,8 +429,20 @@ test("first submit persists captured workspace before navigating to the new thre
     )?.workspaceState,
     threadFixture("thread-first", "project-1").workspaceState,
   );
-  assert.strictEqual(queryClient.getQueryData(listKey), cachedList);
-  assert.strictEqual(queryClient.getQueryData(infiniteKey), cachedInfinite);
+  const expectedListedThread: ChatThread = {
+    ...threadFixture("thread-first", "project-1"),
+    workspaceState: {
+      activeDocumentId: "backend-doc",
+      openDocumentIds: ["backend-doc"],
+      pageByDocumentId: { "backend-doc": 2 },
+      schemaVersion: 1,
+    },
+  };
+  assert.deepEqual(queryClient.getQueryData(listKey), [expectedListedThread]);
+  assert.deepEqual(
+    queryClient.getQueryData(infiniteKey),
+    selectedProjectThreadHistoryInfiniteData([expectedListedThread]),
+  );
 });
 
 test("first submit lets selected-thread refetch replace failed workspace patch seed", async (t) => {
@@ -918,7 +935,7 @@ test("first submit route cleanup releases captured workspace owner before select
   });
 });
 
-test("superseded route-lagged first submit keeps server-refetched workspace state", async (t) => {
+test("route-lagged first submits keep server-refetched workspace state per thread", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const oldStream = createDeferred<Response>();
@@ -1087,6 +1104,10 @@ test("superseded route-lagged first submit keeps server-refetched workspace stat
       )?.workspaceState,
       oldCapturedWorkspaceState,
     );
+  });
+
+  await act(async () => {
+    runtimeControls?.startNewChat();
   });
 
   await act(async () => {

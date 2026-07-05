@@ -9,7 +9,7 @@ import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
-  assertProjectThreadAbsent,
+  assertProjectThreadPresent,
   assertThreadMessageIds,
   assistantMessage,
   createDeferred,
@@ -65,7 +65,7 @@ async function resolveStaleCreate(createThread: {
 
 function assertStaleCreateSeededThread(queryClient: QueryClient): void {
   assertThreadMessageIds(queryClient, "thread-stale", ["human-first"]);
-  assertProjectThreadAbsent(queryClient, "project-1", "thread-stale");
+  assertProjectThreadPresent(queryClient, "project-1", "thread-stale");
 }
 
 test("stale first submit create does not disturb later concrete-thread submit", async (t) => {

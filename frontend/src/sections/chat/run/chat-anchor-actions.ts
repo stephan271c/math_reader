@@ -67,6 +67,9 @@ export function useChatAnchorActions() {
           (anchors) => upsertChatAnchorInDocument(anchors, anchor),
         );
       },
+      onSettled: (_anchor, _error, variables) => {
+        variables.ownership.dispose?.();
+      },
     });
 
   const createAnchorForSubmittedMessage = useCallback(

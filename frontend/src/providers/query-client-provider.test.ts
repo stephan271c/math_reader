@@ -6,7 +6,10 @@ import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import { DEFAULT_API_URL } from "@/lib/chat-config";
 import type { ChatThread } from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import { projectThreadInfiniteData } from "@/lib/project-thread-pagination";
+import {
+  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
+  selectedProjectThreadHistoryInfiniteData,
+} from "@/lib/project-thread-history-cache";
 import { queryKeys } from "@/lib/query-keys";
 import {
   initialWorkspaceSeedKey,
@@ -70,7 +73,7 @@ function initialThreadHistoryKey(projectId = "project-1") {
   return queryKeys.projectThreadsInfinite(
     DEFAULT_API_URL,
     projectId,
-    "selectedHistory",
+    SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
   );
 }
 
@@ -92,7 +95,7 @@ test("seedInitialWorkspaceQueryData seeds projects and active project resources"
   );
   assert.deepEqual(
     queryClient.getQueryData(initialThreadHistoryKey()),
-    projectThreadInfiniteData("selectedHistory", initialData.threads ?? []),
+    selectedProjectThreadHistoryInfiniteData(initialData.threads ?? []),
   );
   assert.equal(
     queryClient.getQueryData(
@@ -150,10 +153,8 @@ test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () 
   const existingProjects = [projectFixture("project-existing")];
   const existingDocuments = [documentFixture("document-existing")];
   const existingThreads = [threadFixture("thread-existing", "project-1")];
-  const existingThreadData = projectThreadInfiniteData(
-    "selectedHistory",
-    existingThreads,
-  );
+  const existingThreadData =
+    selectedProjectThreadHistoryInfiniteData(existingThreads);
 
   queryClient.setQueryData(
     queryKeys.projects(DEFAULT_API_URL),

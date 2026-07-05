@@ -795,6 +795,26 @@ export function assertProjectThreadAbsent(
   );
 }
 
+export function assertProjectThreadPresent(
+  queryClient: QueryClient,
+  projectId: string,
+  threadId: string,
+  cacheApiUrl = apiUrl,
+): void {
+  const projectThreadCaches = queryClient.getQueriesData<unknown>({
+    queryKey: queryKeys.projectThreadsRoot(cacheApiUrl, projectId),
+  });
+  assert.ok(projectThreadCaches.length > 0);
+  assert.equal(
+    projectThreadCaches.some(([, cachedData]) =>
+      projectThreadsFromCachedQueryData(cachedData).some(
+        (thread) => thread.id === threadId,
+      ),
+    ),
+    true,
+  );
+}
+
 export function assertProjectThreadAbsentIfCacheExists(
   queryClient: QueryClient,
   projectId: string,

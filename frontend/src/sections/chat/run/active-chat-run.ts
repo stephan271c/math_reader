@@ -9,6 +9,7 @@ import {
   type ActiveChatRunStreamOwnership,
   type ActiveThreadChatRun,
   type ChatRunId,
+  type ChatRunResultOwnership,
   type ChatRunReleaseReason,
   type ChatRunScope,
   type StartChatRunOptions,
@@ -18,6 +19,7 @@ import {
   subscribeChatRunRetirement,
   type ChatRunRetirementEvent,
 } from "@/sections/chat/run/chat-run-retirement";
+import { createRetainedChatRunResultOwnership } from "@/sections/chat/run/retained-chat-run-result-ownership";
 
 type ProjectScope = {
   apiUrl: string;
@@ -51,6 +53,15 @@ function eventMatchesRun(
   return event.type === "project" || run.scope.threadId === event.threadId;
 }
 
+function releaseReasonRetiresResults(reason: ChatRunReleaseReason): boolean {
+  return (
+    reason === "abort" ||
+    reason === "scope-cleanup" ||
+    reason === "supersede" ||
+    reason === "user-stop"
+  );
+}
+
 export function useChatRunRegistry() {
   const [runs, setRuns] = useState<ActiveThreadChatRun[]>([]);
   const runsByScopeRef = useRef<Map<string, ActiveThreadChatRun>>(new Map());
@@ -65,6 +76,9 @@ export function useChatRunRegistry() {
         return false;
       }
       run.releaseState.released = true;
+      if (releaseReasonRetiresResults(reason)) {
+        run.releaseState.resultRetired = true;
+      }
       run.onRelease?.(reason);
       return true;
     },
@@ -80,6 +94,7 @@ export function useChatRunRegistry() {
       return false;
     }
     run.releaseState.failureDismissed = true;
+    run.releaseState.resultRetired = true;
     run.onFailureDismissed?.();
     return true;
   }, []);
@@ -113,6 +128,16 @@ export function useChatRunRegistry() {
       signal: run.controller.signal,
     }),
     [canRunApplyStreamResult],
+  );
+
+  const createRunResultOwnership = useCallback(
+    (run: ActiveThreadChatRun): ChatRunResultOwnership =>
+      createRetainedChatRunResultOwnership({
+        canApplyResult: () => !run.releaseState.resultRetired,
+        scope: run.scope,
+        signal: run.controller.signal,
+      }),
+    [],
   );
 
   const removeRun = useCallback(
@@ -257,7 +282,11 @@ export function useChatRunRegistry() {
         onFailureDismissed: options.onFailureDismissed,
         onRelease: options.onRelease,
         onUserStop: options.onUserStop,
-        releaseState: { failureDismissed: false, released: false },
+        releaseState: {
+          failureDismissed: false,
+          released: false,
+          resultRetired: false,
+        },
         scope,
         status: "streaming",
       };
@@ -288,10 +317,7 @@ export function useChatRunRegistry() {
       replaceRun({
         ...run,
         error,
-        releaseState: {
-          ...run.releaseState,
-          released: true,
-        },
+        releaseState: run.releaseState,
         status: "failed",
       });
     },
@@ -312,6 +338,7 @@ export function useChatRunRegistry() {
     abortRun,
     abortRunForScope,
     abortRunsForProject,
+    createRunResultOwnership,
     createRunStreamOwnership,
     dismissRunFailure,
     failRun,

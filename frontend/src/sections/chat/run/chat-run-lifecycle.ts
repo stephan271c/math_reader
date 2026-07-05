@@ -17,6 +17,7 @@ export type ChatRunStatus = "streaming" | "failed" | "completed" | "aborted";
 export type ChatRunResultOwnership = {
   scope: ThreadChatRunScope;
   canApplyResult: () => boolean;
+  dispose?: () => void;
 };
 
 export type ChatRunStreamOwnership = ChatRunResultOwnership & {
@@ -38,6 +39,7 @@ export type ChatRunReleaseReason =
 type ChatRunReleaseState = {
   failureDismissed: boolean;
   released: boolean;
+  resultRetired: boolean;
 };
 
 export type ActiveThreadChatRun = {

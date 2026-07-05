@@ -49,6 +49,27 @@ function removeThreadFromInfiniteData(
   return removed ? { ...data, pages } : data;
 }
 
+function upsertThreadInList(
+  threads: ChatThread[],
+  thread: ChatThread,
+): ChatThread[] {
+  return [thread, ...threads.filter((item) => item.id !== thread.id)];
+}
+
+function upsertThreadInInfiniteData(
+  data: ProjectThreadInfiniteData,
+  thread: ChatThread,
+): ProjectThreadInfiniteData {
+  const pages = data.pages.map((page) =>
+    page.filter((item) => item.id !== thread.id),
+  );
+  const [firstPage = []] = pages;
+  return {
+    ...data,
+    pages: [upsertThreadInList(firstPage, thread), ...pages.slice(1)],
+  };
+}
+
 export function projectThreadsFromCachedQueryData(data: unknown): ChatThread[] {
   if (Array.isArray(data)) {
     return data;
@@ -122,6 +143,39 @@ export function removeProjectThread(
     queryClient.setQueryData<ProjectThreadInfiniteData>(
       queryKey,
       removeThreadFromInfiniteData(cachedData, threadId),
+    );
+  }
+}
+
+export function upsertProjectThread(
+  queryClient: QueryClient,
+  scope: ProjectThreadScope,
+  thread: ChatThread,
+): void {
+  if (!hasProjectThreadScope(scope)) {
+    return;
+  }
+
+  const rootKey = queryKeys.projectThreadsRoot(scope.apiUrl, scope.projectId);
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: rootKey,
+  })) {
+    if (Array.isArray(cachedData)) {
+      if (!isProjectThreadsListQuery(queryKey, rootKey)) {
+        continue;
+      }
+      queryClient.setQueryData<ChatThread[]>(queryKey, () =>
+        upsertThreadInList(cachedData, thread),
+      );
+      continue;
+    }
+
+    if (!isProjectThreadInfiniteData(cachedData)) {
+      continue;
+    }
+    queryClient.setQueryData<ProjectThreadInfiniteData>(
+      queryKey,
+      upsertThreadInInfiniteData(cachedData, thread),
     );
   }
 }

@@ -322,7 +322,7 @@ test("route-lagged follow-up submit caches a PDF anchor for the created thread",
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(createRequestCount, 2);
+    assert.equal(createRequestCount, 1);
     assert.equal(streamRequests.length, 2);
     assert.equal(
       streamRequests[1]?.path,

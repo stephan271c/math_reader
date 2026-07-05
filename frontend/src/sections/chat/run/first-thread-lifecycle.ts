@@ -4,6 +4,7 @@ import {
   type ChatRunScope,
   type ThreadChatRunScope,
 } from "@/sections/chat/run/chat-run-lifecycle";
+import { createRetainedChatRunResultOwnership } from "@/sections/chat/run/retained-chat-run-result-ownership";
 
 export type NoThreadChatRunScope = ChatRunScope & { threadId: null };
 
@@ -306,11 +307,11 @@ export function createFirstThreadAnchorOwnership(
   owner: FirstThreadOwner,
   scope: ThreadChatRunScope,
 ): ChatRunResultOwnership {
-  return {
+  return createRetainedChatRunResultOwnership({
     canApplyResult: () =>
       firstThreadAnchorCanApply(lifecycleRef.current, owner, scope),
     scope,
-  };
+  });
 }
 
 export function firstThreadAnchorCanApply(

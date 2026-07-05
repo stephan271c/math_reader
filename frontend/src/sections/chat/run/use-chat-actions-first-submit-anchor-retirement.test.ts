@@ -7,10 +7,15 @@ import { toast } from "sonner";
 
 import { queryKeys } from "@/lib/query-keys";
 import {
+  retireChatRunsForProject,
+  retireChatRunsForThread,
+} from "@/sections/chat/run/chat-run-retirement";
+import {
   apiUrl,
+  assertDocumentChatAnchorCache,
   assertDocumentChatAnchorCacheMissing,
-  assertProjectThreadAbsent,
   assertProjectThreadAbsentIfCacheExists,
+  assertProjectThreadPresent,
   assertThreadCacheMissing,
   assertThreadMessageIds,
   createDeferred,
@@ -36,7 +41,7 @@ import {
 } from "./use-chat-actions-test-utils";
 
 // Own retired first-submit anchor authorization here: stale creates,
-// route/project/API owner changes, user stop or abort, and failed-run cleanup.
+// user stop or abort, supersession, and failed-run cleanup.
 async function submitAnchoredFirstMessage(
   capture: PublicRuntimeCapture,
   message = humanMessage("human-first", "first prompt"),
@@ -71,7 +76,7 @@ function assertNoStaleThreadOrAnchorSideEffects({
   streamRequests: string[];
 }): void {
   assertThreadMessageIds(queryClient, "thread-stale", ["human-first"], apiUrl);
-  assertProjectThreadAbsent(queryClient, "project-1", "thread-stale", apiUrl);
+  assertProjectThreadPresent(queryClient, "project-1", "thread-stale", apiUrl);
   assertDocumentChatAnchorCacheMissing(queryClient, apiUrl);
 
   for (const cacheApiUrl of allowMissingProjectThreadCacheApiUrls) {
@@ -204,7 +209,7 @@ function assertNoAnchorFailureNotification(
   );
 }
 
-test("anchored first submit does not create an anchor after API URL switch before thread creation resolves", async (t) => {
+test("anchored first submit continues after API URL switch before thread creation resolves", async (t) => {
   const changedApiUrl = "http://api.changed.test";
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
@@ -258,7 +263,7 @@ test("anchored first submit does not create an anchor after API URL switch befor
   );
 });
 
-test("first-submit anchor success is stale after normal stream completion and route away", async (t) => {
+test("first-submit anchor success after stream completion and route away patches original document", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-2", "project-1"),
   ]);
@@ -328,10 +333,18 @@ test("first-submit anchor success is stale after normal stream completion and ro
     await anchorResponse.promise;
   });
 
-  assertDocumentChatAnchorCacheMissing(queryClient);
+  assertDocumentChatAnchorCache(queryClient, [
+    firstSubmitAnchorResponse({
+      id: "anchor-first-late",
+      messageId: "human-first-late",
+      selectedText,
+      sentenceIndices: [6],
+      sourceOffsets: { start: 20, end: 40 },
+    }),
+  ]);
 });
 
-test("first-submit anchor success is stale after normal stream completion and project switch", async (t) => {
+test("first-submit anchor success after stream completion and project switch patches original document", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const anchorResponse = createDeferred<Response>();
@@ -384,10 +397,85 @@ test("first-submit anchor success is stale after normal stream completion and pr
     await anchorResponse.promise;
   });
 
-  assertDocumentChatAnchorCacheMissing(queryClient);
+  assertDocumentChatAnchorCache(queryClient, [
+    firstSubmitAnchorResponse({
+      id: "anchor-first-project-stale",
+      messageId: "human-first-project-stale",
+      selectedText,
+      sentenceIndices: [13],
+      sourceOffsets: { start: 80, end: 100 },
+    }),
+  ]);
 });
 
-test("first-submit anchor failure is stale after normal stream completion and API URL switch", async (t) => {
+for (const retirement of ["thread", "project"] as const) {
+  test(`late first-submit anchor success is ignored after ${retirement} retirement`, async (t) => {
+    const initialData = initialWorkspaceData("project-1");
+    const queryClient = createQueryClient(initialData);
+    const anchorResponse = createDeferred<Response>();
+    const capture = createPublicRuntimeCapture();
+    const consoleErrors = captureAnchorConsoleErrors(t);
+    const toastCount = toast.getToasts().length;
+    const counters = installFirstThreadAnchorMock(t, { anchorResponse });
+
+    renderCapturedRuntime({ capture, initialData, queryClient });
+
+    await waitForRuntimeControls(capture);
+    await act(async () => {
+      capture.runtimeControls?.submit(
+        humanMessage("human-first-retired", "anchored first prompt"),
+        firstSubmitAnchorContext({
+          pageIndex: 14,
+          selectedText: "retired selected text",
+          sentenceIndices: [17],
+          sourceOffsets: { start: 130, end: 150 },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
+      assert.equal(counters.anchorRequests, 1);
+      assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    });
+    assertDocumentChatAnchorCacheMissing(queryClient);
+
+    await act(async () => {
+      if (retirement === "thread") {
+        retireChatRunsForThread({
+          apiUrl,
+          projectId: "project-1",
+          threadId: "thread-first",
+        });
+      } else {
+        retireChatRunsForProject({
+          apiUrl,
+          projectId: "project-1",
+        });
+      }
+    });
+
+    await act(async () => {
+      anchorResponse.resolve(
+        Response.json(
+          firstSubmitAnchorResponse({
+            id: `anchor-${retirement}-retired-late`,
+            messageId: "human-first-retired",
+            selectedText: "retired selected text",
+            sentenceIndices: [17],
+            sourceOffsets: { start: 130, end: 150 },
+          }),
+        ),
+      );
+      await anchorResponse.promise;
+    });
+
+    assertDocumentChatAnchorCacheMissing(queryClient);
+    assertNoAnchorFailureNotification(consoleErrors, toastCount);
+  });
+}
+
+test("first-submit anchor failure after stream completion and API URL switch still warns for original run", async (t) => {
   const changedApiUrl = "http://api-next.test";
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
@@ -433,11 +521,15 @@ test("first-submit anchor failure is stale after normal stream completion and AP
 
   assertDocumentChatAnchorCacheMissing(queryClient);
   assertDocumentChatAnchorCacheMissing(queryClient, changedApiUrl);
-  assertNoAnchorFailureNotification(consoleErrors, toastCount);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(
+    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+    true,
+  );
 });
 
 for (const result of ["success", "failure"] as const) {
-  test(`route-aborted first-submit anchor ${result} does not patch or notify`, async (t) => {
+  test(`route-changed first-submit anchor ${result} remains owned by the original run`, async (t) => {
     const initialData = initialWorkspaceData("project-1", [
       threadFixture("thread-2", "project-1"),
     ]);
@@ -507,16 +599,36 @@ for (const result of ["success", "failure"] as const) {
       }
     });
 
-    assertDocumentChatAnchorCacheMissing(queryClient);
-    assertNoAnchorFailureNotification(consoleErrors, toastCount);
+    if (result === "success") {
+      assertDocumentChatAnchorCache(queryClient, [
+        firstSubmitAnchorResponse({ id: "anchor-route-aborted" }),
+      ]);
+      assertNoAnchorFailureNotification(consoleErrors, toastCount);
+    } else {
+      assertDocumentChatAnchorCacheMissing(queryClient);
+      assert.equal(toast.getToasts().length, toastCount + 1);
+      assert.equal(
+        consoleErrors.some(
+          (args) => args[0] === "Failed to create chat anchor",
+        ),
+        true,
+      );
+    }
 
     await act(async () => {
       streamResponse.resolve(emptyUiStream());
       await streamResponse.promise;
     });
 
-    assertDocumentChatAnchorCacheMissing(queryClient);
-    assertNoAnchorFailureNotification(consoleErrors, toastCount);
+    if (result === "success") {
+      assertDocumentChatAnchorCache(queryClient, [
+        firstSubmitAnchorResponse({ id: "anchor-route-aborted" }),
+      ]);
+      assertNoAnchorFailureNotification(consoleErrors, toastCount);
+    } else {
+      assertDocumentChatAnchorCacheMissing(queryClient);
+      assert.equal(toast.getToasts().length, toastCount + 1);
+    }
   });
 }
 
@@ -675,7 +787,7 @@ test("stopping failed first-submit stream clears pending anchor without restorin
   assertDocumentChatAnchorCacheMissing(queryClient);
 });
 
-test("route change after failed first-submit stream clears pending first anchor", async (t) => {
+test("route change after failed first-submit stream keeps pending first anchor owned", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-2", "project-1"),
   ]);
@@ -750,5 +862,13 @@ test("route change after failed first-submit stream clears pending first anchor"
     await anchorResponse.promise;
   });
 
-  assertDocumentChatAnchorCacheMissing(queryClient);
+  assertDocumentChatAnchorCache(queryClient, [
+    firstSubmitAnchorResponse({
+      id: "anchor-first-failed-route",
+      messageId: "human-first-failed-route",
+      selectedText,
+      sentenceIndices: [12],
+      sourceOffsets: { start: 70, end: 90 },
+    }),
+  ]);
 });

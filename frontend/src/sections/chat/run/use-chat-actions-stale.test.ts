@@ -519,7 +519,7 @@ test("deleted thread retirement prevents late stream chunks from recreating mess
   );
 });
 
-test("stale anchor success after thread switch does not patch anchor cache", async (t) => {
+test("background anchor success after thread switch patches original document cache", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
     threadFixture("thread-2", "project-1"),
@@ -615,14 +615,27 @@ test("stale anchor success after thread switch does not patch anchor cache", asy
   });
 
   await waitFor(() =>
-    assert.equal(
+    assert.deepEqual(
       queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-      undefined,
+      [
+        {
+          created_at: "2026-01-01T00:00:00.000Z",
+          document_id: "doc-1",
+          id: "anchor-stale",
+          message_id: "human-anchor",
+          pages: [],
+          selected_text: "selected text",
+          sentence_indices: null,
+          source_offsets: null,
+          thread_id: "thread-1",
+          updated_at: "2026-01-01T00:00:00.000Z",
+        },
+      ],
     ),
   );
 });
 
-test("stale anchor failure after thread switch does not log or toast", async (t) => {
+test("background anchor failure after thread switch logs and warns for original run", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
     threadFixture("thread-2", "project-1"),
@@ -716,10 +729,10 @@ test("stale anchor failure after thread switch does not log or toast", async (t)
   });
 
   await waitFor(() => {
-    assert.equal(toast.getToasts().length, toastCount);
+    assert.equal(toast.getToasts().length, toastCount + 1);
     assert.equal(
       consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
-      false,
+      true,
     );
   });
 });

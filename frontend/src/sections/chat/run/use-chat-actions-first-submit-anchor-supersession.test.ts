@@ -34,7 +34,7 @@ import {
   type StreamRequestRecord,
 } from "./use-chat-actions-test-utils";
 
-test("new first submit supersedes a route-lagged first-submit anchor before stop", async (t) => {
+test("new first submit after start-new-chat does not supersede a route-lagged first-submit anchor before stop", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const oldStream = createDeferred<Response>();
@@ -122,6 +122,10 @@ test("new first submit supersedes a route-lagged first-submit anchor before stop
       "thread-old",
     );
     assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).startNewChat();
   });
 
   await submitFirstMessageAndWaitForPending(

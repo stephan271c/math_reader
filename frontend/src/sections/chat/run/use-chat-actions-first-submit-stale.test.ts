@@ -9,8 +9,8 @@ import { toast } from "sonner";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
-  assertProjectThreadAbsent,
   assertProjectThreadAbsentIfCacheExists,
+  assertProjectThreadPresent,
   assertThreadCacheMissing,
   assertThreadMessageIds,
   createDeferred,
@@ -57,7 +57,7 @@ function assertLateCreatedThreadSeeded({
   streamRequests: string[];
 }): void {
   assertThreadMessageIds(queryClient, "thread-stale", ["human-first"]);
-  assertProjectThreadAbsent(queryClient, "project-1", "thread-stale", apiUrl);
+  assertProjectThreadPresent(queryClient, "project-1", "thread-stale", apiUrl);
 
   for (const cacheApiUrl of allowMissingProjectThreadCacheApiUrls) {
     assertProjectThreadAbsentIfCacheExists(

@@ -168,13 +168,13 @@ test("first submit streams against created thread while URL still shows no threa
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(createRequestCount, 2);
+    assert.equal(createRequestCount, 1);
     assert.equal(streamRequests.length, 2);
     assert.equal(streamRequests[1]?.signal.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.deepEqual(
       capture.snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-follow-up"],
+      ["human-first", "assistant-first", "human-follow-up"],
     );
   });
 
@@ -185,11 +185,162 @@ test("first submit streams against created thread while URL still shows no threa
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(createRequestCount, 2);
+    assert.equal(createRequestCount, 1);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.deepEqual(
       capture.snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-follow-up", "assistant-follow-up"],
+      [
+        "human-first",
+        "assistant-first",
+        "human-follow-up",
+        "assistant-follow-up",
+      ],
+    );
+  });
+});
+
+test("two first submits run independently and background completion stays scoped", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const streamA = createDeferred<Response>();
+  const streamB = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const requestedThreadIds: (string | null)[] = [];
+  const streamRequests: StreamRequestRecord[] = [];
+  let createRequestCount = 0;
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      createRequestCount += 1;
+      return Response.json(
+        threadFixture(
+          createRequestCount === 1 ? "thread-a" : "thread-b",
+          "project-1",
+        ),
+      );
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-a/runs/stream"
+    ) {
+      streamRequests.push(streamRequestRecord(request));
+      return streamA.promise;
+    }
+
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-b/runs/stream"
+    ) {
+      streamRequests.push(streamRequestRecord(request));
+      return streamB.promise;
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderCapturedRuntime({
+    capture,
+    initialData,
+    onChatThreadNavigation: (nextThreadId, commit) => {
+      requestedThreadIds.push(nextThreadId);
+      if (nextThreadId === "thread-a") {
+        return new Promise(() => {});
+      }
+      return commit(nextThreadId);
+    },
+    queryClient,
+  });
+
+  await waitForRuntimeControls(capture, { route: true });
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-a", "first prompt A"),
+    runContext("project-1"),
+  );
+
+  await waitFor(() => {
+    assert.deepEqual(requestedThreadIds, ["thread-a"]);
+    assert.equal(createRequestCount, 1);
+    assert.equal(streamRequests.length, 1);
+    assert.equal(streamRequests[0]?.signal.aborted, false);
+    assertThreadMessageIds(queryClient, "thread-a", ["human-a"]);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).startNewChat();
+  });
+  await submitFirstMessageAndWaitForPending(
+    capture,
+    humanMessage("human-b", "first prompt B"),
+    runContext("project-1"),
+  );
+
+  await waitFor(() => {
+    assert.deepEqual(requestedThreadIds, ["thread-a", "thread-b"]);
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-b");
+    assert.equal(createRequestCount, 2);
+    assert.equal(streamRequests.length, 2);
+    assert.equal(streamRequests[0]?.signal.aborted, false);
+    assert.equal(streamRequests[1]?.signal.aborted, false);
+    assertThreadMessageIds(queryClient, "thread-b", ["human-b"]);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-b"],
+    );
+  });
+
+  await act(async () => {
+    streamA.resolve(finishedUiStream("assistant-a"));
+    await streamA.promise;
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-b");
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-b"],
+    );
+    assertThreadMessageIds(queryClient, "thread-a", [
+      "human-a",
+      "assistant-a",
+    ]);
+    assertThreadMessageIds(queryClient, "thread-b", ["human-b"]);
+  });
+
+  await act(async () => {
+    streamB.resolve(finishedUiStream("assistant-b"));
+    await streamB.promise;
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assertThreadMessageIds(queryClient, "thread-b", [
+      "human-b",
+      "assistant-b",
+    ]);
+  });
+
+  await act(async () => {
+    capture.routeControls?.setThreadId("thread-a");
+  });
+
+  await waitFor(() => {
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-a");
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      capture.snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-a", "assistant-a"],
     );
   });
 });
@@ -378,7 +529,7 @@ test("new chat aborts a route-lagged displayed follow-up without restoring text"
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.deepEqual(
       capture.snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-follow-up"],
+      ["human-first", "assistant-first", "human-follow-up"],
     );
   });
 
@@ -566,8 +717,9 @@ test("route-lagged rerun targets the created thread", async (t) => {
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(createRequestCount, 1);
-    assert.equal(rerunRequests.length, 0);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(rerunRequests.length, 1);
+    assert.equal(rerunRequests[0]?.signal.aborted, false);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
   });
 
   await act(async () => {
@@ -580,11 +732,11 @@ test("route-lagged rerun targets the created thread", async (t) => {
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.deepEqual(
       capture.snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-first", "assistant-first"],
+      ["human-first", "assistant-rerun"],
     );
     assertThreadMessageIds(queryClient, "thread-first", [
       "human-first",
-      "assistant-first",
+      "assistant-rerun",
     ]);
   });
 });
@@ -680,11 +832,12 @@ test("route-lagged edit targets the created thread", async (t) => {
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(createRequestCount, 1);
-    assert.equal(editRequests.length, 0);
-    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.equal(editRequests.length, 1);
+    assert.equal(editRequests[0]?.signal.aborted, false);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.equal(
       messageText(capture.snapshots.at(-1)?.messages[0]),
-      "first prompt",
+      "edited prompt",
     );
   });
 
@@ -698,20 +851,20 @@ test("route-lagged edit targets the created thread", async (t) => {
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.deepEqual(
       capture.snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-first", "assistant-first"],
+      ["human-first", "assistant-edit"],
     );
     assert.equal(
       messageText(capture.snapshots.at(-1)?.messages[0]),
-      "first prompt",
+      "edited prompt",
     );
     assertThreadMessageIds(queryClient, "thread-first", [
       "human-first",
-      "assistant-first",
+      "assistant-edit",
     ]);
   });
 });
 
-test("new first submit supersedes a route-lagged first-submit stream before stop", async (t) => {
+test("new first submit after start-new-chat runs beside a route-lagged first stream before stop", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const oldStream = createDeferred<Response>();
@@ -788,6 +941,10 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
       "thread-old",
     );
     assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
+  });
+
+  await act(async () => {
+    requireRuntimeControls(capture.runtimeControls).startNewChat();
   });
 
   await submitFirstMessageAndWaitForPending(

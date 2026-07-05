@@ -23,7 +23,6 @@ import {
 } from "@/sections/chat/run/chat-stream-runner";
 import {
   sameChatRunScope,
-  createVisibleChatRunResultOwnership,
   type ActiveChatRunStreamOwnership,
   type ChatRunStreamOwnership,
   type ChatRunScope,
@@ -89,6 +88,7 @@ export function useChatActions({
   const {
     abortRunForScope,
     abortRun,
+    createRunResultOwnership,
     createRunStreamOwnership,
     failRun,
     finishRun,
@@ -187,12 +187,12 @@ export function useChatActions({
     submitFirstThread,
     visibleFirstThreadDraft,
   } = firstThreadSubmit;
-  const displayThreadId = threadId ?? null;
+  const displayThreadId =
+    threadId ?? visibleFirstThreadDraft?.promotedThreadId ?? null;
   const displayScope = useMemo<ChatRunScope>(
     () => ({ apiUrl, projectId, threadId: displayThreadId }),
     [apiUrl, displayThreadId, projectId],
   );
-  const displayScopeRef = useLatestRef(displayScope);
   const shouldFetchMessagesForRoute = Boolean(threadId);
   const messagesQuery = useThreadMessages(apiUrl, displayThreadId ?? "", {
     enabled: shouldFetchMessagesForRoute,
@@ -204,34 +204,30 @@ export function useChatActions({
 
   const messages = useMemo(() => {
     if (displayThreadId) {
-      return (
-        messagesQuery.data ??
-        visibleFirstThreadDraft?.messages ??
-        EMPTY_MESSAGES
-      );
+      return messagesQuery.data ?? EMPTY_MESSAGES;
     }
     return visibleFirstThreadDraft?.messages ?? EMPTY_MESSAGES;
   }, [displayThreadId, messagesQuery.data, visibleFirstThreadDraft]);
 
   const error =
     visibleRun?.error ??
-    visibleFirstThreadDraft?.error ??
+    (displayThreadId ? null : (visibleFirstThreadDraft?.error ?? null)) ??
     (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
   const isLoading =
     (visibleRun !== null &&
       visibleRun.error === null &&
       !visibleRun.releaseState.released) ||
-    (visibleFirstThreadDraft?.isLoading ?? false);
+    (!displayThreadId && (visibleFirstThreadDraft?.isLoading ?? false));
 
   const startNewChat = useCallback(() => {
     detachVisibleFirstThreadSurface();
-    if (displayThreadId) {
+    if (threadId) {
       requestThreadNavigationSafely(null);
     }
   }, [
     detachVisibleFirstThreadSurface,
-    displayThreadId,
     requestThreadNavigationSafely,
+    threadId,
   ]);
 
   useEffect(() => {
@@ -310,10 +306,7 @@ export function useChatActions({
           },
         });
         const streamOwnership = createRunStreamOwnership(run);
-        const anchorOwnership = createVisibleChatRunResultOwnership(
-          streamOwnership.scope,
-          displayScopeRef,
-        );
+        const anchorOwnership = createRunResultOwnership(run);
         patchThreadMessages(
           queryClient,
           apiUrl,
@@ -326,7 +319,6 @@ export function useChatActions({
         );
         if (
           submitAnchor &&
-          streamOwnership.canApplyResult() &&
           anchorOwnership.canApplyResult() &&
           !streamOwnership.signal.aborted
         ) {
@@ -359,9 +351,9 @@ export function useChatActions({
     },
     [
       apiUrl,
+      createRunResultOwnership,
       createRunStreamOwnership,
       createAnchorForSubmittedMessage,
-      displayScopeRef,
       displayThreadId,
       isLoading,
       onRestoreSubmittedText,
