@@ -185,10 +185,11 @@ export function useChatActions({
     detachVisibleFirstThreadSurface,
     stopFirstThreadAttempt,
     submitFirstThread,
+    visibleDurableFirstThreadAttachment,
     visibleFirstThreadDraft,
   } = firstThreadSubmit;
   const displayThreadId =
-    threadId ?? visibleFirstThreadDraft?.promotedThreadId ?? null;
+    threadId ?? visibleDurableFirstThreadAttachment?.threadId ?? null;
   const displayScope = useMemo<ChatRunScope>(
     () => ({ apiUrl, projectId, threadId: displayThreadId }),
     [apiUrl, displayThreadId, projectId],
@@ -214,9 +215,7 @@ export function useChatActions({
     (displayThreadId ? null : (visibleFirstThreadDraft?.error ?? null)) ??
     (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
   const isLoading =
-    (visibleRun !== null &&
-      visibleRun.error === null &&
-      !visibleRun.releaseState.released) ||
+    (visibleRun !== null && visibleRun.lifecycle === "streaming") ||
     (!displayThreadId && (visibleFirstThreadDraft?.isLoading ?? false));
 
   const resetNoThreadDraft = useCallback(() => {
@@ -228,11 +227,7 @@ export function useChatActions({
     if (threadId) {
       requestThreadNavigationSafely(null);
     }
-  }, [
-    requestThreadNavigationSafely,
-    resetNoThreadDraft,
-    threadId,
-  ]);
+  }, [requestThreadNavigationSafely, resetNoThreadDraft, threadId]);
 
   useEffect(() => {
     const cleanupScope = routeScope;

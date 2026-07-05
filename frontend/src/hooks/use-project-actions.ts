@@ -7,6 +7,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProjectMutations } from "@/hooks/use-project-mutations";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
+import { useChatRunRegistry } from "@/sections/chat/run/active-chat-run";
 
 interface ProjectActionOptions {
   apiUrl?: string;
@@ -44,9 +45,11 @@ export interface ProjectActions {
 export function useProjectActions(): ProjectActions {
   const { activeProjectId, apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
+  const { retireRunsForProject } = useChatRunRegistry();
   const mutations = useProjectMutations({
     activeProjectId,
     apiUrl,
+    retireRunsForProject,
   });
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
@@ -59,10 +62,10 @@ export function useProjectActions(): ProjectActions {
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
       const selectCreatedProject =
-        options?.select && !options.preserveNoThreadDraft
-          ? navigation.prepareSelectProjectForCurrentWorkspace({
-              apiUrl: requestApiUrl,
-            })
+        options?.select &&
+        !options.preserveNoThreadDraft &&
+        requestApiUrl === apiUrl
+          ? navigation.prepareSelectProjectForCurrentWorkspace()
           : null;
       const project = await mutations.createProject(name, {
         apiUrl: requestApiUrl,
@@ -81,11 +84,10 @@ export function useProjectActions(): ProjectActions {
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectEnsuredProject = options?.select
-        ? navigation.prepareSelectProjectForCurrentWorkspace({
-            apiUrl: requestApiUrl,
-          })
-        : null;
+      const selectEnsuredProject =
+        options?.select && requestApiUrl === apiUrl
+          ? navigation.prepareSelectProjectForCurrentWorkspace()
+          : null;
       const project = await mutations.ensureProjectByName(name, {
         apiUrl: requestApiUrl,
       });
@@ -99,10 +101,8 @@ export function useProjectActions(): ProjectActions {
 
   const deleteProject = useCallback(
     async (targetProjectId: string): Promise<void> => {
-      const requestApiUrl = apiUrl;
       const applyDeleteFallback =
         navigation.prepareProjectDeleteFallbackForCurrentWorkspace({
-          apiUrl: requestApiUrl,
           deletedProjectId: targetProjectId,
         });
       const remainingProjects = await mutations.deleteProject(targetProjectId);
@@ -112,12 +112,7 @@ export function useProjectActions(): ProjectActions {
         fallbackProjectId: remainingProjects?.[0]?.id ?? null,
       });
     },
-    [
-      apiUrl,
-      mutations,
-      navigation,
-      removeProjectWorkspace,
-    ],
+    [mutations, navigation, removeProjectWorkspace],
   );
 
   return useMemo<ProjectActions>(
@@ -145,9 +140,7 @@ export function useProjectActions(): ProjectActions {
       mutations.isRenamingProject,
       mutations.refreshProjectDocuments,
       mutations.renameProject,
-      navigation.selectProject,
-      navigation.selectProjectThread,
-      navigation.startNewThreadInProject,
+      navigation,
     ],
   );
 }

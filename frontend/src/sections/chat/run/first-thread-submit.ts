@@ -8,7 +8,6 @@ import {
   createProjectChatThreadForApi,
   streamChatRun,
   updateChatThreadWorkspaceStateForApi,
-  type ChatThreadWorkspaceStateForApi,
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
@@ -19,9 +18,8 @@ import {
   upsertProjectThread,
 } from "@/lib/thread-list-cache";
 import {
+  createFirstThreadWorkspaceHandoffApplication,
   type FirstThreadWorkspaceHandoff,
-  sameThreadWorkspaceState,
-  threadWorkspaceStateWithSchemaVersion,
 } from "@/lib/thread-workspace-state";
 import type { SubmitAnchorPlan } from "@/sections/chat/run/chat-submit-anchor";
 import {
@@ -48,14 +46,26 @@ export type FirstThreadDraft = {
   error: Error | null;
   isLoading: boolean;
   messages: Message[];
-  promotedThreadId: string | null;
   scope: NoThreadChatRunScope;
+};
+
+export type DurableFirstThreadAttachment = {
+  scope: NoThreadChatRunScope;
+  threadId: string;
 };
 
 type FirstThreadCreateAttempt = {
   createController: AbortController;
   draft: FirstThreadDraft;
   submittedText: string;
+};
+
+type DurableThreadRunAdmission = {
+  apiUrl: string;
+  humanMessageId: string;
+  projectId: string;
+  runId: string;
+  threadId: string;
 };
 
 type CreateAnchorForSubmittedMessage = (input: {
@@ -91,36 +101,20 @@ function seedCreatedThreadDetailCache({
   );
 }
 
-function patchInitialWorkspaceCache({
-  apiUrl,
-  expectedWorkspaceState,
-  nextWorkspaceState,
-  queryClient,
-  thread,
+function createDurableThreadRunAdmission({
+  humanMessageId,
+  run,
 }: {
-  apiUrl: string;
-  expectedWorkspaceState: ChatThreadWorkspaceStateForApi;
-  nextWorkspaceState: ChatThreadWorkspaceStateForApi;
-  queryClient: QueryClient;
-  thread: ChatThread;
-}): void {
-  queryClient.setQueryData<ChatThread>(
-    queryKeys.chatThread(apiUrl, thread.id),
-    (currentThread) => {
-      if (!currentThread) {
-        return { ...thread, workspaceState: nextWorkspaceState };
-      }
-      if (
-        !sameThreadWorkspaceState(
-          currentThread.workspaceState,
-          expectedWorkspaceState,
-        )
-      ) {
-        return currentThread;
-      }
-      return { ...currentThread, workspaceState: nextWorkspaceState };
-    },
-  );
+  humanMessageId: string;
+  run: ActiveThreadChatRun;
+}): DurableThreadRunAdmission {
+  return {
+    apiUrl: run.scope.apiUrl,
+    humanMessageId,
+    projectId: run.scope.projectId,
+    runId: run.id,
+    threadId: run.scope.threadId,
+  };
 }
 
 export function useFirstThreadSubmit({
@@ -162,7 +156,12 @@ export function useFirstThreadSubmit({
 }) {
   const [firstThreadDraft, setFirstThreadDraft] =
     useState<FirstThreadDraft | null>(null);
+  const [durableFirstThreadAttachment, setDurableFirstThreadAttachment] =
+    useState<DurableFirstThreadAttachment | null>(null);
   const firstThreadDraftRef = useLatestRef(firstThreadDraft);
+  const durableFirstThreadAttachmentRef = useLatestRef(
+    durableFirstThreadAttachment,
+  );
   const createAttemptsRef = useRef<Set<FirstThreadCreateAttempt>>(new Set());
 
   const visibleFirstThreadDraft = useMemo(
@@ -171,6 +170,15 @@ export function useFirstThreadSubmit({
         ? firstThreadDraft
         : null,
     [firstThreadDraft, visibleScope],
+  );
+
+  const visibleDurableFirstThreadAttachment = useMemo(
+    () =>
+      durableFirstThreadAttachment &&
+      sameChatRunScope(durableFirstThreadAttachment.scope, visibleScope)
+        ? durableFirstThreadAttachment
+        : null,
+    [durableFirstThreadAttachment, visibleScope],
   );
 
   const createAttemptCanContinue = useCallback(
@@ -199,13 +207,13 @@ export function useFirstThreadSubmit({
     [],
   );
 
-  const clearDraftForThread = useCallback((threadId: string) => {
-    setFirstThreadDraft((currentDraft) =>
-      currentDraft?.promotedThreadId === threadId ? null : currentDraft,
+  const clearAttachmentForThread = useCallback((threadId: string) => {
+    setDurableFirstThreadAttachment((currentAttachment) =>
+      currentAttachment?.threadId === threadId ? null : currentAttachment,
     );
   }, []);
 
-  const cleanupFirstThreadScope = useCallback(
+  const cleanupFirstThreadDraft = useCallback(
     ({ cleanupScope }: { cleanupScope: ChatRunScope }) => {
       const currentDraft = firstThreadDraftRef.current;
       if (
@@ -220,16 +228,37 @@ export function useFirstThreadSubmit({
     [firstThreadDraftRef],
   );
 
+  const cleanupDurableFirstThreadAttachment = useCallback(
+    ({ cleanupScope }: { cleanupScope: ChatRunScope }) => {
+      const currentAttachment = durableFirstThreadAttachmentRef.current;
+      if (
+        !currentAttachment ||
+        !sameChatRunScope(currentAttachment.scope, cleanupScope)
+      ) {
+        return;
+      }
+
+      setDurableFirstThreadAttachment((attachment) =>
+        attachment === currentAttachment ? null : attachment,
+      );
+    },
+    [durableFirstThreadAttachmentRef],
+  );
+
+  const cleanupFirstThreadScope = useCallback(
+    ({ cleanupScope }: { cleanupScope: ChatRunScope }) => {
+      cleanupFirstThreadDraft({ cleanupScope });
+      cleanupDurableFirstThreadAttachment({ cleanupScope });
+    },
+    [cleanupDurableFirstThreadAttachment, cleanupFirstThreadDraft],
+  );
+
   const stopFirstThreadAttempt = useCallback(() => {
     const currentDraft = firstThreadDraftRef.current;
     if (
       !currentDraft ||
       !sameChatRunScope(currentDraft.scope, visibleScopeRef.current)
     ) {
-      return false;
-    }
-
-    if (currentDraft.promotedThreadId) {
       return false;
     }
 
@@ -272,16 +301,29 @@ export function useFirstThreadSubmit({
 
   const detachVisibleFirstThreadSurface = useCallback(() => {
     const currentDraft = firstThreadDraftRef.current;
+    let detached = false;
+
     if (
-      !currentDraft ||
-      !sameChatRunScope(currentDraft.scope, visibleScopeRef.current)
+      currentDraft &&
+      sameChatRunScope(currentDraft.scope, visibleScopeRef.current)
     ) {
-      return false;
+      setFirstThreadDraft((draft) => (draft === currentDraft ? null : draft));
+      detached = true;
     }
 
-    setFirstThreadDraft((draft) => (draft === currentDraft ? null : draft));
-    return true;
-  }, [firstThreadDraftRef, visibleScopeRef]);
+    const currentAttachment = durableFirstThreadAttachmentRef.current;
+    if (
+      currentAttachment &&
+      sameChatRunScope(currentAttachment.scope, visibleScopeRef.current)
+    ) {
+      setDurableFirstThreadAttachment((attachment) =>
+        attachment === currentAttachment ? null : attachment,
+      );
+      detached = true;
+    }
+
+    return detached;
+  }, [durableFirstThreadAttachmentRef, firstThreadDraftRef, visibleScopeRef]);
 
   const submitFirstThread = useCallback(
     ({
@@ -299,19 +341,12 @@ export function useFirstThreadSubmit({
         threadId: null,
       };
       const workspaceHandoff = captureWorkspaceHandoff?.() ?? null;
-      const capturedWorkspacePayload =
-        workspaceHandoff?.scope.apiUrl === apiUrl &&
-        workspaceHandoff.scope.projectId === projectId &&
-        workspaceHandoff.scope.threadId === null
-          ? workspaceHandoff.payload
-          : null;
 
       const createController = new AbortController();
       const draft: FirstThreadDraft = {
         error: null,
         isLoading: true,
         messages: submitPlan.pendingMessages,
-        promotedThreadId: null,
         scope: runScope,
       };
       const attempt: FirstThreadCreateAttempt = {
@@ -340,15 +375,21 @@ export function useFirstThreadSubmit({
           }
           createAttemptsRef.current.delete(attempt);
 
-          const seededWorkspaceState = capturedWorkspacePayload
-            ? threadWorkspaceStateWithSchemaVersion(capturedWorkspacePayload)
-            : null;
-          const threadForDetailCache = seededWorkspaceState
-            ? {
-                ...thread,
-                workspaceState: seededWorkspaceState,
-              }
-            : thread;
+          const workspaceHandoffApplication =
+            createFirstThreadWorkspaceHandoffApplication({
+              apiUrl,
+              handoff: workspaceHandoff,
+              persistWorkspaceState: (payload) =>
+                updateChatThreadWorkspaceStateForApi(
+                  apiUrl,
+                  thread.id,
+                  payload,
+                ),
+              projectId,
+              queryClient,
+              thread,
+            });
+          const threadForDetailCache = workspaceHandoffApplication.thread;
           seedCreatedThreadDetailCache({
             apiUrl,
             queryClient,
@@ -385,7 +426,7 @@ export function useFirstThreadSubmit({
             blocksSameThreadSubmit: true,
             humanMessageId: submitPlan.humanMessage.id,
             onFailureDismissed: () => {
-              clearDraftForThread(thread.id);
+              clearAttachmentForThread(thread.id);
             },
             onUserStop: () => {
               onRestoreSubmittedText?.(submitPlan.trimmedMessage);
@@ -393,48 +434,28 @@ export function useFirstThreadSubmit({
           });
           const streamOwnership = createRunStreamOwnership(threadRun);
           const anchorOwnership = createRunResultOwnership(threadRun);
-          const shouldNavigateToThread = visibleDraftMatchesInitialDraft(draft);
-          setFirstThreadDraft((currentDraft) =>
-            currentDraft === draft
-              ? {
-                  ...currentDraft,
-                  promotedThreadId: thread.id,
-                }
-              : currentDraft,
-          );
-
-          if (capturedWorkspacePayload && seededWorkspaceState) {
-            try {
-              const persistedWorkspaceState =
-                await updateChatThreadWorkspaceStateForApi(
-                  apiUrl,
-                  thread.id,
-                  capturedWorkspacePayload,
-                  streamOwnership.signal,
-                );
-              if (!streamOwnership.canApplyResult()) {
-                return;
-              }
-              patchInitialWorkspaceCache({
-                apiUrl,
-                expectedWorkspaceState: seededWorkspaceState,
-                nextWorkspaceState: persistedWorkspaceState,
-                queryClient,
-                thread,
-              });
-            } catch (error) {
-              if (streamOwnership.signal.aborted) {
-                return;
-              }
-              logApiError("Failed to persist initial thread workspace", error);
-            }
-            if (!streamOwnership.canApplyResult()) {
-              return;
-            }
+          const admittedRun = createDurableThreadRunAdmission({
+            humanMessageId: submitPlan.humanMessage.id,
+            run: threadRun,
+          });
+          const shouldAttachCreatedThread =
+            visibleDraftMatchesInitialDraft(draft);
+          if (shouldAttachCreatedThread) {
+            setFirstThreadDraft((currentDraft) =>
+              currentDraft === draft ? null : currentDraft,
+            );
+            setDurableFirstThreadAttachment({
+              scope: runScope,
+              threadId: admittedRun.threadId,
+            });
           }
 
-          if (shouldNavigateToThread) {
-            requestThreadNavigation(thread.id);
+          void workspaceHandoffApplication.apply().catch((error) => {
+            logApiError("Failed to persist initial thread workspace", error);
+          });
+
+          if (visibleDraftMatchesInitialDraft(draft)) {
+            requestThreadNavigation(admittedRun.threadId);
           }
           if (
             submitAnchor &&
@@ -451,11 +472,11 @@ export function useFirstThreadSubmit({
             ownership: streamOwnership,
             request: (nextContext, signal) =>
               streamChatRun(
-                apiUrl,
-                thread.id,
+                admittedRun.apiUrl,
+                admittedRun.threadId,
                 submitPlan.trimmedMessage,
                 nextContext,
-                submitPlan.humanMessage.id,
+                admittedRun.humanMessageId,
                 signal,
               ),
           });
@@ -489,7 +510,7 @@ export function useFirstThreadSubmit({
     [
       apiUrl,
       captureWorkspaceHandoff,
-      clearDraftForThread,
+      clearAttachmentForThread,
       createAnchorForSubmittedMessage,
       createAttemptCanContinue,
       createRunResultOwnership,
@@ -513,6 +534,7 @@ export function useFirstThreadSubmit({
       detachVisibleFirstThreadSurface,
       stopFirstThreadAttempt,
       submitFirstThread,
+      visibleDurableFirstThreadAttachment,
       visibleFirstThreadDraft,
     }),
     [
@@ -521,6 +543,7 @@ export function useFirstThreadSubmit({
       detachVisibleFirstThreadSurface,
       stopFirstThreadAttempt,
       submitFirstThread,
+      visibleDurableFirstThreadAttachment,
       visibleFirstThreadDraft,
     ],
   );

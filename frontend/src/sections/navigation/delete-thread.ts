@@ -6,11 +6,12 @@ import {
   invalidateProjectThreads,
   type ProjectThreadScope,
 } from "@/lib/thread-list-cache";
-import { retireChatRunsForThread } from "@/sections/chat/run/chat-run-retirement";
 
 export type DeleteThreadRequest = ProjectThreadScope & {
   threadId: string;
 };
+
+type RetireRunsForThread = (scope: DeleteThreadRequest) => unknown;
 
 export interface DeleteThreadOptions {
   clearThreadId: () => Promise<void> | void;
@@ -18,6 +19,7 @@ export interface DeleteThreadOptions {
   getCurrentThreadId: () => string | null;
   queryClient: QueryClient;
   request: DeleteThreadRequest;
+  retireRunsForThread: RetireRunsForThread;
 }
 
 export async function deleteThreadWithCache({
@@ -26,6 +28,7 @@ export async function deleteThreadWithCache({
   getCurrentThreadId,
   queryClient,
   request,
+  retireRunsForThread,
 }: DeleteThreadOptions): Promise<void> {
   const scope = { apiUrl: request.apiUrl, projectId: request.projectId };
   if (!scope.apiUrl || !scope.projectId) {
@@ -47,7 +50,7 @@ export async function deleteThreadWithCache({
   }
 
   try {
-    retireChatRunsForThread(request);
+    retireRunsForThread(request);
     removeDeletedThreadFromCache(queryClient, request);
     await invalidateProjectThreads(queryClient, scope);
   } catch {

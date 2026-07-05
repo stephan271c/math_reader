@@ -10,6 +10,7 @@ import {
   createElement,
   useCallback,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,10 +29,7 @@ import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import {
-  WorkspaceChatBridgeProvider,
-  useWorkspaceChatBridge,
-} from "@/sections/workspace/workspace-chat-bridge";
+import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import type { ChatThread } from "@/lib/chat-types";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 
@@ -174,6 +172,17 @@ function SidebarHarness({
     },
     [onUrlUpdate],
   );
+  const noThreadDraftReset = useMemo(
+    () => ({
+      resetNoThreadDraftForNewChat: () => {
+        onNewChatCommand?.();
+      },
+      resetNoThreadDraftForNewThread: () => {
+        onNewChatCommand?.();
+      },
+    }),
+    [onNewChatCommand],
+  );
   const navigationContent = createElement(
     SelectionProvider,
     null,
@@ -181,14 +190,11 @@ function SidebarHarness({
       WorkspaceScopeProvider,
       null,
       createElement(
-        WorkspaceChatBridgeProvider,
+        ChatRunRegistryProvider,
         null,
         createElement(
           WorkspaceNavigationProvider,
-          null,
-          createElement(TestNoThreadDraftBridgeRegistrar, {
-            command: onNewChatCommand ?? null,
-          }),
+          { noThreadDraftReset },
           createElement(
             PdfViewerProvider,
             null,
@@ -227,28 +233,6 @@ function SidebarHarness({
       ),
     ),
   );
-}
-
-function TestNoThreadDraftBridgeRegistrar({
-  command,
-}: {
-  command: (() => void) | null;
-}) {
-  const { registerNoThreadDraftCommands } = useWorkspaceChatBridge();
-
-  useEffect(() => {
-    if (!command) {
-      registerNoThreadDraftCommands(null);
-      return;
-    }
-    registerNoThreadDraftCommands({
-      resetNoThreadDraftForNewChat: command,
-      resetNoThreadDraftForNewThread: command,
-    });
-    return () => registerNoThreadDraftCommands(null);
-  }, [command, registerNoThreadDraftCommands]);
-
-  return null;
 }
 
 function installSidebarFetchMock({

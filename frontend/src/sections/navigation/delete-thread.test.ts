@@ -5,7 +5,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query-keys";
 import type { DocumentChatAnchorRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
-import { deleteThreadWithCache } from "./delete-thread";
+import {
+  deleteThreadWithCache,
+  type DeleteThreadRequest,
+} from "./delete-thread";
 
 const now = "2026-06-22T12:00:00.000Z";
 const request = {
@@ -13,6 +16,8 @@ const request = {
   projectId: "project-1",
   threadId: "thread-1",
 };
+
+const noopRetireRunsForThread = () => undefined;
 
 function threadFixture(id: string, projectId = request.projectId): ChatThread {
   return {
@@ -67,6 +72,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   );
   const otherThread = threadFixture("thread-other", "project-2");
   const deleteCalls: Array<[string, string, string]> = [];
+  const retiredScopes: DeleteThreadRequest[] = [];
   let clearedThreadId = false;
 
   queryClient.setQueryData(key, [
@@ -93,11 +99,15 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
     getCurrentThreadId: () => request.threadId,
     queryClient,
     request,
+    retireRunsForThread: (scope) => {
+      retiredScopes.push(scope);
+    },
   });
 
   assert.deepEqual(deleteCalls, [
     [request.apiUrl, request.projectId, request.threadId],
   ]);
+  assert.deepEqual(retiredScopes, [request]);
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
   assert.equal(queryClient.getQueryData(singleThreadKey), undefined);
   assert.deepEqual(queryClient.getQueryData(otherKey), [otherThread]);
@@ -132,6 +142,7 @@ test("deleteThreadWithCache invalidates only captured key on error", async (t) =
         getCurrentThreadId: () => request.threadId,
         queryClient,
         request,
+        retireRunsForThread: noopRetireRunsForThread,
       }),
     /delete failed/,
   );
@@ -161,6 +172,7 @@ test("deleteThreadWithCache rethrows backend delete error when error invalidatio
         getCurrentThreadId: () => request.threadId,
         queryClient,
         request,
+        retireRunsForThread: noopRetireRunsForThread,
       }),
     (error) => error === deleteError,
   );
@@ -182,6 +194,7 @@ test("deleteThreadWithCache does not clear a newer selected thread", async () =>
     getCurrentThreadId: () => currentThreadId,
     queryClient,
     request,
+    retireRunsForThread: noopRetireRunsForThread,
   });
 
   currentThreadId = "thread-2";
@@ -205,6 +218,7 @@ test("deleteThreadWithCache rejects missing project scope before backend call", 
         getCurrentThreadId: () => request.threadId,
         queryClient,
         request: { ...request, projectId: "" },
+        retireRunsForThread: noopRetireRunsForThread,
       }),
     /No active project is selected/,
   );
@@ -236,6 +250,7 @@ test("deleteThreadWithCache clears current route after successful delete even wh
     getCurrentThreadId: () => request.threadId,
     queryClient,
     request,
+    retireRunsForThread: noopRetireRunsForThread,
   });
 
   assert.deepEqual(deleteCalls, [
@@ -267,6 +282,7 @@ test("deleteThreadWithCache swallows route clear failure after cache invalidatio
     getCurrentThreadId: () => request.threadId,
     queryClient,
     request,
+    retireRunsForThread: noopRetireRunsForThread,
   });
 
   assert.deepEqual(queryClient.getQueryData(key), []);
@@ -310,6 +326,7 @@ test("deleteThreadWithCache patches captured cache without clearing route after 
     getCurrentThreadId: () => latestRouteScope.threadId,
     queryClient,
     request,
+    retireRunsForThread: noopRetireRunsForThread,
   });
 
   latestRouteScope = {

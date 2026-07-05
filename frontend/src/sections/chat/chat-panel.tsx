@@ -4,6 +4,7 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -36,17 +37,18 @@ import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import type { FirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
-import { useWorkspaceChatBridge } from "@/sections/workspace/workspace-chat-bridge";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
   captureWorkspaceHandoff?: () => FirstThreadWorkspaceHandoff | null;
+  noThreadDraftResetToken: number;
 }
 
 export function ChatPanel({
   captureWorkspaceHandoff,
+  noThreadDraftResetToken,
 }: ChatPanelProps) {
   const {
     activeProjectId: projectId,
@@ -59,7 +61,6 @@ export function ChatPanel({
     selectProjectThread,
     startNewChatFromHeader,
   } = useWorkspaceNavigation();
-  const { registerNoThreadDraftCommands } = useWorkspaceChatBridge();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -96,6 +97,7 @@ export function ChatPanel({
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
   const resetNoThreadDraftRef = useLatestRef(chatActions.resetNoThreadDraft);
+  const handledNoThreadDraftResetTokenRef = useRef(noThreadDraftResetToken);
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
       composerTextareaRef.current?.focus();
@@ -111,13 +113,14 @@ export function ChatPanel({
   }, [startNewChatFromHeader]);
   const lastError = useRef<string | undefined>(undefined);
 
-  useEffect(() => {
-    registerNoThreadDraftCommands({
-      resetNoThreadDraftForNewChat: resetNoThreadDraftCommand,
-      resetNoThreadDraftForNewThread: resetNoThreadDraftCommand,
-    });
-    return () => registerNoThreadDraftCommands(null);
-  }, [registerNoThreadDraftCommands, resetNoThreadDraftCommand]);
+  useLayoutEffect(() => {
+    if (handledNoThreadDraftResetTokenRef.current === noThreadDraftResetToken) {
+      return;
+    }
+
+    handledNoThreadDraftResetTokenRef.current = noThreadDraftResetToken;
+    resetNoThreadDraftCommand();
+  }, [noThreadDraftResetToken, resetNoThreadDraftCommand]);
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
     useChatRunContext({ projectId });

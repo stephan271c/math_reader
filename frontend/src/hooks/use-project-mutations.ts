@@ -13,7 +13,6 @@ import {
 import { removeDeletedProjectFromCache } from "@/lib/destructive-query-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectsQueryOptions } from "@/hooks/use-server-state";
-import { retireChatRunsForProject } from "@/sections/chat/run/chat-run-retirement";
 
 export interface ProjectMutationOptions {
   apiUrl?: string;
@@ -39,6 +38,7 @@ export interface ProjectMutations {
 interface UseProjectMutationsOptions {
   activeProjectId: string;
   apiUrl: string;
+  retireRunsForProject?: (scope: { apiUrl: string; projectId: string }) => void;
 }
 
 export function normalizeProjectName(name: string): string {
@@ -86,6 +86,7 @@ function removeProjectFromList(
 export function useProjectMutations({
   activeProjectId,
   apiUrl,
+  retireRunsForProject,
 }: UseProjectMutationsOptions): ProjectMutations {
   const queryClient = useQueryClient();
 
@@ -244,7 +245,7 @@ export function useProjectMutations({
         queryKey: projectsKey,
       });
       try {
-        retireChatRunsForProject({
+        retireRunsForProject?.({
           apiUrl: requestApiUrl,
           projectId: targetProjectId,
         });
@@ -257,7 +258,7 @@ export function useProjectMutations({
       }
       return remainingProjects;
     },
-    [apiUrl, deleteProjectMutation, queryClient],
+    [apiUrl, deleteProjectMutation, queryClient, retireRunsForProject],
   );
 
   const refreshProjectDocuments = useCallback(

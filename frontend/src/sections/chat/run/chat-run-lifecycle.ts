@@ -12,7 +12,12 @@ export type ChatRunScopeRef = {
 
 export type ChatRunId = string;
 
-export type ChatRunStatus = "streaming" | "failed" | "completed" | "aborted";
+export type ChatRunLifecycle =
+  | "streaming"
+  | "failed"
+  | "completed"
+  | "aborted"
+  | "retired";
 
 export type ChatRunResultOwnership = {
   scope: ThreadChatRunScope;
@@ -36,25 +41,18 @@ export type ChatRunReleaseReason =
   | "supersede"
   | "user-stop";
 
-type ChatRunReleaseState = {
-  failureDismissed: boolean;
-  released: boolean;
-  resultRetired: boolean;
-};
-
-export type ActiveThreadChatRun = {
+export type ActiveThreadChatRun = Readonly<{
   blocksSameThreadSubmit: boolean;
   controller: AbortController;
   error: Error | null;
   humanMessageId: string | null;
   id: ChatRunId;
+  lifecycle: ChatRunLifecycle;
   onFailureDismissed?: () => void;
   onRelease?: (reason: ChatRunReleaseReason) => void;
   onUserStop?: () => void;
-  releaseState: ChatRunReleaseState;
   scope: ThreadChatRunScope;
-  status: ChatRunStatus;
-};
+}>;
 
 export type StartChatRunOptions = Pick<
   ActiveThreadChatRun,

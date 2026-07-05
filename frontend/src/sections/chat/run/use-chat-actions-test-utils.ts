@@ -34,6 +34,14 @@ import {
   type ChatActions,
 } from "@/sections/chat/run/use-chat-actions";
 import {
+  ChatRunRegistryProvider,
+  useChatRunRegistry,
+} from "@/sections/chat/run/active-chat-run";
+import {
+  subscribeChatRunRetirement,
+  type ChatRunRetirementEvent,
+} from "@/sections/chat/run/chat-run-retirement";
+import {
   WorkspaceScopeProvider,
   useWorkspaceScope,
 } from "@/sections/workspace/workspace-scope";
@@ -41,13 +49,17 @@ import {
   WorkspaceNavigationProvider,
   useWorkspaceNavigation,
 } from "@/sections/workspace/workspace-navigation";
-import { WorkspaceChatBridgeProvider } from "@/sections/workspace/workspace-chat-bridge";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 import { createFirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
+
+const NOOP_NO_THREAD_DRAFT_RESET = {
+  resetNoThreadDraftForNewChat: () => undefined,
+  resetNoThreadDraftForNewThread: () => undefined,
+};
 
 export type Deferred<T> = {
   promise: Promise<T>;
@@ -586,11 +598,12 @@ export function ChatRuntimeTestHarness({
             WorkspaceScopeProvider,
             null,
             createElement(
-              WorkspaceChatBridgeProvider,
+              ChatRunRegistryProvider,
               null,
+              createElement(ChatRunRetirementCompatibilityBridge, null),
               createElement(
                 WorkspaceNavigationProvider,
-                null,
+                { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
                 createElement(
                   PdfCurrentContext.Provider,
                   {
@@ -617,6 +630,32 @@ export function ChatRuntimeTestHarness({
     },
     searchParams,
   });
+}
+
+function ChatRunRetirementCompatibilityBridge() {
+  const { retireRunsForProject, retireRunsForThread } = useChatRunRegistry();
+
+  useEffect(
+    () =>
+      subscribeChatRunRetirement((event: ChatRunRetirementEvent) => {
+        if (event.type === "project") {
+          retireRunsForProject({
+            apiUrl: event.apiUrl,
+            projectId: event.projectId,
+          });
+          return;
+        }
+
+        retireRunsForThread({
+          apiUrl: event.apiUrl,
+          projectId: event.projectId,
+          threadId: event.threadId,
+        });
+      }),
+    [retireRunsForProject, retireRunsForThread],
+  );
+
+  return null;
 }
 
 export function createQueryClient(

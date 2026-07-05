@@ -18,7 +18,7 @@ import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { WorkspaceChatBridgeProvider } from "@/sections/workspace/workspace-chat-bridge";
+import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useProjectActions, type ProjectActions } from "./use-project-actions";
 
@@ -31,6 +31,11 @@ type NuqsAdapterProps = Omit<
 
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
+
+const NOOP_NO_THREAD_DRAFT_RESET = {
+  resetNoThreadDraftForNewChat: () => undefined,
+  resetNoThreadDraftForNewThread: () => undefined,
+};
 
 export interface ProjectActionHarnessProps {
   activeProjectId: string;
@@ -71,9 +76,7 @@ function initialWorkspaceData({
     apiUrl,
     assistantId: "assistant-1",
     hasProjectIdQuery: true,
-    projects: activeProjectId
-      ? [projectFixture(activeProjectId)]
-      : [],
+    projects: activeProjectId ? [projectFixture(activeProjectId)] : [],
     requestedProjectId: projectId ?? activeProjectId,
   };
 }
@@ -117,7 +120,10 @@ export function renderProjectActionsHarness(
   initialProps: ProjectActionHarnessProps,
 ) {
   const queryClient = createTestQueryClient();
-  seedInitialWorkspaceQueryData(queryClient, initialWorkspaceData(initialProps));
+  seedInitialWorkspaceQueryData(
+    queryClient,
+    initialWorkspaceData(initialProps),
+  );
   let controls: ProjectActions | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
@@ -154,31 +160,33 @@ export function renderProjectActionsHarness(
           SearchParamsContext.Provider,
           { value: searchParams },
           createElement(
-          WorkspaceScopeProvider,
-          null,
-          createElement(
-            WorkspaceChatBridgeProvider,
+            WorkspaceScopeProvider,
             null,
             createElement(
-              WorkspaceNavigationProvider,
+              ChatRunRegistryProvider,
               null,
-              createElement(ProjectActionsProbe, {
-                onControls: (nextControls) => {
-                  controls = nextControls;
-                },
-                onRouteState: (routeState) => {
-                  latestRouteState = routeState;
-                },
-              }),
+              createElement(
+                WorkspaceNavigationProvider,
+                { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
+                createElement(ProjectActionsProbe, {
+                  onControls: (nextControls) => {
+                    controls = nextControls;
+                  },
+                  onRouteState: (routeState) => {
+                    latestRouteState = routeState;
+                  },
+                }),
+              ),
             ),
           ),
         ),
       ),
-      ),
     );
   }
 
-  const view = render(createElement(ProjectActionsHarness, { props: initialProps }));
+  const view = render(
+    createElement(ProjectActionsHarness, { props: initialProps }),
+  );
 
   return {
     queryClient,

@@ -16,6 +16,22 @@ const ALLOWED_ROUTE_SETTER_OWNERS = new Set([
   "sections/workspace/workspace-navigation.tsx",
 ]);
 
+const FORBIDDEN_CHAT_NAVIGATION_REGISTRARS = [
+  "onNoThreadDraftCommandsChange",
+  "registerNoThreadDraftCommands",
+  "setResetChatDraftCommand",
+  "WorkspaceNoThreadDraftCommands",
+  "WorkspaceChatBridgeProvider",
+  "useWorkspaceChatBridge",
+  "workspace-chat-bridge",
+];
+const COMMAND_CHANGE_REGISTRAR_PATTERN =
+  /\bon[A-Z][A-Za-z0-9]*CommandsChange\b/g;
+const CHAT_PANEL_SOURCE_PATH = join(
+  process.cwd(),
+  "src/sections/chat/chat-panel.tsx",
+);
+
 function sourceFiles(root: string): string[] {
   return readdirSync(root).flatMap((entry) => {
     const path = join(root, entry);
@@ -64,4 +80,40 @@ test("secondary leak detector keeps raw route setters owned by workspace navigat
   });
 
   assert.deepEqual(violations, []);
+});
+
+test("workspace chat navigation boundary does not expose mutable registrars", () => {
+  const srcRoot = join(process.cwd(), "src");
+  const violations = sourceFiles(srcRoot).flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+    const forbiddenNames = FORBIDDEN_CHAT_NAVIGATION_REGISTRARS.filter((name) =>
+      source.includes(name),
+    );
+    const commandChangeRegistrars =
+      source.match(COMMAND_CHANGE_REGISTRAR_PATTERN) ?? [];
+    if (forbiddenNames.length === 0 && commandChangeRegistrars.length === 0) {
+      return [];
+    }
+
+    return [
+      `${relative(srcRoot, file).split(sep).join("/")}: ${[
+        ...forbiddenNames,
+        ...commandChangeRegistrars,
+      ].join(", ")}`,
+    ];
+  });
+
+  assert.deepEqual(violations, []);
+});
+
+test("chat panel does not publish draft reset commands into navigation", () => {
+  const source = readFileSync(CHAT_PANEL_SOURCE_PATH, "utf8");
+
+  assert.deepEqual(source.match(COMMAND_CHANGE_REGISTRAR_PATTERN) ?? [], []);
+  assert.equal(
+    /use(?:Layout)?Effect\s*\([\s\S]*resetNoThreadDraftForNew(?:Chat|Thread)/.test(
+      source,
+    ),
+    false,
+  );
 });

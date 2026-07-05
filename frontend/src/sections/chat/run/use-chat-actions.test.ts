@@ -312,7 +312,7 @@ test("selected-history helper key is isolated from other infinite thread profile
   assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
 });
 
-test("first submit persists captured workspace before navigating to the new thread", async (t) => {
+test("first submit starts stream and navigation before captured workspace persistence resolves", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const createThread = createDeferred<Response>();
@@ -346,6 +346,7 @@ test("first submit persists captured workspace before navigating to the new thre
   queryClient.setQueryData(listKey, cachedList);
   queryClient.setQueryData(infiniteKey, cachedInfinite);
   const workspacePatchBodies: unknown[] = [];
+  const streamRequests: string[] = [];
   let createRequestCount = 0;
   let capturedWorkspaceState: ChatThreadWorkspaceStateUpdateForApi = {
     activeDocumentId: "backend-doc",
@@ -380,6 +381,7 @@ test("first submit persists captured workspace before navigating to the new thre
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
     ) {
+      streamRequests.push(url.pathname);
       return finishedUiStream("assistant-first");
     }
     const defaultResponse = defaultFetchResponse(request);
@@ -442,8 +444,11 @@ test("first submit persists captured workspace before navigating to the new thre
         pageByDocumentId: { "backend-doc": 2 },
       },
     ]);
+    assert.deepEqual(streamRequests, [
+      "/api/v1/chat/threads/thread-first/runs/stream",
+    ]);
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
   });
-  assert.equal(currentSearchParams.get("threadId"), null);
 
   await act(async () => {
     workspacePatch.resolve(
@@ -483,6 +488,170 @@ test("first submit persists captured workspace before navigating to the new thre
     ]),
   );
 });
+
+for (const { label, stopBeforeWorkspacePatch } of [
+  { label: "finishes", stopBeforeWorkspacePatch: false },
+  { label: "is stopped", stopBeforeWorkspacePatch: true },
+] as const) {
+  test(`first-submit workspace handoff persists after stream ${label} before patch resolves`, async (t) => {
+    const initialData = initialWorkspaceData("project-1");
+    const queryClient = createQueryClient(initialData);
+    const workspacePatch = createDeferred<Response>();
+    const capturedWorkspaceState: ChatThreadWorkspaceStateUpdateForApi = {
+      activeDocumentId: "backend-doc",
+      openDocumentIds: ["backend-doc"],
+      pageByDocumentId: { "backend-doc": 2 },
+    };
+    const seededWorkspaceState = {
+      ...capturedWorkspaceState,
+      schemaVersion: 1 as const,
+    };
+    const persistedWorkspaceState = {
+      activeDocumentId: "persisted-doc",
+      openDocumentIds: ["persisted-doc"],
+      pageByDocumentId: { "persisted-doc": 5 },
+      schemaVersion: 1 as const,
+    };
+    const unrelatedThread: ChatThread = {
+      ...threadFixture("thread-other", "project-1"),
+      workspaceState: {
+        activeDocumentId: "other-doc",
+        openDocumentIds: ["other-doc"],
+        pageByDocumentId: { "other-doc": 9 },
+        schemaVersion: 1,
+      },
+    };
+    const workspacePatchBodies: unknown[] = [];
+    let runtimeControls: RuntimeControls | null = null;
+    let streamSignal: AbortSignal | null = null;
+    let workspacePatchSignal: AbortSignal | null = null;
+    let streamRequests = 0;
+
+    queryClient.setQueryData(
+      queryKeys.chatThread(apiUrl, "thread-other"),
+      unrelatedThread,
+    );
+
+    installFetchMock(t, async (request) => {
+      const url = new URL(request.url);
+      if (
+        request.method === "POST" &&
+        url.pathname === "/api/v1/projects/project-1/chat/threads"
+      ) {
+        return Response.json(threadFixture("thread-first", "project-1"));
+      }
+      if (
+        request.method === "GET" &&
+        url.pathname === "/api/v1/chat/threads/thread-first"
+      ) {
+        return Response.json({
+          ...threadFixture("thread-first", "project-1"),
+          workspaceState: seededWorkspaceState,
+        });
+      }
+      if (
+        request.method === "PATCH" &&
+        url.pathname === "/api/v1/chat/threads/thread-first/workspace-state"
+      ) {
+        workspacePatchSignal = request.signal;
+        workspacePatchBodies.push(await request.clone().json());
+        return workspacePatch.promise;
+      }
+      if (
+        request.method === "POST" &&
+        url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+      ) {
+        streamRequests += 1;
+        streamSignal = request.signal;
+        if (!stopBeforeWorkspacePatch) {
+          return finishedUiStream("assistant-first");
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          request.signal.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      const defaultResponse = defaultFetchResponse(request);
+      if (defaultResponse) {
+        return defaultResponse;
+      }
+      return new Response("Unexpected request", { status: 500 });
+    });
+
+    renderRuntime({
+      captureWorkspaceState: () => ({
+        activeDocumentId: capturedWorkspaceState.activeDocumentId,
+        openDocumentIds: [...capturedWorkspaceState.openDocumentIds],
+        pageByDocumentId: { ...capturedWorkspaceState.pageByDocumentId },
+      }),
+      initialData,
+      initialSearchParams: new URLSearchParams({
+        apiUrl,
+        assistantId: "assistant-1",
+        projectId: "project-1",
+      }).toString(),
+      onRuntimeControls: (controls) => {
+        runtimeControls = controls;
+      },
+      queryClient,
+    });
+
+    await waitFor(() => assert.ok(runtimeControls));
+
+    await act(async () => {
+      runtimeControls?.submit(
+        humanMessage("human-first", "first prompt"),
+        runContext("project-1"),
+      );
+    });
+
+    await waitFor(() => {
+      assert.equal(streamRequests, 1);
+      assert.deepEqual(workspacePatchBodies, [capturedWorkspaceState]);
+    });
+
+    if (stopBeforeWorkspacePatch) {
+      await act(async () => {
+        runtimeControls?.stop();
+      });
+      await waitFor(() => {
+        assert.equal(streamSignal?.aborted, true);
+        assert.equal(workspacePatchSignal?.aborted, false);
+      });
+    } else {
+      await waitFor(() => {
+        assert.equal(streamSignal?.aborted, false);
+        assert.equal(workspacePatchSignal?.aborted, false);
+        assertThreadMessageIds(queryClient, "thread-first", [
+          "human-first",
+          "assistant-first",
+        ]);
+      });
+    }
+
+    await act(async () => {
+      workspacePatch.resolve(Response.json(persistedWorkspaceState));
+      await workspacePatch.promise;
+    });
+
+    await waitFor(() => {
+      assert.deepEqual(
+        queryClient.getQueryData<ChatThread>(
+          queryKeys.chatThread(apiUrl, "thread-first"),
+        )?.workspaceState,
+        persistedWorkspaceState,
+      );
+    });
+    assert.deepEqual(
+      queryClient.getQueryData<ChatThread>(
+        queryKeys.chatThread(apiUrl, "thread-other"),
+      ),
+      unrelatedThread,
+    );
+    assert.deepEqual(workspacePatchBodies, [capturedWorkspaceState]);
+  });
+}
 
 test("first submit lets selected-thread refetch replace failed workspace patch seed", async (t) => {
   const initialData = initialWorkspaceData("project-1");

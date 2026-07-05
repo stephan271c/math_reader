@@ -1,6 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  createElement,
+  use,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   chatRunScopeKey,
@@ -10,21 +19,68 @@ import {
   type ActiveThreadChatRun,
   type ChatRunId,
   type ChatRunResultOwnership,
-  type ChatRunReleaseReason,
   type ChatRunScope,
+  type ChatRunReleaseReason,
   type StartChatRunOptions,
   type ThreadChatRunScope,
 } from "@/sections/chat/run/chat-run-lifecycle";
-import {
-  subscribeChatRunRetirement,
-  type ChatRunRetirementEvent,
-} from "@/sections/chat/run/chat-run-retirement";
 import { createRetainedChatRunResultOwnership } from "@/sections/chat/run/retained-chat-run-result-ownership";
 
 type ProjectScope = {
   apiUrl: string;
   projectId: string;
 };
+
+type ChatRunRegistryState = Readonly<{
+  retainedResultsByRunId: ReadonlyMap<ChatRunId, ActiveThreadChatRun>;
+  runsByScope: ReadonlyMap<string, ActiveThreadChatRun>;
+}>;
+
+type ChatRunRegistryAction =
+  | { run: ActiveThreadChatRun; type: "complete" }
+  | { run: ActiveThreadChatRun; type: "remove" }
+  | { run: ActiveThreadChatRun; type: "replace" }
+  | { scope: ProjectScope; type: "retire-retained-for-project" }
+  | { scope: ThreadChatRunScope; type: "retire-retained-for-thread" };
+
+export type ChatRunRegistry = {
+  abortRun: (
+    run: ActiveThreadChatRun,
+    options?: AbortChatRunOptions,
+  ) => ActiveThreadChatRun | null;
+  abortRunForScope: (
+    scope: ChatRunScope,
+    options?: AbortChatRunOptions,
+  ) => ActiveThreadChatRun | null;
+  abortRunsForProject: (projectScope: ProjectScope) => ActiveThreadChatRun[];
+  createRunResultOwnership: (
+    run: ActiveThreadChatRun,
+  ) => ChatRunResultOwnership;
+  createRunStreamOwnership: (
+    run: ActiveThreadChatRun,
+  ) => ActiveChatRunStreamOwnership;
+  dismissRunFailure: (run: ActiveThreadChatRun) => boolean;
+  failRun: (run: ActiveThreadChatRun, error: Error) => void;
+  finishRun: (run: ActiveThreadChatRun) => void;
+  retireRunsForProject: (projectScope: ProjectScope) => ActiveThreadChatRun[];
+  retireRunsForThread: (scope: ThreadChatRunScope) => ActiveThreadChatRun[];
+  runningRunsByThreadId: ActiveThreadChatRun[];
+  runs: ActiveThreadChatRun[];
+  startThreadRun: (
+    scope: ThreadChatRunScope,
+    options?: StartChatRunOptions,
+  ) => ActiveThreadChatRun;
+  visibleRunForScope: (scope: ChatRunScope) => ActiveThreadChatRun | null;
+};
+
+const INITIAL_STATE: ChatRunRegistryState = {
+  retainedResultsByRunId: new Map(),
+  runsByScope: new Map(),
+};
+
+const ChatRunRegistryContext = createContext<ChatRunRegistry | undefined>(
+  undefined,
+);
 
 let nextRunId = 0;
 
@@ -43,80 +99,382 @@ function scopeMatchesProject(
   );
 }
 
-function eventMatchesRun(
-  event: ChatRunRetirementEvent,
-  run: ActiveThreadChatRun,
-): boolean {
-  if (!scopeMatchesProject(run.scope, event)) {
-    return false;
-  }
-  return event.type === "project" || run.scope.threadId === event.threadId;
+function isStreaming(run: ActiveThreadChatRun): boolean {
+  return run.lifecycle === "streaming";
 }
 
-function releaseReasonRetiresResults(reason: ChatRunReleaseReason): boolean {
-  return (
-    reason === "abort" ||
-    reason === "scope-cleanup" ||
-    reason === "supersede" ||
-    reason === "user-stop"
+function chatRunRegistryReducer(
+  state: ChatRunRegistryState,
+  action: ChatRunRegistryAction,
+): ChatRunRegistryState {
+  if (action.type === "retire-retained-for-thread") {
+    const retainedResultsByRunId = new Map(state.retainedResultsByRunId);
+    let changed = false;
+    for (const run of retainedResultsByRunId.values()) {
+      if (sameChatRunScope(run.scope, action.scope)) {
+        retainedResultsByRunId.delete(run.id);
+        changed = true;
+      }
+    }
+    return changed ? { ...state, retainedResultsByRunId } : state;
+  }
+
+  if (action.type === "retire-retained-for-project") {
+    const retainedResultsByRunId = new Map(state.retainedResultsByRunId);
+    let changed = false;
+    for (const run of retainedResultsByRunId.values()) {
+      if (scopeMatchesProject(run.scope, action.scope)) {
+        retainedResultsByRunId.delete(run.id);
+        changed = true;
+      }
+    }
+    return changed ? { ...state, retainedResultsByRunId } : state;
+  }
+
+  const scopeKey = chatRunScopeKey(action.run.scope);
+  const currentRun = state.runsByScope.get(scopeKey);
+
+  if (action.type === "remove") {
+    if (currentRun?.id !== action.run.id) {
+      return state;
+    }
+    const runsByScope = new Map(state.runsByScope);
+    runsByScope.delete(scopeKey);
+    const retainedResultsByRunId = new Map(state.retainedResultsByRunId);
+    retainedResultsByRunId.delete(action.run.id);
+    return { retainedResultsByRunId, runsByScope };
+  }
+
+  if (action.type === "complete") {
+    if (currentRun?.id !== action.run.id) {
+      return state;
+    }
+    const runsByScope = new Map(state.runsByScope);
+    runsByScope.delete(scopeKey);
+    const retainedResultsByRunId = new Map(state.retainedResultsByRunId);
+    retainedResultsByRunId.set(action.run.id, action.run);
+    return { retainedResultsByRunId, runsByScope };
+  }
+
+  const runsByScope = new Map(state.runsByScope);
+  runsByScope.set(scopeKey, action.run);
+  return {
+    retainedResultsByRunId: state.retainedResultsByRunId,
+    runsByScope,
+  };
+}
+
+function createThreadRun(
+  scope: ThreadChatRunScope,
+  options: StartChatRunOptions,
+): ActiveThreadChatRun {
+  return {
+    blocksSameThreadSubmit: options.blocksSameThreadSubmit ?? false,
+    controller: new AbortController(),
+    error: null,
+    humanMessageId: options.humanMessageId ?? null,
+    id: createChatRunId(),
+    lifecycle: "streaming",
+    onFailureDismissed: options.onFailureDismissed,
+    onRelease: options.onRelease,
+    onUserStop: options.onUserStop,
+    scope,
+  };
+}
+
+export function ChatRunRegistryProvider({ children }: { children: ReactNode }) {
+  const registry = useChatRunRegistryController();
+
+  return createElement(
+    ChatRunRegistryContext.Provider,
+    { value: registry },
+    children,
   );
 }
 
-export function useChatRunRegistry() {
-  const [runs, setRuns] = useState<ActiveThreadChatRun[]>([]);
-  const runsByScopeRef = useRef<Map<string, ActiveThreadChatRun>>(new Map());
+export function useChatRunRegistry(): ChatRunRegistry {
+  const registry = use(ChatRunRegistryContext);
+  if (!registry) {
+    throw new Error(
+      "useChatRunRegistry must be used within a ChatRunRegistryProvider",
+    );
+  }
+  return registry;
+}
 
-  const publishRuns = useCallback(() => {
-    setRuns([...runsByScopeRef.current.values()]);
+function useChatRunRegistryController(): ChatRunRegistry {
+  const [state, setState] = useState<ChatRunRegistryState>(INITIAL_STATE);
+  const stateRef = useRef<ChatRunRegistryState>(INITIAL_STATE);
+
+  const dispatch = useCallback((action: ChatRunRegistryAction) => {
+    const nextState = chatRunRegistryReducer(stateRef.current, action);
+    if (nextState === stateRef.current) {
+      return false;
+    }
+    stateRef.current = nextState;
+    setState(nextState);
+    return true;
   }, []);
+
+  const currentRunForScope = useCallback(
+    (scope: ThreadChatRunScope): ActiveThreadChatRun | null =>
+      stateRef.current.runsByScope.get(chatRunScopeKey(scope)) ?? null,
+    [],
+  );
+
+  const currentRunFor = useCallback(
+    (run: ActiveThreadChatRun): ActiveThreadChatRun | null => {
+      const currentRun = currentRunForScope(run.scope);
+      if (
+        currentRun?.id !== run.id ||
+        !sameChatRunScope(currentRun.scope, run.scope)
+      ) {
+        return null;
+      }
+      return currentRun;
+    },
+    [currentRunForScope],
+  );
+
+  const removeRun = useCallback(
+    (run: ActiveThreadChatRun) => dispatch({ run, type: "remove" }),
+    [dispatch],
+  );
+
+  const replaceRun = useCallback(
+    (run: ActiveThreadChatRun) => dispatch({ run, type: "replace" }),
+    [dispatch],
+  );
+
+  const completeRun = useCallback(
+    (run: ActiveThreadChatRun) => dispatch({ run, type: "complete" }),
+    [dispatch],
+  );
 
   const releaseRun = useCallback(
     (run: ActiveThreadChatRun, reason: ChatRunReleaseReason) => {
-      if (run.releaseState.released) {
-        return false;
-      }
-      run.releaseState.released = true;
-      if (releaseReasonRetiresResults(reason)) {
-        run.releaseState.resultRetired = true;
-      }
       run.onRelease?.(reason);
-      return true;
     },
     [],
   );
 
-  const dismissRunFailure = useCallback((run: ActiveThreadChatRun) => {
-    if (
-      run.error === null ||
-      !run.releaseState.released ||
-      run.releaseState.failureDismissed
-    ) {
-      return false;
-    }
-    run.releaseState.failureDismissed = true;
-    run.releaseState.resultRetired = true;
-    run.onFailureDismissed?.();
-    return true;
-  }, []);
+  const dismissRunFailure = useCallback(
+    (run: ActiveThreadChatRun) => {
+      const currentRun = currentRunFor(run);
+      if (!currentRun || currentRun.lifecycle !== "failed") {
+        return false;
+      }
+      currentRun.onFailureDismissed?.();
+      removeRun(currentRun);
+      return true;
+    },
+    [currentRunFor, removeRun],
+  );
 
-  const currentRunFor = useCallback((run: ActiveThreadChatRun) => {
-    const currentRun = runsByScopeRef.current.get(chatRunScopeKey(run.scope));
-    if (
-      currentRun?.id !== run.id ||
-      !sameChatRunScope(currentRun.scope, run.scope)
-    ) {
-      return null;
-    }
-    return currentRun;
-  }, []);
+  const abortRun = useCallback(
+    (
+      run: ActiveThreadChatRun,
+      options: AbortChatRunOptions = {},
+    ): ActiveThreadChatRun | null => {
+      const currentRun = currentRunFor(run);
+      if (!currentRun) {
+        return null;
+      }
+      if (currentRun.lifecycle === "failed") {
+        return dismissRunFailure(currentRun) ? currentRun : null;
+      }
+      if (!isStreaming(currentRun)) {
+        return null;
+      }
 
-  const isRunCurrent = useCallback(
-    (run: ActiveThreadChatRun) => currentRunFor(run) !== null,
-    [currentRunFor],
+      const releaseReason = options.userStop ? "user-stop" : "abort";
+      const abortedRun: ActiveThreadChatRun = {
+        ...currentRun,
+        lifecycle: "aborted",
+      };
+      releaseRun(currentRun, releaseReason);
+      currentRun.controller.abort();
+      removeRun(abortedRun);
+      if (options.userStop) {
+        currentRun.onUserStop?.();
+      }
+      return abortedRun;
+    },
+    [currentRunFor, dismissRunFailure, releaseRun, removeRun],
+  );
+
+  const abortRunForScope = useCallback(
+    (
+      scope: ChatRunScope,
+      options: AbortChatRunOptions = {},
+    ): ActiveThreadChatRun | null => {
+      if (!scope.threadId) {
+        return null;
+      }
+      const currentRun = currentRunForScope(scope as ThreadChatRunScope);
+      return currentRun ? abortRun(currentRun, options) : null;
+    },
+    [abortRun, currentRunForScope],
+  );
+
+  const abortRunsForProject = useCallback(
+    (projectScope: ProjectScope): ActiveThreadChatRun[] => {
+      const abortedRuns: ActiveThreadChatRun[] = [];
+      for (const run of [...stateRef.current.runsByScope.values()]) {
+        if (scopeMatchesProject(run.scope, projectScope)) {
+          const abortedRun = abortRun(run);
+          if (abortedRun) {
+            abortedRuns.push(abortedRun);
+          }
+        }
+      }
+      return abortedRuns;
+    },
+    [abortRun],
+  );
+
+  const retireRun = useCallback(
+    (run: ActiveThreadChatRun): ActiveThreadChatRun | null => {
+      const currentRun = currentRunFor(run);
+      if (!currentRun) {
+        return null;
+      }
+      const retiredRun: ActiveThreadChatRun = {
+        ...currentRun,
+        lifecycle: "retired",
+      };
+
+      if (isStreaming(currentRun)) {
+        currentRun.controller.abort();
+        releaseRun(currentRun, "scope-cleanup");
+      }
+      if (currentRun.lifecycle === "failed") {
+        currentRun.onFailureDismissed?.();
+      }
+      removeRun(retiredRun);
+      return retiredRun;
+    },
+    [currentRunFor, releaseRun, removeRun],
+  );
+
+  const retireRunsForThread = useCallback(
+    (scope: ThreadChatRunScope): ActiveThreadChatRun[] => {
+      const retiredRuns: ActiveThreadChatRun[] = [];
+      const currentRun = currentRunForScope(scope);
+      if (currentRun) {
+        const retiredRun = retireRun(currentRun);
+        if (retiredRun) {
+          retiredRuns.push(retiredRun);
+        }
+      }
+      for (const run of stateRef.current.retainedResultsByRunId.values()) {
+        if (sameChatRunScope(run.scope, scope)) {
+          retiredRuns.push({ ...run, lifecycle: "retired" });
+        }
+      }
+      dispatch({ scope, type: "retire-retained-for-thread" });
+      return retiredRuns;
+    },
+    [currentRunForScope, dispatch, retireRun],
+  );
+
+  const retireRunsForProject = useCallback(
+    (projectScope: ProjectScope): ActiveThreadChatRun[] => {
+      const retiredRuns: ActiveThreadChatRun[] = [];
+      for (const run of [...stateRef.current.runsByScope.values()]) {
+        if (scopeMatchesProject(run.scope, projectScope)) {
+          const retiredRun = retireRun(run);
+          if (retiredRun) {
+            retiredRuns.push(retiredRun);
+          }
+        }
+      }
+      for (const run of stateRef.current.retainedResultsByRunId.values()) {
+        if (scopeMatchesProject(run.scope, projectScope)) {
+          retiredRuns.push({ ...run, lifecycle: "retired" });
+        }
+      }
+      dispatch({ scope: projectScope, type: "retire-retained-for-project" });
+      return retiredRuns;
+    },
+    [dispatch, retireRun],
+  );
+
+  const startThreadRun = useCallback(
+    (
+      scope: ThreadChatRunScope,
+      options: StartChatRunOptions = {},
+    ): ActiveThreadChatRun => {
+      const previousRun = currentRunForScope(scope);
+      if (previousRun) {
+        if (isStreaming(previousRun)) {
+          previousRun.controller.abort();
+          releaseRun(previousRun, "supersede");
+        }
+        if (previousRun.lifecycle === "failed") {
+          previousRun.onFailureDismissed?.();
+        }
+      }
+
+      const run = createThreadRun(scope, options);
+      replaceRun(run);
+      return run;
+    },
+    [currentRunForScope, releaseRun, replaceRun],
+  );
+
+  const finishRun = useCallback(
+    (run: ActiveThreadChatRun) => {
+      const currentRun = currentRunFor(run);
+      if (!currentRun || currentRun.lifecycle !== "streaming") {
+        return;
+      }
+      const completedRun: ActiveThreadChatRun = {
+        ...currentRun,
+        lifecycle: "completed",
+      };
+      releaseRun(currentRun, "finish");
+      completeRun(completedRun);
+    },
+    [completeRun, currentRunFor, releaseRun],
+  );
+
+  const failRun = useCallback(
+    (run: ActiveThreadChatRun, error: Error) => {
+      const currentRun = currentRunFor(run);
+      if (!currentRun || currentRun.lifecycle !== "streaming") {
+        return;
+      }
+      const failedRun: ActiveThreadChatRun = {
+        ...currentRun,
+        error,
+        lifecycle: "failed",
+      };
+      releaseRun(currentRun, "failure");
+      replaceRun(failedRun);
+    },
+    [currentRunFor, releaseRun, replaceRun],
   );
 
   const canRunApplyStreamResult = useCallback(
-    (run: ActiveThreadChatRun) => currentRunFor(run)?.status === "streaming",
+    (run: ActiveThreadChatRun) => currentRunFor(run)?.lifecycle === "streaming",
+    [currentRunFor],
+  );
+
+  const canRunApplyRetainedResult = useCallback(
+    (run: ActiveThreadChatRun) => {
+      const currentRun = currentRunFor(run);
+      const retainedRun = stateRef.current.retainedResultsByRunId.get(run.id);
+      if (retainedRun && sameChatRunScope(retainedRun.scope, run.scope)) {
+        return true;
+      }
+      return (
+        currentRun !== null &&
+        (currentRun.lifecycle === "streaming" ||
+          currentRun.lifecycle === "failed" ||
+          currentRun.lifecycle === "completed")
+      );
+    },
     [currentRunFor],
   );
 
@@ -133,195 +491,11 @@ export function useChatRunRegistry() {
   const createRunResultOwnership = useCallback(
     (run: ActiveThreadChatRun): ChatRunResultOwnership =>
       createRetainedChatRunResultOwnership({
-        canApplyResult: () => !run.releaseState.resultRetired,
+        canApplyResult: () => canRunApplyRetainedResult(run),
         scope: run.scope,
         signal: run.controller.signal,
       }),
-    [],
-  );
-
-  const removeRun = useCallback(
-    (run: ActiveThreadChatRun) => {
-      const scopeKey = chatRunScopeKey(run.scope);
-      const currentRun = runsByScopeRef.current.get(scopeKey);
-      if (currentRun?.id !== run.id) {
-        return false;
-      }
-      runsByScopeRef.current.delete(scopeKey);
-      publishRuns();
-      return true;
-    },
-    [publishRuns],
-  );
-
-  const replaceRun = useCallback(
-    (run: ActiveThreadChatRun) => {
-      runsByScopeRef.current.set(chatRunScopeKey(run.scope), run);
-      publishRuns();
-    },
-    [publishRuns],
-  );
-
-  const abortRun = useCallback(
-    (
-      run: ActiveThreadChatRun,
-      options: AbortChatRunOptions = {},
-    ): ActiveThreadChatRun | null => {
-      if (!isRunCurrent(run)) {
-        return null;
-      }
-      if (run.status === "failed") {
-        if (dismissRunFailure(run)) {
-          removeRun(run);
-          return run;
-        }
-        return null;
-      }
-
-      const releaseReason = options.userStop ? "user-stop" : "abort";
-      const released = releaseRun(run, releaseReason);
-      if (!released) {
-        return null;
-      }
-      run.status = "aborted";
-      run.controller.abort();
-      removeRun(run);
-      if (options.userStop) {
-        run.onUserStop?.();
-      }
-      return run;
-    },
-    [dismissRunFailure, isRunCurrent, releaseRun, removeRun],
-  );
-
-  const abortRunForScope = useCallback(
-    (
-      scope: ChatRunScope,
-      options: AbortChatRunOptions = {},
-    ): ActiveThreadChatRun | null => {
-      if (!scope.threadId) {
-        return null;
-      }
-      const currentRun = runsByScopeRef.current.get(
-        chatRunScopeKey(scope as ThreadChatRunScope),
-      );
-      return currentRun ? abortRun(currentRun, options) : null;
-    },
-    [abortRun],
-  );
-
-  const abortRunsForProject = useCallback(
-    (projectScope: ProjectScope): ActiveThreadChatRun[] => {
-      const abortedRuns: ActiveThreadChatRun[] = [];
-      for (const run of [...runsByScopeRef.current.values()]) {
-        if (scopeMatchesProject(run.scope, projectScope)) {
-          const abortedRun = abortRun(run);
-          if (abortedRun) {
-            abortedRuns.push(abortedRun);
-          }
-        }
-      }
-      return abortedRuns;
-    },
-    [abortRun],
-  );
-
-  const retireRun = useCallback(
-    (run: ActiveThreadChatRun) => {
-      if (!isRunCurrent(run)) {
-        return false;
-      }
-      if (!run.releaseState.released) {
-        run.status = "aborted";
-        run.controller.abort();
-        releaseRun(run, "scope-cleanup");
-      }
-      dismissRunFailure(run);
-      return removeRun(run);
-    },
-    [dismissRunFailure, isRunCurrent, releaseRun, removeRun],
-  );
-
-  const retireRunsForEvent = useCallback(
-    (event: ChatRunRetirementEvent) => {
-      for (const run of [...runsByScopeRef.current.values()]) {
-        if (eventMatchesRun(event, run)) {
-          retireRun(run);
-        }
-      }
-    },
-    [retireRun],
-  );
-
-  useEffect(
-    () => subscribeChatRunRetirement(retireRunsForEvent),
-    [retireRunsForEvent],
-  );
-
-  const startThreadRun = useCallback(
-    (
-      scope: ThreadChatRunScope,
-      options: StartChatRunOptions = {},
-    ): ActiveThreadChatRun => {
-      const previousRun = runsByScopeRef.current.get(chatRunScopeKey(scope));
-      if (previousRun) {
-        if (!previousRun.releaseState.released) {
-          previousRun.status = "aborted";
-          previousRun.controller.abort();
-          releaseRun(previousRun, "supersede");
-        }
-        dismissRunFailure(previousRun);
-      }
-
-      const run: ActiveThreadChatRun = {
-        blocksSameThreadSubmit: options.blocksSameThreadSubmit ?? false,
-        controller: new AbortController(),
-        error: null,
-        humanMessageId: options.humanMessageId ?? null,
-        id: createChatRunId(),
-        onFailureDismissed: options.onFailureDismissed,
-        onRelease: options.onRelease,
-        onUserStop: options.onUserStop,
-        releaseState: {
-          failureDismissed: false,
-          released: false,
-          resultRetired: false,
-        },
-        scope,
-        status: "streaming",
-      };
-      replaceRun(run);
-      return run;
-    },
-    [dismissRunFailure, releaseRun, replaceRun],
-  );
-
-  const finishRun = useCallback(
-    (run: ActiveThreadChatRun) => {
-      if (!isRunCurrent(run) || run.status !== "streaming") {
-        return;
-      }
-      run.status = "completed";
-      releaseRun(run, "finish");
-      removeRun(run);
-    },
-    [isRunCurrent, releaseRun, removeRun],
-  );
-
-  const failRun = useCallback(
-    (run: ActiveThreadChatRun, error: Error) => {
-      if (!isRunCurrent(run) || run.status !== "streaming") {
-        return;
-      }
-      releaseRun(run, "failure");
-      replaceRun({
-        ...run,
-        error,
-        releaseState: run.releaseState,
-        status: "failed",
-      });
-    },
-    [isRunCurrent, releaseRun, replaceRun],
+    [canRunApplyRetainedResult],
   );
 
   const visibleRunForScope = useCallback(
@@ -329,23 +503,56 @@ export function useChatRunRegistry() {
       if (!scope.threadId) {
         return null;
       }
-      return runs.find((run) => sameChatRunScope(run.scope, scope)) ?? null;
+      return (
+        [...state.runsByScope.values()].find((run) =>
+          sameChatRunScope(run.scope, scope),
+        ) ?? null
+      );
     },
+    [state],
+  );
+
+  const runs = useMemo(
+    () => [...state.runsByScope.values()],
+    [state.runsByScope],
+  );
+  const runningRunsByThreadId = useMemo(
+    () => runs.filter((run) => run.lifecycle === "streaming"),
     [runs],
   );
 
-  return {
-    abortRun,
-    abortRunForScope,
-    abortRunsForProject,
-    createRunResultOwnership,
-    createRunStreamOwnership,
-    dismissRunFailure,
-    failRun,
-    finishRun,
-    runningRunsByThreadId: runs.filter((run) => run.status === "streaming"),
-    runs,
-    startThreadRun,
-    visibleRunForScope,
-  };
+  return useMemo(
+    () => ({
+      abortRun,
+      abortRunForScope,
+      abortRunsForProject,
+      createRunResultOwnership,
+      createRunStreamOwnership,
+      dismissRunFailure,
+      failRun,
+      finishRun,
+      retireRunsForProject,
+      retireRunsForThread,
+      runningRunsByThreadId,
+      runs,
+      startThreadRun,
+      visibleRunForScope,
+    }),
+    [
+      abortRun,
+      abortRunForScope,
+      abortRunsForProject,
+      createRunResultOwnership,
+      createRunStreamOwnership,
+      dismissRunFailure,
+      failRun,
+      finishRun,
+      retireRunsForProject,
+      retireRunsForThread,
+      runningRunsByThreadId,
+      runs,
+      startThreadRun,
+      visibleRunForScope,
+    ],
+  );
 }

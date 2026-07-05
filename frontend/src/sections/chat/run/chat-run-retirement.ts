@@ -1,5 +1,7 @@
 import type { ThreadChatRunScope } from "@/sections/chat/run/chat-run-lifecycle";
 
+// Compatibility publisher for legacy tests. Production retirement flows call
+// ChatRunRegistry commands directly.
 export type ChatRunRetirementEvent =
   | {
       apiUrl: string;

@@ -16,6 +16,7 @@ import {
   type RecordedFetchRequest,
 } from "@/lib/test-fetch";
 import { apiRoutes, buildApiPath } from "../../../../tests/fixtures/api-routes";
+import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import { useThreadDelete } from "./use-thread-delete";
 
 type ThreadDeleteControls = ReturnType<typeof useThreadDelete>;
@@ -106,7 +107,11 @@ function renderThreadDeleteHarness(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(Harness, props),
+      createElement(
+        ChatRunRegistryProvider,
+        null,
+        createElement(Harness, props),
+      ),
     );
 
   const initialProps = {

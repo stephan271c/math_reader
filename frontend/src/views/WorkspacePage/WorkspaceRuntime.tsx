@@ -5,8 +5,9 @@ import { Toaster } from "@/components/ui/sonner";
 import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { WorkspaceChatBridgeProvider } from "@/sections/workspace/workspace-chat-bridge";
+import { useNoThreadDraftResetBoundary } from "@/sections/workspace/no-thread-draft-reset-boundary";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 export function WorkspaceRuntime() {
@@ -21,16 +22,23 @@ export function WorkspaceRuntime() {
 }
 
 function WorkspaceLifecycleRuntime() {
+  const draftResetBoundary = useNoThreadDraftResetBoundary();
+
   return (
     <WorkspaceScopeProvider>
-      <WorkspaceChatBridgeProvider>
-        <WorkspaceNavigationProvider>
+      <ChatRunRegistryProvider>
+        <WorkspaceNavigationProvider
+          noThreadDraftReset={draftResetBoundary.noThreadDraftReset}
+        >
           <PdfViewerProvider>
             {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
-            <ReaderWorkspace />
+            <ReaderWorkspace
+              draftResetBoundary={draftResetBoundary}
+              provideNavigationBoundary={false}
+            />
           </PdfViewerProvider>
         </WorkspaceNavigationProvider>
-      </WorkspaceChatBridgeProvider>
+      </ChatRunRegistryProvider>
     </WorkspaceScopeProvider>
   );
 }

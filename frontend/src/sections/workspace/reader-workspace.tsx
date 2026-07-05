@@ -23,6 +23,11 @@ import {
   createThreadWorkspacePayloadFromViewerState,
   type FirstThreadWorkspaceHandoff,
 } from "@/lib/thread-workspace-state";
+import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import {
+  useNoThreadDraftResetBoundary,
+  type NoThreadDraftResetBoundary,
+} from "@/sections/workspace/no-thread-draft-reset-boundary";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -50,16 +55,41 @@ function PdfViewerCenterLoading() {
 
 type CaptureWorkspaceHandoff = () => FirstThreadWorkspaceHandoff | null;
 
-export function ReaderWorkspace() {
-  return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
+type ReaderWorkspaceProps = {
+  draftResetBoundary?: NoThreadDraftResetBoundary;
+  provideNavigationBoundary?: boolean;
+};
+
+export function ReaderWorkspace({
+  draftResetBoundary,
+  provideNavigationBoundary = true,
+}: ReaderWorkspaceProps = {}) {
+  return (
+    <ReaderWorkspaceContent
+      center={<PdfViewerCenter />}
+      draftResetBoundary={draftResetBoundary}
+      provideNavigationBoundary={provideNavigationBoundary}
+    />
+  );
 }
 
-export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
+export function ReaderWorkspaceContent({
+  center,
+  draftResetBoundary,
+  provideNavigationBoundary = true,
+}: {
+  center: ReactNode;
+  draftResetBoundary?: NoThreadDraftResetBoundary;
+  provideNavigationBoundary?: boolean;
+}) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const captureWorkspaceHandoffRef = useRef<CaptureWorkspaceHandoff | null>(
     null,
   );
+  const ownedDraftResetBoundary = useNoThreadDraftResetBoundary();
+  const activeDraftResetBoundary =
+    draftResetBoundary ?? ownedDraftResetBoundary;
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -80,8 +110,8 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
     [],
   );
 
-  return (
-    <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
+  const content = (
+    <>
       <WorkspaceChatCaptureBridge
         captureWorkspaceHandoffRef={captureWorkspaceHandoffRef}
       />
@@ -96,7 +126,14 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
       >
         <ReaderWorkspaceShell
           center={center}
-          chat={<ChatPanel captureWorkspaceHandoff={captureWorkspaceHandoff} />}
+          chat={
+            <ChatPanel
+              captureWorkspaceHandoff={captureWorkspaceHandoff}
+              noThreadDraftResetToken={
+                activeDraftResetBoundary.noThreadDraftResetToken
+              }
+            />
+          }
           leftPanelCollapsed={leftPanelCollapsed}
           navigation={<NavigationSidebar />}
           resizingTarget={resizingTarget}
@@ -109,6 +146,20 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
 
         <div ref={setOverlayPortalRef} className="contents" />
       </div>
+    </>
+  );
+
+  return (
+    <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
+      {provideNavigationBoundary ? (
+        <WorkspaceNavigationProvider
+          noThreadDraftReset={activeDraftResetBoundary.noThreadDraftReset}
+        >
+          {content}
+        </WorkspaceNavigationProvider>
+      ) : (
+        content
+      )}
     </OverlayPortalContainerContext.Provider>
   );
 }

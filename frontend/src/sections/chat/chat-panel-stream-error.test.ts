@@ -60,7 +60,7 @@ test("ChatPanel shows one stream failure toast at the UI boundary", async (t) =>
   queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), []);
   const view = render(
     createElement(ChatPanelHarness, {
-      children: createElement(ChatPanel),
+      children: createElement(ChatPanel, { noThreadDraftResetToken: 0 }),
       initialSearchParams,
       queryClient,
     }),
