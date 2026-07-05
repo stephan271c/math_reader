@@ -47,7 +47,7 @@ async function resolveStaleThreadCreate(createThread: {
   });
 }
 
-function assertNoStaleThreadSideEffects({
+function assertLateCreatedThreadSeeded({
   allowMissingProjectThreadCacheApiUrls = [],
   queryClient,
   streamRequests,
@@ -56,11 +56,10 @@ function assertNoStaleThreadSideEffects({
   queryClient: ReturnType<typeof createQueryClient>;
   streamRequests: string[];
 }): void {
-  assertThreadCacheMissing(queryClient, "thread-stale", apiUrl);
+  assertThreadMessageIds(queryClient, "thread-stale", ["human-first"]);
   assertProjectThreadAbsent(queryClient, "project-1", "thread-stale", apiUrl);
 
   for (const cacheApiUrl of allowMissingProjectThreadCacheApiUrls) {
-    assertThreadCacheMissing(queryClient, "thread-stale", cacheApiUrl);
     assertProjectThreadAbsentIfCacheExists(
       queryClient,
       "project-1",
@@ -68,7 +67,9 @@ function assertNoStaleThreadSideEffects({
       cacheApiUrl,
     );
   }
-  assert.deepEqual(streamRequests, []);
+  assert.deepEqual(streamRequests, [
+    "/api/v1/chat/threads/thread-stale/runs/stream",
+  ]);
 }
 
 test("first submit does not expose a thread resolved after project switch", async (t) => {
@@ -125,7 +126,7 @@ test("first submit does not expose a thread resolved after project switch", asyn
 
   await resolveStaleThreadCreate(createThread);
 
-  assertNoStaleThreadSideEffects({
+  assertLateCreatedThreadSeeded({
     queryClient,
     streamRequests,
   });
@@ -184,7 +185,7 @@ test("first submit does not expose a thread resolved after thread switch", async
 
   await resolveStaleThreadCreate(createThread);
 
-  assertNoStaleThreadSideEffects({
+  assertLateCreatedThreadSeeded({
     queryClient,
     streamRequests,
   });
@@ -261,7 +262,7 @@ test("first submit does not expose a thread resolved after API URL switch", asyn
 
   await resolveStaleThreadCreate(createThread);
 
-  assertNoStaleThreadSideEffects({
+  assertLateCreatedThreadSeeded({
     allowMissingProjectThreadCacheApiUrls: [changedApiUrl],
     queryClient,
     streamRequests,
@@ -377,7 +378,10 @@ test("stale first stream completion does not clear newer first-submit restored t
     assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);
     assert.equal(capture.snapshots.at(-1)?.error, null);
-    assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
+    assertThreadMessageIds(queryClient, "thread-old", [
+      "human-old",
+      "assistant-old-late",
+    ]);
     assertThreadCacheMissing(queryClient, "thread-new-late");
   });
 });

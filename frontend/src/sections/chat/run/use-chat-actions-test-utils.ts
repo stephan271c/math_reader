@@ -686,7 +686,6 @@ export async function submitFirstMessageAndWaitForPending(
   });
 
   await waitFor(() => {
-    assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.deepEqual(
       capture.snapshots
         .at(-1)

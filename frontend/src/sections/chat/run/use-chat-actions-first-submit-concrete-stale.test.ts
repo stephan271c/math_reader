@@ -10,7 +10,6 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
   assertProjectThreadAbsent,
-  assertThreadCacheMissing,
   assertThreadMessageIds,
   assistantMessage,
   createDeferred,
@@ -64,8 +63,8 @@ async function resolveStaleCreate(createThread: {
   });
 }
 
-function assertStaleCreateDidNotExposeThread(queryClient: QueryClient): void {
-  assertThreadCacheMissing(queryClient, "thread-stale");
+function assertStaleCreateSeededThread(queryClient: QueryClient): void {
+  assertThreadMessageIds(queryClient, "thread-stale", ["human-first"]);
   assertProjectThreadAbsent(queryClient, "project-1", "thread-stale");
 }
 
@@ -139,8 +138,8 @@ test("stale first submit create does not disturb later concrete-thread submit", 
   await resolveStaleCreate(createThread);
 
   assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-  assert.equal(streamRequests.length, 1);
-  assertStaleCreateDidNotExposeThread(queryClient);
+  assert.equal(streamRequests.length, 2);
+  assertStaleCreateSeededThread(queryClient);
 
   await act(async () => {
     concreteStream.resolve(finishedUiStream("assistant-concrete"));
@@ -267,7 +266,10 @@ test("stale first stream completion does not replace later concrete stop restore
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
     assert.deepEqual(capture.restoredTexts, ["concrete prompt"]);
-    assertThreadMessageIds(queryClient, "thread-old", ["human-first"]);
+    assertThreadMessageIds(queryClient, "thread-old", [
+      "human-first",
+      "assistant-old-late",
+    ]);
     assertThreadMessageIds(queryClient, "thread-2", [
       "human-visible",
       "human-concrete",
@@ -356,7 +358,7 @@ test("stale first submit create does not disturb or rollback later concrete-thre
   await resolveStaleCreate(createThread);
 
   assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-  assertStaleCreateDidNotExposeThread(queryClient);
+  assertStaleCreateSeededThread(queryClient);
 
   await act(async () => {
     editStream.resolve(finishedUiStream("assistant-edited"));
@@ -451,7 +453,7 @@ test("stale first submit create does not disturb or rollback later concrete-thre
   await resolveStaleCreate(createThread);
 
   assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-  assertStaleCreateDidNotExposeThread(queryClient);
+  assertStaleCreateSeededThread(queryClient);
 
   await act(async () => {
     rerunStream.resolve(finishedUiStream("assistant-rerun"));

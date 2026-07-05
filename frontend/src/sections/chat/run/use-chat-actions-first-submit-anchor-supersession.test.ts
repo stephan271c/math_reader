@@ -9,6 +9,7 @@ import type { ChatThread } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
+  assertDocumentChatAnchorCache,
   assertDocumentChatAnchorCacheMissing,
   assertThreadCacheMissing,
   assertThreadMessageIds,
@@ -132,7 +133,7 @@ test("new first submit supersedes a route-lagged first-submit anchor before stop
   await waitFor(() => {
     assert.equal(createRequestCount, 2);
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(streamRequests[0]?.signal.aborted, true);
+    assert.equal(streamRequests[0]?.signal.aborted, false);
     assert.equal(createSignals[1]?.aborted, false);
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.deepEqual(
@@ -179,9 +180,18 @@ test("new first submit supersedes a route-lagged first-submit anchor before stop
     assert.deepEqual(capture.restoredTexts, ["new first prompt"]);
     assert.equal(capture.currentSearchParams.get("threadId"), null);
     assert.equal(streamRequests.length, 1);
-    assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
+    assertThreadMessageIds(queryClient, "thread-old", [
+      "human-old",
+      "assistant-old-late",
+    ]);
     assertThreadCacheMissing(queryClient, "thread-new-late");
-    assertDocumentChatAnchorCacheMissing(queryClient);
+    assertDocumentChatAnchorCache(queryClient, [
+      firstSubmitAnchorResponse({
+        id: "anchor-old-late",
+        messageId: "human-old",
+        threadId: "thread-old",
+      }),
+    ]);
   });
 });
 
@@ -369,21 +379,16 @@ for (const result of ["success", "failure"] as const) {
     });
 
     await waitFor(() => {
-      assert.equal(streamRequests.length, 2);
+      assert.equal(streamRequests.length, 1);
       if (result === "success") {
-        assertThreadMessageIds(queryClient, "thread-first", [
-          "human-first",
-          "human-concrete",
-        ]);
+        assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
       }
     });
 
     await act(async () => {
       if (result === "success") {
         anchorResponse.resolve(
-          Response.json(
-            firstSubmitAnchorResponse({ id: "anchor-superseded" }),
-          ),
+          Response.json(firstSubmitAnchorResponse({ id: "anchor-superseded" })),
         );
         await anchorResponse.promise;
       } else {
@@ -392,24 +397,39 @@ for (const result of ["success", "failure"] as const) {
       }
     });
 
-    assertDocumentChatAnchorCacheMissing(queryClient);
-    assert.equal(toast.getToasts().length, toastCount);
-    assert.equal(
-      consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
-      false,
-    );
+    if (result === "success") {
+      assertDocumentChatAnchorCache(queryClient, [
+        firstSubmitAnchorResponse({ id: "anchor-superseded" }),
+      ]);
+      assert.equal(toast.getToasts().length, toastCount);
+      assert.equal(
+        consoleErrors.some(
+          (args) => args[0] === "Failed to create chat anchor",
+        ),
+        false,
+      );
+    } else {
+      assertDocumentChatAnchorCacheMissing(queryClient);
+      assert.equal(toast.getToasts().length, toastCount + 1);
+      assert.equal(
+        consoleErrors.some(
+          (args) => args[0] === "Failed to create chat anchor",
+        ),
+        true,
+      );
+    }
 
     await act(async () => {
       firstStream.resolve(finishedUiStream("assistant-first-late"));
-      concreteStream.resolve(finishedUiStream("assistant-concrete"));
-      await Promise.all([firstStream.promise, concreteStream.promise]);
+      await firstStream.promise;
     });
 
-    assertDocumentChatAnchorCacheMissing(queryClient);
-    assert.equal(toast.getToasts().length, toastCount);
-    assert.equal(
-      consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
-      false,
-    );
+    if (result === "success") {
+      assertDocumentChatAnchorCache(queryClient, [
+        firstSubmitAnchorResponse({ id: "anchor-superseded" }),
+      ]);
+    } else {
+      assertDocumentChatAnchorCacheMissing(queryClient);
+    }
   });
 }

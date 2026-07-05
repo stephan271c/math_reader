@@ -70,7 +70,7 @@ function assertNoStaleThreadOrAnchorSideEffects({
   queryClient: ReturnType<typeof createQueryClient>;
   streamRequests: string[];
 }): void {
-  assertThreadCacheMissing(queryClient, "thread-stale", apiUrl);
+  assertThreadMessageIds(queryClient, "thread-stale", ["human-first"], apiUrl);
   assertProjectThreadAbsent(queryClient, "project-1", "thread-stale", apiUrl);
   assertDocumentChatAnchorCacheMissing(queryClient, apiUrl);
 
@@ -85,8 +85,10 @@ function assertNoStaleThreadOrAnchorSideEffects({
     assertDocumentChatAnchorCacheMissing(queryClient, cacheApiUrl);
   }
 
-  assert.deepEqual(streamRequests, []);
-  assert.equal(anchorRequests, 0);
+  assert.deepEqual(streamRequests, [
+    "/api/v1/chat/threads/thread-stale/runs/stream",
+  ]);
+  assert.equal(anchorRequests, 1);
 }
 
 function installStaleCreateAnchorMock(
@@ -483,7 +485,7 @@ for (const result of ["success", "failure"] as const) {
 
     await waitFor(() => {
       assert.equal(capture.currentSearchParams.get("threadId"), "thread-2");
-      assert.equal(streamRequests[0]?.signal.aborted, true);
+      assert.equal(streamRequests[0]?.signal.aborted, false);
       assert.equal(capture.snapshots.at(-1)?.isLoading, false);
       assert.deepEqual(
         capture.snapshots.at(-1)?.messages.map((message) => message.id),
@@ -551,9 +553,12 @@ for (const result of ["success", "failure"] as const) {
     });
 
     await waitFor(() => {
-      assert.equal(capture.currentSearchParams.get("threadId"), null);
+      assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
       assert.equal(capture.snapshots.at(-1)?.isLoading, false);
-      assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
+      assert.deepEqual(
+        capture.snapshots.at(-1)?.messages.map((message) => message.id),
+        ["human-first"],
+      );
     });
     assert.deepEqual(capture.restoredTexts, ["first prompt"]);
     assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
@@ -570,7 +575,7 @@ for (const result of ["success", "failure"] as const) {
       }
     });
 
-    assert.equal(capture.currentSearchParams.get("threadId"), null);
+    assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
     assertDocumentChatAnchorCacheMissing(queryClient);
     assertNoAnchorFailureNotification(consoleErrors, toastCount);
 

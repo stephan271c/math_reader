@@ -14,6 +14,7 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
   assistantMessage,
+  assertThreadMessageIds,
   createDeferred,
   createQueryClient,
   defaultFetchResponse,
@@ -267,9 +268,9 @@ test("first submit exposes pending message, creates a thread, and streams into t
     "thread-first",
   );
   assert.equal(
-    queryClient.getQueryData<ChatThread[]>(listKey)?.some(
-      (thread) => thread.id === "thread-first",
-    ) ?? false,
+    queryClient
+      .getQueryData<ChatThread[]>(listKey)
+      ?.some((thread) => thread.id === "thread-first") ?? false,
     false,
   );
   assert.equal(currentSearchParams.get("threadId"), "thread-first");
@@ -515,7 +516,7 @@ test("first submit lets selected-thread refetch replace failed workspace patch s
   });
 });
 
-test("stop after failed first-submit workspace patch clears route selection", async (t) => {
+test("stop after failed first-submit workspace patch aborts the visible first stream", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const capturedWorkspaceState: ChatThreadWorkspaceStateUpdateForApi = {
@@ -619,7 +620,7 @@ test("stop after failed first-submit workspace patch clears route selection", as
 
   await waitFor(() => {
     assert.equal(streamSignal?.aborted, true);
-    assert.equal(currentSearchParams.get("threadId"), null);
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
   });
 });
 
@@ -1097,7 +1098,7 @@ test("superseded route-lagged first submit keeps server-refetched workspace stat
 
   await waitFor(() => {
     assert.equal(createRequestCount, 2);
-    assert.equal(streamSignals[0]?.aborted, true);
+    assert.equal(streamSignals[0]?.aborted, false);
     assert.equal(streamSignals.length, 2);
     assert.equal(currentSearchParams.get("threadId"), "thread-new");
     assert.deepEqual(
@@ -1233,12 +1234,13 @@ test("stop while first-thread creation is pending clears loading and ignores the
   assert.equal(currentSearchParams.get("threadId"), null);
 });
 
-test("stop during the first concrete stream returns to no-thread and ignores late assistant output", async (t) => {
+test("start new chat while first-thread creation is pending hides the draft without aborting creation", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
-  const streamResponse = createDeferred<Response>();
+  const createThread = createDeferred<Response>();
   const restoredTexts: string[] = [];
   const snapshots: RuntimeSnapshot[] = [];
+  let createSignal: AbortSignal | null = null;
   let currentSearchParams = new URLSearchParams({
     apiUrl,
     assistantId: "assistant-1",
@@ -1253,12 +1255,218 @@ test("stop during the first concrete stream returns to no-thread and ignores lat
       request.method === "POST" &&
       url.pathname === "/api/v1/projects/project-1/chat/threads"
     ) {
+      createSignal = request.signal;
+      return createThread.promise;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-late/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return finishedUiStream("assistant-late");
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: currentSearchParams.toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onRestoreSubmittedText: (text) => {
+      restoredTexts.push(text);
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      snapshots.push(snapshot);
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(createSignal?.aborted, false);
+    assert.equal(snapshots.at(-1)?.isLoading, true);
+    assert.deepEqual(
+      snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first"],
+    );
+  });
+
+  await act(async () => {
+    runtimeControls?.startNewChat();
+  });
+
+  await waitFor(() => {
+    assert.equal(createSignal?.aborted, false);
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.equal(snapshots.at(-1)?.error, null);
+    assert.deepEqual(snapshots.at(-1)?.messages, []);
+  });
+  assert.deepEqual(restoredTexts, []);
+
+  await act(async () => {
+    createThread.resolve(
+      Response.json(threadFixture("thread-late", "project-1")),
+    );
+    await createThread.promise;
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(streamRequests, [
+      "/api/v1/chat/threads/thread-late/runs/stream",
+    ]);
+    assertThreadMessageIds(queryClient, "thread-late", [
+      "human-first",
+      "assistant-late",
+    ]);
+  });
+  assert.equal(currentSearchParams.get("threadId"), null);
+});
+
+test("start new chat during visible first-created stream hides it without aborting the stream", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const streamResponse = createDeferred<Response>();
+  const restoredTexts: string[] = [];
+  const snapshots: RuntimeSnapshot[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
+  let runtimeControls: RuntimeControls | null = null;
+  let streamSignal: AbortSignal | null = null;
+  const streamRequests: string[] = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
       return Response.json(threadFixture("thread-first", "project-1"));
     }
     if (
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
     ) {
+      streamSignal = request.signal;
+      streamRequests.push(url.pathname);
+      return streamResponse.promise;
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: currentSearchParams.toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onRestoreSubmittedText: (text) => {
+      restoredTexts.push(text);
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      snapshots.push(snapshot);
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(streamRequests, [
+      "/api/v1/chat/threads/thread-first/runs/stream",
+    ]);
+    assert.equal(streamSignal?.aborted, false);
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(snapshots.at(-1)?.isLoading, true);
+  });
+
+  await act(async () => {
+    runtimeControls?.startNewChat();
+  });
+
+  await waitFor(() => {
+    assert.equal(streamSignal?.aborted, false);
+    assert.equal(currentSearchParams.get("threadId"), null);
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.equal(snapshots.at(-1)?.error, null);
+    assert.deepEqual(snapshots.at(-1)?.messages, []);
+  });
+  assert.deepEqual(restoredTexts, []);
+
+  await act(async () => {
+    streamResponse.resolve(finishedUiStream("assistant-first"));
+    await streamResponse.promise;
+  });
+
+  await waitFor(() =>
+    assertThreadMessageIds(queryClient, "thread-first", [
+      "human-first",
+      "assistant-first",
+    ]),
+  );
+});
+
+test("first-created thread remains loading after navigation commit and stop aborts it", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const streamResponse = createDeferred<Response>();
+  const restoredTexts: string[] = [];
+  const snapshots: RuntimeSnapshot[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
+  let runtimeControls: RuntimeControls | null = null;
+  let streamSignal: AbortSignal | null = null;
+  const streamRequests: string[] = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamSignal = request.signal;
       streamRequests.push(url.pathname);
       return streamResponse.promise;
     }
@@ -1313,11 +1521,10 @@ test("stop during the first concrete stream returns to no-thread and ignores lat
   });
 
   await waitFor(() => {
+    assert.equal(streamSignal?.aborted, true);
     assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.equal(snapshots.at(-1)?.error, null);
-    assert.deepEqual(snapshots.at(-1)?.messages, []);
-    assert.equal(currentSearchParams.get("threadId"), null);
   });
+  assert.equal(currentSearchParams.get("threadId"), "thread-first");
   assert.deepEqual(restoredTexts, ["first prompt"]);
 
   await act(async () => {
@@ -1335,6 +1542,201 @@ test("stop during the first concrete stream returns to no-thread and ignores lat
       ["human-first"],
     ),
   );
+});
+
+test("visible first-created stream blocks follow-up edit and rerun until it finishes", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const streamResponse = createDeferred<Response>();
+  const snapshots: RuntimeSnapshot[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
+  let runtimeControls: RuntimeControls | null = null;
+  const editRequests: string[] = [];
+  const rerunRequests: string[] = [];
+  const streamRequests: string[] = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      streamRequests.push(url.pathname);
+      return streamResponse.promise;
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname ===
+        "/api/v1/chat/threads/thread-first/messages/human-first/edit/stream"
+    ) {
+      editRequests.push(url.pathname);
+      return finishedUiStream("assistant-edit");
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname ===
+        "/api/v1/chat/threads/thread-first/messages/assistant-first/rerun/stream"
+    ) {
+      rerunRequests.push(url.pathname);
+      return finishedUiStream("assistant-rerun");
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: currentSearchParams.toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      snapshots.push(snapshot);
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(snapshots.at(-1)?.isLoading, true);
+    assert.deepEqual(streamRequests, [
+      "/api/v1/chat/threads/thread-first/runs/stream",
+    ]);
+  });
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-follow-up", "follow-up prompt"),
+      runContext("project-1"),
+    );
+    runtimeControls?.edit(
+      "human-first",
+      "edited prompt",
+      runContext("project-1"),
+    );
+    runtimeControls?.rerun("assistant-first", runContext("project-1"));
+  });
+
+  assert.deepEqual(streamRequests, [
+    "/api/v1/chat/threads/thread-first/runs/stream",
+  ]);
+  assert.deepEqual(editRequests, []);
+  assert.deepEqual(rerunRequests, []);
+  assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
+
+  await act(async () => {
+    streamResponse.resolve(finishedUiStream("assistant-first"));
+    await streamResponse.promise;
+  });
+
+  await waitFor(() => {
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(
+      snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first", "assistant-first"],
+    );
+  });
+});
+
+test("visible first-created stream failure surfaces on the selected thread", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const snapshots: RuntimeSnapshot[] = [];
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
+  let runtimeControls: RuntimeControls | null = null;
+  const originalConsoleError = console.error;
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = () => {};
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      return new Response("stream failed", { status: 500 });
+    }
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: currentSearchParams.toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    onRuntimeSnapshot: (snapshot) => {
+      snapshots.push(snapshot);
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+
+  await act(async () => {
+    runtimeControls?.submit(
+      humanMessage("human-first", "first prompt"),
+      runContext("project-1"),
+    );
+  });
+
+  await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
+    assert.equal(snapshots.at(-1)?.isLoading, false);
+    assert.match(
+      snapshots.at(-1)?.error?.message ?? "",
+      /Chat stream request failed|stream failed/,
+    );
+    assert.deepEqual(
+      snapshots.at(-1)?.messages.map((message) => message.id),
+      ["human-first"],
+    );
+  });
 });
 
 test("stop aborts the active stream and clears loading without patching assistant output", async (t) => {

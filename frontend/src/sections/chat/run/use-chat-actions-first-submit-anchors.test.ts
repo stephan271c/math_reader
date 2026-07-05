@@ -119,18 +119,15 @@ test("first submit with a PDF selection creates the chat anchor for the new thre
       }),
     ]),
   );
-  assertDocumentChatAnchorCache(
-    queryClient,
-    [
-      firstSubmitAnchorResponse({
-        id: "anchor-first",
-        messageId: "human-first-anchor",
-        selectedText: "first selected text",
-        sentenceIndices: [4],
-        sourceOffsets: { start: 10, end: 30 },
-      }),
-    ],
-  );
+  assertDocumentChatAnchorCache(queryClient, [
+    firstSubmitAnchorResponse({
+      id: "anchor-first",
+      messageId: "human-first-anchor",
+      selectedText: "first selected text",
+      sentenceIndices: [4],
+      sourceOffsets: { start: 10, end: 30 },
+    }),
+  ]);
 });
 
 test("first submit caches a PDF anchor for the created thread", async (t) => {
@@ -325,7 +322,7 @@ test("route-lagged follow-up submit caches a PDF anchor for the created thread",
 
   await waitFor(() => {
     assert.equal(capture.currentSearchParams.get("threadId"), null);
-    assert.equal(createRequestCount, 1);
+    assert.equal(createRequestCount, 2);
     assert.equal(streamRequests.length, 2);
     assert.equal(
       streamRequests[1]?.path,

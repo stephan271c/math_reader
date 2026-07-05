@@ -99,7 +99,7 @@ test("first-thread owner carries draft, stream, and anchor authorization through
   assert.equal(anchorOwnership.canApplyResult(), true);
 });
 
-test("stale first-thread owner cannot authorize creation, run, anchor, or draft after supersession", () => {
+test("starting another first-thread owner does not supersede an existing owner", () => {
   let lifecycle = createFirstThreadLifecycle();
   const first = startFirstThreadOwner(lifecycle, {
     createController: new AbortController(),
@@ -135,11 +135,15 @@ test("stale first-thread owner cannot authorize creation, run, anchor, or draft 
     firstThreadCreationCanContinue(lifecycle, first.owner, draftScope),
     false,
   );
-  assert.equal(firstThreadOwnerRun(lifecycle, first.owner), null);
-  assert.equal(firstAnchorOwnership.canApplyResult(), false);
+  assert.equal(firstThreadOwnerRun(lifecycle, first.owner), firstRun);
+  assert.equal(firstAnchorOwnership.canApplyResult(), true);
   assert.equal(
     firstThreadDraftCanBePublished(lifecycle, firstPromotion.owner, draftScope),
-    false,
+    true,
+  );
+  assert.equal(
+    firstThreadCreationCanContinue(lifecycle, second.owner, draftScope),
+    true,
   );
 });
 

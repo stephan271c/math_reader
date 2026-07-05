@@ -51,8 +51,8 @@ type FirstThreadOwnerState =
   | ReleasedFirstThreadOwner;
 
 type FirstThreadLifecycleState = {
-  current: FirstThreadOwnerState | null;
   nextRequestId: number;
+  owners: FirstThreadOwnerState[];
 };
 
 export type FirstThreadLifecycle = {
@@ -63,8 +63,8 @@ const firstThreadOwnerRequestIds = new WeakMap<FirstThreadOwner, string>();
 
 export function createFirstThreadLifecycle(): FirstThreadLifecycle {
   return toLifecycle({
-    current: null,
     nextRequestId: 0,
+    owners: [],
   });
 }
 
@@ -83,7 +83,7 @@ export function startFirstThreadOwner(
   const currentLifecycle = lifecycleState(lifecycle);
   const requestId = String(currentLifecycle.nextRequestId + 1);
   const owner = createOwnerToken(requestId);
-  const current: FirstThreadOwnerState = {
+  const nextOwner: FirstThreadOwnerState = {
     createController,
     draftScope,
     owner,
@@ -93,8 +93,8 @@ export function startFirstThreadOwner(
   };
   return {
     lifecycle: toLifecycle({
-      current,
       nextRequestId: currentLifecycle.nextRequestId + 1,
+      owners: [...currentLifecycle.owners, nextOwner],
     }),
     owner,
   };
@@ -111,56 +111,82 @@ export function firstThreadOwnerRequestId(owner: FirstThreadOwner): string {
 export function currentFirstThreadOwner(
   lifecycle: FirstThreadLifecycle,
 ): FirstThreadOwner | null {
-  return lifecycleState(lifecycle).current?.owner ?? null;
+  const owners = lifecycleState(lifecycle).owners;
+  for (let index = owners.length - 1; index >= 0; index -= 1) {
+    if (owners[index].phase !== "released") {
+      return owners[index].owner;
+    }
+  }
+  return null;
 }
 
 export function currentFirstThreadOwnerForRequest(
   lifecycle: FirstThreadLifecycle,
   requestId: string,
 ): FirstThreadOwner | null {
-  const current = lifecycleState(lifecycle).current;
-  return current?.requestId === requestId ? current.owner : null;
+  return (
+    lifecycleState(lifecycle).owners.find(
+      (ownerState) =>
+        ownerState.requestId === requestId && ownerState.phase !== "released",
+    )?.owner ?? null
+  );
 }
 
 export function firstThreadOwnerHasActiveRequest(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
 ): boolean {
-  const current = lifecycleState(lifecycle).current;
-  return firstThreadOwnersMatch(current, owner) && current.phase !== "released";
+  const current = findFirstThreadOwner(lifecycle, owner);
+  return current !== null && current.phase !== "released";
 }
 
 export function firstThreadOwnerSubmittedText(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
 ): string | null {
-  const current = lifecycleState(lifecycle).current;
-  return firstThreadOwnersMatch(current, owner) && current.phase !== "released"
-    ? current.submittedText
-    : null;
+  const current = findFirstThreadOwner(lifecycle, owner);
+  return current && current.phase !== "released" ? current.submittedText : null;
 }
 
 export function firstThreadOwnerRun(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
 ): ActiveThreadChatRun | null {
-  const current = lifecycleState(lifecycle).current;
-  return firstThreadOwnersMatch(current, owner) && current.phase === "promoted"
-    ? current.run
-    : null;
+  const current = findFirstThreadOwner(lifecycle, owner);
+  return current && current.phase === "promoted" ? current.run : null;
+}
+
+export function firstThreadRunForScope(
+  lifecycle: FirstThreadLifecycle,
+  scope: ChatRunScope,
+): { owner: FirstThreadOwner; run: ActiveThreadChatRun } | null {
+  const owners = lifecycleState(lifecycle).owners;
+  for (let index = owners.length - 1; index >= 0; index -= 1) {
+    const current = owners[index];
+    if (
+      current.phase === "promoted" &&
+      current.run !== null &&
+      sameChatRunScope(current.threadScope, scope)
+    ) {
+      return {
+        owner: current.owner,
+        run: current.run,
+      };
+    }
+  }
+  return null;
 }
 
 export function firstThreadCreationCanContinue(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
-  visibleScope: ChatRunScope,
+  _visibleScope?: ChatRunScope,
 ): boolean {
-  const current = lifecycleState(lifecycle).current;
+  const current = findFirstThreadOwner(lifecycle, owner);
   return (
-    firstThreadOwnersMatch(current, owner) &&
+    current !== null &&
     current.phase === "creating" &&
-    !current.createController.signal.aborted &&
-    sameChatRunScope(visibleScope, current.draftScope)
+    !current.createController.signal.aborted
   );
 }
 
@@ -169,9 +195,9 @@ export function firstThreadDraftCanBePublished(
   owner: FirstThreadOwner,
   visibleScope: ChatRunScope,
 ): boolean {
-  const current = lifecycleState(lifecycle).current;
+  const current = findFirstThreadOwner(lifecycle, owner);
   return (
-    firstThreadOwnersMatch(current, owner) &&
+    current !== null &&
     current.phase !== "released" &&
     sameChatRunScope(visibleScope, current.draftScope)
   );
@@ -188,8 +214,8 @@ export function promoteFirstThreadOwner(
     threadScope: ThreadChatRunScope;
   },
 ): { lifecycle: FirstThreadLifecycle; owner: FirstThreadOwner | null } {
-  const current = lifecycleState(lifecycle).current;
-  if (!firstThreadOwnersMatch(current, owner) || current.phase !== "creating") {
+  const current = findFirstThreadOwner(lifecycle, owner);
+  if (!current || current.phase !== "creating") {
     return { lifecycle, owner: null };
   }
 
@@ -206,7 +232,11 @@ export function promoteFirstThreadOwner(
   return {
     lifecycle: toLifecycle({
       ...lifecycleState(lifecycle),
-      current: promotedOwner,
+      owners: replaceFirstThreadOwner(
+        lifecycleState(lifecycle).owners,
+        owner,
+        promotedOwner,
+      ),
     }),
     owner: promotedOwner.owner,
   };
@@ -217,19 +247,51 @@ export function releaseFirstThreadRun(
   owner: FirstThreadOwner,
   reason: ChatRunReleaseReason,
 ): FirstThreadLifecycle {
-  const current = lifecycleState(lifecycle).current;
-  if (!firstThreadOwnersMatch(current, owner) || current.phase !== "promoted") {
+  const current = findFirstThreadOwner(lifecycle, owner);
+  if (!current || current.phase !== "promoted") {
     return lifecycle;
   }
 
   const keepAnchor = reason === "finish" || reason === "failure";
+  const nextOwner = {
+    ...current,
+    anchorScope: keepAnchor ? current.anchorScope : null,
+    run: null,
+  };
   return toLifecycle({
     ...lifecycleState(lifecycle),
-    current: {
-      ...current,
-      anchorScope: keepAnchor ? current.anchorScope : null,
-      run: null,
+    owners: replaceFirstThreadOwner(
+      lifecycleState(lifecycle).owners,
+      owner,
+      nextOwner,
+    ),
+  });
+}
+
+export function failFirstThreadRun(
+  lifecycle: FirstThreadLifecycle,
+  owner: FirstThreadOwner,
+  error: Error,
+): FirstThreadLifecycle {
+  const current = findFirstThreadOwner(lifecycle, owner);
+  if (!current || current.phase !== "promoted" || current.run === null) {
+    return lifecycle;
+  }
+
+  const failedRun: ActiveThreadChatRun = {
+    ...current.run,
+    error,
+    releaseState: {
+      ...current.run.releaseState,
+      released: true,
     },
+  };
+  return toLifecycle({
+    ...lifecycleState(lifecycle),
+    owners: replaceFirstThreadOwner(lifecycleState(lifecycle).owners, owner, {
+      ...current,
+      run: failedRun,
+    }),
   });
 }
 
@@ -242,29 +304,37 @@ export function releaseFirstThreadOwner(
   lifecycle: FirstThreadLifecycle;
   released: boolean;
 } {
-  const current = lifecycleState(lifecycle).current;
-  if (!firstThreadOwnersMatch(current, owner)) {
+  const current = findFirstThreadOwner(lifecycle, owner);
+  if (!current) {
     return { controllerToAbort: null, lifecycle, released: false };
   }
 
   const anchorScope =
     !retireAnchor && current.phase !== "creating" ? current.anchorScope : null;
   const anchorRetired =
-    retireAnchor && current.phase !== "creating" && current.anchorScope !== null;
+    retireAnchor &&
+    current.phase !== "creating" &&
+    current.anchorScope !== null;
+
+  const releasedOwner: FirstThreadOwnerState = {
+    anchorScope,
+    draftScope: current.draftScope,
+    owner: current.owner,
+    phase: "released",
+    requestId: current.requestId,
+    threadScope: current.phase === "creating" ? null : current.threadScope,
+  };
 
   return {
     controllerToAbort:
       current.phase === "creating" ? current.createController : null,
     lifecycle: toLifecycle({
       ...lifecycleState(lifecycle),
-      current: {
-        anchorScope,
-        draftScope: current.draftScope,
-        owner: current.owner,
-        phase: "released",
-        requestId: current.requestId,
-        threadScope: current.phase === "creating" ? null : current.threadScope,
-      },
+      owners: replaceFirstThreadOwner(
+        lifecycleState(lifecycle).owners,
+        owner,
+        releasedOwner,
+      ),
     }),
     released: current.phase !== "released" || anchorRetired,
   };
@@ -274,37 +344,41 @@ export function retireFirstThreadAnchor(
   lifecycle: FirstThreadLifecycle,
   owner: FirstThreadOwner,
 ): FirstThreadLifecycle {
-  const current = lifecycleState(lifecycle).current;
-  if (!firstThreadOwnersMatch(current, owner)) {
+  const current = findFirstThreadOwner(lifecycle, owner);
+  if (!current) {
     return lifecycle;
   }
   if (current.phase === "creating" || current.anchorScope === null) {
     return lifecycle;
   }
+  const nextOwner = {
+    ...current,
+    anchorScope: null,
+  };
   return toLifecycle({
     ...lifecycleState(lifecycle),
-    current: {
-      ...current,
-      anchorScope: null,
-    },
+    owners: replaceFirstThreadOwner(
+      lifecycleState(lifecycle).owners,
+      owner,
+      nextOwner,
+    ),
   });
 }
 
 export function activeFirstThreadAnchor(
   lifecycle: FirstThreadLifecycle,
 ): { owner: FirstThreadOwner; scope: ThreadChatRunScope } | null {
-  const current = lifecycleState(lifecycle).current;
-  if (
-    !current ||
-    current.phase === "creating" ||
-    current.anchorScope === null
-  ) {
-    return null;
+  const owners = lifecycleState(lifecycle).owners;
+  for (let index = owners.length - 1; index >= 0; index -= 1) {
+    const current = owners[index];
+    if (current.phase !== "creating" && current.anchorScope !== null) {
+      return {
+        owner: current.owner,
+        scope: current.anchorScope,
+      };
+    }
   }
-  return {
-    owner: current.owner,
-    scope: current.anchorScope,
-  };
+  return null;
 }
 
 export function createFirstThreadAnchorOwnership(
@@ -324,9 +398,9 @@ export function firstThreadAnchorCanApply(
   owner: FirstThreadOwner,
   scope: ThreadChatRunScope,
 ): boolean {
-  const current = lifecycleState(lifecycle).current;
+  const current = findFirstThreadOwner(lifecycle, owner);
   return (
-    firstThreadOwnersMatch(current, owner) &&
+    current !== null &&
     current.phase !== "creating" &&
     current.anchorScope !== null &&
     sameChatRunScope(current.anchorScope, scope)
@@ -334,10 +408,31 @@ export function firstThreadAnchorCanApply(
 }
 
 function firstThreadOwnersMatch(
-  current: FirstThreadOwnerState | null,
+  current: FirstThreadOwnerState,
   owner: FirstThreadOwner,
 ): current is FirstThreadOwnerState {
-  return current?.owner === owner;
+  return current.owner === owner;
+}
+
+function findFirstThreadOwner(
+  lifecycle: FirstThreadLifecycle,
+  owner: FirstThreadOwner,
+): FirstThreadOwnerState | null {
+  return (
+    lifecycleState(lifecycle).owners.find((current) =>
+      firstThreadOwnersMatch(current, owner),
+    ) ?? null
+  );
+}
+
+function replaceFirstThreadOwner(
+  owners: FirstThreadOwnerState[],
+  owner: FirstThreadOwner,
+  nextOwner: FirstThreadOwnerState,
+): FirstThreadOwnerState[] {
+  return owners.map((current) =>
+    firstThreadOwnersMatch(current, owner) ? nextOwner : current,
+  );
 }
 
 function createOwnerToken(requestId: string): FirstThreadOwner {
