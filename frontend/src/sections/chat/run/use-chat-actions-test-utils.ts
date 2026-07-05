@@ -36,6 +36,7 @@ import {
   type ChatActions,
 } from "@/sections/chat/run/use-chat-actions";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 
@@ -566,16 +567,20 @@ export function ChatRuntimeTestHarness({
             WorkspaceScopeProvider,
             null,
             createElement(
-              PdfCurrentContext.Provider,
-              {
-                value: currentPdfContext,
-              },
+              WorkspaceNavigationProvider,
+              { resetChatDraft: null },
               createElement(
-                PdfViewerHighlightContext.Provider,
+                PdfCurrentContext.Provider,
                 {
-                  value: pdfHighlights,
+                  value: currentPdfContext,
                 },
-                children,
+                createElement(
+                  PdfViewerHighlightContext.Provider,
+                  {
+                    value: pdfHighlights,
+                  },
+                  children,
+                ),
               ),
             ),
           ),

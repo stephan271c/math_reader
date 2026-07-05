@@ -4,8 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { threadPreview } from "@/lib/thread-preview";
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
+import { threadPreview } from "@/sections/navigation/thread-preview";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
 import {
   ThreadList,
@@ -32,7 +33,7 @@ export function ProjectThreadHistory({
   apiUrl: string;
   className?: string;
   projectId: string;
-  onSelectThread?: (threadId: string) => Promise<unknown> | unknown;
+  onSelectThread: (threadId: string) => Promise<unknown> | unknown;
 }) {
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
@@ -47,7 +48,7 @@ export function ProjectThreadHistory({
   } = useProjectThreadsInfinite(
     apiUrl,
     projectId,
-    "selectedHistory",
+    SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
   );
   const { deleteThread, deletingThreadId } = useThreadDelete({
     apiUrl,
@@ -124,11 +125,7 @@ export function ProjectThreadHistory({
             })
           }
           onSelectThread={(nextThreadId) => {
-            if (onSelectThread) {
-              void onSelectThread(nextThreadId);
-            } else {
-              void setThreadId(nextThreadId);
-            }
+            void onSelectThread(nextThreadId);
           }}
         />
         <div ref={loadMoreMarkerRef} aria-hidden="true" className="h-1" />

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { documentProcessingRetryIntentsForDocument } from "./document-processing-retry-intents";
+import { documentProcessingRetryIntentsForDocument } from "./document-processing-retry";
 
 test("documentProcessingRetryIntentsForDocument resolves retryable statuses", () => {
   assert.deepEqual(

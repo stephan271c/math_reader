@@ -22,25 +22,22 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useProjectActions } from "@/hooks/use-project-actions";
-import { logApiError } from "@/lib/frontend-logger";
 import { ProjectDocumentsContent } from "@/sections/navigation/ProjectDocumentsContent";
 import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory";
 import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
 import { DeleteProjectDialog } from "@/sections/navigation/project-management-controls";
 import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
-import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-
-export type SelectedProjectDetailTab = "chats" | "documents" | null;
-type StartNewThreadCommand = (options?: StartNewChatOptions) => void;
+import {
+  useWorkspaceNavigation,
+  type SelectedProjectDetailState,
+  type SelectedProjectHighlightedTab,
+} from "@/sections/workspace/workspace-navigation";
 
 interface SelectedProjectNavigationPaneProps {
-  selectedProjectId: string | null;
-  selectedTab: SelectedProjectDetailTab;
-  onNewThread: StartNewThreadCommand | null;
+  detailState: SelectedProjectDetailState | null;
   onBack: () => void;
-  onSelectedTabChange: (tab: SelectedProjectDetailTab) => void;
 }
 
 function DetailTabButton({
@@ -70,11 +67,8 @@ function DetailTabButton({
 }
 
 export function SelectedProjectNavigationPane({
-  selectedProjectId,
-  selectedTab,
-  onNewThread,
+  detailState,
   onBack,
-  onSelectedTabChange,
 }: SelectedProjectNavigationPaneProps) {
   const {
     activeProjectId,
@@ -85,12 +79,19 @@ export function SelectedProjectNavigationPane({
     requestedProjectId,
     threadId,
   } = useWorkspaceScope();
+  const {
+    openProjectDocuments,
+    selectProjectThread,
+    showProjectThreadHistory,
+    startNewThreadInProject,
+  } = useWorkspaceNavigation();
   const projectActions = useProjectActions({
     activeProjectId,
     apiUrl,
     projectId: requestedProjectId,
     setProjectScopedRouteState: navigationInputs.setProjectScopedRouteState,
   });
+  const selectedProjectId = detailState?.projectId ?? null;
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
@@ -106,12 +107,13 @@ export function SelectedProjectNavigationPane({
     resetKey: selectedProjectId,
   });
   const renameInputRef = useRef<HTMLInputElement>(null);
-  const routeActionSequenceRef = useRef(0);
   const projectTitle = selectedProject?.name ?? "Project";
   const renamingSelectedProject =
     !!selectedProject &&
     projectActionController.renamingProjectId === selectedProject.id;
-  const showingDocuments = selectedTab === "documents";
+  const selectedTab: SelectedProjectHighlightedTab =
+    detailState?.highlightedTab ?? null;
+  const showingDocuments = detailState?.content === "documents";
 
   useEffect(() => {
     if (!renamingSelectedProject) return;
@@ -122,67 +124,36 @@ export function SelectedProjectNavigationPane({
     return () => window.cancelAnimationFrame(animationFrame);
   }, [renamingSelectedProject]);
 
-  const nextRouteActionSequence = useCallback(() => {
-    routeActionSequenceRef.current += 1;
-    return routeActionSequenceRef.current;
-  }, []);
-
   const selectDetailTab = useCallback(
-    (tab: SelectedProjectDetailTab) => {
-      nextRouteActionSequence();
-      onSelectedTabChange(tab);
+    (tab: Exclude<SelectedProjectHighlightedTab, null>) => {
+      if (!selectedProject) {
+        return;
+      }
+      if (tab === "documents") {
+        openProjectDocuments(selectedProject.id);
+      } else {
+        showProjectThreadHistory(selectedProject.id);
+      }
     },
-    [nextRouteActionSequence, onSelectedTabChange],
+    [openProjectDocuments, selectedProject, showProjectThreadHistory],
   );
 
   const startNewThread = useCallback(() => {
-    if (!selectedProject || !onNewThread) {
+    if (!selectedProject) {
       return;
     }
-    const actionSequence = nextRouteActionSequence();
-    onNewThread({ updateRoute: false });
-    onSelectedTabChange(null);
-    void projectActions
-      .selectProjectForNewThread(selectedProject.id)
-      .catch((error) => {
-        if (routeActionSequenceRef.current !== actionSequence) {
-          return;
-        }
-        logApiError("Failed to start project thread", error);
-      });
-  }, [
-    nextRouteActionSequence,
-    onNewThread,
-    onSelectedTabChange,
-    projectActions,
-    selectedProject,
-  ]);
+    startNewThreadInProject(selectedProject.id);
+  }, [selectedProject, startNewThreadInProject]);
 
   const selectThread = useCallback(
     (nextThreadId: string) => {
       if (!selectedProject) {
         return undefined;
       }
-      const actionSequence = nextRouteActionSequence();
-      onSelectedTabChange("chats");
-      const routeUpdate = projectActions.selectProjectThread(
-        selectedProject.id,
-        nextThreadId,
-      );
-      void routeUpdate.catch((error) => {
-        if (routeActionSequenceRef.current !== actionSequence) {
-          return;
-        }
-        logApiError("Failed to select project thread", error);
-      });
-      return routeUpdate;
+      selectProjectThread(selectedProject.id, nextThreadId);
+      return undefined;
     },
-    [
-      nextRouteActionSequence,
-      onSelectedTabChange,
-      projectActions,
-      selectedProject,
-    ],
+    [selectProjectThread, selectedProject],
   );
 
   const handleRenameSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -258,7 +229,7 @@ export function SelectedProjectNavigationPane({
               className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               title={`New thread in ${projectTitle}`}
               aria-label={`New thread in ${projectTitle}`}
-              disabled={!selectedProject || !onNewThread}
+              disabled={!selectedProject}
               onClick={startNewThread}
             >
               <Plus className="size-4" />

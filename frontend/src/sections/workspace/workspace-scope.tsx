@@ -10,10 +10,10 @@ import {
 } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
+import { useProjectRouteActions } from "@/hooks/use-project-route-actions";
 import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
 import {
   useWorkspaceRouteState,
-  type ProjectScopedRouteState,
 } from "@/hooks/use-workspace-route-state";
 import { isApiErrorCode } from "@/lib/api-errors";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
@@ -88,9 +88,13 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
     hasDocumentIdsQuery,
     setDocumentIds,
     setProjectScopedRouteState,
-    setThreadId,
     threadId,
   } = routeState;
+  const selectedThreadRepairRouteActions = useProjectRouteActions({
+    apiUrl,
+    visibleProjectId: activeProjectId || requestedProjectId,
+    setProjectScopedRouteState,
+  });
   const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
     enabled: false,
     retry: false,
@@ -208,7 +212,7 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
     }
 
     if (selectedThreadNotFound) {
-      void setThreadId(null);
+      void selectedThreadRepairRouteActions.clearThreadForCurrentProject();
       return;
     }
 
@@ -220,19 +224,16 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const nextRouteState: ProjectScopedRouteState = {
-      documentIds: null,
-      projectId: authoritativeSelectedThread.project_id,
-      threadId: authoritativeSelectedThread.id,
-    };
-    void setProjectScopedRouteState(nextRouteState);
+    void selectedThreadRepairRouteActions.repairSelectedThreadProject(
+      authoritativeSelectedThread.project_id,
+      authoritativeSelectedThread.id,
+    );
   }, [
     activeProjectId,
     authoritativeSelectedThread,
     selectedThreadNotFound,
     selectedThreadResolutionSucceeded,
-    setProjectScopedRouteState,
-    setThreadId,
+    selectedThreadRepairRouteActions,
     threadId,
   ]);
 

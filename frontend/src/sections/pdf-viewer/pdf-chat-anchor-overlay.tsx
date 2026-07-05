@@ -10,13 +10,15 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { usePdfViewerGeometry } from "@/sections/pdf-viewer/pdf-viewer-geometry-context";
 import { useChatAnchorPositions } from "./use-chat-anchor-positions";
 
 const EMPTY_CHAT_ANCHORS: DocumentChatAnchorRead[] = [];
 
 export function ChatAnchorOverlay() {
-  const { apiUrl, setThreadId } = useWorkspaceRouteState();
+  const { apiUrl } = useWorkspaceRouteState();
+  const { selectThreadById } = useWorkspaceNavigation();
   const {
     activeViewerDocumentId,
     backendDocumentIdForViewerId,
@@ -55,7 +57,7 @@ export function ChatAnchorOverlay() {
               className="pointer-events-auto absolute flex size-6 items-center justify-center rounded-full border border-[#2F6868]/30 bg-white text-[#2F6868] shadow-sm hover:bg-[#2F6868] hover:text-white"
               style={{ left: anchor.left, top: anchor.top }}
               onClick={() => {
-                void setThreadId(anchor.threadId);
+                selectThreadById(anchor.threadId);
               }}
             >
               <MessageCircle className="size-3.5" />

@@ -84,8 +84,31 @@ This is the user-facing Next.js application.
 - `src/lib/settings-store.ts`: Zustand/localStorage store for agent and extraction model settings.
 
 The frontend talks to two backend surfaces:
+
 - FastAPI REST/SSE endpoints under `/api/v1/...`; non-streaming REST calls use the generated Hey API client.
 - A Next.js API proxy under `/api/documents/[documentId]/pdf` for inline PDF byte fetching from FastAPI.
+
+#### Frontend Module Placement
+
+Use these rules when adding, moving, or reviewing frontend modules:
+
+- Put generated API wrappers, query keys, route builders, cross-feature contracts, workspace persistence contracts, and pure rules used by more than one feature in `src/lib`.
+- Keep feature-private display helpers, retry policy, projections, adapter glue, and workflow state inside the feature that owns the workflow.
+- Prefer behavior folders such as `chat/run`, `chat/messages`, `chat/citations`, `pdf-viewer/selection`, `pdf-viewer/annotations`, `pdf-viewer/highlights`, `pdf-viewer/upload`, and `navigation/document-retry` over default `hooks` or `controllers` buckets.
+- Keep a `controller` when it owns cross-context orchestration, user-action policy, currentness checks, or side-effect sequencing. Inline or rename controllers that only forward an option bag to one hook.
+- Keep a `runtime` when it owns provider lifetime, remount semantics, side-effect registration, or context wiring order. Inline or rename runtimes that are only one-caller shims.
+- Extract a hook when it owns a lifecycle, external boundary, nontrivial state, or shared behavior. Keep simple local UI state in the component that renders it.
+- Create a context/provider when descendants need a stable product lifetime or facade, such as workspace, viewer document, annotation save, selection request, upload, or chat run ownership. Do not create a provider only to avoid prop passing inside a small local component tree.
+- Use pure transition modules for phase-heavy workflows where booleans, nullable values, and refs can represent impossible states. Prefer discriminated unions and pure functions before adding a state-machine framework.
+- Preserve large screen or runtime orchestrators when they make the main workflow visible. Extract mechanics, rules, and external boundaries, but avoid turning entry points into tables of contents made from pass-through files.
+- Do not introduce generic async-operation frameworks for product-specific lifecycles such as chat runs, first-thread submit, viewer document opens, annotation autosave, selection resolution, or local uploads.
+
+Frontend tests should protect observable behavior, race/stale/abort handling,
+external adapter contracts, pure transitions, and lifecycle ownership. When
+files move or wrappers collapse, move tests with the behavior they exercise and
+delete wrapper-only tests only when equivalent behavior coverage already exists.
+Keep regression coverage for stale async results, adapter contracts, autosave,
+selection, transition, rollback, and ownership bugs.
 
 ### 2.2 FastAPI Application Backend (`backend/app`)
 

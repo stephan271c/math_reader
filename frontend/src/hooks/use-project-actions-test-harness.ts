@@ -6,6 +6,8 @@ import { render } from "@testing-library/react";
 import { useProjectActions, type ProjectActions } from "./use-project-actions";
 import type {
   ProjectScopedRouteState,
+  ProjectScopedRouteStateUpdate,
+  WorkspaceRouteValues,
   useWorkspaceRouteState,
 } from "./use-workspace-route-state";
 import type { ProjectRead } from "@/lib/backend-api";
@@ -15,7 +17,7 @@ type SetProjectScopedRouteState = ReturnType<
 >["setProjectScopedRouteState"];
 
 export type RouteUpdateHandler = (
-  routeState: ProjectScopedRouteState,
+  routeState: ProjectScopedRouteStateUpdate,
 ) => Promise<URLSearchParams | void> | URLSearchParams | void;
 
 export interface ProjectActionHarnessProps {
@@ -82,6 +84,13 @@ export function renderProjectActionsHarness(
 ) {
   const queryClient = createTestQueryClient();
   const routeUpdates: ProjectScopedRouteState[] = [];
+  let currentRouteState: WorkspaceRouteValues = {
+    apiUrl: initialProps.apiUrl,
+    assistantId: "assistant-1",
+    documentIds: [],
+    projectId: initialProps.projectId ?? initialProps.activeProjectId,
+    threadId: null,
+  };
   let controls: ProjectActions | null = null;
 
   const renderElement = (props: ProjectActionHarnessProps) =>
@@ -93,8 +102,19 @@ export function renderProjectActionsHarness(
         onControls: (nextControls) => {
           controls = nextControls;
         },
-        onRouteUpdate: (routeState) => {
+        onRouteUpdate: (routeStateUpdate) => {
+          const routeState =
+            typeof routeStateUpdate === "function"
+              ? routeStateUpdate(currentRouteState)
+              : routeStateUpdate;
+          if (!hasProjectScopedRouteStateChange(routeState)) {
+            return;
+          }
           routeUpdates.push(routeState);
+          currentRouteState = applyRouteStateUpdate(
+            currentRouteState,
+            routeState,
+          );
           return options.onRouteUpdate?.(routeState);
         },
       }),
@@ -110,8 +130,44 @@ export function renderProjectActionsHarness(
       return controls;
     },
     rerenderActions: (props: ProjectActionHarnessProps) => {
+      currentRouteState = {
+        ...currentRouteState,
+        apiUrl: props.apiUrl,
+        projectId: props.projectId ?? props.activeProjectId,
+      };
       view.rerender(renderElement(props));
     },
     unmount: view.unmount,
+  };
+}
+
+function hasProjectScopedRouteStateChange(
+  routeState: ProjectScopedRouteState,
+): boolean {
+  return (
+    routeState.documentIds !== undefined ||
+    routeState.projectId !== undefined ||
+    routeState.threadId !== undefined
+  );
+}
+
+function applyRouteStateUpdate(
+  currentRouteState: WorkspaceRouteValues,
+  routeState: ProjectScopedRouteState,
+): WorkspaceRouteValues {
+  return {
+    ...currentRouteState,
+    documentIds:
+      routeState.documentIds === undefined
+        ? currentRouteState.documentIds
+        : (routeState.documentIds ?? []),
+    projectId:
+      routeState.projectId === undefined
+        ? currentRouteState.projectId
+        : (routeState.projectId ?? ""),
+    threadId:
+      routeState.threadId === undefined
+        ? currentRouteState.threadId
+        : routeState.threadId,
   };
 }

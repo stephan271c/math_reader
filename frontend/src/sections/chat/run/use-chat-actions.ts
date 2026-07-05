@@ -53,14 +53,10 @@ export type ChatActions = {
   isLoading: boolean;
   messages: Message[];
   rerun: (assistantMessageId: string, context: ChatRunContext) => void;
-  startNewChat: (options?: StartNewChatOptions) => void;
+  startNewChat: () => void;
   stop: () => void;
   submit: (humanMessage: Message, context: ChatRunContext) => void;
 };
-
-export interface StartNewChatOptions {
-  updateRoute?: boolean;
-}
 
 export type UseChatActionsOptions = {
   apiUrl: string;
@@ -212,22 +208,13 @@ export function useChatActions({
     (visibleFirstThreadDraft?.isLoading ?? false);
 
   const startNewChat = useCallback(
-    (options?: StartNewChatOptions) => {
+    () => {
       if (visibleRun) {
         abortRun(visibleRun);
       }
       clearVisibleFirstThreadDraft();
-      if (options?.updateRoute === false) {
-        return;
-      }
-      requestThreadNavigation(null);
     },
-    [
-      abortRun,
-      clearVisibleFirstThreadDraft,
-      requestThreadNavigation,
-      visibleRun,
-    ],
+    [abortRun, clearVisibleFirstThreadDraft, visibleRun],
   );
 
   useEffect(() => {

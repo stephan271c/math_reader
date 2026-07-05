@@ -1,11 +1,11 @@
 "use client";
 
 import type { DocumentRead } from "@/lib/backend-api";
-import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
 import type {
   LocalDocumentUploadListStateByViewerId,
 } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
+import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
 
 import { LocalDocumentCard } from "./local-document-card";
 import {

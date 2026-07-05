@@ -9,8 +9,8 @@ import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
 import type { ExtractionPipelineSettings } from "@/lib/backend-api";
-import type { DocumentProcessingRetryIntent } from "@/lib/document-processing-retry-intents";
 import { queryKeys } from "@/lib/query-keys";
+import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
 import {
   captureFetchRequest,
   jsonResponse,
@@ -18,7 +18,7 @@ import {
   type RecordedFetchRequest,
 } from "@/lib/test-fetch";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
-import { useDocumentProcessingRetry } from "./use-document-processing-retry";
+import { useDocumentProcessingRetry } from "./document-processing-retry";
 
 type RetryControls = ReturnType<typeof useDocumentProcessingRetry>;
 type LiveRetryControls = { current: RetryControls };

@@ -20,6 +20,7 @@ import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import {
   PdfViewerDocumentProvider,
   type PdfViewerDocumentContextValue,
@@ -75,7 +76,7 @@ type NuqsAdapterProps = Omit<
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 
-test("workspace wires the chat-owned New Chat command to header and sidebar entry points", async (t) => {
+test("workspace owns New Chat routing while chat reset stays route-neutral", async (t) => {
   installNextImageTestDouble();
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
 
@@ -128,9 +129,7 @@ test("workspace wires the chat-owned New Chat command to header and sidebar entr
       queryClient={queryClient}
     >
       <RouteThreadProbe
-        onRouteThreadId={(threadId) =>
-          committedRouteThreadIds.push(threadId)
-        }
+        onRouteThreadId={(threadId) => committedRouteThreadIds.push(threadId)}
       />
       <ReaderWorkspaceContent
         center={<div data-testid="pdf-center">PDF center</div>}
@@ -177,6 +176,84 @@ test("workspace wires the chat-owned New Chat command to header and sidebar entr
     assert.equal(view.queryByRole("button", { name: "Cancel" }), null);
   });
   await waitForComposerFocus(view);
+});
+
+test("cross-project PDF anchor navigation writes project and thread atomically", async (t) => {
+  installNextImageTestDouble();
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  t.after(() => {
+    queryClient.clear();
+  });
+
+  const routeStates: Array<{ projectId: string; threadId: string | null }> = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross"
+    ) {
+      return Response.json(threadFixture("thread-cross", "project-2"));
+    }
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross/messages"
+    ) {
+      return Response.json([]);
+    }
+
+    const defaultResponse = defaultFetchResponse(request);
+    if (defaultResponse) {
+      return defaultResponse;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+
+  const user = userEvent.setup();
+  const view = render(
+    <ChatPanelHarness
+      initialSearchParams={new URLSearchParams({
+        apiUrl,
+        assistantId: "assistant-1",
+        projectId: "project-1",
+      }).toString()}
+      queryClient={queryClient}
+    >
+      <RouteStateProbe
+        onRouteState={(routeState) => routeStates.push(routeState)}
+      />
+      <ReaderWorkspaceContent center={<ThreadIdOnlyNavigationButton />} />
+    </ChatPanelHarness>,
+  );
+
+  await user.click(
+    await view.findByRole("button", { name: "Open anchor thread" }),
+  );
+
+  await waitFor(() => {
+    assert.deepEqual(routeStates.at(-1), {
+      projectId: "project-2",
+      threadId: "thread-cross",
+    });
+    assert.ok(view.getByRole("heading", { name: "project-2" }));
+  });
+  assert.equal(
+    routeStates.some(
+      (routeState) =>
+        routeState.projectId === "project-1" &&
+        routeState.threadId === "thread-cross",
+    ),
+    false,
+  );
+  assert.equal(
+    view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),
+    "true",
+  );
 });
 
 test("no-thread workspace capture uses active project documents", async (t) => {
@@ -475,6 +552,33 @@ function RouteThreadProbe({
   }, [onRouteThreadId, threadId]);
 
   return null;
+}
+
+function RouteStateProbe({
+  onRouteState,
+}: {
+  onRouteState: (routeState: {
+    projectId: string;
+    threadId: string | null;
+  }) => void;
+}) {
+  const { projectId, threadId } = useWorkspaceRouteState();
+
+  useEffect(() => {
+    onRouteState({ projectId, threadId: threadId ?? null });
+  }, [onRouteState, projectId, threadId]);
+
+  return null;
+}
+
+function ThreadIdOnlyNavigationButton() {
+  const { selectThreadById } = useWorkspaceNavigation();
+
+  return (
+    <button type="button" onClick={() => selectThreadById("thread-cross")}>
+      Open anchor thread
+    </button>
+  );
 }
 
 function ThreadWorkspaceHandoffProbe({

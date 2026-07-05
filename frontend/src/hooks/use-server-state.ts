@@ -38,7 +38,7 @@ import {
   type ProjectThreadPageParam,
 } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
-import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
+import { findCachedChatThread } from "@/lib/thread-list-cache";
 
 const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
 const STATEMENT_DETAIL_STALE_TIME_MS = 60_000;
@@ -120,8 +120,8 @@ export function useProjectThreadsInfinite(
 ) {
   const enabled = queryEnabled([apiUrl, projectId], options?.enabled);
   const initialPageParam = useMemo(
-    () => initialProjectThreadPageParam(profile),
-    [profile],
+    () => initialProjectThreadPageParam(profile.pagination),
+    [profile.pagination],
   );
 
   const threadsQuery = useInfiniteQuery<
@@ -133,7 +133,7 @@ export function useProjectThreadsInfinite(
   >({
     enabled,
     initialPageParam,
-    queryKey: queryKeys.projectThreadsInfinite(apiUrl, projectId, profile),
+    queryKey: queryKeys.projectThreadsInfinite(apiUrl, projectId, profile.key),
     queryFn: ({ pageParam, signal }) =>
       listProjectChatThreadsForApi(apiUrl, projectId, {
         limit: pageParam.limit,
@@ -145,7 +145,7 @@ export function useProjectThreadsInfinite(
         return undefined;
       }
       return appendProjectThreadPageParam(
-        profile,
+        profile.pagination,
         renderedProjectThreadsFromPages(allPages, allPageParams).length,
       );
     },
@@ -177,37 +177,9 @@ export function useProjectThreadsInfinite(
     isFetchingMore: isFetchingNextPage,
     isLoadingInitial: isLoading,
     loadMore,
-    profile,
+    profile: profile.key,
     threads,
   };
-}
-
-function findCachedChatThread(
-  queryClient: ReturnType<typeof useQueryClient>,
-  apiUrl: string,
-  threadId: string,
-): ChatThread | undefined {
-  const singleThread = queryClient.getQueryData<ChatThread>(
-    queryKeys.chatThread(apiUrl, threadId),
-  );
-  if (singleThread) {
-    return singleThread;
-  }
-
-  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
-    queryKey: ["backend", apiUrl],
-  })) {
-    if (queryKey[2] !== "projects" || queryKey[4] !== "threads") {
-      continue;
-    }
-    const thread = projectThreadsFromCachedQueryData(cachedData).find(
-      (item) => item.id === threadId,
-    );
-    if (thread) {
-      return thread;
-    }
-  }
-  return undefined;
 }
 
 export function useChatThread(

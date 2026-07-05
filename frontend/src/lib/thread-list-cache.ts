@@ -148,6 +148,34 @@ export function projectThreadsFromCachedQueryData(data: unknown): ChatThread[] {
   return [];
 }
 
+export function findCachedChatThread(
+  queryClient: QueryClient,
+  apiUrl: string,
+  threadId: string,
+): ChatThread | undefined {
+  const singleThread = queryClient.getQueryData<ChatThread>(
+    queryKeys.chatThread(apiUrl, threadId),
+  );
+  if (singleThread) {
+    return singleThread;
+  }
+
+  for (const [queryKey, cachedData] of queryClient.getQueriesData<unknown>({
+    queryKey: ["backend", apiUrl],
+  })) {
+    if (queryKey[2] !== "projects" || queryKey[4] !== "threads") {
+      continue;
+    }
+    const thread = projectThreadsFromCachedQueryData(cachedData).find(
+      (item) => item.id === threadId,
+    );
+    if (thread) {
+      return thread;
+    }
+  }
+  return undefined;
+}
+
 export function upsertProjectThread(
   queryClient: QueryClient,
   scope: ProjectThreadScope,

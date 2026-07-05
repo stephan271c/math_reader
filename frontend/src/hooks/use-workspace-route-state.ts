@@ -7,6 +7,7 @@ import {
   parseAsString,
   useQueryStates,
   type Options as QueryStateOptions,
+  type Values,
 } from "nuqs";
 
 import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
@@ -33,6 +34,14 @@ export interface ProjectScopedRouteState {
   projectId?: string | null;
   threadId?: string | null;
 }
+
+export type WorkspaceRouteValues = Values<typeof workspaceRouteParsers>;
+export type ProjectScopedRouteStateUpdater = (
+  current: WorkspaceRouteValues,
+) => ProjectScopedRouteState;
+export type ProjectScopedRouteStateUpdate =
+  | ProjectScopedRouteState
+  | ProjectScopedRouteStateUpdater;
 
 export function useWorkspaceRouteState() {
   const [routeState, setRouteState] = useQueryStates(workspaceRouteParsers);
@@ -63,7 +72,7 @@ export function useWorkspaceRouteState() {
   );
 
   const setProjectScopedRouteState = useCallback(
-    (next: ProjectScopedRouteState, options?: QueryStateOptions) =>
+    (next: ProjectScopedRouteStateUpdate, options?: QueryStateOptions) =>
       setRouteState(next, options),
     [setRouteState],
   );

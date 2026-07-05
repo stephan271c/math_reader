@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { cn } from "@/lib/utils";
-import { threadPreview } from "@/lib/thread-preview";
+import { threadPreview } from "@/sections/navigation/thread-preview";
+import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 
 interface ProjectFolderThreadListProps {
   activeThreadId: string | null;
@@ -29,7 +30,7 @@ export function ProjectFolderThreadList({
   const threadsQuery = useProjectThreadsInfinite(
     apiUrl,
     projectId,
-    "folderPreview",
+    PROJECT_FOLDER_THREAD_PREVIEW_PROFILE,
   );
   const threads = threadsQuery.threads;
   const visibleThreads = useMemo(

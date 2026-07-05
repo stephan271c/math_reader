@@ -4,22 +4,33 @@ import { useCallback, useMemo } from "react";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import type { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import type {
+  ProjectScopedRouteState,
+  WorkspaceRouteValues,
+  useWorkspaceRouteState,
+} from "@/hooks/use-workspace-route-state";
 
 type SetProjectScopedRouteState = ReturnType<
   typeof useWorkspaceRouteState
 >["setProjectScopedRouteState"];
+type ThreadRouteSelection = { projectId: string; threadId: string };
 
 interface UseProjectRouteActionsOptions {
   apiUrl: string;
   visibleProjectId: string;
   setProjectScopedRouteState: SetProjectScopedRouteState;
+  resolveThreadProjectId?: (
+    threadId: string,
+  ) => Promise<string | null> | string | null;
 }
 
 interface VisibleProjectScope {
   apiUrl: string;
   projectId: string;
 }
+
+let projectRouteActionSequence = 0;
+const NO_ROUTE_CHANGE: ProjectScopedRouteState = {};
 
 export interface ProjectRouteActions {
   applyProjectDeleteRouteFallback: (input: {
@@ -28,6 +39,8 @@ export interface ProjectRouteActions {
     requestApiUrl: string;
     visibleProjectIdAtRequest: string;
   }) => Promise<void>;
+  cancelPendingRouteAction: () => void;
+  clearThreadForCurrentProject: () => Promise<void>;
   selectProject: (projectId: string) => Promise<void>;
   selectProjectForNewThread: (projectId: string) => Promise<void>;
   selectProjectForVisibleScope: (
@@ -35,10 +48,16 @@ export interface ProjectRouteActions {
     requestScope: VisibleProjectScope,
   ) => Promise<void>;
   selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
+  selectThreadById: (threadId: string) => Promise<ThreadRouteSelection | null>;
+  repairSelectedThreadProject: (
+    projectId: string,
+    threadId: string,
+  ) => Promise<void>;
 }
 
 export function useProjectRouteActions({
   apiUrl,
+  resolveThreadProjectId,
   visibleProjectId,
   setProjectScopedRouteState,
 }: UseProjectRouteActionsOptions): ProjectRouteActions {
@@ -50,41 +69,161 @@ export function useProjectRouteActions({
     (state) => state.setActiveProjectId,
   );
 
+  const beginRouteAction = useCallback(() => {
+    projectRouteActionSequence += 1;
+    return projectRouteActionSequence;
+  }, []);
+
+  const isCurrentRouteAction = useCallback(
+    (actionSequence: number) => projectRouteActionSequence === actionSequence,
+    [],
+  );
+
+  const cancelPendingRouteAction = useCallback(() => {
+    beginRouteAction();
+  }, [beginRouteAction]);
+
+  const writeProjectRoute = useCallback(
+    async ({
+      actionSequence,
+      canCommitRoute,
+      canCommitWorkspace,
+      nextWorkspaceProjectId,
+      routeState,
+    }: {
+      actionSequence?: number;
+      canCommitRoute?: (currentRouteState: WorkspaceRouteValues) => boolean;
+      canCommitWorkspace?: () => boolean;
+      nextWorkspaceProjectId?: string | null;
+      routeState: ProjectScopedRouteState;
+    }) => {
+      const routeActionSequence = actionSequence ?? beginRouteAction();
+      let routeCommitted = false;
+      await setProjectScopedRouteState((currentRouteState) => {
+        if (!isCurrentRouteAction(routeActionSequence)) {
+          return NO_ROUTE_CHANGE;
+        }
+        if (canCommitRoute && !canCommitRoute(currentRouteState)) {
+          return NO_ROUTE_CHANGE;
+        }
+        routeCommitted = true;
+        return routeState;
+      });
+      if (!routeCommitted) {
+        return false;
+      }
+      if (!isCurrentRouteAction(routeActionSequence)) {
+        return false;
+      }
+      if (canCommitWorkspace && !canCommitWorkspace()) {
+        return false;
+      }
+      if (nextWorkspaceProjectId !== undefined) {
+        setWorkspaceActiveProjectId(nextWorkspaceProjectId);
+      }
+      return true;
+    },
+    [
+      beginRouteAction,
+      isCurrentRouteAction,
+      setProjectScopedRouteState,
+      setWorkspaceActiveProjectId,
+    ],
+  );
+
   const selectProject = useCallback(
     async (nextProjectId: string) => {
-      const routeUpdate = setProjectScopedRouteState({
-        documentIds: null,
-        projectId: nextProjectId || null,
-        threadId: null,
+      await writeProjectRoute({
+        nextWorkspaceProjectId: nextProjectId || null,
+        routeState: {
+          documentIds: null,
+          projectId: nextProjectId || null,
+          threadId: null,
+        },
       });
-      setWorkspaceActiveProjectId(nextProjectId || null);
-      await routeUpdate;
     },
-    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
+    [writeProjectRoute],
   );
 
   const selectProjectForNewThread = useCallback(
     async (nextProjectId: string) => {
-      const routeUpdate = setProjectScopedRouteState({
-        projectId: nextProjectId || null,
-        threadId: null,
+      await writeProjectRoute({
+        nextWorkspaceProjectId: nextProjectId || null,
+        routeState: {
+          projectId: nextProjectId || null,
+          threadId: null,
+        },
       });
-      setWorkspaceActiveProjectId(nextProjectId || null);
-      await routeUpdate;
     },
-    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
+    [writeProjectRoute],
   );
 
   const selectProjectThread = useCallback(
     async (nextProjectId: string, nextThreadId: string) => {
-      const routeUpdate = setProjectScopedRouteState({
-        projectId: nextProjectId || null,
-        threadId: nextThreadId || null,
+      await writeProjectRoute({
+        nextWorkspaceProjectId: nextProjectId || null,
+        routeState: {
+          projectId: nextProjectId || null,
+          threadId: nextThreadId || null,
+        },
       });
-      setWorkspaceActiveProjectId(nextProjectId || null);
-      await routeUpdate;
     },
-    [setProjectScopedRouteState, setWorkspaceActiveProjectId],
+    [writeProjectRoute],
+  );
+
+  const selectThreadById = useCallback(
+    async (nextThreadId: string) => {
+      const actionSequence = beginRouteAction();
+      const threadId = nextThreadId || null;
+      if (!threadId) {
+        await writeProjectRoute({
+          actionSequence,
+          routeState: {
+            threadId: null,
+          },
+        });
+        return null;
+      }
+      if (!resolveThreadProjectId) {
+        throw new Error("selectThreadById requires a thread project resolver.");
+      }
+      const projectId = await resolveThreadProjectId(threadId);
+      if (!projectId) {
+        return null;
+      }
+      const committed = await writeProjectRoute({
+        actionSequence,
+        nextWorkspaceProjectId: projectId || null,
+        routeState: {
+          projectId: projectId || null,
+          threadId,
+        },
+      });
+      return committed ? { projectId, threadId } : null;
+    },
+    [beginRouteAction, resolveThreadProjectId, writeProjectRoute],
+  );
+
+  const clearThreadForCurrentProject = useCallback(async () => {
+    await writeProjectRoute({
+      routeState: {
+        threadId: null,
+      },
+    });
+  }, [writeProjectRoute]);
+
+  const repairSelectedThreadProject = useCallback(
+    async (nextProjectId: string, nextThreadId: string) => {
+      await writeProjectRoute({
+        nextWorkspaceProjectId: nextProjectId || null,
+        routeState: {
+          documentIds: null,
+          projectId: nextProjectId || null,
+          threadId: nextThreadId || null,
+        },
+      });
+    },
+    [writeProjectRoute],
   );
 
   const selectProjectForVisibleScope = useCallback(
@@ -99,21 +238,26 @@ export function useProjectRouteActions({
       ) {
         return;
       }
-      await setProjectScopedRouteState({
-        documentIds: null,
-        projectId: nextProjectId || null,
-        threadId: null,
+      await writeProjectRoute({
+        canCommitRoute: (currentRouteState) =>
+          currentRouteState.apiUrl === requestScope.apiUrl &&
+          currentRouteState.projectId === requestScope.projectId,
+        canCommitWorkspace: () => {
+          const latestVisibleRoute = visibleRouteRef.current;
+          return (
+            latestVisibleRoute.apiUrl === requestScope.apiUrl &&
+            latestVisibleRoute.projectId === requestScope.projectId
+          );
+        },
+        nextWorkspaceProjectId: nextProjectId || null,
+        routeState: {
+          documentIds: null,
+          projectId: nextProjectId || null,
+          threadId: null,
+        },
       });
-      const latestVisibleRoute = visibleRouteRef.current;
-      if (
-        latestVisibleRoute.apiUrl !== requestScope.apiUrl ||
-        latestVisibleRoute.projectId !== requestScope.projectId
-      ) {
-        return;
-      }
-      setWorkspaceActiveProjectId(nextProjectId || null);
     },
-    [setProjectScopedRouteState, setWorkspaceActiveProjectId, visibleRouteRef],
+    [visibleRouteRef, writeProjectRoute],
   );
 
   const applyProjectDeleteRouteFallback = useCallback(
@@ -146,37 +290,56 @@ export function useProjectRouteActions({
 
       const nextProjectId = fallbackProjectId || null;
       const expectedVisibleProjectId = fallbackProjectId || "";
-      await setProjectScopedRouteState({
-        documentIds: null,
-        projectId: nextProjectId,
-        threadId: null,
+      await writeProjectRoute({
+        canCommitRoute: (currentRouteState) => {
+          if (currentRouteState.apiUrl !== requestScope.apiUrl) {
+            return false;
+          }
+          if (requestScope.projectId) {
+            return currentRouteState.projectId === deletedProjectId;
+          }
+          return !currentRouteState.projectId;
+        },
+        canCommitWorkspace: () => {
+          const latestVisibleRoute = visibleRouteRef.current;
+          return (
+            latestVisibleRoute.apiUrl === requestScope.apiUrl &&
+            latestVisibleRoute.projectId === expectedVisibleProjectId
+          );
+        },
+        nextWorkspaceProjectId: nextProjectId,
+        routeState: {
+          documentIds: null,
+          projectId: nextProjectId,
+          threadId: null,
+        },
       });
-      const latestVisibleRoute = visibleRouteRef.current;
-      if (
-        latestVisibleRoute.apiUrl !== requestScope.apiUrl ||
-        latestVisibleRoute.projectId !== expectedVisibleProjectId
-      ) {
-        return;
-      }
-      setWorkspaceActiveProjectId(nextProjectId);
     },
-    [setProjectScopedRouteState, setWorkspaceActiveProjectId, visibleRouteRef],
+    [visibleRouteRef, writeProjectRoute],
   );
 
   return useMemo<ProjectRouteActions>(
     () => ({
       applyProjectDeleteRouteFallback,
+      cancelPendingRouteAction,
+      clearThreadForCurrentProject,
+      repairSelectedThreadProject,
       selectProject,
       selectProjectForNewThread,
       selectProjectForVisibleScope,
       selectProjectThread,
+      selectThreadById,
     }),
     [
       applyProjectDeleteRouteFallback,
+      cancelPendingRouteAction,
+      clearThreadForCurrentProject,
+      repairSelectedThreadProject,
       selectProject,
       selectProjectForNewThread,
       selectProjectForVisibleScope,
       selectProjectThread,
+      selectThreadById,
     ],
   );
 }

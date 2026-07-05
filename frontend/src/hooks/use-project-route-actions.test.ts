@@ -2,29 +2,61 @@ import "@/test/dom-test-setup";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createElement, useEffect } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  type ReactNode,
+  createElement,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { act, render, waitFor } from "@testing-library/react";
+import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import {
   useProjectRouteActions,
   type ProjectRouteActions,
 } from "./use-project-route-actions";
-import type { ProjectScopedRouteState } from "./use-workspace-route-state";
+import {
+  useWorkspaceRouteState,
+  type ProjectScopedRouteState,
+  type ProjectScopedRouteStateUpdate,
+  type WorkspaceRouteValues,
+} from "./use-workspace-route-state";
+
+type NuqsAdapterProps = Omit<
+  ComponentProps<typeof NuqsTestingAdapter>,
+  "children"
+> & {
+  children?: ReactNode;
+};
+
+const OptionalChildrenNuqsTestingAdapter =
+  NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 
 function ProjectRouteActionsProbe({
   apiUrl,
   onControls,
   onRouteUpdate,
   projectId,
+  resolveThreadProjectId,
 }: {
   apiUrl: string;
   onControls: (controls: ProjectRouteActions) => void;
-  onRouteUpdate: (routeState: ProjectScopedRouteState) => Promise<void> | void;
+  onRouteUpdate: (
+    routeStateUpdate: ProjectScopedRouteStateUpdate,
+  ) => Promise<void> | void;
   projectId: string;
+  resolveThreadProjectId?: (
+    threadId: string,
+  ) => Promise<string | null> | string | null;
 }) {
   const actions = useProjectRouteActions({
     apiUrl,
+    resolveThreadProjectId,
     visibleProjectId: projectId,
     setProjectScopedRouteState: async (routeState) => {
       await onRouteUpdate(routeState);
@@ -56,9 +88,19 @@ function renderProjectRouteActionsHarness(
     onRouteUpdate?: (
       routeState: ProjectScopedRouteState,
     ) => Promise<void> | void;
+    resolveThreadProjectId?: (
+      threadId: string,
+    ) => Promise<string | null> | string | null;
   } = {},
 ) {
   const routeUpdates: ProjectScopedRouteState[] = [];
+  let currentRouteState: WorkspaceRouteValues = {
+    apiUrl,
+    assistantId: "assistant-1",
+    documentIds: [],
+    projectId,
+    threadId: null,
+  };
   let controls: ProjectRouteActions | null = null;
 
   const renderElement = (nextApiUrl: string, nextProjectId = projectId) =>
@@ -67,11 +109,23 @@ function renderProjectRouteActionsHarness(
       onControls: (nextControls) => {
         controls = nextControls;
       },
-      onRouteUpdate: (routeState) => {
+      onRouteUpdate: async (routeStateUpdate) => {
+        const routeState =
+          typeof routeStateUpdate === "function"
+            ? routeStateUpdate(currentRouteState)
+            : routeStateUpdate;
+        if (!hasProjectScopedRouteStateChange(routeState)) {
+          return;
+        }
         routeUpdates.push(routeState);
-        return options.onRouteUpdate?.(routeState);
+        currentRouteState = applyRouteStateUpdate(
+          currentRouteState,
+          routeState,
+        );
+        await options.onRouteUpdate?.(routeState);
       },
       projectId: nextProjectId,
+      resolveThreadProjectId: options.resolveThreadProjectId,
     });
 
   const view = render(renderElement(apiUrl));
@@ -83,10 +137,112 @@ function renderProjectRouteActionsHarness(
       return controls;
     },
     rerender: (nextApiUrl: string, nextProjectId = projectId) => {
+      currentRouteState = {
+        ...currentRouteState,
+        apiUrl: nextApiUrl,
+        projectId: nextProjectId,
+      };
       view.rerender(renderElement(nextApiUrl, nextProjectId));
     },
     unmount: view.unmount,
   };
+}
+
+function hasProjectScopedRouteStateChange(
+  routeState: ProjectScopedRouteState,
+): boolean {
+  return (
+    routeState.documentIds !== undefined ||
+    routeState.projectId !== undefined ||
+    routeState.threadId !== undefined
+  );
+}
+
+function applyRouteStateUpdate(
+  currentRouteState: WorkspaceRouteValues,
+  routeState: ProjectScopedRouteState,
+): WorkspaceRouteValues {
+  return {
+    ...currentRouteState,
+    documentIds:
+      routeState.documentIds === undefined
+        ? currentRouteState.documentIds
+        : (routeState.documentIds ?? []),
+    projectId:
+      routeState.projectId === undefined
+        ? currentRouteState.projectId
+        : (routeState.projectId ?? ""),
+    threadId:
+      routeState.threadId === undefined
+        ? currentRouteState.threadId
+        : routeState.threadId,
+  };
+}
+
+function ProjectRouteActionsNuqsProbe({
+  onControls,
+  resolveThreadProjectId,
+}: {
+  onControls: (controls: ProjectRouteActions) => void;
+  resolveThreadProjectId?: (
+    threadId: string,
+  ) => Promise<string | null> | string | null;
+}) {
+  const routeState = useWorkspaceRouteState();
+  const actions = useProjectRouteActions({
+    apiUrl: routeState.apiUrl,
+    resolveThreadProjectId,
+    visibleProjectId: routeState.projectId,
+    setProjectScopedRouteState: routeState.setProjectScopedRouteState,
+  });
+
+  useEffect(() => {
+    onControls(actions);
+  }, [actions, onControls]);
+
+  return null;
+}
+
+function ProjectRouteActionsNuqsHarness({
+  initialSearchParams,
+  onControls,
+  onUrlUpdate,
+  resolveThreadProjectId,
+}: {
+  initialSearchParams: string;
+  onControls: (controls: ProjectRouteActions) => void;
+  onUrlUpdate: (event: UrlUpdateEvent) => void;
+  resolveThreadProjectId?: (
+    threadId: string,
+  ) => Promise<string | null> | string | null;
+}) {
+  const [searchParams, setSearchParams] = useState(
+    () => new URLSearchParams(initialSearchParams),
+  );
+  const handleUrlUpdate = useCallback(
+    (event: UrlUpdateEvent) => {
+      setSearchParams(new URLSearchParams(event.searchParams));
+      onUrlUpdate(event);
+    },
+    [onUrlUpdate],
+  );
+
+  return createElement(
+    OptionalChildrenNuqsTestingAdapter,
+    {
+      hasMemory: true,
+      onUrlUpdate: handleUrlUpdate,
+      searchParams,
+    },
+    createElement(
+      SearchParamsContext.Provider,
+      { value: searchParams },
+      createElement(ProjectRouteActionsNuqsProbe, {
+        onControls,
+        resolveThreadProjectId,
+      }),
+    ),
+  );
 }
 
 test("selectProject clears project-scoped route params and writes workspace preference", async () => {
@@ -174,6 +330,135 @@ test("selectProjectThread writes project and thread together without clearing do
   }
 });
 
+test("older delayed thread-id selection cannot overwrite a newer route transaction", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const olderThreadProject = createDeferred<string | null>();
+  const harness = renderProjectRouteActionsHarness("http://api.test", "", {
+    resolveThreadProjectId: (threadId) => {
+      if (threadId === "thread-old") {
+        return olderThreadProject.promise;
+      }
+      return "project-new";
+    },
+  });
+
+  try {
+    await waitFor(() => {
+      assert.ok(harness.controls);
+    });
+
+    let olderRequest: Promise<unknown> | undefined;
+    await act(async () => {
+      olderRequest = harness.controls.selectThreadById("thread-old");
+    });
+
+    assert.deepEqual(harness.routeUpdates, []);
+
+    await act(async () => {
+      await harness.controls.selectProjectThread("project-new", "thread-new");
+    });
+
+    assert.deepEqual(harness.routeUpdates, [
+      {
+        projectId: "project-new",
+        threadId: "thread-new",
+      },
+    ]);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-new",
+    );
+
+    await act(async () => {
+      olderThreadProject.resolve("project-old");
+      assert.ok(olderRequest);
+      await olderRequest;
+    });
+
+    assert.deepEqual(harness.routeUpdates, [
+      {
+        projectId: "project-new",
+        threadId: "thread-new",
+      },
+    ]);
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-new",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("stale thread-id selection does not clear nuqs-managed route keys", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const olderThreadProject = createDeferred<string | null>();
+  const initialSearchParams = new URLSearchParams({
+    apiUrl: "http://api.test",
+    assistantId: "assistant-1",
+    documentIds: "document-1",
+    projectId: "project-start",
+    threadId: "thread-start",
+  }).toString();
+  const urlUpdates: string[] = [];
+  let controls: ProjectRouteActions | null = null;
+  const view = render(
+    createElement(ProjectRouteActionsNuqsHarness, {
+      initialSearchParams,
+      onControls: (nextControls) => {
+        controls = nextControls;
+      },
+      onUrlUpdate: (event) => {
+        urlUpdates.push(event.queryString);
+      },
+      resolveThreadProjectId: (threadId) => {
+        if (threadId === "thread-old") {
+          return olderThreadProject.promise;
+        }
+        return "project-new";
+      },
+    }),
+  );
+
+  try {
+    await waitFor(() => {
+      assert.ok(controls);
+    });
+
+    let olderRequest: Promise<unknown> | undefined;
+    await act(async () => {
+      assert.ok(controls);
+      olderRequest = controls.selectThreadById("thread-old");
+    });
+
+    await act(async () => {
+      assert.ok(controls);
+      await controls.selectProjectThread("project-new", "thread-new");
+    });
+
+    await act(async () => {
+      olderThreadProject.resolve("project-old");
+      assert.ok(olderRequest);
+      await olderRequest;
+    });
+
+    const finalParams = new URLSearchParams(
+      urlUpdates.at(-1) ?? initialSearchParams,
+    );
+    assert.equal(finalParams.get("apiUrl"), "http://api.test");
+    assert.equal(finalParams.get("assistantId"), "assistant-1");
+    assert.equal(finalParams.get("documentIds"), "document-1");
+    assert.equal(finalParams.get("projectId"), "project-new");
+    assert.equal(finalParams.get("threadId"), "thread-new");
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-new",
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("selectProjectForVisibleScope applies only to the captured visible project scope", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.test";
@@ -202,7 +487,10 @@ test("selectProjectForVisibleScope applies only to the captured visible project 
 });
 
 test("applyProjectDeleteRouteFallback selects the fallback project for the visible route", async () => {
-  useWorkspaceStateStore.setState({ activeProjectId: "project-a", projects: {} });
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-a",
+    projects: {},
+  });
   const apiUrl = "http://api.test";
   const routeWrite = createDeferred<void>();
   let harness!: ReturnType<typeof renderProjectRouteActionsHarness>;
@@ -253,7 +541,10 @@ test("applyProjectDeleteRouteFallback selects the fallback project for the visib
 });
 
 test("applyProjectDeleteRouteFallback does not overwrite workspace after same-api project switch", async () => {
-  useWorkspaceStateStore.setState({ activeProjectId: "project-a", projects: {} });
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-a",
+    projects: {},
+  });
   const apiUrl = "http://api.test";
   const routeWrite = createDeferred<void>();
   let routeWriteStarted = false;

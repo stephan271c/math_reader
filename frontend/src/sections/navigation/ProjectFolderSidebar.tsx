@@ -1,15 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { FolderPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectRead } from "@/lib/backend-api";
-import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { ProjectFolderRow } from "@/sections/navigation/ProjectFolderRow";
 import {
   CreateProjectInlineForm,
@@ -19,22 +18,9 @@ import { useCreateProjectDraft } from "@/sections/navigation/use-create-project-
 import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
 import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 
-type SelectedProjectDetailTab = "chats" | "documents" | null;
-
-interface ProjectFolderSidebarProps {
-  onNewThread: ((options?: StartNewChatOptions) => void) | null;
-  onOpenProjectDetail: (
-    projectId: string,
-    tab: SelectedProjectDetailTab,
-  ) => void;
-}
-
 const DEFAULT_VISIBLE_THREAD_COUNT = 5;
 
-export function ProjectFolderSidebar({
-  onNewThread,
-  onOpenProjectDetail,
-}: ProjectFolderSidebarProps) {
+export function ProjectFolderSidebar() {
   const {
     activeProjectId,
     apiUrl,
@@ -44,6 +30,8 @@ export function ProjectFolderSidebar({
     requestedProjectId,
     threadId,
   } = useWorkspaceScope();
+  const { selectProjectThread, startNewThreadInProject } =
+    useWorkspaceNavigation();
   const projectActions = useProjectActions({
     activeProjectId,
     apiUrl,
@@ -55,7 +43,6 @@ export function ProjectFolderSidebar({
   );
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
-  const routeActionSequenceRef = useRef(0);
   const projectActionController = useProjectActionController({
     apiUrl,
     projectActions,
@@ -124,49 +111,18 @@ export function ProjectFolderSidebar({
     [],
   );
 
-  const nextRouteActionSequence = useCallback(() => {
-    routeActionSequenceRef.current += 1;
-    return routeActionSequenceRef.current;
-  }, []);
-
   const selectThread = useCallback(
     (project: ProjectRead, nextThreadId: string) => {
-      const actionSequence = nextRouteActionSequence();
-      void projectActions
-        .selectProjectThread(project.id, nextThreadId)
-        .then(() => {
-          if (routeActionSequenceRef.current !== actionSequence) {
-            return;
-          }
-          onOpenProjectDetail(project.id, "chats");
-        })
-        .catch((error) => {
-          logApiError("Failed to select project thread", error);
-        });
+      selectProjectThread(project.id, nextThreadId);
     },
-    [nextRouteActionSequence, onOpenProjectDetail, projectActions],
+    [selectProjectThread],
   );
 
   const startNewThread = useCallback(
     (project: ProjectRead) => {
-      if (!onNewThread) {
-        return;
-      }
-      const actionSequence = nextRouteActionSequence();
-      onNewThread({ updateRoute: false });
-      void projectActions
-        .selectProjectForNewThread(project.id)
-        .then(() => {
-          if (routeActionSequenceRef.current !== actionSequence) {
-            return;
-          }
-          onOpenProjectDetail(project.id, null);
-        })
-        .catch((error) => {
-          logApiError("Failed to start project thread", error);
-        });
+      startNewThreadInProject(project.id);
     },
-    [nextRouteActionSequence, onNewThread, onOpenProjectDetail, projectActions],
+    [startNewThreadInProject],
   );
 
   return (
@@ -234,7 +190,7 @@ export function ProjectFolderSidebar({
               activeThreadId={threadId}
               apiUrl={apiUrl}
               expanded={expandedProjectIds.has(project.id)}
-              newThreadDisabled={!onNewThread}
+              newThreadDisabled={false}
               project={project}
               renamePending={projectActionController.renamePending}
               renaming={

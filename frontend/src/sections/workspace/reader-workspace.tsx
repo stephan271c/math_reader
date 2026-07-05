@@ -11,12 +11,12 @@ import {
 } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
-import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
@@ -44,7 +44,7 @@ function PdfViewerCenterLoading() {
   );
 }
 
-type StartNewChatCommand = (options?: StartNewChatOptions) => void;
+type StartNewChatCommand = () => void;
 type CaptureWorkspaceState = () => ChatThreadWorkspaceStateUpdateForApi | null;
 
 export function ReaderWorkspace() {
@@ -92,35 +92,37 @@ export function ReaderWorkspaceContent({
       <WorkspaceChatCaptureBridge
         captureWorkspaceStateRef={captureWorkspaceStateRef}
       />
-      <div
-        ref={workspaceRef}
-        data-testid="reader-workspace"
-        className={cn(
-          "grid h-screen w-full overflow-hidden bg-workspace-gradient text-slate-950",
-          resizingTarget && "cursor-col-resize",
-        )}
-        style={workspaceStyle}
-      >
-        <ReaderWorkspaceShell
-          center={center}
-          chat={
-            <ChatPanel
-              captureWorkspaceState={captureWorkspaceState}
-              onStartNewChatCommandChange={handleStartNewChatCommandChange}
-            />
-          }
-          leftPanelCollapsed={leftPanelCollapsed}
-          navigation={<NavigationSidebar onNewThread={startNewChatCommand} />}
-          resizingTarget={resizingTarget}
-          onAdjustLeftPanelWidth={adjustLeftPanelWidth}
-          onAdjustRightPanelWidth={adjustRightPanelWidth}
-          onCollapseNavigation={() => setLeftPanelCollapsed(true)}
-          onExpandNavigation={() => setLeftPanelCollapsed(false)}
-          onStartResize={startResize}
-        />
+      <WorkspaceNavigationProvider resetChatDraft={startNewChatCommand}>
+        <div
+          ref={workspaceRef}
+          data-testid="reader-workspace"
+          className={cn(
+            "grid h-screen w-full overflow-hidden bg-workspace-gradient text-slate-950",
+            resizingTarget && "cursor-col-resize",
+          )}
+          style={workspaceStyle}
+        >
+          <ReaderWorkspaceShell
+            center={center}
+            chat={
+              <ChatPanel
+                captureWorkspaceState={captureWorkspaceState}
+                onStartNewChatCommandChange={handleStartNewChatCommandChange}
+              />
+            }
+            leftPanelCollapsed={leftPanelCollapsed}
+            navigation={<NavigationSidebar />}
+            resizingTarget={resizingTarget}
+            onAdjustLeftPanelWidth={adjustLeftPanelWidth}
+            onAdjustRightPanelWidth={adjustRightPanelWidth}
+            onCollapseNavigation={() => setLeftPanelCollapsed(true)}
+            onExpandNavigation={() => setLeftPanelCollapsed(false)}
+            onStartResize={startResize}
+          />
 
-        <div ref={setOverlayPortalRef} className="contents" />
-      </div>
+          <div ref={setOverlayPortalRef} className="contents" />
+        </div>
+      </WorkspaceNavigationProvider>
     </OverlayPortalContainerContext.Provider>
   );
 }

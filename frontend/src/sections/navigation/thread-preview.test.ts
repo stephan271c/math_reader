@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ChatThread } from "./chat-types";
 
+import type { ChatThread } from "@/lib/chat-types";
 import { threadPreview } from "./thread-preview";
 
 function thread(overrides: Partial<ChatThread>): ChatThread {

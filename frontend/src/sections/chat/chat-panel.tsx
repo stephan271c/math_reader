@@ -30,20 +30,18 @@ import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlig
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
-import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { useThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
-  onStartNewChatCommandChange: (
-    command: ((options?: StartNewChatOptions) => void) | null,
-  ) => void;
+  onStartNewChatCommandChange: (command: (() => void) | null) => void;
 }
 
 export function ChatPanel({
@@ -57,6 +55,7 @@ export function ChatPanel({
     threadId,
   } = useWorkspaceScope();
   const { setThreadId } = useWorkspaceRouteState();
+  const { startNewChatFromHeader } = useWorkspaceNavigation();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -91,16 +90,16 @@ export function ChatPanel({
     });
   }, []);
   const startNewChatCommand = useCallback(
-    (options?: StartNewChatOptions) => {
-      startNewChatRef.current(options);
+    () => {
+      startNewChatRef.current();
       setInput("");
       focusComposer();
     },
     [focusComposer, startNewChatRef],
   );
   const handleHeaderNewThread = useCallback(() => {
-    startNewChatCommand();
-  }, [startNewChatCommand]);
+    startNewChatFromHeader();
+  }, [startNewChatFromHeader]);
   const lastError = useRef<string | undefined>(undefined);
 
   useEffect(() => {

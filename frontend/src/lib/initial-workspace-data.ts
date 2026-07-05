@@ -10,7 +10,7 @@ import {
   type ProjectThreadListRequestOptions,
 } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
-import { PROJECT_THREAD_PAGINATION_PROFILES } from "@/lib/project-thread-pagination";
+import { SELECTED_PROJECT_THREAD_HISTORY_PAGINATION } from "@/lib/project-thread-history-cache";
 import { normalizeActiveProjectId } from "@/lib/projects";
 
 export type WorkspaceSearchParams = Record<
@@ -64,7 +64,7 @@ const defaultLoaders: InitialWorkspaceLoaders = {
 const noStoreRequestOptions = { cache: "no-store" as const };
 const initialThreadHistoryPageRequest = {
   ...noStoreRequestOptions,
-  limit: PROJECT_THREAD_PAGINATION_PROFILES.selectedHistory.initialLimit,
+  limit: SELECTED_PROJECT_THREAD_HISTORY_PAGINATION.initialLimit,
   offset: 0,
 } as const;
 const serverApiUrlAllowlistEnv = "INITIAL_WORKSPACE_API_URL_ALLOWLIST";

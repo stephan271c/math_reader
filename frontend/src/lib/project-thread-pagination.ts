@@ -2,23 +2,17 @@ import type { InfiniteData } from "@tanstack/react-query";
 
 import type { ChatThread } from "@/lib/chat-types";
 
-export const PROJECT_THREAD_PAGINATION_PROFILES = {
-  folderPreview: {
-    appendLimit: 11,
-    appendVisibleCount: 10,
-    initialLimit: 6,
-    initialVisibleCount: 5,
-  },
-  selectedHistory: {
-    appendLimit: 11,
-    appendVisibleCount: 10,
-    initialLimit: 51,
-    initialVisibleCount: 50,
-  },
-} as const;
+export interface ProjectThreadPaginationConfig {
+  appendLimit: number;
+  appendVisibleCount: number;
+  initialLimit: number;
+  initialVisibleCount: number;
+}
 
-export type ProjectThreadPaginationProfile =
-  keyof typeof PROJECT_THREAD_PAGINATION_PROFILES;
+export interface ProjectThreadPaginationProfile {
+  key: string;
+  pagination: ProjectThreadPaginationConfig;
+}
 
 export type ProjectThreadPageParam = {
   limit: number;
@@ -32,9 +26,8 @@ export type ProjectThreadInfiniteData = InfiniteData<
 >;
 
 export function initialProjectThreadPageParam(
-  profile: ProjectThreadPaginationProfile,
+  config: ProjectThreadPaginationConfig,
 ): ProjectThreadPageParam {
-  const config = PROJECT_THREAD_PAGINATION_PROFILES[profile];
   return {
     limit: config.initialLimit,
     offset: 0,
@@ -43,10 +36,9 @@ export function initialProjectThreadPageParam(
 }
 
 export function appendProjectThreadPageParam(
-  profile: ProjectThreadPaginationProfile,
+  config: ProjectThreadPaginationConfig,
   renderedThreadCount: number,
 ): ProjectThreadPageParam {
-  const config = PROJECT_THREAD_PAGINATION_PROFILES[profile];
   return {
     limit: config.appendLimit,
     offset: renderedThreadCount,
@@ -55,11 +47,11 @@ export function appendProjectThreadPageParam(
 }
 
 export function projectThreadInfiniteData(
-  profile: ProjectThreadPaginationProfile,
+  config: ProjectThreadPaginationConfig,
   threads: ChatThread[],
 ): ProjectThreadInfiniteData {
   return {
-    pageParams: [initialProjectThreadPageParam(profile)],
+    pageParams: [initialProjectThreadPageParam(config)],
     pages: [threads],
   };
 }

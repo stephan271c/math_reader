@@ -1,8 +1,4 @@
 import type { DocumentRead } from "@/lib/backend-api";
-import {
-  documentProcessingRetryIntentsForDocument,
-  type DocumentProcessingRetryIntent,
-} from "@/lib/document-processing-retry-intents";
 import { documentStatusLabelForDocument } from "@/lib/document-status";
 import type {
   ViewerDocumentSnapshot,
@@ -11,6 +7,10 @@ import type {
 import type {
   LocalDocumentUploadListStateByViewerId,
 } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
+import {
+  documentProcessingRetryIntentsForDocument,
+  type DocumentProcessingRetryIntent,
+} from "@/sections/navigation/document-processing-retry";
 
 export type DocumentListItemActionIcon = "open" | "refresh";
 

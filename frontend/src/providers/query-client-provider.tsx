@@ -8,7 +8,10 @@ import {
 } from "@tanstack/react-query";
 
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import { projectThreadInfiniteData } from "@/lib/project-thread-pagination";
+import {
+  SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
+  selectedProjectThreadHistoryInfiniteData,
+} from "@/lib/project-thread-history-cache";
 import { queryKeys } from "@/lib/query-keys";
 
 const WORKSPACE_QUERY_STALE_TIME_MS = 60_000;
@@ -75,9 +78,9 @@ export function seedInitialWorkspaceQueryData(
       queryKeys.projectThreadsInfinite(
         initialData.apiUrl,
         initialData.activeProjectId,
-        "selectedHistory",
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY,
       ),
-      projectThreadInfiniteData("selectedHistory", initialData.threads),
+      selectedProjectThreadHistoryInfiniteData(initialData.threads),
     );
   }
 }
