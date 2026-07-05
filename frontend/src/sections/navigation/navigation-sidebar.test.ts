@@ -28,6 +28,10 @@ import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import {
+  WorkspaceChatBridgeProvider,
+  useWorkspaceChatBridge,
+} from "@/sections/workspace/workspace-chat-bridge";
 import type { ChatThread } from "@/lib/chat-types";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 
@@ -163,12 +167,19 @@ function SidebarHarness({
       WorkspaceScopeProvider,
       null,
       createElement(
-        WorkspaceNavigationProvider,
-        { resetChatDraft: onNewChatCommand ?? null },
+        WorkspaceChatBridgeProvider,
+        null,
         createElement(
-          PdfViewerProvider,
+          WorkspaceNavigationProvider,
           null,
-          createElement(NavigationSidebar),
+          createElement(TestNoThreadDraftBridgeRegistrar, {
+            command: onNewChatCommand ?? null,
+          }),
+          createElement(
+            PdfViewerProvider,
+            null,
+            createElement(NavigationSidebar),
+          ),
         ),
       ),
     ),
@@ -202,6 +213,28 @@ function SidebarHarness({
       ),
     ),
   );
+}
+
+function TestNoThreadDraftBridgeRegistrar({
+  command,
+}: {
+  command: (() => void) | null;
+}) {
+  const { registerNoThreadDraftCommands } = useWorkspaceChatBridge();
+
+  useEffect(() => {
+    if (!command) {
+      registerNoThreadDraftCommands(null);
+      return;
+    }
+    registerNoThreadDraftCommands({
+      resetNoThreadDraftForNewChat: command,
+      resetNoThreadDraftForNewThread: command,
+    });
+    return () => registerNoThreadDraftCommands(null);
+  }, [command, registerNoThreadDraftCommands]);
+
+  return null;
 }
 
 function installSidebarFetchMock({

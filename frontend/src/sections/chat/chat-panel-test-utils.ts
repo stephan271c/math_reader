@@ -148,11 +148,7 @@ function LazyChatPanel() {
     let mounted = true;
     void import("@/sections/chat/chat-panel").then(({ ChatPanel }) => {
       if (mounted) {
-        setComponent(
-          createElement(ChatPanel, {
-            onStartNewChatCommandChange: () => {},
-          }),
-        );
+        setComponent(createElement(ChatPanel));
       }
     });
     return () => {

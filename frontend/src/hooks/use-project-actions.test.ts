@@ -109,7 +109,7 @@ test("createProject can preserve no-thread draft workspace by skipping route sel
   }
 });
 
-test("selectProjectForNewThread preserves document route params by omission", async () => {
+test("startNewThreadInProject preserves document route params by omission", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.test";
   const harness = renderProjectActionsHarness({
@@ -127,7 +127,7 @@ test("selectProjectForNewThread preserves document route params by omission", as
     });
 
     await act(async () => {
-      await harness.controls.selectProjectForNewThread("project-2");
+      await harness.controls.startNewThreadInProject("project-2");
     });
 
     await waitFor(() => {

@@ -9,6 +9,14 @@ import type { PersistedProjectWorkspaceState } from "@/lib/workspace-state-types
 
 export type ThreadWorkspacePayload = ChatThreadWorkspaceStateUpdate;
 export type ThreadWorkspaceReadState = ChatThreadWorkspaceStateRead;
+export type FirstThreadWorkspaceHandoff = {
+  scope: {
+    apiUrl: string;
+    projectId: string;
+    threadId: null;
+  };
+  payload: ThreadWorkspacePayload | null;
+};
 
 type ThreadWorkspaceShape = Pick<
   ChatThreadWorkspaceStateRead,
@@ -49,6 +57,16 @@ export function cloneThreadWorkspacePayload(
     activeDocumentId: payload.activeDocumentId,
     openDocumentIds: [...payload.openDocumentIds],
     pageByDocumentId: { ...payload.pageByDocumentId },
+  };
+}
+
+export function createFirstThreadWorkspaceHandoff({
+  payload,
+  scope,
+}: FirstThreadWorkspaceHandoff): FirstThreadWorkspaceHandoff {
+  return {
+    scope,
+    payload: payload ? cloneThreadWorkspacePayload(payload) : null,
   };
 }
 

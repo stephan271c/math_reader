@@ -8,7 +8,6 @@ import {
   createProjectChatThreadForApi,
   streamChatRun,
   updateChatThreadWorkspaceStateForApi,
-  type ChatThreadWorkspaceStateUpdateForApi,
   type ChatThreadWorkspaceStateForApi,
 } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
@@ -20,7 +19,7 @@ import {
   upsertProjectThread,
 } from "@/lib/thread-list-cache";
 import {
-  cloneThreadWorkspacePayload,
+  type FirstThreadWorkspaceHandoff,
   sameThreadWorkspaceState,
   threadWorkspaceStateWithSchemaVersion,
 } from "@/lib/thread-workspace-state";
@@ -70,7 +69,7 @@ type RunFirstThreadStream = (options: {
   request: ChatStreamRequest;
 }) => Promise<Error | null>;
 
-type CaptureWorkspaceState = () => ChatThreadWorkspaceStateUpdateForApi | null;
+type CaptureWorkspaceHandoff = () => FirstThreadWorkspaceHandoff | null;
 
 type StartThreadRun = (
   scope: ThreadChatRunScope,
@@ -126,7 +125,7 @@ function patchInitialWorkspaceCache({
 
 export function useFirstThreadSubmit({
   apiUrl,
-  captureWorkspaceState,
+  captureWorkspaceHandoff,
   createAnchorForSubmittedMessage,
   createRunResultOwnership,
   createRunStreamOwnership,
@@ -142,7 +141,7 @@ export function useFirstThreadSubmit({
   visibleScopeRef,
 }: {
   apiUrl: string;
-  captureWorkspaceState?: CaptureWorkspaceState;
+  captureWorkspaceHandoff?: CaptureWorkspaceHandoff;
   createAnchorForSubmittedMessage: CreateAnchorForSubmittedMessage;
   createRunResultOwnership: (
     run: ActiveThreadChatRun,
@@ -299,10 +298,13 @@ export function useFirstThreadSubmit({
         projectId,
         threadId: null,
       };
-      const capturedWorkspaceState = captureWorkspaceState?.();
-      const capturedWorkspacePayload = capturedWorkspaceState
-        ? cloneThreadWorkspacePayload(capturedWorkspaceState)
-        : null;
+      const workspaceHandoff = captureWorkspaceHandoff?.() ?? null;
+      const capturedWorkspacePayload =
+        workspaceHandoff?.scope.apiUrl === apiUrl &&
+        workspaceHandoff.scope.projectId === projectId &&
+        workspaceHandoff.scope.threadId === null
+          ? workspaceHandoff.payload
+          : null;
 
       const createController = new AbortController();
       const draft: FirstThreadDraft = {
@@ -486,7 +488,7 @@ export function useFirstThreadSubmit({
     },
     [
       apiUrl,
-      captureWorkspaceState,
+      captureWorkspaceHandoff,
       clearDraftForThread,
       createAnchorForSubmittedMessage,
       createAttemptCanContinue,

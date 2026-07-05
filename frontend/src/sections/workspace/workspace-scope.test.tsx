@@ -41,6 +41,7 @@ import {
   useWorkspaceNavigation,
   type VisibleWorkspaceScope,
 } from "./workspace-navigation";
+import { WorkspaceChatBridgeProvider } from "./workspace-chat-bridge";
 
 type NuqsAdapterProps = Omit<
   ComponentProps<typeof NuqsTestingAdapter>,
@@ -189,9 +190,9 @@ function WorkspaceScopeHarness({
           WorkspaceScopeProvider,
           null,
           createElement(
-            WorkspaceNavigationProvider,
-            { resetChatDraft: null },
-            children,
+            WorkspaceChatBridgeProvider,
+            null,
+            createElement(WorkspaceNavigationProvider, null, children),
           ),
         ),
       ),
@@ -610,9 +611,9 @@ test("user thread selection and selected-thread repair never publish partial pro
   t.after(restoreFetch);
 
   const userSelectionQueryClient = createQueryClient(initialData());
-  let selectProjectThread:
-    | ((projectId: string, threadId: string) => Promise<void>)
-    | null = null;
+  const selectProjectThread: {
+    current: ((projectId: string, threadId: string) => Promise<void>) | null;
+  } = { current: null };
   const userSelectionView = render(
     createElement(
       WorkspaceScopeHarness,
@@ -629,16 +630,16 @@ test("user thread selection and selected-thread repair never publish partial pro
       },
       createElement(NavigationCommandProbe, {
         onSelectProjectThread: (nextSelectProjectThread) => {
-          selectProjectThread = nextSelectProjectThread;
+          selectProjectThread.current = nextSelectProjectThread;
         },
       }),
     ),
   );
 
   await waitFor(() => {
-    assert.ok(selectProjectThread);
+    assert.ok(selectProjectThread.current);
   });
-  const runSelectProjectThread = selectProjectThread;
+  const runSelectProjectThread = selectProjectThread.current;
   assert.ok(runSelectProjectThread);
   await act(async () => {
     await runSelectProjectThread("project-2", "thread-user");

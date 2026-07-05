@@ -37,12 +37,12 @@ export interface ProjectActions {
   refreshProjectDocuments: (projectIdOverride?: string) => void;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   selectProject: (projectId: string) => Promise<void>;
-  selectProjectForNewThread: (projectId: string) => Promise<void>;
   selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
+  startNewThreadInProject: (projectId: string) => Promise<void>;
 }
 
 export function useProjectActions(): ProjectActions {
-  const { activeProjectId, apiUrl, requestedProjectId } = useWorkspaceScope();
+  const { activeProjectId, apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
   const mutations = useProjectMutations({
     activeProjectId,
@@ -58,19 +58,21 @@ export function useProjectActions(): ProjectActions {
       options?: CreateProjectOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const requestProjectId = activeProjectId || requestedProjectId;
+      const selectCreatedProject =
+        options?.select && !options.preserveNoThreadDraft
+          ? navigation.prepareSelectProjectForCurrentWorkspace({
+              apiUrl: requestApiUrl,
+            })
+          : null;
       const project = await mutations.createProject(name, {
         apiUrl: requestApiUrl,
       });
-      if (options?.select && !options.preserveNoThreadDraft) {
-        await navigation.selectProjectForVisibleScope(project.id, {
-          apiUrl: requestApiUrl,
-          projectId: requestProjectId,
-        });
+      if (selectCreatedProject) {
+        await selectCreatedProject(project.id);
       }
       return project;
     },
-    [activeProjectId, apiUrl, mutations, navigation, requestedProjectId],
+    [apiUrl, mutations, navigation],
   );
 
   const ensureProjectByName = useCallback(
@@ -79,46 +81,41 @@ export function useProjectActions(): ProjectActions {
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const requestProjectId = activeProjectId || requestedProjectId;
+      const selectEnsuredProject = options?.select
+        ? navigation.prepareSelectProjectForCurrentWorkspace({
+            apiUrl: requestApiUrl,
+          })
+        : null;
       const project = await mutations.ensureProjectByName(name, {
         apiUrl: requestApiUrl,
       });
-      if (options?.select) {
-        await navigation.selectProjectForVisibleScope(project.id, {
-          apiUrl: requestApiUrl,
-          projectId: requestProjectId,
-        });
+      if (selectEnsuredProject) {
+        await selectEnsuredProject(project.id);
       }
       return project;
     },
-    [activeProjectId, apiUrl, mutations, navigation, requestedProjectId],
+    [apiUrl, mutations, navigation],
   );
 
   const deleteProject = useCallback(
     async (targetProjectId: string): Promise<void> => {
       const requestApiUrl = apiUrl;
-      const visibleProjectIdAtRequest = activeProjectId || requestedProjectId;
-      const targetWasVisible = visibleProjectIdAtRequest === targetProjectId;
+      const applyDeleteFallback =
+        navigation.prepareProjectDeleteFallbackForCurrentWorkspace({
+          apiUrl: requestApiUrl,
+          deletedProjectId: targetProjectId,
+        });
       const remainingProjects = await mutations.deleteProject(targetProjectId);
       removeProjectWorkspace(targetProjectId);
 
-      if (!targetWasVisible) {
-        return;
-      }
-
-      await navigation.applyProjectDeleteRouteFallback({
-        deletedProjectId: targetProjectId,
+      await applyDeleteFallback({
         fallbackProjectId: remainingProjects?.[0]?.id ?? null,
-        requestApiUrl,
-        visibleProjectIdAtRequest,
       });
     },
     [
-      activeProjectId,
       apiUrl,
       mutations,
       navigation,
-      requestedProjectId,
       removeProjectWorkspace,
     ],
   );
@@ -134,10 +131,10 @@ export function useProjectActions(): ProjectActions {
       refreshProjectDocuments: mutations.refreshProjectDocuments,
       renameProject: mutations.renameProject,
       selectProject: navigation.selectProject,
-      selectProjectForNewThread: (projectId: string) =>
-        navigation.startNewThreadInProject(projectId),
       selectProjectThread: (projectId: string, threadId: string) =>
         navigation.selectProjectThread(projectId, threadId),
+      startNewThreadInProject: (projectId: string) =>
+        navigation.startNewThreadInProject(projectId),
     }),
     [
       createProject,

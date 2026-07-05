@@ -16,11 +16,13 @@ import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
-import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { createThreadWorkspacePayloadFromViewerState } from "@/lib/thread-workspace-state";
+import {
+  createFirstThreadWorkspaceHandoff,
+  createThreadWorkspacePayloadFromViewerState,
+  type FirstThreadWorkspaceHandoff,
+} from "@/lib/thread-workspace-state";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -46,8 +48,7 @@ function PdfViewerCenterLoading() {
   );
 }
 
-type StartNewChatCommand = () => void;
-type CaptureWorkspaceState = () => ChatThreadWorkspaceStateUpdateForApi | null;
+type CaptureWorkspaceHandoff = () => FirstThreadWorkspaceHandoff | null;
 
 export function ReaderWorkspace() {
   return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
@@ -56,8 +57,9 @@ export function ReaderWorkspace() {
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
-  const { setResetChatDraftCommand } = useWorkspaceNavigation();
-  const captureWorkspaceStateRef = useRef<CaptureWorkspaceState | null>(null);
+  const captureWorkspaceHandoffRef = useRef<CaptureWorkspaceHandoff | null>(
+    null,
+  );
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -73,21 +75,15 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
     setOverlayPortalContainer(element);
   }, []);
 
-  const handleStartNewChatCommandChange = useCallback(
-    (command: StartNewChatCommand | null) => {
-      setResetChatDraftCommand(command);
-    },
-    [setResetChatDraftCommand],
-  );
-  const captureWorkspaceState = useCallback(
-    () => captureWorkspaceStateRef.current?.() ?? null,
+  const captureWorkspaceHandoff = useCallback(
+    () => captureWorkspaceHandoffRef.current?.() ?? null,
     [],
   );
 
   return (
     <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
       <WorkspaceChatCaptureBridge
-        captureWorkspaceStateRef={captureWorkspaceStateRef}
+        captureWorkspaceHandoffRef={captureWorkspaceHandoffRef}
       />
       <div
         ref={workspaceRef}
@@ -100,12 +96,7 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
       >
         <ReaderWorkspaceShell
           center={center}
-          chat={
-            <ChatPanel
-              captureWorkspaceState={captureWorkspaceState}
-              onStartNewChatCommandChange={handleStartNewChatCommandChange}
-            />
-          }
+          chat={<ChatPanel captureWorkspaceHandoff={captureWorkspaceHandoff} />}
           leftPanelCollapsed={leftPanelCollapsed}
           navigation={<NavigationSidebar />}
           resizingTarget={resizingTarget}
@@ -123,36 +114,56 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
 }
 
 function WorkspaceChatCaptureBridge({
-  captureWorkspaceStateRef,
+  captureWorkspaceHandoffRef,
 }: {
-  captureWorkspaceStateRef: RefObject<CaptureWorkspaceState | null>;
+  captureWorkspaceHandoffRef: RefObject<CaptureWorkspaceHandoff | null>;
 }) {
-  const { projectDocuments, projectDocumentsReadyForWorkspaceSync } =
-    useWorkspaceScope();
+  const {
+    activeProjectId,
+    apiUrl,
+    projectDocuments,
+    projectDocumentsReadyForWorkspaceSync,
+    threadId,
+  } = useWorkspaceScope();
   const pdfViewerDocument = useOptionalPdfViewerDocument();
 
   useLayoutEffect(() => {
-    if (!pdfViewerDocument || !projectDocumentsReadyForWorkspaceSync) {
-      captureWorkspaceStateRef.current = null;
+    if (
+      !activeProjectId ||
+      threadId ||
+      !pdfViewerDocument ||
+      !projectDocumentsReadyForWorkspaceSync
+    ) {
+      captureWorkspaceHandoffRef.current = null;
       return;
     }
 
-    captureWorkspaceStateRef.current = () =>
-      createThreadWorkspacePayloadFromViewerState({
-        currentPageByDocument: pdfViewerDocument.currentPageByDocument,
-        projectDocuments,
-        viewerIdentity: pdfViewerDocument.viewerIdentity,
-        viewerState: pdfViewerDocument.viewerState,
+    captureWorkspaceHandoffRef.current = () =>
+      createFirstThreadWorkspaceHandoff({
+        scope: {
+          apiUrl,
+          projectId: activeProjectId,
+          threadId: null,
+        },
+        payload: createThreadWorkspacePayloadFromViewerState({
+          currentPageByDocument: pdfViewerDocument.currentPageByDocument,
+          projectDocuments,
+          viewerIdentity: pdfViewerDocument.viewerIdentity,
+          viewerState: pdfViewerDocument.viewerState,
+        }),
       });
 
     return () => {
-      captureWorkspaceStateRef.current = null;
+      captureWorkspaceHandoffRef.current = null;
     };
   }, [
-    captureWorkspaceStateRef,
+    activeProjectId,
+    apiUrl,
+    captureWorkspaceHandoffRef,
     pdfViewerDocument,
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
+    threadId,
   ]);
 
   return null;

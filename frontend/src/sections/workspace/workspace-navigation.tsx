@@ -24,6 +24,7 @@ import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/thread-list-cache";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import { useWorkspaceChatBridge } from "@/sections/workspace/workspace-chat-bridge";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 
 export type SelectedProjectDetailContent = "thread-history" | "documents";
@@ -38,11 +39,11 @@ export type SelectedProjectDetailState = {
 export type NavigationSidebarView = "projects" | "project-detail";
 
 type WorkspaceNavigationContextValue = {
-  applyProjectDeleteRouteFallback: (input: {
+  prepareProjectDeleteFallbackForCurrentWorkspace: (input: {
+    apiUrl?: string;
     deletedProjectId: string;
+  }) => (input: {
     fallbackProjectId: string | null;
-    requestApiUrl: string;
-    visibleProjectIdAtRequest: string;
   }) => Promise<void>;
   clearThreadForCurrentProject: () => Promise<void>;
   clearThreadForDeletedThread: (input: {
@@ -57,13 +58,11 @@ type WorkspaceNavigationContextValue = {
   }) => Promise<void>;
   openProjectDocuments: (projectId: string) => void;
   selectProject: (projectId: string) => Promise<void>;
-  selectProjectForVisibleScope: (
-    projectId: string,
-    requestScope: VisibleProjectScope,
-  ) => Promise<void>;
+  prepareSelectProjectForCurrentWorkspace: (input?: {
+    apiUrl?: string;
+  }) => (projectId: string) => Promise<void>;
   selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
   selectThreadById: (threadId: string) => void;
-  setResetChatDraftCommand: (command: (() => void) | null) => void;
   setSelectedDocumentIds: (input: {
     documentIds: string[];
     visibleScope: VisibleWorkspaceScope;
@@ -92,10 +91,8 @@ const NO_ROUTE_CHANGE: ProjectScopedRouteState = {};
 
 export function WorkspaceNavigationProvider({
   children,
-  resetChatDraft,
 }: {
   children?: ReactNode;
-  resetChatDraft: (() => void) | null;
 }) {
   const queryClient = useQueryClient();
   const {
@@ -109,6 +106,10 @@ export function WorkspaceNavigationProvider({
     selectedThreadError,
     threadId,
   } = useWorkspaceScope();
+  const {
+    resetNoThreadDraftForNewChat,
+    resetNoThreadDraftForNewThread,
+  } = useWorkspaceChatBridge();
   const { setProjectScopedRouteState } = useWorkspaceRouteState();
   const visibleRouteRef = useLatestRef({
     apiUrl,
@@ -141,23 +142,8 @@ export function WorkspaceNavigationProvider({
     useState<NavigationSidebarView>("projects");
   const [detailState, setDetailState] =
     useState<SelectedProjectDetailState | null>(null);
-  const [resetChatDraftCommand, setResetChatDraftCommandState] = useState<
-    (() => void) | null
-  >(() => resetChatDraft);
-  const resetChatDraftRef = useLatestRef(resetChatDraftCommand);
   const transactionIdRef = useRef(0);
   const routeActionSequenceRef = useRef(0);
-
-  useEffect(() => {
-    setResetChatDraftCommandState(() => resetChatDraft);
-  }, [resetChatDraft]);
-
-  const setResetChatDraftCommand = useCallback(
-    (command: (() => void) | null) => {
-      setResetChatDraftCommandState(() => command);
-    },
-    [],
-  );
 
   const beginRouteAction = useCallback(() => {
     routeActionSequenceRef.current += 1;
@@ -241,94 +227,94 @@ export function WorkspaceNavigationProvider({
     [writeProjectRoute],
   );
 
-  const selectProjectForVisibleScope = useCallback(
-    async (
-      nextProjectId: string,
-      requestScope: VisibleProjectScope,
-    ): Promise<void> => {
-      const visibleRoute = visibleRouteRef.current;
-      if (
-        visibleRoute.apiUrl !== requestScope.apiUrl ||
-        visibleRoute.projectId !== requestScope.projectId
-      ) {
-        return;
-      }
-      await writeProjectRoute({
-        canCommitRoute: (currentRouteState) =>
-          currentRouteState.apiUrl === requestScope.apiUrl &&
-          currentRouteState.projectId === requestScope.projectId,
-        canCommitWorkspace: () => {
-          const latestVisibleRoute = visibleRouteRef.current;
-          return (
-            latestVisibleRoute.apiUrl === requestScope.apiUrl &&
-            latestVisibleRoute.projectId === requestScope.projectId
-          );
-        },
-        nextWorkspaceProjectId: nextProjectId || null,
-        routeState: {
-          documentIds: null,
-          projectId: nextProjectId || null,
-          threadId: null,
-        },
-      });
+  const prepareSelectProjectForCurrentWorkspace = useCallback(
+    ({ apiUrl: mutationApiUrl }: { apiUrl?: string } = {}) => {
+      const requestScope = {
+        apiUrl: mutationApiUrl ?? visibleRouteRef.current.apiUrl,
+        projectId: visibleRouteRef.current.projectId,
+      };
+
+      return async (nextProjectId: string): Promise<void> => {
+        const visibleRoute = visibleRouteRef.current;
+        if (
+          visibleRoute.apiUrl !== requestScope.apiUrl ||
+          visibleRoute.projectId !== requestScope.projectId
+        ) {
+          return;
+        }
+        await writeProjectRoute({
+          canCommitRoute: (currentRouteState) =>
+            currentRouteState.apiUrl === requestScope.apiUrl &&
+            currentRouteState.projectId === requestScope.projectId,
+          canCommitWorkspace: () => {
+            const latestVisibleRoute = visibleRouteRef.current;
+            return (
+              latestVisibleRoute.apiUrl === requestScope.apiUrl &&
+              latestVisibleRoute.projectId === requestScope.projectId
+            );
+          },
+          nextWorkspaceProjectId: nextProjectId || null,
+          routeState: {
+            documentIds: null,
+            projectId: nextProjectId || null,
+            threadId: null,
+          },
+        });
+      };
     },
     [visibleRouteRef, writeProjectRoute],
   );
 
-  const applyProjectDeleteRouteFallback = useCallback(
-    async ({
+  const prepareProjectDeleteFallbackForCurrentWorkspace = useCallback(
+    ({
+      apiUrl: mutationApiUrl,
       deletedProjectId,
-      fallbackProjectId,
-      requestApiUrl,
-      visibleProjectIdAtRequest,
     }: {
+      apiUrl?: string;
       deletedProjectId: string;
-      fallbackProjectId: string | null;
-      requestApiUrl: string;
-      visibleProjectIdAtRequest: string;
     }) => {
       const requestScope = {
-        apiUrl: requestApiUrl,
-        projectId: visibleProjectIdAtRequest,
+        apiUrl: mutationApiUrl ?? visibleRouteRef.current.apiUrl,
+        projectId: visibleRouteRef.current.projectId,
       };
-      const visibleRoute = visibleRouteRef.current;
-      if (visibleRoute.apiUrl !== requestScope.apiUrl) {
-        return;
-      }
-      if (requestScope.projectId) {
-        if (visibleRoute.projectId !== deletedProjectId) {
+
+      return async ({
+        fallbackProjectId,
+      }: {
+        fallbackProjectId: string | null;
+      }) => {
+        if (requestScope.projectId !== deletedProjectId) {
           return;
         }
-      } else if (visibleRoute.projectId) {
-        return;
-      }
+        const visibleRoute = visibleRouteRef.current;
+        if (
+          visibleRoute.apiUrl !== requestScope.apiUrl ||
+          visibleRoute.projectId !== deletedProjectId
+        ) {
+          return;
+        }
 
-      const nextProjectId = fallbackProjectId || null;
-      const expectedVisibleProjectId = fallbackProjectId || "";
-      await writeProjectRoute({
-        canCommitRoute: (currentRouteState) => {
-          if (currentRouteState.apiUrl !== requestScope.apiUrl) {
-            return false;
-          }
-          if (requestScope.projectId) {
-            return currentRouteState.projectId === deletedProjectId;
-          }
-          return !currentRouteState.projectId;
-        },
-        canCommitWorkspace: () => {
-          const latestVisibleRoute = visibleRouteRef.current;
-          return (
-            latestVisibleRoute.apiUrl === requestScope.apiUrl &&
-            latestVisibleRoute.projectId === expectedVisibleProjectId
-          );
-        },
-        nextWorkspaceProjectId: nextProjectId,
-        routeState: {
-          documentIds: null,
-          projectId: nextProjectId,
-          threadId: null,
-        },
-      });
+        const nextProjectId = fallbackProjectId || null;
+        const expectedVisibleProjectId = fallbackProjectId || "";
+        await writeProjectRoute({
+          canCommitRoute: (currentRouteState) =>
+            currentRouteState.apiUrl === requestScope.apiUrl &&
+            currentRouteState.projectId === deletedProjectId,
+          canCommitWorkspace: () => {
+            const latestVisibleRoute = visibleRouteRef.current;
+            return (
+              latestVisibleRoute.apiUrl === requestScope.apiUrl &&
+              latestVisibleRoute.projectId === expectedVisibleProjectId
+            );
+          },
+          nextWorkspaceProjectId: nextProjectId,
+          routeState: {
+            documentIds: null,
+            projectId: nextProjectId,
+            threadId: null,
+          },
+        });
+      };
     },
     [visibleRouteRef, writeProjectRoute],
   );
@@ -513,7 +499,7 @@ export function WorkspaceNavigationProvider({
     async (projectId: string) => {
       const transactionId = beginTransaction();
       const actionSequence = routeActionSequenceRef.current;
-      resetChatDraftRef.current?.();
+      resetNoThreadDraftForNewThread();
       setDetailState({
         projectId,
         content: "thread-history",
@@ -531,7 +517,7 @@ export function WorkspaceNavigationProvider({
     [
       beginTransaction,
       isCurrentTransaction,
-      resetChatDraftRef,
+      resetNoThreadDraftForNewThread,
       writeProjectForNewThreadRoute,
     ],
   );
@@ -565,7 +551,7 @@ export function WorkspaceNavigationProvider({
     const transactionId = beginTransaction();
     const actionSequence = routeActionSequenceRef.current;
     const projectId = activeProjectId || requestedProjectId;
-    resetChatDraftRef.current?.();
+    resetNoThreadDraftForNewChat();
     if (!projectId) {
       void clearThreadRoute(actionSequence).catch((error) => {
         if (isCurrentTransaction(transactionId)) {
@@ -596,7 +582,7 @@ export function WorkspaceNavigationProvider({
     clearThreadRoute,
     isCurrentTransaction,
     requestedProjectId,
-    resetChatDraftRef,
+    resetNoThreadDraftForNewChat,
     writeProjectForNewThreadRoute,
   ]);
 
@@ -741,18 +727,17 @@ export function WorkspaceNavigationProvider({
 
   const value = useMemo<WorkspaceNavigationContextValue>(
     () => ({
-      applyProjectDeleteRouteFallback,
       clearThreadForCurrentProject,
       clearThreadForDeletedThread,
       detailState,
       normalizeActiveProjectRoute,
       openProjectDocuments,
+      prepareProjectDeleteFallbackForCurrentWorkspace,
+      prepareSelectProjectForCurrentWorkspace,
       returnToProjectList,
       selectProject,
-      selectProjectForVisibleScope,
       selectProjectThread,
       selectThreadById,
-      setResetChatDraftCommand,
       setSelectedDocumentIds,
       showProjectThreadHistory,
       sidebarView,
@@ -760,18 +745,17 @@ export function WorkspaceNavigationProvider({
       startNewThreadInProject,
     }),
     [
-      applyProjectDeleteRouteFallback,
       clearThreadForCurrentProject,
       clearThreadForDeletedThread,
       detailState,
       normalizeActiveProjectRoute,
       openProjectDocuments,
+      prepareProjectDeleteFallbackForCurrentWorkspace,
+      prepareSelectProjectForCurrentWorkspace,
       returnToProjectList,
       selectProject,
-      selectProjectForVisibleScope,
       selectProjectThread,
       selectThreadById,
-      setResetChatDraftCommand,
       setSelectedDocumentIds,
       showProjectThreadHistory,
       sidebarView,

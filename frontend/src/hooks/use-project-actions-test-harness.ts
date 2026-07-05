@@ -18,6 +18,7 @@ import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import { WorkspaceChatBridgeProvider } from "@/sections/workspace/workspace-chat-bridge";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useProjectActions, type ProjectActions } from "./use-project-actions";
 
@@ -153,11 +154,14 @@ export function renderProjectActionsHarness(
           SearchParamsContext.Provider,
           { value: searchParams },
           createElement(
-            WorkspaceScopeProvider,
+          WorkspaceScopeProvider,
+          null,
+          createElement(
+            WorkspaceChatBridgeProvider,
             null,
             createElement(
               WorkspaceNavigationProvider,
-              { resetChatDraft: null },
+              null,
               createElement(ProjectActionsProbe, {
                 onControls: (nextControls) => {
                   controls = nextControls;
@@ -169,6 +173,7 @@ export function renderProjectActionsHarness(
             ),
           ),
         ),
+      ),
       ),
     );
   }

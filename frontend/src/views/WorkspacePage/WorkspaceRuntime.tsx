@@ -6,6 +6,7 @@ import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import { WorkspaceChatBridgeProvider } from "@/sections/workspace/workspace-chat-bridge";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 export function WorkspaceRuntime() {
@@ -22,12 +23,14 @@ export function WorkspaceRuntime() {
 function WorkspaceLifecycleRuntime() {
   return (
     <WorkspaceScopeProvider>
-      <WorkspaceNavigationProvider resetChatDraft={null}>
-        <PdfViewerProvider>
-          {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
-          <ReaderWorkspace />
-        </PdfViewerProvider>
-      </WorkspaceNavigationProvider>
+      <WorkspaceChatBridgeProvider>
+        <WorkspaceNavigationProvider>
+          <PdfViewerProvider>
+            {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
+            <ReaderWorkspace />
+          </PdfViewerProvider>
+        </WorkspaceNavigationProvider>
+      </WorkspaceChatBridgeProvider>
     </WorkspaceScopeProvider>
   );
 }

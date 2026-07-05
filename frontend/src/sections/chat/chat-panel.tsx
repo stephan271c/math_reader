@@ -33,21 +33,20 @@ import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlig
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
-import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
+import type { FirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
+import { useWorkspaceChatBridge } from "@/sections/workspace/workspace-chat-bridge";
 
 const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
-  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
-  onStartNewChatCommandChange: (command: (() => void) | null) => void;
+  captureWorkspaceHandoff?: () => FirstThreadWorkspaceHandoff | null;
 }
 
 export function ChatPanel({
-  captureWorkspaceState,
-  onStartNewChatCommandChange,
+  captureWorkspaceHandoff,
 }: ChatPanelProps) {
   const {
     activeProjectId: projectId,
@@ -60,6 +59,7 @@ export function ChatPanel({
     selectProjectThread,
     startNewChatFromHeader,
   } = useWorkspaceNavigation();
+  const { registerNoThreadDraftCommands } = useWorkspaceChatBridge();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -87,7 +87,7 @@ export function ChatPanel({
   );
   const chatActions = useChatActions({
     apiUrl,
-    captureWorkspaceState,
+    captureWorkspaceHandoff,
     onRestoreSubmittedText: setInput,
     projectId,
     requestThreadNavigation,
@@ -95,26 +95,29 @@ export function ChatPanel({
   });
   const messages = chatActions.messages;
   const isLoading = chatActions.isLoading;
-  const startNewChatRef = useLatestRef(chatActions.startNewChat);
+  const resetNoThreadDraftRef = useLatestRef(chatActions.resetNoThreadDraft);
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
       composerTextareaRef.current?.focus();
     });
   }, []);
-  const startNewChatCommand = useCallback(() => {
-    startNewChatRef.current();
+  const resetNoThreadDraftCommand = useCallback(() => {
+    resetNoThreadDraftRef.current();
     setInput("");
     focusComposer();
-  }, [focusComposer, startNewChatRef]);
+  }, [focusComposer, resetNoThreadDraftRef]);
   const handleHeaderNewThread = useCallback(() => {
     startNewChatFromHeader();
   }, [startNewChatFromHeader]);
   const lastError = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    onStartNewChatCommandChange(startNewChatCommand);
-    return () => onStartNewChatCommandChange(null);
-  }, [onStartNewChatCommandChange, startNewChatCommand]);
+    registerNoThreadDraftCommands({
+      resetNoThreadDraftForNewChat: resetNoThreadDraftCommand,
+      resetNoThreadDraftForNewThread: resetNoThreadDraftCommand,
+    });
+    return () => registerNoThreadDraftCommands(null);
+  }, [registerNoThreadDraftCommands, resetNoThreadDraftCommand]);
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
     useChatRunContext({ projectId });

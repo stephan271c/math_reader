@@ -9,8 +9,8 @@ import {
   editChatMessage,
   rerunChatMessage,
   streamChatRun,
-  type ChatThreadWorkspaceStateUpdateForApi,
 } from "@/lib/chat-api";
+import type { FirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { Message } from "@/lib/chat-types";
@@ -52,6 +52,7 @@ export type ChatActions = {
   isLoading: boolean;
   messages: Message[];
   rerun: (assistantMessageId: string, context: ChatRunContext) => void;
+  resetNoThreadDraft: () => void;
   startNewChat: () => void;
   stop: () => void;
   submit: (humanMessage: Message, context: ChatRunContext) => void;
@@ -59,7 +60,7 @@ export type ChatActions = {
 
 export type UseChatActionsOptions = {
   apiUrl: string;
-  captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
+  captureWorkspaceHandoff?: () => FirstThreadWorkspaceHandoff | null;
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
   requestThreadNavigation: (threadId: string | null) => void;
@@ -70,7 +71,7 @@ const EMPTY_MESSAGES: Message[] = [];
 
 export function useChatActions({
   apiUrl,
-  captureWorkspaceState,
+  captureWorkspaceHandoff,
   onRestoreSubmittedText,
   projectId,
   requestThreadNavigation,
@@ -164,7 +165,7 @@ export function useChatActions({
 
   const firstThreadSubmit = useFirstThreadSubmit({
     apiUrl,
-    captureWorkspaceState,
+    captureWorkspaceHandoff,
     createAnchorForSubmittedMessage,
     createRunResultOwnership,
     createRunStreamOwnership,
@@ -218,14 +219,18 @@ export function useChatActions({
       !visibleRun.releaseState.released) ||
     (!displayThreadId && (visibleFirstThreadDraft?.isLoading ?? false));
 
-  const startNewChat = useCallback(() => {
+  const resetNoThreadDraft = useCallback(() => {
     detachVisibleFirstThreadSurface();
+  }, [detachVisibleFirstThreadSurface]);
+
+  const startNewChat = useCallback(() => {
+    resetNoThreadDraft();
     if (threadId) {
       requestThreadNavigationSafely(null);
     }
   }, [
-    detachVisibleFirstThreadSurface,
     requestThreadNavigationSafely,
+    resetNoThreadDraft,
     threadId,
   ]);
 
@@ -465,10 +470,21 @@ export function useChatActions({
       isLoading,
       messages,
       rerun,
+      resetNoThreadDraft,
       startNewChat,
       stop,
       submit,
     }),
-    [edit, error, isLoading, messages, rerun, startNewChat, stop, submit],
+    [
+      edit,
+      error,
+      isLoading,
+      messages,
+      rerun,
+      resetNoThreadDraft,
+      startNewChat,
+      stop,
+      submit,
+    ],
   );
 }

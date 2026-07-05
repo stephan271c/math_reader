@@ -41,8 +41,10 @@ import {
   WorkspaceNavigationProvider,
   useWorkspaceNavigation,
 } from "@/sections/workspace/workspace-navigation";
+import { WorkspaceChatBridgeProvider } from "@/sections/workspace/workspace-chat-bridge";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
+import { createFirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
@@ -484,9 +486,22 @@ function ChatActionsProbe({
     },
     [commitThreadNavigation, onThreadNavigation],
   );
+  const captureWorkspaceHandoff = useCallback(() => {
+    if (threadId) {
+      return null;
+    }
+    return createFirstThreadWorkspaceHandoff({
+      scope: {
+        apiUrl,
+        projectId: activeProjectId,
+        threadId: null,
+      },
+      payload: captureWorkspaceState?.() ?? null,
+    });
+  }, [activeProjectId, apiUrl, captureWorkspaceState, threadId]);
   const chatActions = useChatActions({
     apiUrl,
-    captureWorkspaceState,
+    captureWorkspaceHandoff,
     onRestoreSubmittedText,
     projectId: activeProjectId,
     requestThreadNavigation,
@@ -571,19 +586,23 @@ export function ChatRuntimeTestHarness({
             WorkspaceScopeProvider,
             null,
             createElement(
-              WorkspaceNavigationProvider,
-              { resetChatDraft: null },
+              WorkspaceChatBridgeProvider,
+              null,
               createElement(
-                PdfCurrentContext.Provider,
-                {
-                  value: currentPdfContext,
-                },
+                WorkspaceNavigationProvider,
+                null,
                 createElement(
-                  PdfViewerHighlightContext.Provider,
+                  PdfCurrentContext.Provider,
                   {
-                    value: pdfHighlights,
+                    value: currentPdfContext,
                   },
-                  children,
+                  createElement(
+                    PdfViewerHighlightContext.Provider,
+                    {
+                      value: pdfHighlights,
+                    },
+                    children,
+                  ),
                 ),
               ),
             ),
