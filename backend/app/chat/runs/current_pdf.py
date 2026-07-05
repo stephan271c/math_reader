@@ -117,7 +117,7 @@ def persist_current_pdf_state_if_changed(
     thread: ChatThread,
     current_pdf: CurrentPdfContext,
 ) -> None:
-    repository.merge_thread_current_pdf_state_if_changed(
+    repository.set_thread_current_pdf_state_if_changed(
         thread,
         current_pdf=current_pdf,
     )

@@ -74,7 +74,6 @@ export function ProjectFolderRow({
         {renaming ? (
           <RenameProjectInlineForm
             ariaLabel={`Rename project ${project.name}`}
-            currentName={project.name}
             disabled={renamePending}
             inputClassName="h-8 rounded-lg bg-white pr-9 text-sm"
             name={renameName}

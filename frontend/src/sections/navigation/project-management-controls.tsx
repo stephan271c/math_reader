@@ -22,13 +22,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { ProjectRead } from "@/lib/backend-api";
+import { PROJECT_NAME_MAX_LENGTH } from "@/sections/navigation/project-rename-policy";
 
 export type ProjectNavigationProject = Pick<ProjectRead, "id" | "name">;
-
-function normalizeProjectNameDraft(value: string): string | null {
-  const name = value.trim();
-  return name || null;
-}
 
 interface CreateProjectInlineFormProps {
   disabled: boolean;
@@ -98,7 +94,6 @@ export function CreateProjectInlineForm({
 
 interface RenameProjectInlineFormProps {
   ariaLabel: string;
-  currentName: string;
   disabled: boolean;
   inputClassName: string;
   name: string;
@@ -110,7 +105,6 @@ interface RenameProjectInlineFormProps {
 
 export function RenameProjectInlineForm({
   ariaLabel,
-  currentName,
   disabled,
   inputClassName,
   name,
@@ -131,14 +125,6 @@ export function RenameProjectInlineForm({
 
   const submitOrCancel = () => {
     if (disabled) {
-      return;
-    }
-    const projectName = normalizeProjectNameDraft(name);
-    if (
-      !projectName ||
-      projectName === normalizeProjectNameDraft(currentName)
-    ) {
-      onCancel();
       return;
     }
     onSubmit();
@@ -173,7 +159,7 @@ export function RenameProjectInlineForm({
       <Input
         ref={inputRef}
         value={name}
-        maxLength={255}
+        maxLength={PROJECT_NAME_MAX_LENGTH}
         disabled={disabled}
         aria-label={ariaLabel}
         className={inputClassName}

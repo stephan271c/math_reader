@@ -200,25 +200,27 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
             (ChatMessageRole.ai, "old answer"),
         ],
     )
-    merge_value_keys: list[frozenset[str]] = []
-    original_merge = ChatRepository.merge_thread_metadata
+    current_pdf_updates: list[tuple[str | None, str | None]] = []
+    original_set_current_pdf = ChatRepository.set_thread_current_pdf_state_if_changed
 
-    def track_merge(
+    def track_set_current_pdf(
         self: ChatRepository,
         thread,
         *,
-        values=None,
-        remove_keys=(),
+        current_pdf,
     ):
-        merge_value_keys.append(frozenset((values or {}).keys()))
-        return original_merge(
+        current_pdf_updates.append((current_pdf.name, current_pdf.document_id))
+        return original_set_current_pdf(
             self,
             thread,
-            values=values,
-            remove_keys=remove_keys,
+            current_pdf=current_pdf,
         )
 
-    monkeypatch.setattr(ChatRepository, "merge_thread_metadata", track_merge)
+    monkeypatch.setattr(
+        ChatRepository,
+        "set_thread_current_pdf_state_if_changed",
+        track_set_current_pdf,
+    )
 
     if path == "rerun":
         async with session_factory() as session:
@@ -258,7 +260,7 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
         "document_id": str(document_id),
         "page": None,
     }
-    assert any("current_pdf_state" in keys for keys in merge_value_keys)
+    assert current_pdf_updates == [("paper.pdf", str(document_id))]
 
 
 async def test_prepare_edit_later_turn_replays_edited_human_payload(

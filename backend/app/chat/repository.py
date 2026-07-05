@@ -25,7 +25,7 @@ from app.chat.models import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.context.current_pdf import CurrentPdfContext
-from app.chat.context.types import CurrentPdfPageContext
+from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.context.generated_metadata import GeneratedContextMetadata
 from app.chat.context.message_metadata_types import ChatMessageMetadata
@@ -284,7 +284,7 @@ class ChatRepository:
         await self.session.refresh(thread)
         return workspace_state
 
-    def merge_thread_metadata(
+    def _merge_thread_metadata(
         self,
         thread: ChatThread,
         *,
@@ -301,7 +301,7 @@ class ChatRepository:
         thread.metadata_json = metadata
         return metadata
 
-    def merge_thread_current_pdf_state_if_changed(
+    def set_thread_current_pdf_state_if_changed(
         self,
         thread: ChatThread,
         *,
@@ -311,21 +311,21 @@ class ChatRepository:
         metadata = thread_metadata_dict(thread.metadata_json)
         if metadata.get(CURRENT_PDF_STATE_METADATA_KEY) == state:
             return False
-        self.merge_thread_metadata(
+        self._merge_thread_metadata(
             thread,
             values={CURRENT_PDF_STATE_METADATA_KEY: state},
         )
         return True
 
-    def merge_thread_context_baseline(
+    def set_thread_context_baseline(
         self,
         thread: ChatThread,
         *,
-        baseline_metadata: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        return self.merge_thread_metadata(
+        baseline: PdfChatContextBaseline,
+    ) -> None:
+        self._merge_thread_metadata(
             thread,
-            values={"context_baseline": baseline_metadata},
+            values={"context_baseline": baseline.to_metadata()},
         )
 
     async def delete_thread(self, thread: ChatThread) -> None:
@@ -656,7 +656,7 @@ class ChatRepository:
             remove_keys = (CURRENT_PDF_STATE_METADATA_KEY,)
         else:
             values[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
-        self.merge_thread_metadata(
+        self._merge_thread_metadata(
             thread,
             values=values,
             remove_keys=remove_keys,

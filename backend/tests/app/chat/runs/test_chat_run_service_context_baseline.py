@@ -695,7 +695,7 @@ async def test_missing_context_baseline_builds_and_persists() -> None:
     assert "projectDocumentIds" not in baseline.to_metadata()
 
 
-async def test_missing_context_baseline_uses_thread_metadata_merge(
+async def test_missing_context_baseline_uses_explicit_thread_metadata_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
@@ -714,25 +714,27 @@ async def test_missing_context_baseline_uses_thread_metadata_merge(
             "thread_workspace_state": workspace_metadata,
         },
     )
-    merge_value_keys: list[frozenset[str]] = []
-    original_merge = ChatRepository.merge_thread_metadata
+    baseline_updates: list[PdfChatContextBaseline] = []
+    original_set_baseline = ChatRepository.set_thread_context_baseline
 
-    def track_merge(
+    def track_set_baseline(
         self: ChatRepository,
         thread,
         *,
-        values=None,
-        remove_keys=(),
-    ):
-        merge_value_keys.append(frozenset((values or {}).keys()))
-        return original_merge(
+        baseline: PdfChatContextBaseline,
+    ) -> None:
+        baseline_updates.append(baseline)
+        original_set_baseline(
             self,
             thread,
-            values=values,
-            remove_keys=remove_keys,
+            baseline=baseline,
         )
 
-    monkeypatch.setattr(ChatRepository, "merge_thread_metadata", track_merge)
+    monkeypatch.setattr(
+        ChatRepository,
+        "set_thread_context_baseline",
+        track_set_baseline,
+    )
 
     baseline = await ensure_context_baseline(
         thread=thread,
@@ -741,7 +743,7 @@ async def test_missing_context_baseline_uses_thread_metadata_merge(
         document_loader=cast(Any, loader),
     )
 
-    assert any("context_baseline" in keys for keys in merge_value_keys)
+    assert baseline_updates == [baseline]
     assert thread.metadata_json["retained"] == "thread metadata"
     assert thread.metadata_json["thread_workspace_state"] == workspace_metadata
     assert thread.metadata_json["context_baseline"] == baseline.to_metadata()

@@ -80,9 +80,9 @@ async def ensure_context_baseline(
         initial_current_pdf_document_id=current_pdf.document_id,
         initial_current_pdf_page=current_page,
     )
-    ChatRepository(document_loader.session).merge_thread_context_baseline(
+    ChatRepository(document_loader.session).set_thread_context_baseline(
         thread,
-        baseline_metadata=baseline.to_metadata(),
+        baseline=baseline,
     )
     await document_loader.session.flush()
     return baseline

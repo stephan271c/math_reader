@@ -18,7 +18,8 @@ import {
   DeleteProjectDialog,
   RenameProjectInlineForm,
 } from "@/sections/navigation/project-management-controls";
-import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
+import { useProjectDeleteDialog } from "@/sections/navigation/use-project-delete-dialog";
+import { useProjectRenameAction } from "@/sections/navigation/use-project-rename-action";
 import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
@@ -83,7 +84,13 @@ export function SelectedProjectNavigationPane({
   const handleDeleteSuccess = useCallback(() => {
     onBack();
   }, [onBack]);
-  const projectActionController = useProjectActionController({
+  const renameAction = useProjectRenameAction({
+    apiUrl,
+    projectActions,
+    projects,
+    resetKey: selectedProjectId,
+  });
+  const deleteDialog = useProjectDeleteDialog({
     apiUrl,
     onDeleteSuccess: handleDeleteSuccess,
     projectActions,
@@ -93,7 +100,7 @@ export function SelectedProjectNavigationPane({
   const projectTitle = selectedProject?.name ?? "Project";
   const renamingSelectedProject =
     !!selectedProject &&
-    projectActionController.renamingProjectId === selectedProject.id;
+    renameAction.renamingProjectId === selectedProject.id;
   const selectedTab: SelectedProjectHighlightedTab =
     detailState?.highlightedTab ?? null;
   const showingDocuments = detailState?.content === "documents";
@@ -147,16 +154,13 @@ export function SelectedProjectNavigationPane({
           {renamingSelectedProject && selectedProject ? (
             <RenameProjectInlineForm
               ariaLabel={`Rename project ${selectedProject.name}`}
-              currentName={selectedProject.name}
-              disabled={projectActionController.renamePending}
+              disabled={renameAction.renamePending}
               inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
-              name={projectActionController.renameName}
-              saving={projectActionController.renamePending}
-              onCancel={projectActionController.cancelRename}
-              onNameChange={projectActionController.setRenameName}
-              onSubmit={() =>
-                projectActionController.submitRename(selectedProject)
-              }
+              name={renameAction.renameName}
+              saving={renameAction.renamePending}
+              onCancel={renameAction.cancelRename}
+              onNameChange={renameAction.setRenameName}
+              onSubmit={() => renameAction.submitRename(selectedProject)}
             />
           ) : (
             <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-slate-900">
@@ -178,14 +182,13 @@ export function SelectedProjectNavigationPane({
             </Button>
             {selectedProject && (
               <ProjectActionMenu
-                disabled={projectActionController.renamePending}
+                disabled={renameAction.renamePending}
                 projectName={selectedProject.name}
-                onDelete={() =>
-                  projectActionController.startDelete(selectedProject)
-                }
-                onRename={() =>
-                  projectActionController.startRename(selectedProject)
-                }
+                onDelete={() => {
+                  renameAction.cancelRename();
+                  deleteDialog.startDelete(selectedProject);
+                }}
+                onRename={() => renameAction.startRename(selectedProject)}
               />
             )}
           </div>
@@ -235,10 +238,10 @@ export function SelectedProjectNavigationPane({
       )}
 
       <DeleteProjectDialog
-        deleting={projectActionController.deletePending}
-        project={projectActionController.pendingDeleteProject}
-        onConfirm={projectActionController.confirmDelete}
-        onOpenChange={projectActionController.handleDeleteDialogOpenChange}
+        deleting={deleteDialog.deletePending}
+        project={deleteDialog.pendingDeleteProject}
+        onConfirm={deleteDialog.confirmDelete}
+        onOpenChange={deleteDialog.handleDeleteDialogOpenChange}
       />
     </>
   );

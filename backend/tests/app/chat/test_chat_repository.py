@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.context.generated_types import GeneratedContextMessageDraft
 from app.chat.enums import ChatMessageRole
@@ -125,7 +126,7 @@ async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
     }
 
 
-async def test_merge_thread_metadata_preserves_unrelated_keys_and_deep_copies(
+async def test_thread_current_pdf_helper_preserves_unrelated_metadata_and_deep_copies(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -144,14 +145,22 @@ async def test_merge_thread_metadata_preserves_unrelated_keys_and_deep_copies(
             },
             "retained": {"nested": ["original"]},
         }
-        incoming_value = {"nested": ["value"]}
+        incoming_page = {
+            "document_id": "doc-new",
+            "page_index": 2,
+            "page_number": 3,
+        }
 
-        repository.merge_thread_metadata(
+        assert not hasattr(repository, "merge_thread_metadata")
+        repository.set_thread_current_pdf_state_if_changed(
             thread,
-            values={"added": incoming_value},
-            remove_keys=("current_pdf_state",),
+            current_pdf=CurrentPdfContext(
+                name="New.pdf",
+                document_id="doc-new",
+                page=incoming_page,
+            ),
         )
-        incoming_value["nested"].append("mutated")
+        incoming_page["page_number"] = 99
         await session.commit()
 
     async with session_factory() as session:
@@ -160,8 +169,16 @@ async def test_merge_thread_metadata_preserves_unrelated_keys_and_deep_copies(
     assert persisted is not None
     assert persisted.metadata_json == {
         "context_baseline": {"schemaVersion": 1},
+        "current_pdf_state": {
+            "name": "New.pdf",
+            "document_id": "doc-new",
+            "page": {
+                "document_id": "doc-new",
+                "page_index": 2,
+                "page_number": 3,
+            },
+        },
         "retained": {"nested": ["original"]},
-        "added": {"nested": ["value"]},
     }
 
 

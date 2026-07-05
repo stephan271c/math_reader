@@ -15,7 +15,8 @@ import {
   DeleteProjectDialog,
 } from "@/sections/navigation/project-management-controls";
 import { useCreateProjectDraft } from "@/sections/navigation/use-create-project-draft";
-import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
+import { useProjectDeleteDialog } from "@/sections/navigation/use-project-delete-dialog";
+import { useProjectRenameAction } from "@/sections/navigation/use-project-rename-action";
 import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 
@@ -38,7 +39,12 @@ export function ProjectFolderSidebar() {
   );
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
-  const projectActionController = useProjectActionController({
+  const renameAction = useProjectRenameAction({
+    apiUrl,
+    projectActions,
+    projects,
+  });
+  const deleteDialog = useProjectDeleteDialog({
     apiUrl,
     projectActions,
     projects,
@@ -187,22 +193,23 @@ export function ProjectFolderSidebar() {
               expanded={expandedProjectIds.has(project.id)}
               newThreadDisabled={false}
               project={project}
-              renamePending={projectActionController.renamePending}
-              renaming={
-                projectActionController.renamingProjectId === project.id
-              }
-              renameName={projectActionController.renameName}
+              renamePending={renameAction.renamePending}
+              renaming={renameAction.renamingProjectId === project.id}
+              renameName={renameAction.renameName}
               visibleThreadCount={
                 visibleThreadCountByProject[project.id] ??
                 DEFAULT_VISIBLE_THREAD_COUNT
               }
-              onDeleteProject={projectActionController.startDelete}
+              onDeleteProject={(targetProject) => {
+                renameAction.cancelRename();
+                deleteDialog.startDelete(targetProject);
+              }}
               onNewThread={startNewThread}
-              onRenameCancel={projectActionController.cancelRename}
-              onRenameNameChange={projectActionController.setRenameName}
-              onRenameSubmit={projectActionController.submitRename}
+              onRenameCancel={renameAction.cancelRename}
+              onRenameNameChange={renameAction.setRenameName}
+              onRenameSubmit={renameAction.submitRename}
               onSelectThread={selectThread}
-              onStartRename={projectActionController.startRename}
+              onStartRename={renameAction.startRename}
               onToggleExpanded={toggleProjectExpanded}
               onVisibleThreadCountChange={setProjectVisibleThreadCount}
             />
@@ -211,10 +218,10 @@ export function ProjectFolderSidebar() {
       </div>
 
       <DeleteProjectDialog
-        deleting={projectActionController.deletePending}
-        project={projectActionController.pendingDeleteProject}
-        onConfirm={projectActionController.confirmDelete}
-        onOpenChange={projectActionController.handleDeleteDialogOpenChange}
+        deleting={deleteDialog.deletePending}
+        project={deleteDialog.pendingDeleteProject}
+        onConfirm={deleteDialog.confirmDelete}
+        onOpenChange={deleteDialog.handleDeleteDialogOpenChange}
       />
     </>
   );

@@ -150,7 +150,7 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
     ] == []
 
 
-async def test_prepare_new_run_persists_current_pdf_through_thread_metadata_merge(
+async def test_prepare_new_run_persists_current_pdf_through_explicit_thread_metadata_helper(
     monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -172,25 +172,27 @@ async def test_prepare_new_run_persists_current_pdf_through_thread_metadata_merg
         }
         await session.commit()
 
-    merge_value_keys: list[frozenset[str]] = []
-    original_merge = ChatRepository.merge_thread_metadata
+    current_pdf_updates: list[CurrentPdfContext] = []
+    original_set_current_pdf = ChatRepository.set_thread_current_pdf_state_if_changed
 
-    def track_merge(
+    def track_set_current_pdf(
         self: ChatRepository,
         thread,
         *,
-        values=None,
-        remove_keys=(),
+        current_pdf: CurrentPdfContext,
     ):
-        merge_value_keys.append(frozenset((values or {}).keys()))
-        return original_merge(
+        current_pdf_updates.append(current_pdf)
+        return original_set_current_pdf(
             self,
             thread,
-            values=values,
-            remove_keys=remove_keys,
+            current_pdf=current_pdf,
         )
 
-    monkeypatch.setattr(ChatRepository, "merge_thread_metadata", track_merge)
+    monkeypatch.setattr(
+        ChatRepository,
+        "set_thread_current_pdf_state_if_changed",
+        track_set_current_pdf,
+    )
 
     async with session_factory() as session:
         await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
@@ -202,7 +204,13 @@ async def test_prepare_new_run_persists_current_pdf_through_thread_metadata_merg
             ),
         )
 
-    assert any("current_pdf_state" in keys for keys in merge_value_keys)
+    assert current_pdf_updates == [
+        CurrentPdfContext(
+            name="paper.pdf",
+            document_id=str(document_id),
+            page=None,
+        )
+    ]
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
 
