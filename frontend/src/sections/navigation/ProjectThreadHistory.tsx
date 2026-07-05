@@ -108,7 +108,11 @@ export function ProjectThreadHistory({
 
   return (
     <>
-      <div ref={scrollContainerRef} className={className}>
+      <div
+        ref={scrollContainerRef}
+        className={className}
+        data-testid="selected-project-thread-history"
+      >
         <ThreadList
           activeThreadId={activeThreadId}
           deletingThreadId={deletingThreadId}

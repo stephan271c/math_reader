@@ -1,7 +1,14 @@
 "use client";
 
 import { Check, Loader2, X } from "lucide-react";
-import type { FormEvent, KeyboardEvent, RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  type FocusEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +24,11 @@ import { Input } from "@/components/ui/input";
 import type { ProjectRead } from "@/lib/backend-api";
 
 export type ProjectNavigationProject = Pick<ProjectRead, "id" | "name">;
+
+function normalizeProjectNameDraft(value: string): string | null {
+  const name = value.trim();
+  return name || null;
+}
 
 interface CreateProjectInlineFormProps {
   disabled: boolean;
@@ -79,6 +91,97 @@ export function CreateProjectInlineForm({
         >
           <X className="size-4" />
         </Button>
+      )}
+    </form>
+  );
+}
+
+interface RenameProjectInlineFormProps {
+  ariaLabel: string;
+  currentName: string;
+  disabled: boolean;
+  inputClassName: string;
+  name: string;
+  saving: boolean;
+  onCancel: () => void;
+  onNameChange: (name: string) => void;
+  onSubmit: () => void;
+}
+
+export function RenameProjectInlineForm({
+  ariaLabel,
+  currentName,
+  disabled,
+  inputClassName,
+  name,
+  saving,
+  onCancel,
+  onNameChange,
+  onSubmit,
+}: RenameProjectInlineFormProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const animationFrame = window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(animationFrame);
+  }, []);
+
+  const submitOrCancel = () => {
+    if (disabled) {
+      return;
+    }
+    const projectName = normalizeProjectNameDraft(name);
+    if (
+      !projectName ||
+      projectName === normalizeProjectNameDraft(currentName)
+    ) {
+      onCancel();
+      return;
+    }
+    onSubmit();
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    submitOrCancel();
+  };
+
+  const handleBlur = (event: FocusEvent<HTMLFormElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    submitOrCancel();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== "Escape") {
+      return;
+    }
+    event.preventDefault();
+    onCancel();
+  };
+
+  return (
+    <form
+      className="relative min-w-0 flex-1"
+      onBlur={handleBlur}
+      onSubmit={handleSubmit}
+    >
+      <Input
+        ref={inputRef}
+        value={name}
+        maxLength={255}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        className={inputClassName}
+        onChange={(event) => onNameChange(event.target.value)}
+        onKeyDown={handleKeyDown}
+      />
+      {saving && (
+        <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500" />
       )}
     </form>
   );

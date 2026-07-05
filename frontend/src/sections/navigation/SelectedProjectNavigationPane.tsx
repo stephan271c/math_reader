@@ -1,31 +1,23 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  type FocusEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import {
   ArrowLeft,
   FileText,
   Folder,
-  Loader2,
   MessageSquareText,
   Plus,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { ProjectDocumentsContent } from "@/sections/navigation/ProjectDocumentsContent";
 import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory";
 import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
-import { DeleteProjectDialog } from "@/sections/navigation/project-management-controls";
+import {
+  DeleteProjectDialog,
+  RenameProjectInlineForm,
+} from "@/sections/navigation/project-management-controls";
 import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
 import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
@@ -106,7 +98,6 @@ export function SelectedProjectNavigationPane({
     projects,
     resetKey: selectedProjectId,
   });
-  const renameInputRef = useRef<HTMLInputElement>(null);
   const projectTitle = selectedProject?.name ?? "Project";
   const renamingSelectedProject =
     !!selectedProject &&
@@ -114,15 +105,6 @@ export function SelectedProjectNavigationPane({
   const selectedTab: SelectedProjectHighlightedTab =
     detailState?.highlightedTab ?? null;
   const showingDocuments = detailState?.content === "documents";
-
-  useEffect(() => {
-    if (!renamingSelectedProject) return;
-    const animationFrame = window.requestAnimationFrame(() => {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
-    });
-    return () => window.cancelAnimationFrame(animationFrame);
-  }, [renamingSelectedProject]);
 
   const selectDetailTab = useCallback(
     (tab: Exclude<SelectedProjectHighlightedTab, null>) => {
@@ -156,30 +138,6 @@ export function SelectedProjectNavigationPane({
     [selectProjectThread, selectedProject],
   );
 
-  const handleRenameSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (selectedProject) {
-      projectActionController.submitRename(selectedProject);
-    }
-  };
-
-  const handleRenameBlur = (event: FocusEvent<HTMLFormElement>) => {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      return;
-    }
-    if (selectedProject) {
-      projectActionController.submitRename(selectedProject);
-    }
-  };
-
-  const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Escape") {
-      return;
-    }
-    event.preventDefault();
-    projectActionController.cancelRename();
-  };
-
   return (
     <>
       <div className="border-b border-slate-200 px-3 py-4 pr-12">
@@ -195,27 +153,19 @@ export function SelectedProjectNavigationPane({
           </Button>
           <Folder className="size-4 shrink-0 text-[#2F6868]" />
           {renamingSelectedProject && selectedProject ? (
-            <form
-              className="relative min-w-0 flex-1"
-              onBlur={handleRenameBlur}
-              onSubmit={handleRenameSubmit}
-            >
-              <Input
-                ref={renameInputRef}
-                value={projectActionController.renameName}
-                maxLength={255}
-                disabled={projectActionController.renamePending}
-                aria-label={`Rename project ${selectedProject.name}`}
-                className="h-9 rounded-lg bg-white pr-9 text-sm"
-                onChange={(event) =>
-                  projectActionController.setRenameName(event.target.value)
-                }
-                onKeyDown={handleRenameKeyDown}
-              />
-              {projectActionController.renamePending && (
-                <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500" />
-              )}
-            </form>
+            <RenameProjectInlineForm
+              ariaLabel={`Rename project ${selectedProject.name}`}
+              currentName={selectedProject.name}
+              disabled={projectActionController.renamePending}
+              inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
+              name={projectActionController.renameName}
+              saving={projectActionController.renamePending}
+              onCancel={projectActionController.cancelRename}
+              onNameChange={projectActionController.setRenameName}
+              onSubmit={() =>
+                projectActionController.submitRename(selectedProject)
+              }
+            />
           ) : (
             <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-slate-900">
               {projectTitle}

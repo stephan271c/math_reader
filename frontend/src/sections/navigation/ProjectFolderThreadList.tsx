@@ -72,6 +72,7 @@ export function ProjectFolderThreadList({
           <button
             key={thread.id}
             type="button"
+            aria-current={selected ? "page" : undefined}
             className={cn(
               "flex min-h-9 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F6868]/35",
               selected

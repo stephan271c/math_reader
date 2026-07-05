@@ -9,6 +9,7 @@ import {
   LOCAL_ONLY_DOCUMENT_ID,
   now,
   openProjectDocumentsView,
+  openSelectedProjectDetail,
   persistedProjectAWorkspace,
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
@@ -16,7 +17,7 @@ import {
   readProbeState,
   readWorkspaceState,
   reportDocumentPage,
-  selectThreadFromHistory,
+  selectThreadViaProject,
   seedWorkspaceState,
   setupWorkspacePersistenceMocks,
   THREAD_ALPHA_CREATED_ID,
@@ -224,7 +225,11 @@ test("saved thread workspace restores and switching threads reconciles open PDFs
   await setupWorkspacePersistenceMocks(page);
 
   await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
-  await selectThreadFromHistory(page, "Saved Alpha Workspace");
+  await selectThreadViaProject(
+    page,
+    "Alpha Persisted Project",
+    "Saved Alpha Workspace",
+  );
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
@@ -235,7 +240,11 @@ test("saved thread workspace restores and switching threads reconciles open PDFs
       currentPages: { [DOC_ALPHA_FIRST_ID]: 2 },
     });
 
-  await selectThreadFromHistory(page, "Empty Alpha Workspace");
+  await selectThreadViaProject(
+    page,
+    "Alpha Persisted Project",
+    "Empty Alpha Workspace",
+  );
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
@@ -252,7 +261,11 @@ test("selected thread workspace patches when PDFs are opened and closed", async 
   const log = await setupWorkspacePersistenceMocks(page);
 
   await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
-  await selectThreadFromHistory(page, "Saved Alpha Workspace");
+  await selectThreadViaProject(
+    page,
+    "Alpha Persisted Project",
+    "Saved Alpha Workspace",
+  );
 
   await expectRestoredProjectAWorkspace(page);
   await openProjectDocumentsView(page, "Alpha Persisted Project");
@@ -321,6 +334,9 @@ test("project workspace updates do not patch thread workspace without a selected
   const log = await setupWorkspacePersistenceMocks(page);
 
   await gotoAlphaProjectWithOpenDocuments(page, [DOC_ALPHA_FIRST_ID]);
+  await expect(page).not.toHaveURL(/threadId=/);
+  await openSelectedProjectDetail(page, "Alpha Persisted Project");
+  await openProjectDocumentsView(page, "Alpha Persisted Project");
 
   await expect
     .poll(() => readWorkspaceState(page), { timeout: 20000 })
@@ -334,7 +350,34 @@ test("project workspace updates do not patch thread workspace without a selected
         },
       },
     });
-  await page.waitForTimeout(600);
+
+  const navigationPanel = page.locator("aside").first();
+  await navigationPanel.getByLabel("Close Alpha First Paper").click();
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [],
+      activeDocumentId: null,
+    });
+
+  const secondCard = projectDocumentCard(page, "Alpha Second Paper");
+  await secondCard.getByRole("button", { name: "Open" }).click();
+  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible(
+    {
+      timeout: 15000,
+    },
+  );
+  await expect
+    .poll(() => readProbeState(page), { timeout: 20000 })
+    .toMatchObject({
+      projectId: PROJECT_ALPHA_ID,
+      openDocumentIds: [DOC_ALPHA_SECOND_ID],
+      activeDocumentId: DOC_ALPHA_SECOND_ID,
+      currentPages: { [DOC_ALPHA_SECOND_ID]: 1 },
+    });
+  await expect(page).not.toHaveURL(/threadId=/);
+  await page.waitForTimeout(700);
   expect(log.workspacePatchBodies).toEqual([]);
 });
 
@@ -416,7 +459,11 @@ test("thread workspace metadata that references removed documents is omitted", a
   const log = await setupWorkspacePersistenceMocks(page);
 
   await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
-  await selectThreadFromHistory(page, "Stale Alpha Workspace");
+  await selectThreadViaProject(
+    page,
+    "Alpha Persisted Project",
+    "Stale Alpha Workspace",
+  );
 
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })

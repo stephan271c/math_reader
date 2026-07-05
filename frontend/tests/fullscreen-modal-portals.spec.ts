@@ -40,6 +40,26 @@ async function expectActiveDialogInsideFullscreen(
     .toBe(true);
 }
 
+async function expectActiveMenuInsideFullscreen(page: Page) {
+  const menu = page.getByRole("menu");
+  await expect(menu).toContainText("Rename");
+  await expect(menu).toContainText("Delete");
+  await expect(menu).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const fullscreenElement = document.fullscreenElement;
+        const menuElement = document.querySelector('[role="menu"]');
+        return Boolean(
+          fullscreenElement &&
+          menuElement &&
+          fullscreenElement.contains(menuElement),
+        );
+      }),
+    )
+    .toBe(true);
+}
+
 test("fullscreen workspace keeps shared modal portals visible", async ({
   page,
 }) => {
@@ -52,7 +72,9 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
     .getByRole("button", { name: "Alpha Project", exact: true })
     .click();
   await page.getByText("First thread preview").click();
-  await expect(page.getByRole("heading", { name: "Alpha Project" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Alpha Project" }),
+  ).toBeVisible();
 
   await enterWorkspaceFullscreen(page);
 
@@ -68,6 +90,14 @@ test("fullscreen workspace keeps shared modal portals visible", async ({
   await page.getByTitle("Settings").click();
   await expectActiveDialogInsideFullscreen(page, "Configuration");
   await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+
+  await page.getByRole("button", { name: "Beta Project", exact: true }).hover();
+  await page.getByLabel("Project actions for Beta Project").click();
+  await expectActiveMenuInsideFullscreen(page);
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await expectActiveDialogInsideFullscreen(page, "Delete project?");
+  await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
 
   await page.evaluate(() =>

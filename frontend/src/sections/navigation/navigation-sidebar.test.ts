@@ -17,6 +17,7 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
+import { toast, type ToastT } from "sonner";
 
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
@@ -70,6 +71,13 @@ function documentFixture(id: string, title: string): DocumentRead {
     title,
     updated_at: now,
   };
+}
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry as ToastT;
 }
 
 interface InitialDataOptions {
@@ -219,7 +227,10 @@ function installSidebarFetchMock({
   threadsByProject: Record<string, ChatThread[]>;
   onCreateProject?: (name: string) => ProjectRead | void;
   onDeleteProject?: (projectId: string) => void;
-  onRenameProject?: (projectId: string, name: string) => void;
+  onRenameProject?: (
+    projectId: string,
+    name: string,
+  ) => ProjectRead | Response | void;
   onThreadRequest?: (url: URL) => void;
 }) {
   const originalFetch = globalThis.fetch;
@@ -247,7 +258,13 @@ function installSidebarFetchMock({
       const projectId = projectPathMatch[1];
       const body = (await request.json()) as { name?: string };
       const name = body.name ?? "";
-      onRenameProject?.(projectId, name);
+      const response = onRenameProject?.(projectId, name);
+      if (response instanceof Response) {
+        return response;
+      }
+      if (response) {
+        return Response.json(response);
+      }
       return Response.json({ id: projectId, name });
     }
     if (projectPathMatch && request.method === "DELETE") {
@@ -952,6 +969,67 @@ test("selected project header delete returns to the project list", async (t) => 
   assert.equal(latestSearchParams.get("threadId"), null);
 });
 
+test("selected project header rename targets the selected project", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
+  let latestSearchParams = new URLSearchParams({
+    apiUrl: data.apiUrl,
+    assistantId: data.assistantId,
+    projectId: "project-1",
+  });
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [threadFixture("project-1", 1)],
+      "project-2": [],
+    },
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+      const project = projects.find((item) => item.id === projectId);
+      if (project) {
+        project.name = name;
+      }
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: latestSearchParams.toString(),
+      onNewChatCommand: () => undefined,
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+
+  await user.click(await view.findByLabelText("New thread in Project 1"));
+  await view.findByLabelText("Back to projects");
+  await user.click(view.getByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  const renameInput = view.getByLabelText("Rename project Project 1");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Project 1 Renamed");
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.deepEqual(renameCalls, [
+      { projectId: "project-1", name: "Project 1 Renamed" },
+    ]);
+  });
+  assert.ok(view.getByLabelText("Back to projects"));
+  assert.ok(view.getByRole("heading", { name: "Project 1 Renamed" }));
+  assert.equal(latestSearchParams.get("projectId"), "project-1");
+  assert.equal(latestSearchParams.get("threadId"), null);
+});
+
 test("project row action menu supports keyboard navigation", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
@@ -1035,6 +1113,108 @@ test("project row action menu supports keyboard navigation", async (t) => {
       { projectId: "project-2", name: "Keyboard Renamed" },
     ]);
   });
+});
+
+test("project inline rename handles blank unchanged escape and conflict cases", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameAttempts: Array<{ name: string; projectId: string }> = [];
+  const toastCount = toast.getToasts().length;
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [threadFixture("project-1", 1)],
+      "project-2": [],
+    },
+    onRenameProject: (projectId, name) => {
+      renameAttempts.push({ projectId, name });
+      if (name === "Conflict Name") {
+        return Response.json(
+          {
+            error: {
+              code: "project_name_conflict",
+              message: "Project name already exists.",
+              request_id: "req_project_name_conflict",
+            },
+          },
+          { status: 409 },
+        );
+      }
+      const project = projects.find((item) => item.id === projectId);
+      if (project) {
+        project.name = name;
+      }
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("Project actions for Project 2"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  let renameInput = view.getByLabelText("Rename project Project 2");
+  await user.clear(renameInput);
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+  });
+  assert.deepEqual(renameAttempts, []);
+
+  await user.click(view.getByLabelText("Project actions for Project 2"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  renameInput = view.getByLabelText("Rename project Project 2");
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+  });
+  assert.deepEqual(renameAttempts, []);
+
+  await user.click(view.getByLabelText("Project actions for Project 2"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  renameInput = view.getByLabelText("Rename project Project 2");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Escaped Name");
+  await user.keyboard("[Escape]");
+
+  await waitFor(() => {
+    assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+  });
+  assert.ok(view.getByRole("button", { name: "Project 2" }));
+  assert.deepEqual(renameAttempts, []);
+
+  await user.click(view.getByLabelText("Project actions for Project 2"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  renameInput = view.getByLabelText("Rename project Project 2");
+  await user.clear(renameInput);
+  await user.type(renameInput, "Conflict Name");
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.equal(toast.getToasts().length, toastCount + 1);
+  });
+  assert.deepEqual(renameAttempts, [
+    { projectId: "project-2", name: "Conflict Name" },
+  ]);
+  assert.equal(lastToast().title, "Could not rename project");
+  assert.equal(lastToast().description, "Project name already exists.");
+  assert.ok(view.getByLabelText("Rename project Project 2"));
 });
 
 test("project row menu rename active project keeps selection and delete falls back", async (t) => {
@@ -1193,6 +1373,43 @@ test("project row menu rename and delete target a non-active project", async (t)
   assert.equal(latestSearchParams.get("projectId"), "project-1");
   assert.equal(latestSearchParams.get("threadId"), "project-1-thread-1");
   assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+});
+
+test("project action menu renders in the overlay portal container", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [],
+      "project-2": [],
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onUrlUpdate: () => undefined,
+      withOverlayPortalContainer: true,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("Project actions for Project 2"));
+
+  const portalContainer = view.getByTestId("overlay-portal-container");
+  const menu = view.getByRole("menu");
+  assert.equal(portalContainer.contains(menu), true);
 });
 
 test("project delete dialog renders in the overlay portal container", async (t) => {

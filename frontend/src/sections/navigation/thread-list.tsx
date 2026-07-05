@@ -46,6 +46,9 @@ export function ThreadList(props: ThreadListProps) {
         >
           <button
             type="button"
+            aria-current={
+              thread.id === props.activeThreadId ? "page" : undefined
+            }
             onClick={() => props.onSelectThread(thread.id)}
             className="flex min-w-0 flex-1 items-start gap-3 text-left"
           >

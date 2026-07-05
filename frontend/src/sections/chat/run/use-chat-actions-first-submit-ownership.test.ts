@@ -114,11 +114,9 @@ test("first submit streams against created thread while URL still shows no threa
     );
     assert.equal(
       queryClient
-        .getQueryData<
-          ChatThread[]
-        >(queryKeys.projectThreads(apiUrl, "project-1"))
-        ?.some((thread) => thread.id === "thread-first"),
-      true,
+        .getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, "thread-first"))
+        ?.id,
+      "thread-first",
     );
     assertThreadMessageIds(queryClient, "thread-first", ["human-first"]);
   });
@@ -777,11 +775,9 @@ test("new first submit supersedes a route-lagged first-submit stream before stop
     assert.equal(capture.snapshots.at(-1)?.isLoading, true);
     assert.equal(
       queryClient
-        .getQueryData<
-          ChatThread[]
-        >(queryKeys.projectThreads(apiUrl, "project-1"))
-        ?.some((thread) => thread.id === "thread-old"),
-      true,
+        .getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, "thread-old"))
+        ?.id,
+      "thread-old",
     );
     assertThreadMessageIds(queryClient, "thread-old", ["human-old"]);
   });

@@ -1,21 +1,14 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  type FormEvent,
-  type FocusEvent,
-  type KeyboardEvent,
-  type MouseEvent,
-} from "react";
-import { Folder, FolderOpen, Loader2, Plus } from "lucide-react";
+import type { MouseEvent } from "react";
+import { Folder, FolderOpen, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import type { ProjectRead } from "@/lib/backend-api";
 import { cn } from "@/lib/utils";
 import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
 import { ProjectFolderThreadList } from "@/sections/navigation/ProjectFolderThreadList";
+import { RenameProjectInlineForm } from "@/sections/navigation/project-management-controls";
 
 interface ProjectFolderRowProps {
   active: boolean;
@@ -67,37 +60,6 @@ export function ProjectFolderRow({
   onToggleExpanded,
   onVisibleThreadCountChange,
 }: ProjectFolderRowProps) {
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!renaming) return;
-    const animationFrame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    });
-    return () => window.cancelAnimationFrame(animationFrame);
-  }, [renaming]);
-
-  const handleRenameSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    onRenameSubmit(project);
-  };
-
-  const handleRenameBlur = (event: FocusEvent<HTMLFormElement>) => {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      return;
-    }
-    onRenameSubmit(project);
-  };
-
-  const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Escape") {
-      return;
-    }
-    event.preventDefault();
-    onRenameCancel();
-  };
-
   return (
     <div className="group">
       <div
@@ -110,25 +72,17 @@ export function ProjectFolderRow({
         )}
       >
         {renaming ? (
-          <form
-            className="relative min-w-0 flex-1"
-            onBlur={handleRenameBlur}
-            onSubmit={handleRenameSubmit}
-          >
-            <Input
-              ref={inputRef}
-              value={renameName}
-              maxLength={255}
-              disabled={renamePending}
-              aria-label={`Rename project ${project.name}`}
-              className="h-8 rounded-lg bg-white pr-9 text-sm"
-              onChange={(event) => onRenameNameChange(event.target.value)}
-              onKeyDown={handleRenameKeyDown}
-            />
-            {renamePending && (
-              <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-slate-500" />
-            )}
-          </form>
+          <RenameProjectInlineForm
+            ariaLabel={`Rename project ${project.name}`}
+            currentName={project.name}
+            disabled={renamePending}
+            inputClassName="h-8 rounded-lg bg-white pr-9 text-sm"
+            name={renameName}
+            saving={renamePending}
+            onCancel={onRenameCancel}
+            onNameChange={onRenameNameChange}
+            onSubmit={() => onRenameSubmit(project)}
+          />
         ) : (
           <button
             type="button"

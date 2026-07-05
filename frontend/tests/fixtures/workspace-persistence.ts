@@ -592,11 +592,38 @@ function threadButton(page: Page, preview: string) {
     .locator("xpath=ancestor::button[1]");
 }
 
-async function backToProjectFolders(page: Page) {
+export async function openProjectFolderList(page: Page) {
   const backButton = page.getByLabel("Back to projects");
   if ((await backButton.count()) > 0 && (await backButton.isVisible())) {
     await backButton.click();
   }
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+}
+
+export async function openSelectedProjectDetail(
+  page: Page,
+  projectName: string,
+) {
+  if (
+    await page
+      .getByRole("heading", { name: projectName })
+      .isVisible()
+      .catch(() => false)
+  ) {
+    return;
+  }
+
+  await openProjectFolderList(page);
+  const projectButton = page.getByRole("button", {
+    exact: true,
+    name: projectName,
+  });
+  await expect(projectButton).toBeVisible();
+  await projectButton.hover();
+  const newThreadButton = page.getByLabel(`New thread in ${projectName}`);
+  await expect(newThreadButton).toBeEnabled();
+  await newThreadButton.click();
+  await expect(page.getByRole("heading", { name: projectName })).toBeVisible();
 }
 
 export async function openProjectDocumentsView(
@@ -612,18 +639,22 @@ export async function openProjectDocumentsView(
   await expect(page.getByRole("button", { name: "Upload PDF" })).toBeVisible();
 }
 
-export async function selectThreadFromHistory(page: Page, preview: string) {
+export async function selectThreadFromVisibleHistory(
+  page: Page,
+  preview: string,
+) {
   const button = threadButton(page, preview);
-  if (!(await button.isVisible().catch(() => false))) {
-    await backToProjectFolders(page);
-    const projectButton = page.getByRole("button", {
-      exact: true,
-      name: "Alpha Persisted Project",
-    });
-    await projectButton.click();
-  }
   await expect(button).toBeVisible({ timeout: 15000 });
   await button.click();
+}
+
+export async function selectThreadViaProject(
+  page: Page,
+  projectName: string,
+  preview: string,
+) {
+  await openSelectedProjectDetail(page, projectName);
+  await selectThreadFromVisibleHistory(page, preview);
 }
 
 export async function openDocumentFromProjects(page: Page, title: string) {
