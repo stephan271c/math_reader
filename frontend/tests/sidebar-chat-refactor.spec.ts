@@ -23,6 +23,18 @@ async function expectRightPanelIsChat(page: Page) {
   ).toBeVisible();
 }
 
+async function effectiveOpacity(locator: ReturnType<Page["locator"]>) {
+  return locator.evaluate((element) => {
+    let opacity = 1;
+    let current: Element | null = element;
+    while (current) {
+      opacity *= Number.parseFloat(getComputedStyle(current).opacity || "1");
+      current = current.parentElement;
+    }
+    return opacity;
+  });
+}
+
 test("sidebar composition workflows use the mocked backend correctly", async ({
   page,
 }) => {
@@ -105,7 +117,26 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
   await expect(alphaProject).toHaveAttribute("aria-expanded", "false");
   await expect(newThreadButton).toBeEnabled();
   await expect(projectActionsButton).toBeEnabled();
+  await page.mouse.move(1240, 720);
+  await expect.poll(() => effectiveOpacity(newThreadButton)).toBeLessThan(0.05);
+  await expect
+    .poll(() => effectiveOpacity(projectActionsButton))
+    .toBeLessThan(0.05);
   await expect(page.getByText("First thread preview")).toBeHidden();
+
+  await alphaProject.hover();
+  await expect.poll(() => effectiveOpacity(newThreadButton)).toBeGreaterThan(0.9);
+  await expect
+    .poll(() => effectiveOpacity(projectActionsButton))
+    .toBeGreaterThan(0.9);
+
+  await page.mouse.move(1240, 720);
+  await alphaProject.focus();
+  await expect.poll(() => effectiveOpacity(newThreadButton)).toBeGreaterThan(0.9);
+  await page.keyboard.press("Tab");
+  await expect(newThreadButton).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(projectActionsButton).toBeFocused();
 
   await projectActionsButton.focus();
   await page.keyboard.press("ArrowDown");

@@ -414,6 +414,22 @@ function DeferredPdfDocumentRouteSyncProbe({
   return null;
 }
 
+function NavigationCommandProbe({
+  onSelectProjectThread,
+}: {
+  onSelectProjectThread: (
+    selectProjectThread: (projectId: string, threadId: string) => Promise<void>,
+  ) => void;
+}) {
+  const navigation = useWorkspaceNavigation();
+
+  useEffect(() => {
+    onSelectProjectThread(navigation.selectProjectThread);
+  }, [navigation.selectProjectThread, onSelectProjectThread]);
+
+  return null;
+}
+
 test("workspace scope exposes project, document, and selected-thread load state", async (t) => {
   const data = initialData();
   const queryClient = createQueryClient(data);
@@ -547,6 +563,122 @@ test("stale PDF document sync cannot write document route after project/thread n
   assert.equal(latestParams.get("projectId"), "project-2");
   assert.equal(latestParams.get("threadId"), "thread-2");
   assert.equal(latestParams.get("documentIds"), null);
+});
+
+test("user thread selection and selected-thread repair never publish partial project/thread routes", async (t) => {
+  const userSelectionUpdates: string[] = [];
+  const repairUpdates: string[] = [];
+  const assertEveryUpdateMatchesProjectThread = (
+    queryStrings: string[],
+    {
+      projectId,
+      threadId,
+    }: {
+      projectId: string;
+      threadId: string;
+    },
+  ) => {
+    assert.ok(queryStrings.length > 0);
+    for (const queryString of queryStrings) {
+      const params = new URLSearchParams(queryString);
+      assert.equal(params.get("projectId"), projectId);
+      assert.equal(params.get("threadId"), threadId);
+    }
+  };
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-user"
+    ) {
+      return Response.json(threadFixture("thread-user", "project-2"));
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-repair"
+    ) {
+      return Response.json(threadFixture("thread-repair", "project-2"));
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/projects/project-2/documents"
+    ) {
+      return Response.json([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  const userSelectionQueryClient = createQueryClient(initialData());
+  let selectProjectThread:
+    | ((projectId: string, threadId: string) => Promise<void>)
+    | null = null;
+  const userSelectionView = render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          userSelectionUpdates.push(event.queryString);
+        },
+        queryClient: userSelectionQueryClient,
+      },
+      createElement(NavigationCommandProbe, {
+        onSelectProjectThread: (nextSelectProjectThread) => {
+          selectProjectThread = nextSelectProjectThread;
+        },
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.ok(selectProjectThread);
+  });
+  const runSelectProjectThread = selectProjectThread;
+  assert.ok(runSelectProjectThread);
+  await act(async () => {
+    await runSelectProjectThread("project-2", "thread-user");
+  });
+  await waitFor(() => {
+    assertEveryUpdateMatchesProjectThread(userSelectionUpdates, {
+      projectId: "project-2",
+      threadId: "thread-user",
+    });
+  });
+  userSelectionView.unmount();
+
+  const repairQueryClient = createQueryClient(initialData());
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "thread-repair",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          repairUpdates.push(event.queryString);
+        },
+        queryClient: repairQueryClient,
+      },
+      createElement(ScopeProbe, {
+        onSnapshot: () => undefined,
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    assertEveryUpdateMatchesProjectThread(repairUpdates, {
+      projectId: "project-2",
+      threadId: "thread-repair",
+    });
+  });
 });
 
 test("cached selected-thread data waits for authoritative fetch before route normalization", async (t) => {

@@ -282,6 +282,7 @@ test("first submit persists captured workspace before navigating to the new thre
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const createThread = createDeferred<Response>();
+  const workspacePatch = createDeferred<Response>();
   const listKey = queryKeys.projectThreads(apiUrl, "project-1");
   const infiniteKey = queryKeys.projectThreadsInfinite(
     apiUrl,
@@ -308,6 +309,11 @@ test("first submit persists captured workspace before navigating to the new thre
     openDocumentIds: ["backend-doc"],
     pageByDocumentId: { "backend-doc": 2 },
   };
+  let currentSearchParams = new URLSearchParams({
+    apiUrl,
+    assistantId: "assistant-1",
+    projectId: "project-1",
+  });
   let runtimeControls: RuntimeControls | null = null;
 
   installFetchMock(t, async (request) => {
@@ -325,10 +331,7 @@ test("first submit persists captured workspace before navigating to the new thre
     ) {
       const body = await request.clone().json();
       workspacePatchBodies.push(body);
-      return Response.json({
-        ...body,
-        schemaVersion: 1,
-      });
+      return workspacePatch.promise;
     }
     if (
       request.method === "POST" &&
@@ -357,6 +360,9 @@ test("first submit persists captured workspace before navigating to the new thre
     }).toString(),
     onRuntimeControls: (controls) => {
       runtimeControls = controls;
+    },
+    onUrlUpdate: (event) => {
+      currentSearchParams = new URLSearchParams(event.searchParams);
     },
     queryClient,
   });
@@ -393,6 +399,23 @@ test("first submit persists captured workspace before navigating to the new thre
         pageByDocumentId: { "backend-doc": 2 },
       },
     ]);
+  });
+  assert.equal(currentSearchParams.get("threadId"), null);
+
+  await act(async () => {
+    workspacePatch.resolve(
+      Response.json({
+        activeDocumentId: "backend-doc",
+        openDocumentIds: ["backend-doc"],
+        pageByDocumentId: { "backend-doc": 2 },
+        schemaVersion: 1,
+      }),
+    );
+    await workspacePatch.promise;
+  });
+
+  await waitFor(() => {
+    assert.equal(currentSearchParams.get("threadId"), "thread-first");
   });
   assert.deepEqual(
     queryClient.getQueryData<ChatThread>(

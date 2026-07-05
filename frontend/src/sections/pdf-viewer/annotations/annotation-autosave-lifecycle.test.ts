@@ -83,3 +83,28 @@ test("autosave lifecycle makes stale or cancelled attempts retryable", () => {
   assert.equal(state.phase, "retryable-dirty");
   assert.equal(annotationAutosaveShouldSchedule(state), true);
 });
+
+test("autosave lifecycle ignores invalid starts and stale completions", () => {
+  const firstAttempt = autosaveAttempt("backend-doc-1");
+  const staleAttempt = autosaveAttempt("backend-doc-2");
+  let state = cleanAnnotationAutosaveDocumentState();
+
+  const cleanState = state;
+  state = startAnnotationAutosaveAttempt(state, firstAttempt);
+  assert.equal(state, cleanState);
+  assert.equal(annotationAutosaveAttemptIsCurrent(state, firstAttempt), false);
+
+  state = markAnnotationAutosaveDirty(state);
+  state = startAnnotationAutosaveAttempt(state, firstAttempt);
+  assert.equal(annotationAutosaveAttemptIsCurrent(state, firstAttempt), true);
+
+  const savingState = state;
+  state = completeAnnotationAutosaveAttempt(state, staleAttempt, {
+    canceledOrStale: false,
+    savedCurrentAttempt: true,
+  });
+
+  assert.equal(state, savingState);
+  assert.equal(annotationAutosaveIsSaving(state), true);
+  assert.equal(annotationAutosaveAttemptIsCurrent(state, firstAttempt), true);
+});

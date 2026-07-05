@@ -136,3 +136,58 @@ test("selection lifecycle gives a superseding request the only current owner pat
     true,
   );
 });
+
+test("selection lifecycle requires the active owner token and controller before publishing", () => {
+  const identity = documentIdentity("viewer-doc-1", "backend-doc-1");
+  let lifecycle = createSelectionResolutionLifecycle();
+  const started = startSelectionResolutionRequest(lifecycle, {
+    apiUrl: "http://api.test",
+    controller: new AbortController(),
+    identity,
+  });
+  lifecycle = started.lifecycle;
+
+  const forgedSameIdDifferentController = {
+    ...started.request,
+    controller: new AbortController(),
+  };
+  const forgedSameControllerDifferentId = {
+    ...started.request,
+    requestId: started.request.requestId + 1,
+  };
+
+  assert.equal(
+    selectionResolutionRequestIsCurrent(
+      lifecycle,
+      forgedSameIdDifferentController,
+      {
+        isSelectionDocumentOpen: () => true,
+        latestApiUrl: "http://api.test",
+      },
+    ),
+    false,
+  );
+  assert.equal(
+    selectionResolutionRequestIsCurrent(
+      lifecycle,
+      forgedSameControllerDifferentId,
+      {
+        isSelectionDocumentOpen: () => true,
+        latestApiUrl: "http://api.test",
+      },
+    ),
+    false,
+  );
+
+  lifecycle = releaseSelectionResolutionRequest(
+    lifecycle,
+    forgedSameIdDifferentController,
+  );
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, started.request, {
+      isSelectionDocumentOpen: () => true,
+      latestApiUrl: "http://api.test",
+    }),
+    true,
+  );
+});

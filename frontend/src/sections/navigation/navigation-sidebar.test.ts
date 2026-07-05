@@ -1019,6 +1019,59 @@ test("selected project header rename targets the selected project", async (t) =>
   assert.equal(latestSearchParams.get("threadId"), null);
 });
 
+test("selected project header rename no-op closes without mutating", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects, threads: undefined });
+  const renameCalls: Array<{ name: string; projectId: string }> = [];
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": [threadFixture("project-1", 1)],
+      "project-2": [],
+    },
+    onRenameProject: (projectId, name) => {
+      renameCalls.push({ projectId, name });
+      const project = projects.find((item) => item.id === projectId);
+      if (project) {
+        project.name = name;
+      }
+    },
+  });
+  t.after(restoreFetch);
+
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: new URLSearchParams({
+        apiUrl: data.apiUrl,
+        assistantId: data.assistantId,
+        projectId: "project-1",
+      }).toString(),
+      onNewChatCommand: () => undefined,
+      onUrlUpdate: () => undefined,
+    }),
+  );
+
+  await user.click(await view.findByLabelText("New thread in Project 1"));
+  await view.findByLabelText("Back to projects");
+  await user.click(view.getByLabelText("Project actions for Project 1"));
+  await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  const renameInput = view.getByLabelText("Rename project Project 1");
+  await user.keyboard("[Enter]");
+
+  await waitFor(() => {
+    assert.equal(view.queryByLabelText("Rename project Project 1"), null);
+  });
+  assert.deepEqual(renameCalls, []);
+  assert.ok(view.getByRole("heading", { name: "Project 1" }));
+  assert.equal(renameInput.isConnected, false);
+});
+
 test("project row action menu supports keyboard navigation", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
