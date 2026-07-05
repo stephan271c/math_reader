@@ -1,9 +1,8 @@
 "use client";
 
-import { createContext, use, type ReactNode } from "react";
+import { createContext, use, useMemo, type ReactNode } from "react";
 
 import type { PdfViewerDocumentFacadeValue } from "./pdf-viewer-document-context";
-import { usePdfViewerDocumentController } from "./pdf-viewer-document-controller";
 import { usePdfAdapterDocument } from "./adapter/pdf-viewer-adapter-context";
 
 const PdfViewerDocumentFacadeContext = createContext<
@@ -16,10 +15,34 @@ export function PdfViewerDocumentFacadeRuntime({
   children: ReactNode;
 }) {
   const pdfAdapter = usePdfAdapterDocument();
-  const documentFacade = usePdfViewerDocumentController({
-    actions: pdfAdapter.actions,
-    state: pdfAdapter.state,
-  });
+  const viewerState = useMemo(
+    () => ({
+      activeDocumentId: pdfAdapter.state.activeViewerDocumentId,
+      documents: pdfAdapter.state.openDocuments,
+      openDocumentIds: pdfAdapter.state.openViewerDocumentIds,
+    }),
+    [pdfAdapter.state],
+  );
+  const documentFacade = useMemo<PdfViewerDocumentFacadeValue>(
+    () => ({
+      activateDocument: pdfAdapter.actions.activateDocument,
+      closeDocument: pdfAdapter.actions.closeDocument,
+      currentPageByDocument: pdfAdapter.state.pageByViewerDocumentId,
+      isDocumentOpen: pdfAdapter.actions.isDocumentOpen,
+      isReady: pdfAdapter.state.isReady,
+      openDocument: pdfAdapter.actions.openDocument,
+      viewerState,
+    }),
+    [
+      pdfAdapter.actions.activateDocument,
+      pdfAdapter.actions.closeDocument,
+      pdfAdapter.actions.isDocumentOpen,
+      pdfAdapter.actions.openDocument,
+      pdfAdapter.state.isReady,
+      pdfAdapter.state.pageByViewerDocumentId,
+      viewerState,
+    ],
+  );
 
   return (
     <PdfViewerDocumentFacadeContext.Provider value={documentFacade}>

@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import { usePdfViewerWorkspaceController } from "./use-pdf-viewer-workspace-controller";
+import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
 export function PdfViewerWorkspaceRuntime() {
   const {
@@ -28,7 +28,7 @@ export function PdfViewerWorkspaceRuntime() {
     },
     [setDocumentIds],
   );
-  usePdfViewerWorkspaceController({
+  usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
     closeDocument: documentFacade.closeDocument,

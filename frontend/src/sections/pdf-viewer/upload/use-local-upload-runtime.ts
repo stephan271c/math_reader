@@ -1,8 +1,12 @@
+import { useMemo } from "react";
+
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import type { ProjectRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
-import { useLocalUploadActions } from "./use-local-upload-actions";
-import { useLocalUploadAdapter } from "./use-local-upload-adapter";
+import {
+  useLocalUploadActions,
+  type LocalUploadAdapterPort,
+} from "./use-local-upload-actions";
 import {
   useLocalUploadDraftCleanup,
   useLocalUploadDrafts,
@@ -87,10 +91,19 @@ export function useLocalUploadActionsRuntime({
     ensureProjectByName,
     projectId,
   });
-  const localUploadAdapter = useLocalUploadAdapter({
-    getViewerState,
-    openLocalBuffer,
-  });
+  const localUploadAdapter = useMemo<LocalUploadAdapterPort>(
+    () => ({
+      hasPreview: (viewerDocumentId) =>
+        getViewerState().openDocumentIds.includes(viewerDocumentId),
+      openPreview: ({ file, fileName, tempId }) =>
+        openLocalBuffer({
+          file,
+          fileName,
+          tempId,
+        }).then(() => undefined),
+    }),
+    [getViewerState, openLocalBuffer],
+  );
   const { openLocalDocument, retryUpload } = useLocalUploadActions({
     adapter: localUploadAdapter,
     apiUrl,

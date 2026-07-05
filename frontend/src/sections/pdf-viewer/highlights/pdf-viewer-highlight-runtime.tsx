@@ -1,18 +1,35 @@
 "use client";
 
-import { createContext, use, useMemo, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfAdapterHighlight } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
-import { PdfViewerHighlightProvider } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { usePdfViewerHighlightController } from "./use-pdf-viewer-highlight-controller";
+import {
+  PdfViewerHighlightProvider,
+  type PdfViewerHighlightContextValue,
+} from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { ensureBackendDocumentOpen as ensureBackendDocumentOpenById } from "./ensure-backend-document-open";
+import { useDocumentHighlightActions } from "./use-document-highlight-actions";
+import { useTransientHighlights } from "./use-transient-highlights";
 
-type PdfViewerHighlightRuntimeValue = ReturnType<
-  typeof usePdfViewerHighlightController
->;
+type TransientHighlights = ReturnType<typeof useTransientHighlights>;
+
+type PdfViewerHighlightRuntimeValue = {
+  clearDocumentHighlights: TransientHighlights["clearDocumentHighlights"];
+  facade: PdfViewerHighlightContextValue;
+  highlightOpenDocumentRegions: TransientHighlights["highlightOpenDocumentRegions"];
+  withTransientHighlightsSuspended: TransientHighlights["withTransientHighlightsSuspended"];
+};
 
 const PdfViewerHighlightRuntimeContext = createContext<
   PdfViewerHighlightRuntimeValue | undefined
@@ -32,14 +49,46 @@ export function PdfViewerHighlightRuntime({
     () => projectDocumentsQuery.data ?? [],
     [projectDocumentsQuery.data],
   );
-  const highlightController = usePdfViewerHighlightController({
-    citationHighlightPort: pdfAdapter.citationHighlightPort,
-    openBackendDocument: pdfAdapter.openBackendDocument,
-    projectDocuments,
-    transientAnnotationPort: pdfAdapter.transientAnnotationPort,
+  const projectDocumentsRef = useLatestRef(projectDocuments);
+  const transientHighlights = useTransientHighlights({
+    annotationPort: pdfAdapter.transientAnnotationPort,
     viewerIdentity,
     viewerState: documentFacade.viewerState,
   });
+  const ensureBackendDocumentOpen = useCallback(
+    (backendDocumentId: string) =>
+      ensureBackendDocumentOpenById({
+        backendDocumentId,
+        isBackendDocumentOpen: viewerIdentity.isBackendDocumentOpen,
+        openBackendDocument: pdfAdapter.openBackendDocument,
+        projectDocuments: projectDocumentsRef.current,
+      }),
+    [pdfAdapter.openBackendDocument, projectDocumentsRef, viewerIdentity],
+  );
+  const { highlightBackendDocumentRegions } = useDocumentHighlightActions({
+    adapter: pdfAdapter.citationHighlightPort,
+    ensureBackendDocumentOpen,
+    replaceDocumentHighlights: transientHighlights.replaceDocumentHighlights,
+    viewerIdentity,
+  });
+  const facade = useMemo<PdfViewerHighlightContextValue>(
+    () => ({
+      clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
+      highlightBackendDocumentRegions,
+    }),
+    [
+      highlightBackendDocumentRegions,
+      transientHighlights.clearDocumentHighlights,
+    ],
+  );
+  const highlightController: PdfViewerHighlightRuntimeValue = {
+    clearDocumentHighlights: transientHighlights.clearDocumentHighlights,
+    facade,
+    highlightOpenDocumentRegions:
+      transientHighlights.highlightOpenDocumentRegions,
+    withTransientHighlightsSuspended:
+      transientHighlights.withTransientHighlightsSuspended,
+  };
 
   return (
     <PdfViewerHighlightRuntimeContext.Provider value={highlightController}>

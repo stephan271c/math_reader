@@ -12,6 +12,24 @@ import type {
 } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
+import {
+  annotationAutosaveAttempt,
+  annotationAutosaveAttemptIsCurrent,
+  annotationAutosaveCanStart,
+  annotationAutosaveDebounceTimer,
+  annotationAutosaveDocumentIsTracked,
+  annotationAutosaveIsSaving,
+  annotationAutosaveShouldSchedule,
+  cleanAnnotationAutosaveDocumentState,
+  clearAnnotationAutosaveDebounce,
+  completeAnnotationAutosaveAttempt,
+  consumeAnnotationAutosaveDebounce,
+  markAnnotationAutosaveDebouncing,
+  markAnnotationAutosaveDirty,
+  startAnnotationAutosaveAttempt,
+  type AnnotationAutosaveAttempt,
+  type AnnotationAutosaveDocumentState,
+} from "./annotation-autosave-lifecycle";
 
 const ANNOTATION_AUTOSAVE_DELAY_MS = 900;
 
@@ -22,12 +40,6 @@ interface UseAnnotationAutosaveOptions {
   viewerState: ViewerState;
   withTransientHighlightsSuspended: WithTransientHighlightsSuspended;
 }
-
-type AutosaveAttempt = {
-  apiUrl: string;
-  backendDocumentId: string;
-  controller: AbortController;
-};
 
 type SaveAnnotatedPdfMutationVariables = {
   apiUrl: string;
@@ -104,49 +116,84 @@ export function useAnnotationAutosave({
       }),
     retry: false,
   });
-  const debounceTimersRef = useRef<Map<string, number>>(new Map());
-  const dirtyDocumentIdsRef = useRef<Set<string>>(new Set());
-  const inFlightAttemptsRef = useRef<Map<string, AutosaveAttempt>>(new Map());
+  const autosaveStateByDocumentRef = useRef<
+    Map<string, AnnotationAutosaveDocumentState>
+  >(new Map());
   const apiUrlRef = useRef(apiUrl);
   const runAutosaveRef = useRef<(viewerDocumentId: string) => void>(
     () => undefined,
   );
   apiUrlRef.current = apiUrl;
 
-  const clearDebounceTimer = useCallback((viewerDocumentId: string) => {
-    const timer = debounceTimersRef.current.get(viewerDocumentId);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      debounceTimersRef.current.delete(viewerDocumentId);
-    }
-  }, []);
+  const documentAutosaveState = useCallback(
+    (viewerDocumentId: string): AnnotationAutosaveDocumentState =>
+      autosaveStateByDocumentRef.current.get(viewerDocumentId) ??
+      cleanAnnotationAutosaveDocumentState(),
+    [],
+  );
+
+  const commitDocumentAutosaveState = useCallback(
+    (
+      viewerDocumentId: string,
+      state: AnnotationAutosaveDocumentState,
+    ) => {
+      if (!annotationAutosaveDocumentIsTracked(state)) {
+        autosaveStateByDocumentRef.current.delete(viewerDocumentId);
+        return;
+      }
+      autosaveStateByDocumentRef.current.set(viewerDocumentId, state);
+    },
+    [],
+  );
+
+  const clearDebounceTimer = useCallback(
+    (viewerDocumentId: string) => {
+      const state = documentAutosaveState(viewerDocumentId);
+      const timer = annotationAutosaveDebounceTimer(state);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        commitDocumentAutosaveState(
+          viewerDocumentId,
+          clearAnnotationAutosaveDebounce(state),
+        );
+      }
+    },
+    [commitDocumentAutosaveState, documentAutosaveState],
+  );
 
   const abortInFlightSave = useCallback((viewerDocumentId: string) => {
-    inFlightAttemptsRef.current.get(viewerDocumentId)?.controller.abort();
-  }, []);
+    annotationAutosaveAttempt(
+      documentAutosaveState(viewerDocumentId),
+    )?.controller.abort();
+  }, [documentAutosaveState]);
 
-  const scheduleAutosave = useCallback((viewerDocumentId: string) => {
-    if (
-      !dirtyDocumentIdsRef.current.has(viewerDocumentId) ||
-      inFlightAttemptsRef.current.has(viewerDocumentId) ||
-      debounceTimersRef.current.has(viewerDocumentId)
-    ) {
-      return;
-    }
+  const scheduleAutosave = useCallback(
+    (viewerDocumentId: string) => {
+      const state = documentAutosaveState(viewerDocumentId);
+      if (!annotationAutosaveShouldSchedule(state)) {
+        return;
+      }
 
-    const timer = window.setTimeout(() => {
-      debounceTimersRef.current.delete(viewerDocumentId);
-      runAutosaveRef.current(viewerDocumentId);
-    }, ANNOTATION_AUTOSAVE_DELAY_MS);
-    debounceTimersRef.current.set(viewerDocumentId, timer);
-  }, []);
+      const timer = window.setTimeout(() => {
+        commitDocumentAutosaveState(
+          viewerDocumentId,
+          consumeAnnotationAutosaveDebounce(
+            documentAutosaveState(viewerDocumentId),
+          ),
+        );
+        runAutosaveRef.current(viewerDocumentId);
+      }, ANNOTATION_AUTOSAVE_DELAY_MS);
+      commitDocumentAutosaveState(
+        viewerDocumentId,
+        markAnnotationAutosaveDebouncing(state, timer),
+      );
+    },
+    [commitDocumentAutosaveState, documentAutosaveState],
+  );
 
   const runAutosave = useCallback(
     async (viewerDocumentId: string) => {
-      if (
-        inFlightAttemptsRef.current.has(viewerDocumentId) ||
-        !dirtyDocumentIdsRef.current.has(viewerDocumentId)
-      ) {
+      if (!annotationAutosaveCanStart(documentAutosaveState(viewerDocumentId))) {
         return;
       }
       const autosaveHandle = annotationAutosavePort.getAutosaveHandle();
@@ -160,13 +207,16 @@ export function useAnnotationAutosave({
         return;
       }
 
-      const attempt: AutosaveAttempt = {
+      const attempt: AnnotationAutosaveAttempt = {
         apiUrl: apiUrlRef.current,
         backendDocumentId,
         controller: new AbortController(),
       };
       const isCurrent = () =>
-        inFlightAttemptsRef.current.get(viewerDocumentId) === attempt &&
+        annotationAutosaveAttemptIsCurrent(
+          documentAutosaveState(viewerDocumentId),
+          attempt,
+        ) &&
         apiUrlRef.current === attempt.apiUrl &&
         viewerIdentity.viewerDocumentMatchesBackendDocumentId(
           viewerDocumentId,
@@ -175,8 +225,14 @@ export function useAnnotationAutosave({
 
       clearDebounceTimer(viewerDocumentId);
       abortInFlightSave(viewerDocumentId);
-      inFlightAttemptsRef.current.set(viewerDocumentId, attempt);
-      dirtyDocumentIdsRef.current.delete(viewerDocumentId);
+      const savingState = startAnnotationAutosaveAttempt(
+        documentAutosaveState(viewerDocumentId),
+        attempt,
+      );
+      if (!annotationAutosaveAttemptIsCurrent(savingState, attempt)) {
+        return;
+      }
+      commitDocumentAutosaveState(viewerDocumentId, savingState);
 
       let savedCurrentAttempt = false;
       let canceledOrStale = false;
@@ -202,6 +258,7 @@ export function useAnnotationAutosave({
             });
 
             if (!isCurrent()) {
+              canceledOrStale = true;
               return;
             }
 
@@ -224,22 +281,26 @@ export function useAnnotationAutosave({
         logApiError("Failed to save document annotations", error);
         toast.error("Annotation save failed", { description: message });
       } finally {
-        const sameAttempt =
-          inFlightAttemptsRef.current.get(viewerDocumentId) === attempt;
-        if (!sameAttempt) {
+        const currentState = documentAutosaveState(viewerDocumentId);
+        if (!annotationAutosaveAttemptIsCurrent(currentState, attempt)) {
           return;
         }
 
-        inFlightAttemptsRef.current.delete(viewerDocumentId);
-        if (!savedCurrentAttempt && canceledOrStale) {
-          dirtyDocumentIdsRef.current.add(viewerDocumentId);
-        }
+        const nextState = completeAnnotationAutosaveAttempt(
+          currentState,
+          attempt,
+          {
+            canceledOrStale,
+            savedCurrentAttempt,
+          },
+        );
+        commitDocumentAutosaveState(viewerDocumentId, nextState);
 
         const hasCurrentBackendDocumentId = Boolean(
           viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId),
         );
         if (
-          dirtyDocumentIdsRef.current.has(viewerDocumentId) &&
+          annotationAutosaveShouldSchedule(nextState) &&
           hasCurrentBackendDocumentId
         ) {
           scheduleAutosave(viewerDocumentId);
@@ -250,6 +311,8 @@ export function useAnnotationAutosave({
       abortInFlightSave,
       annotationAutosavePort,
       clearDebounceTimer,
+      commitDocumentAutosaveState,
+      documentAutosaveState,
       scheduleAutosave,
       saveAnnotatedPdfMutation,
       viewerIdentity,
@@ -262,33 +325,34 @@ export function useAnnotationAutosave({
   };
 
   const clearAutosaveTimers = useCallback(() => {
-    for (const viewerDocumentId of debounceTimersRef.current.keys()) {
-      clearDebounceTimer(viewerDocumentId);
+    for (const state of autosaveStateByDocumentRef.current.values()) {
+      const timer = annotationAutosaveDebounceTimer(state);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      annotationAutosaveAttempt(state)?.controller.abort();
     }
-    for (const attempt of inFlightAttemptsRef.current.values()) {
-      attempt.controller.abort();
-    }
-    dirtyDocumentIdsRef.current.clear();
-    inFlightAttemptsRef.current.clear();
-  }, [clearDebounceTimer]);
+    autosaveStateByDocumentRef.current.clear();
+  }, []);
 
   const clearAnnotationAutosaveState = useCallback(
     (documentId: string) => {
-      abortInFlightSave(documentId);
-      clearDebounceTimer(documentId);
-      dirtyDocumentIdsRef.current.delete(documentId);
-      inFlightAttemptsRef.current.delete(documentId);
+      const state = documentAutosaveState(documentId);
+      const timer = annotationAutosaveDebounceTimer(state);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      annotationAutosaveAttempt(state)?.controller.abort();
+      autosaveStateByDocumentRef.current.delete(documentId);
     },
-    [abortInFlightSave, clearDebounceTimer],
+    [documentAutosaveState],
   );
 
   useEffect(() => {
     const openDocumentIds = new Set(viewerState.openDocumentIds);
-    const trackedDocumentIds = new Set([
-      ...dirtyDocumentIdsRef.current,
-      ...debounceTimersRef.current.keys(),
-      ...inFlightAttemptsRef.current.keys(),
-    ]);
+    const trackedDocumentIds = new Set(
+      autosaveStateByDocumentRef.current.keys(),
+    );
     for (const viewerDocumentId of trackedDocumentIds) {
       if (!openDocumentIds.has(viewerDocumentId)) {
         clearAnnotationAutosaveState(viewerDocumentId);
@@ -301,14 +365,26 @@ export function useAnnotationAutosave({
   const markDocumentAnnotationsDirty = useCallback(
     (viewerDocumentId: string) => {
       if (!annotationAutosavePort.getAutosaveHandle()) return;
-      dirtyDocumentIdsRef.current.add(viewerDocumentId);
-      clearDebounceTimer(viewerDocumentId);
-      if (inFlightAttemptsRef.current.has(viewerDocumentId)) {
+      const currentState = documentAutosaveState(viewerDocumentId);
+      const timer = annotationAutosaveDebounceTimer(currentState);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      const dirtyState = markAnnotationAutosaveDirty(
+        clearAnnotationAutosaveDebounce(currentState),
+      );
+      commitDocumentAutosaveState(viewerDocumentId, dirtyState);
+      if (annotationAutosaveIsSaving(dirtyState)) {
         return;
       }
       scheduleAutosave(viewerDocumentId);
     },
-    [annotationAutosavePort, clearDebounceTimer, scheduleAutosave],
+    [
+      annotationAutosavePort,
+      commitDocumentAutosaveState,
+      documentAutosaveState,
+      scheduleAutosave,
+    ],
   );
 
   const handleAnnotationEvent = useCallback(
@@ -328,7 +404,14 @@ export function useAnnotationAutosave({
     const currentBackendDocumentIdFor = (viewerDocumentId: string) =>
       viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
 
-    for (const [viewerDocumentId, attempt] of inFlightAttemptsRef.current) {
+    for (const [
+      viewerDocumentId,
+      state,
+    ] of autosaveStateByDocumentRef.current) {
+      const attempt = annotationAutosaveAttempt(state);
+      if (!attempt) {
+        continue;
+      }
       const currentBackendDocumentId =
         currentBackendDocumentIdFor(viewerDocumentId);
       if (
@@ -339,14 +422,16 @@ export function useAnnotationAutosave({
       }
     }
 
-    for (const viewerDocumentId of dirtyDocumentIdsRef.current) {
+    for (const [
+      viewerDocumentId,
+      state,
+    ] of autosaveStateByDocumentRef.current) {
       const currentBackendDocumentId =
         viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
 
       if (
         !currentBackendDocumentId ||
-        inFlightAttemptsRef.current.has(viewerDocumentId) ||
-        debounceTimersRef.current.has(viewerDocumentId)
+        !annotationAutosaveShouldSchedule(state)
       ) {
         continue;
       }

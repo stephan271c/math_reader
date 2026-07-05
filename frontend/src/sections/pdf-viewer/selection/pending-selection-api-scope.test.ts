@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   createElement,
-  useCallback,
   useEffect,
   useMemo,
   type Dispatch,
@@ -32,7 +31,7 @@ import {
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { SelectionProvider, useSelection } from "@/providers/selection";
-import { usePdfViewerSelectionController } from "./use-pdf-viewer-selection-controller";
+import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
 
 const API_URL_A = "http://api-a.test";
 const API_URL_B = "http://api-b.test";
@@ -137,10 +136,9 @@ function RouteBackedPdfViewerStateProvider({
   );
 }
 
-function PdfViewerSelectionControllerBridge() {
-  const searchParams = useSearchParams();
-  const apiUrl = searchParams.get("apiUrl") ?? "";
+function PendingSelectionCleanupBridge() {
   const { viewerState } = usePdfViewerDocument();
+  const { clearPendingSelection, pendingSelection } = useSelection();
   const viewerIdentity = useMemo(
     () =>
       createViewerIdentityTestResolver({
@@ -148,17 +146,10 @@ function PdfViewerSelectionControllerBridge() {
       }),
     [viewerState],
   );
-  const getViewerDocuments = useCallback(
-    () => viewerState.documents,
-    [viewerState.documents],
-  );
 
-  usePdfViewerSelectionController({
-    apiUrl,
-    clearDocumentHighlights: () => true,
-    getViewerDocuments,
-    highlightOpenDocumentRegions: () => true,
-    registerSelectionHandler: () => () => undefined,
+  usePendingSelectionDocumentCleanup({
+    clearPendingSelection,
+    pendingSelection,
     viewerIdentity,
     viewerState,
   });
@@ -211,7 +202,7 @@ function ApiScopeProbe({
   return createElement(
     "div",
     { hidden: true },
-    createElement(PdfViewerSelectionControllerBridge),
+    createElement(PendingSelectionCleanupBridge),
     createElement(SelectionProbe, { onPendingSelection, onSetter }),
     createElement(ViewerStateProbe, { onViewerState }),
   );

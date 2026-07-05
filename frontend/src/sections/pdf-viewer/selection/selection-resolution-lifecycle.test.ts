@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { SelectionDocumentIdentity } from "@/lib/selection-document-identity";
+import {
+  activeSelectionResolutionMatchesIdentity,
+  cancelSelectionResolutionRequest,
+  createSelectionResolutionLifecycle,
+  releaseSelectionResolutionRequest,
+  selectionResolutionRequestIsCurrent,
+  startSelectionResolutionRequest,
+  transitionSelectionResolutionPhase,
+} from "./selection-resolution-lifecycle";
+
+function documentIdentity(
+  viewerDocumentId: string,
+  backendDocumentId: string | null,
+): SelectionDocumentIdentity {
+  return {
+    backendDocumentId,
+    viewerDocumentId,
+  };
+}
+
+test("selection lifecycle keeps currentness tied to the active request owner", () => {
+  const identity = documentIdentity("viewer-doc-1", "backend-doc-1");
+  const controller = new AbortController();
+  let lifecycle = createSelectionResolutionLifecycle();
+  const started = startSelectionResolutionRequest(lifecycle, {
+    apiUrl: "http://api.test",
+    controller,
+    identity,
+  });
+  lifecycle = started.lifecycle;
+
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, started.request, {
+      isSelectionDocumentOpen: () => true,
+      latestApiUrl: "http://api.test",
+    }),
+    true,
+  );
+  lifecycle = transitionSelectionResolutionPhase(
+    lifecycle,
+    started.request,
+    "resolving-backend",
+  );
+  assert.equal(
+    activeSelectionResolutionMatchesIdentity(lifecycle, identity),
+    true,
+  );
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, started.request, {
+      isSelectionDocumentOpen: () => false,
+      latestApiUrl: "http://api.test",
+    }),
+    false,
+  );
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, started.request, {
+      isSelectionDocumentOpen: () => true,
+      latestApiUrl: "http://api.changed",
+    }),
+    false,
+  );
+});
+
+test("selection lifecycle ignores stale release and cancel requests", () => {
+  const firstIdentity = documentIdentity("viewer-doc-1", "backend-doc-1");
+  const secondIdentity = documentIdentity("viewer-doc-2", "backend-doc-2");
+  let lifecycle = createSelectionResolutionLifecycle();
+  const first = startSelectionResolutionRequest(lifecycle, {
+    apiUrl: "http://api.test",
+    controller: new AbortController(),
+    identity: firstIdentity,
+  });
+  lifecycle = first.lifecycle;
+  const second = startSelectionResolutionRequest(lifecycle, {
+    apiUrl: "http://api.test",
+    controller: new AbortController(),
+    identity: secondIdentity,
+  });
+  lifecycle = second.lifecycle;
+
+  lifecycle = releaseSelectionResolutionRequest(lifecycle, first.request);
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, second.request, {
+      isSelectionDocumentOpen: () => true,
+      latestApiUrl: "http://api.test",
+    }),
+    true,
+  );
+
+  lifecycle = cancelSelectionResolutionRequest(lifecycle, first.request);
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, second.request, {
+      isSelectionDocumentOpen: () => true,
+      latestApiUrl: "http://api.test",
+    }),
+    true,
+  );
+
+  lifecycle = cancelSelectionResolutionRequest(lifecycle, second.request);
+  assert.equal(
+    selectionResolutionRequestIsCurrent(lifecycle, second.request, {
+      isSelectionDocumentOpen: () => true,
+      latestApiUrl: "http://api.test",
+    }),
+    false,
+  );
+});
