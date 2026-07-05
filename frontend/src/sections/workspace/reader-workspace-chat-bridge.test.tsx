@@ -27,6 +27,7 @@ import {
 } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { WorkspaceRuntime } from "@/views/WorkspacePage/WorkspaceRuntime";
 import { ReaderWorkspaceContent } from "@/sections/workspace/reader-workspace";
+import { WorkspaceNavigationChatBoundary } from "@/sections/workspace/workspace-navigation-chat-boundary";
 import {
   apiUrl,
   createQueryClient,
@@ -122,13 +123,16 @@ test("workspace owns New Chat routing while chat reset stays route-neutral", asy
     <ChatPanelHarness
       initialSearchParams={initialSearchParams}
       queryClient={queryClient}
+      withWorkspaceNavigationProvider={false}
     >
-      <RouteThreadProbe
-        onRouteThreadId={(threadId) => committedRouteThreadIds.push(threadId)}
-      />
-      <ReaderWorkspaceContent
-        center={<div data-testid="pdf-center">PDF center</div>}
-      />
+      <WorkspaceNavigationChatBoundary>
+        <RouteThreadProbe
+          onRouteThreadId={(threadId) => committedRouteThreadIds.push(threadId)}
+        />
+        <ReaderWorkspaceContent
+          center={<div data-testid="pdf-center">PDF center</div>}
+        />
+      </WorkspaceNavigationChatBoundary>
     </ChatPanelHarness>,
   );
 
@@ -200,11 +204,14 @@ test("cross-project PDF anchor navigation writes project and thread atomically",
         projectId: "project-1",
       }).toString()}
       queryClient={queryClient}
+      withWorkspaceNavigationProvider={false}
     >
-      <RouteStateProbe
-        onRouteState={(routeState) => routeStates.push(routeState)}
-      />
-      <ReaderWorkspaceContent center={<ThreadIdOnlyNavigationButton />} />
+      <WorkspaceNavigationChatBoundary>
+        <RouteStateProbe
+          onRouteState={(routeState) => routeStates.push(routeState)}
+        />
+        <ReaderWorkspaceContent center={<ThreadIdOnlyNavigationButton />} />
+      </WorkspaceNavigationChatBoundary>
     </ChatPanelHarness>,
   );
 
@@ -296,12 +303,15 @@ test("no-thread workspace capture uses active project documents", async (t) => {
     <ChatPanelHarness
       initialSearchParams={initialSearchParams}
       queryClient={queryClient}
+      withWorkspaceNavigationProvider={false}
     >
-      <PdfViewerDocumentProvider value={pdfViewerDocument}>
-        <ReaderWorkspaceContent
-          center={<div data-testid="pdf-center">PDF center</div>}
-        />
-      </PdfViewerDocumentProvider>
+      <WorkspaceNavigationChatBoundary>
+        <PdfViewerDocumentProvider value={pdfViewerDocument}>
+          <ReaderWorkspaceContent
+            center={<div data-testid="pdf-center">PDF center</div>}
+          />
+        </PdfViewerDocumentProvider>
+      </WorkspaceNavigationChatBoundary>
     </ChatPanelHarness>,
   );
 
@@ -387,12 +397,15 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
     <ChatPanelHarness
       initialSearchParams={initialSearchParams}
       queryClient={queryClient}
+      withWorkspaceNavigationProvider={false}
     >
-      <PdfViewerDocumentProvider value={pdfViewerDocument}>
-        <ReaderWorkspaceContent
-          center={<div data-testid="pdf-center">PDF center</div>}
-        />
-      </PdfViewerDocumentProvider>
+      <WorkspaceNavigationChatBoundary>
+        <PdfViewerDocumentProvider value={pdfViewerDocument}>
+          <ReaderWorkspaceContent
+            center={<div data-testid="pdf-center">PDF center</div>}
+          />
+        </PdfViewerDocumentProvider>
+      </WorkspaceNavigationChatBoundary>
     </ChatPanelHarness>,
   );
 

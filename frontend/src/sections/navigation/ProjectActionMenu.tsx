@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import type { MouseEvent } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
 interface ProjectActionMenuProps {
   disabled?: boolean;
   projectName: string;
+  onBeginProjectAction?: () => void;
   onDelete: () => void;
   onRename: () => void;
 }
@@ -22,6 +23,7 @@ interface ProjectActionMenuProps {
 export function ProjectActionMenu({
   disabled,
   projectName,
+  onBeginProjectAction,
   onDelete,
   onRename,
 }: ProjectActionMenuProps) {
@@ -36,13 +38,24 @@ export function ProjectActionMenu({
     action();
   };
 
+  const handleTriggerPointerDown = (event: PointerEvent) => {
+    stopRowClick(event);
+    onBeginProjectAction?.();
+  };
+
+  const handleTriggerKeyDown = (event: KeyboardEvent) => {
+    if (
+      event.key === "ArrowDown" ||
+      event.key === "Enter" ||
+      event.key === " "
+    ) {
+      onBeginProjectAction?.();
+    }
+  };
+
   return (
     <DropdownMenu modal={false}>
-      <div
-        data-project-action-menu
-        onClick={stopRowClick}
-        onMouseDown={stopRowClick}
-      >
+      <div onClick={stopRowClick} onMouseDown={stopRowClick}>
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
@@ -51,6 +64,8 @@ export function ProjectActionMenu({
             className="size-8 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
             aria-label={`Project actions for ${projectName}`}
             disabled={disabled}
+            onKeyDown={handleTriggerKeyDown}
+            onPointerDown={handleTriggerPointerDown}
           >
             <MoreHorizontal className="size-4" />
           </Button>
@@ -60,7 +75,6 @@ export function ProjectActionMenu({
         align="end"
         collisionPadding={8}
         loop
-        data-project-action-menu
         onClick={stopRowClick}
         onCloseAutoFocus={(event) => {
           if (!preventCloseAutoFocusRef.current) {

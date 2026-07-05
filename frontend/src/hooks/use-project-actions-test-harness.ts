@@ -18,7 +18,11 @@ import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
+import {
+  ChatRunRegistryProvider,
+  useChatRunRegistry,
+  type ChatRunRegistry,
+} from "@/sections/chat/run/active-chat-run";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useProjectActions, type ProjectActions } from "./use-project-actions";
 
@@ -83,17 +87,24 @@ function initialWorkspaceData({
 
 function ProjectActionsProbe({
   onControls,
+  onRunRegistry,
   onRouteState,
 }: {
   onControls: (controls: ProjectActions) => void;
+  onRunRegistry: (registry: ChatRunRegistry) => void;
   onRouteState: (routeState: ReturnType<typeof useWorkspaceRouteState>) => void;
 }) {
   const actions = useProjectActions();
+  const runRegistry = useChatRunRegistry();
   const routeState = useWorkspaceRouteState();
 
   useEffect(() => {
     onControls(actions);
   }, [actions, onControls]);
+
+  useEffect(() => {
+    onRunRegistry(runRegistry);
+  }, [onRunRegistry, runRegistry]);
 
   useEffect(() => {
     onRouteState(routeState);
@@ -125,6 +136,7 @@ export function renderProjectActionsHarness(
     initialWorkspaceData(initialProps),
   );
   let controls: ProjectActions | null = null;
+  let runRegistry: ChatRunRegistry | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
 
@@ -172,6 +184,9 @@ export function renderProjectActionsHarness(
                   onControls: (nextControls) => {
                     controls = nextControls;
                   },
+                  onRunRegistry: (nextRegistry) => {
+                    runRegistry = nextRegistry;
+                  },
                   onRouteState: (routeState) => {
                     latestRouteState = routeState;
                   },
@@ -198,6 +213,10 @@ export function renderProjectActionsHarness(
     get routeState() {
       assert.ok(latestRouteState);
       return latestRouteState;
+    },
+    get runRegistry() {
+      assert.ok(runRegistry);
+      return runRegistry;
     },
     rerenderActions: (props: ProjectActionHarnessProps) => {
       seedInitialWorkspaceQueryData(queryClient, initialWorkspaceData(props));

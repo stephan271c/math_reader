@@ -84,6 +84,7 @@ export function SelectedProjectNavigationPane({
     onBack();
   }, [onBack]);
   const {
+    beginProjectAction,
     deleteDialog,
     renameAction,
     requestDelete,
@@ -181,6 +182,7 @@ export function SelectedProjectNavigationPane({
               <ProjectActionMenu
                 disabled={renameAction.renamePending}
                 projectName={selectedProject.name}
+                onBeginProjectAction={beginProjectAction}
                 onDelete={() => requestDelete(selectedProject)}
                 onRename={() => renameAction.startRename(selectedProject)}
               />

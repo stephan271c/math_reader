@@ -38,7 +38,7 @@ export interface ProjectMutations {
 interface UseProjectMutationsOptions {
   activeProjectId: string;
   apiUrl: string;
-  retireRunsForProject?: (scope: { apiUrl: string; projectId: string }) => void;
+  retireRunsForProject: (scope: { apiUrl: string; projectId: string }) => void;
 }
 
 export function normalizeProjectName(name: string): string {
@@ -226,6 +226,10 @@ export function useProjectMutations({
     async (targetProjectId: string): Promise<ProjectRead[] | undefined> => {
       const requestApiUrl = apiUrl;
       const projectsKey = queryKeys.projects(requestApiUrl);
+      retireRunsForProject({
+        apiUrl: requestApiUrl,
+        projectId: targetProjectId,
+      });
       await deleteProjectMutation.mutateAsync({
         apiUrl: requestApiUrl,
         projectId: targetProjectId,
@@ -245,10 +249,6 @@ export function useProjectMutations({
         queryKey: projectsKey,
       });
       try {
-        retireRunsForProject?.({
-          apiUrl: requestApiUrl,
-          projectId: targetProjectId,
-        });
         removeDeletedProjectFromCache(queryClient, {
           apiUrl: requestApiUrl,
           projectId: targetProjectId,

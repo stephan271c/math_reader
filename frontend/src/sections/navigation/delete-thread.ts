@@ -38,6 +38,8 @@ export async function deleteThreadWithCache({
     throw new Error("No thread is selected.");
   }
 
+  retireRunsForThread(request);
+
   try {
     await deleteThread(request.apiUrl, request.projectId, request.threadId);
   } catch (error) {
@@ -50,7 +52,6 @@ export async function deleteThreadWithCache({
   }
 
   try {
-    retireRunsForThread(request);
     removeDeletedThreadFromCache(queryClient, request);
     await invalidateProjectThreads(queryClient, scope);
   } catch {

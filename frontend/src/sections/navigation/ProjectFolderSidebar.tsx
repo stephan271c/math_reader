@@ -39,6 +39,7 @@ export function ProjectFolderSidebar() {
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
   const {
+    beginProjectAction,
     deleteDialog,
     renameAction,
     requestDelete,
@@ -199,6 +200,7 @@ export function ProjectFolderSidebar() {
                 DEFAULT_VISIBLE_THREAD_COUNT
               }
               onDeleteProject={requestDelete}
+              onBeginProjectAction={beginProjectAction}
               onNewThread={startNewThread}
               onRenameCancel={renameAction.cancelRename}
               onRenameNameChange={renameAction.setRenameName}

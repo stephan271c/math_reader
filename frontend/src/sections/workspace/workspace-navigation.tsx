@@ -19,6 +19,7 @@ import {
   type WorkspaceRouteValues,
 } from "@/hooks/use-workspace-route-state";
 import { isApiErrorCode } from "@/lib/api-errors";
+import type { ProjectRead } from "@/lib/backend-api";
 import { getChatThreadForApi } from "@/lib/chat-api";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
@@ -38,9 +39,16 @@ export type SelectedProjectDetailState = {
 export type NavigationSidebarView = "projects" | "project-detail";
 
 type WorkspaceNavigationContextValue = {
+  afterProjectSelected: (
+    project: ProjectRead,
+    intent: ProjectSelectionIntent,
+  ) => Promise<void>;
   prepareProjectDeleteFallbackForCurrentWorkspace: (input: {
     deletedProjectId: string;
   }) => (input: { fallbackProjectId: string | null }) => Promise<void>;
+  prepareProjectSelectionIntent: (
+    input: ProjectSelectionIntentInput,
+  ) => ProjectSelectionIntent;
   clearThreadForCurrentProject: () => Promise<void>;
   clearThreadForDeletedThread: (input: {
     projectId: string;
@@ -53,9 +61,6 @@ type WorkspaceNavigationContextValue = {
   }) => Promise<void>;
   openProjectDocuments: (projectId: string) => void;
   selectProject: (projectId: string) => Promise<void>;
-  prepareSelectProjectForCurrentWorkspace: () => (
-    projectId: string,
-  ) => Promise<void>;
   selectProjectThread: (projectId: string, threadId: string) => Promise<void>;
   selectThreadById: (threadId: string) => void;
   setSelectedDocumentIds: (input: {
@@ -82,6 +87,20 @@ type VisibleProjectScope = {
 export type VisibleWorkspaceScope = VisibleProjectScope & {
   threadId: string | null;
 };
+type ProjectSelectionRequestScope = VisibleProjectScope;
+export type ProjectSelectionIntent =
+  | { type: "none" }
+  | {
+      requestApiUrl: string;
+      requestScope: ProjectSelectionRequestScope;
+      type: "select-created-project" | "select-ensured-project";
+    };
+export type ProjectSelectionIntentInput =
+  | { type: "none" }
+  | {
+      requestApiUrl: string;
+      type: "select-created-project" | "select-ensured-project";
+    };
 
 const WorkspaceNavigationContext = createContext<
   WorkspaceNavigationContextValue | undefined
@@ -225,13 +244,35 @@ export function WorkspaceNavigationProvider({
     [writeProjectRoute],
   );
 
-  const prepareSelectProjectForCurrentWorkspace = useCallback(() => {
-    const requestScope = {
-      apiUrl: visibleRouteRef.current.apiUrl,
-      projectId: visibleRouteRef.current.projectId,
-    };
+  const prepareProjectSelectionIntent = useCallback(
+    (input: ProjectSelectionIntentInput): ProjectSelectionIntent => {
+      if (input.type === "none") {
+        return { type: "none" };
+      }
 
-    return async (nextProjectId: string): Promise<void> => {
+      return {
+        requestApiUrl: input.requestApiUrl,
+        requestScope: {
+          apiUrl: visibleRouteRef.current.apiUrl,
+          projectId: visibleRouteRef.current.projectId,
+        },
+        type: input.type,
+      };
+    },
+    [visibleRouteRef],
+  );
+
+  const afterProjectSelected = useCallback(
+    async (project: ProjectRead, intent: ProjectSelectionIntent) => {
+      if (intent.type === "none") {
+        return;
+      }
+
+      const { requestApiUrl, requestScope } = intent;
+      if (requestApiUrl !== requestScope.apiUrl) {
+        return;
+      }
+
       const visibleRoute = visibleRouteRef.current;
       if (
         visibleRoute.apiUrl !== requestScope.apiUrl ||
@@ -250,15 +291,16 @@ export function WorkspaceNavigationProvider({
             latestVisibleRoute.projectId === requestScope.projectId
           );
         },
-        nextWorkspaceProjectId: nextProjectId || null,
+        nextWorkspaceProjectId: project.id || null,
         routeState: {
           documentIds: null,
-          projectId: nextProjectId || null,
+          projectId: project.id || null,
           threadId: null,
         },
       });
-    };
-  }, [visibleRouteRef, writeProjectRoute]);
+    },
+    [visibleRouteRef, writeProjectRoute],
+  );
 
   const prepareProjectDeleteFallbackForCurrentWorkspace = useCallback(
     ({ deletedProjectId }: { deletedProjectId: string }) => {
@@ -730,13 +772,14 @@ export function WorkspaceNavigationProvider({
 
   const value = useMemo<WorkspaceNavigationContextValue>(
     () => ({
+      afterProjectSelected,
       clearThreadForCurrentProject,
       clearThreadForDeletedThread,
       detailState,
       normalizeActiveProjectRoute,
       openProjectDocuments,
       prepareProjectDeleteFallbackForCurrentWorkspace,
-      prepareSelectProjectForCurrentWorkspace,
+      prepareProjectSelectionIntent,
       returnToProjectList,
       selectProject,
       selectProjectThread,
@@ -748,13 +791,14 @@ export function WorkspaceNavigationProvider({
       startNewThreadInProject,
     }),
     [
+      afterProjectSelected,
       clearThreadForCurrentProject,
       clearThreadForDeletedThread,
       detailState,
       normalizeActiveProjectRoute,
       openProjectDocuments,
       prepareProjectDeleteFallbackForCurrentWorkspace,
-      prepareSelectProjectForCurrentWorkspace,
+      prepareProjectSelectionIntent,
       returnToProjectList,
       selectProject,
       selectProjectThread,

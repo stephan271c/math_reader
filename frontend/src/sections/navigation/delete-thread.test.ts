@@ -49,7 +49,7 @@ function anchorFixture(id: string, threadId: string): DocumentChatAnchorRead {
   };
 }
 
-test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async () => {
+test("deleteThreadWithCache deletes with captured scope and removes from that cache key", async (t) => {
   const queryClient = new QueryClient();
   const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
   const singleThreadKey = queryKeys.chatThread(
@@ -72,6 +72,7 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   );
   const otherThread = threadFixture("thread-other", "project-2");
   const deleteCalls: Array<[string, string, string]> = [];
+  const operations: string[] = [];
   const retiredScopes: DeleteThreadRequest[] = [];
   let clearedThreadId = false;
 
@@ -88,18 +89,30 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
   queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
   queryClient.setQueryData(otherThreadMessagesKey, [{ id: "message-keep" }]);
   queryClient.setQueryData(otherApiMessagesKey, [{ id: "message-other-api" }]);
+  const removeQueries = queryClient.removeQueries.bind(queryClient);
+  t.mock.method(
+    queryClient,
+    "removeQueries",
+    (filters: Parameters<typeof removeQueries>[0]) => {
+      operations.push("remove");
+      return removeQueries(filters);
+    },
+  );
 
   await deleteThreadWithCache({
     clearThreadId: () => {
+      operations.push("clear");
       clearedThreadId = true;
     },
     deleteThread: async (apiUrl, projectId, threadId) => {
+      operations.push("delete");
       deleteCalls.push([apiUrl, projectId, threadId]);
     },
     getCurrentThreadId: () => request.threadId,
     queryClient,
     request,
     retireRunsForThread: (scope) => {
+      operations.push("retire");
       retiredScopes.push(scope);
     },
   });
@@ -108,6 +121,10 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
     [request.apiUrl, request.projectId, request.threadId],
   ]);
   assert.deepEqual(retiredScopes, [request]);
+  assert.equal(operations[0], "retire");
+  assert.ok(operations.indexOf("retire") < operations.indexOf("delete"));
+  assert.ok(operations.indexOf("delete") < operations.indexOf("remove"));
+  assert.ok(operations.indexOf("remove") < operations.indexOf("clear"));
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
   assert.equal(queryClient.getQueryData(singleThreadKey), undefined);
   assert.deepEqual(queryClient.getQueryData(otherKey), [otherThread]);
@@ -122,6 +139,64 @@ test("deleteThreadWithCache deletes with captured scope and removes from that ca
     { id: "message-other-api" },
   ]);
   assert.equal(clearedThreadId, true);
+});
+
+test("deleteThreadWithCache fails before backend and cache cleanup when run retirement fails", async (t) => {
+  const queryClient = new QueryClient();
+  const key = queryKeys.projectThreads(request.apiUrl, request.projectId);
+  const messagesKey = queryKeys.threadMessages(
+    request.apiUrl,
+    request.threadId,
+  );
+  const retirementError = new Error("retirement failed");
+  const deleteCalls: Array<[string, string, string]> = [];
+  const invalidations: unknown[] = [];
+  const removals: unknown[] = [];
+  let clearedThreadId = false;
+
+  queryClient.setQueryData(key, [
+    threadFixture("thread-1"),
+    threadFixture("thread-2"),
+  ]);
+  queryClient.setQueryData(messagesKey, [{ id: "message-remove" }]);
+  t.mock.method(queryClient, "invalidateQueries", (filters: unknown) => {
+    invalidations.push(filters);
+    return Promise.resolve();
+  });
+  t.mock.method(queryClient, "removeQueries", (filters: unknown) => {
+    removals.push(filters);
+  });
+
+  await assert.rejects(
+    () =>
+      deleteThreadWithCache({
+        clearThreadId: () => {
+          clearedThreadId = true;
+        },
+        deleteThread: async (apiUrl, projectId, threadId) => {
+          deleteCalls.push([apiUrl, projectId, threadId]);
+        },
+        getCurrentThreadId: () => request.threadId,
+        queryClient,
+        request,
+        retireRunsForThread: () => {
+          throw retirementError;
+        },
+      }),
+    (error) => error === retirementError,
+  );
+
+  assert.deepEqual(deleteCalls, []);
+  assert.deepEqual(invalidations, []);
+  assert.deepEqual(removals, []);
+  assert.equal(clearedThreadId, false);
+  assert.deepEqual(queryClient.getQueryData(key), [
+    threadFixture("thread-1"),
+    threadFixture("thread-2"),
+  ]);
+  assert.deepEqual(queryClient.getQueryData(messagesKey), [
+    { id: "message-remove" },
+  ]);
 });
 
 test("deleteThreadWithCache invalidates only captured key on error", async (t) => {

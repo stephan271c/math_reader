@@ -8,10 +8,6 @@ import { toast } from "sonner";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  retireChatRunsForProject,
-  retireChatRunsForThread,
-} from "@/sections/chat/run/chat-run-retirement";
-import {
   apiUrl,
   assistantMessage,
   createDeferred,
@@ -26,6 +22,7 @@ import {
   requireRuntimeControls,
   runContext,
   threadFixture,
+  type RunRetirementControls,
   type RuntimeControls,
   type RuntimeSnapshot,
 } from "./use-chat-actions-test-utils";
@@ -414,6 +411,7 @@ for (const retirement of ["thread", "project"] as const) {
       const toastCount = toast.getToasts().length;
       const snapshots: RuntimeSnapshot[] = [];
       let anchorRequests = 0;
+      let runRegistry: RunRetirementControls | null = null;
       let runtimeControls: RuntimeControls | null = null;
       const context: ChatRunContext = {
         ...runContext("project-1"),
@@ -462,10 +460,16 @@ for (const retirement of ["thread", "project"] as const) {
         onRuntimeSnapshot: (snapshot) => {
           snapshots.push(snapshot);
         },
+        onRunRegistry: (controls) => {
+          runRegistry = controls;
+        },
         queryClient,
       });
 
-      await waitFor(() => assert.ok(runtimeControls));
+      await waitFor(() => {
+        assert.ok(runRegistry);
+        assert.ok(runtimeControls);
+      });
 
       await act(async () => {
         runtimeControls?.submit(
@@ -481,13 +485,13 @@ for (const retirement of ["thread", "project"] as const) {
 
       await act(async () => {
         if (retirement === "thread") {
-          retireChatRunsForThread({
+          runRegistry?.retireRunsForThread({
             apiUrl,
             projectId: "project-1",
             threadId: "thread-1",
           });
         } else {
-          retireChatRunsForProject({
+          runRegistry?.retireRunsForProject({
             apiUrl,
             projectId: "project-1",
           });

@@ -8,7 +8,6 @@ import { toast } from "sonner";
 import type { Message } from "@/lib/chat-types";
 import { removeDeletedThreadFromCache } from "@/lib/destructive-query-cache";
 import { queryKeys } from "@/lib/query-keys";
-import { retireChatRunsForThread } from "@/sections/chat/run/chat-run-retirement";
 import {
   apiUrl,
   assistantMessage,
@@ -23,6 +22,7 @@ import {
   renderRuntime,
   runContext,
   threadFixture,
+  type RunRetirementControls,
   type RouteControls,
   type RuntimeControls,
   type RuntimeSnapshot,
@@ -457,6 +457,7 @@ test("deleted thread retirement prevents late stream chunks from recreating mess
     humanMessage("human-old", "old prompt"),
   ]);
   const streamResponse = createDeferred<Response>();
+  let runRegistry: RunRetirementControls | null = null;
   let runtimeControls: RuntimeControls | null = null;
   let streamSignal: AbortSignal | null = null;
 
@@ -487,10 +488,16 @@ test("deleted thread retirement prevents late stream chunks from recreating mess
     onRuntimeControls: (controls) => {
       runtimeControls = controls;
     },
+    onRunRegistry: (controls) => {
+      runRegistry = controls;
+    },
     queryClient,
   });
 
-  await waitFor(() => assert.ok(runtimeControls));
+  await waitFor(() => {
+    assert.ok(runRegistry);
+    assert.ok(runtimeControls);
+  });
 
   await act(async () => {
     runtimeControls?.submit(
@@ -502,7 +509,7 @@ test("deleted thread retirement prevents late stream chunks from recreating mess
   await waitFor(() => assert.ok(streamSignal));
 
   await act(async () => {
-    retireChatRunsForThread({
+    runRegistry?.retireRunsForThread({
       apiUrl,
       projectId: "project-1",
       threadId: "thread-1",

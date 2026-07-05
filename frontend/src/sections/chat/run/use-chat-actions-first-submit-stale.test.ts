@@ -1,6 +1,6 @@
 import "@/test/dom-test-setup";
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { flushSync } from "react-dom";
 import { act, waitFor } from "@testing-library/react";
@@ -73,6 +73,33 @@ function assertLateCreatedThreadSeeded({
   assert.deepEqual(streamRequests, [
     "/api/v1/chat/threads/thread-stale/runs/stream",
   ]);
+}
+
+function captureConsoleErrors(t: TestContext): unknown[][] {
+  const originalConsoleError = console.error;
+  const consoleErrors: unknown[][] = [];
+
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  console.error = (...args: unknown[]) => {
+    consoleErrors.push(args);
+  };
+
+  return consoleErrors;
+}
+
+async function assertWorkspacePatchFailureLoggedOnce(
+  consoleErrors: unknown[][],
+): Promise<void> {
+  await waitFor(() => {
+    assert.equal(
+      consoleErrors.filter(
+        (args) => args[0] === "Failed to persist initial thread workspace",
+      ).length,
+      1,
+    );
+  });
 }
 
 test("first submit does not expose a thread resolved after project switch", async (t) => {
@@ -816,6 +843,7 @@ test("first submit route cleanup releases captured workspace owner before select
 });
 
 test("route-lagged first submits keep server-refetched workspace state per thread", async (t) => {
+  const consoleErrors = captureConsoleErrors(t);
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const oldStream = createDeferred<Response>();
@@ -985,6 +1013,7 @@ test("route-lagged first submits keep server-refetched workspace state per threa
       oldCapturedWorkspaceState,
     );
   });
+  await assertWorkspacePatchFailureLoggedOnce(consoleErrors);
 
   await act(async () => {
     runtimeControls?.startNewChat();

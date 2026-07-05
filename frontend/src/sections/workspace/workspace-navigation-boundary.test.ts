@@ -31,6 +31,12 @@ const CHAT_PANEL_SOURCE_PATH = join(
   process.cwd(),
   "src/sections/chat/chat-panel.tsx",
 );
+const PROJECT_ACTIONS_SOURCE_PATH = join(
+  process.cwd(),
+  "src/hooks/use-project-actions.ts",
+);
+const FORBIDDEN_PROJECT_ACTION_DOM_MARKERS = ["data-project-action-menu"];
+const FORBIDDEN_NAVIGATION_BOUNDARY_MODE_FLAGS = ["provideNavigationBoundary"];
 
 function sourceFiles(root: string): string[] {
   return readdirSync(root).flatMap((entry) => {
@@ -116,4 +122,56 @@ test("chat panel does not publish draft reset commands into navigation", () => {
     ),
     false,
   );
+});
+
+test("project actions do not own route api currentness", () => {
+  const source = readFileSync(PROJECT_ACTIONS_SOURCE_PATH, "utf8");
+
+  assert.equal(
+    source.includes("prepareSelectProjectForCurrentWorkspace"),
+    false,
+  );
+  assert.equal(source.includes("requestApiUrl === apiUrl"), false);
+});
+
+test("workspace navigation composition has no provider ownership mode flag", () => {
+  const srcRoot = join(process.cwd(), "src");
+  const violations = sourceFiles(srcRoot).flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+    const forbiddenNames = FORBIDDEN_NAVIGATION_BOUNDARY_MODE_FLAGS.filter(
+      (name) => source.includes(name),
+    );
+    if (forbiddenNames.length === 0) {
+      return [];
+    }
+
+    return [
+      `${relative(srcRoot, file).split(sep).join("/")}: ${forbiddenNames.join(
+        ", ",
+      )}`,
+    ];
+  });
+
+  assert.deepEqual(violations, []);
+});
+
+test("rename form and project action menu do not share DOM marker policy", () => {
+  const srcRoot = join(process.cwd(), "src");
+  const violations = sourceFiles(srcRoot).flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+    const forbiddenNames = FORBIDDEN_PROJECT_ACTION_DOM_MARKERS.filter((name) =>
+      source.includes(name),
+    );
+    if (forbiddenNames.length === 0) {
+      return [];
+    }
+
+    return [
+      `${relative(srcRoot, file).split(sep).join("/")}: ${forbiddenNames.join(
+        ", ",
+      )}`,
+    ];
+  });
+
+  assert.deepEqual(violations, []);
 });

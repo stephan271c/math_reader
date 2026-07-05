@@ -21,6 +21,7 @@ interface ProjectFolderRowProps {
   renaming: boolean;
   renameName: string;
   visibleThreadCount: number;
+  onBeginProjectAction: () => void;
   onDeleteProject: (project: ProjectRead) => void;
   onNewThread: (project: ProjectRead) => void;
   onRenameCancel: () => void;
@@ -50,6 +51,7 @@ export function ProjectFolderRow({
   renaming,
   renameName,
   visibleThreadCount,
+  onBeginProjectAction,
   onDeleteProject,
   onNewThread,
   onRenameCancel,
@@ -118,6 +120,7 @@ export function ProjectFolderRow({
             <ProjectActionMenu
               disabled={renamePending}
               projectName={project.name}
+              onBeginProjectAction={onBeginProjectAction}
               onDelete={() => onDeleteProject(project)}
               onRename={() => onStartRename(project)}
             />

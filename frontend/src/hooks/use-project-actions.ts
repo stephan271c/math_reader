@@ -61,18 +61,18 @@ export function useProjectActions(): ProjectActions {
       options?: CreateProjectOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectCreatedProject =
-        options?.select &&
-        !options.preserveNoThreadDraft &&
-        requestApiUrl === apiUrl
-          ? navigation.prepareSelectProjectForCurrentWorkspace()
-          : null;
+      const selectionIntent = navigation.prepareProjectSelectionIntent(
+        options?.select && !options.preserveNoThreadDraft
+          ? {
+              requestApiUrl,
+              type: "select-created-project",
+            }
+          : { type: "none" },
+      );
       const project = await mutations.createProject(name, {
         apiUrl: requestApiUrl,
       });
-      if (selectCreatedProject) {
-        await selectCreatedProject(project.id);
-      }
+      await navigation.afterProjectSelected(project, selectionIntent);
       return project;
     },
     [apiUrl, mutations, navigation],
@@ -84,16 +84,18 @@ export function useProjectActions(): ProjectActions {
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectEnsuredProject =
-        options?.select && requestApiUrl === apiUrl
-          ? navigation.prepareSelectProjectForCurrentWorkspace()
-          : null;
+      const selectionIntent = navigation.prepareProjectSelectionIntent(
+        options?.select
+          ? {
+              requestApiUrl,
+              type: "select-ensured-project",
+            }
+          : { type: "none" },
+      );
       const project = await mutations.ensureProjectByName(name, {
         apiUrl: requestApiUrl,
       });
-      if (selectEnsuredProject) {
-        await selectEnsuredProject(project.id);
-      }
+      await navigation.afterProjectSelected(project, selectionIntent);
       return project;
     },
     [apiUrl, mutations, navigation],

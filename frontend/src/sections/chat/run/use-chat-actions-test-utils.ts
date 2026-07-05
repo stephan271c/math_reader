@@ -36,11 +36,8 @@ import {
 import {
   ChatRunRegistryProvider,
   useChatRunRegistry,
+  type ChatRunRegistry,
 } from "@/sections/chat/run/active-chat-run";
-import {
-  subscribeChatRunRetirement,
-  type ChatRunRetirementEvent,
-} from "@/sections/chat/run/chat-run-retirement";
 import {
   WorkspaceScopeProvider,
   useWorkspaceScope,
@@ -89,6 +86,11 @@ export type RuntimeControls = {
   submit: ChatActions["submit"];
 };
 
+export type RunRetirementControls = Pick<
+  ChatRunRegistry,
+  "retireRunsForProject" | "retireRunsForThread"
+>;
+
 export type RuntimeSnapshot = {
   error: Error | null;
   isLoading: boolean;
@@ -105,6 +107,7 @@ export type PublicRuntimeCapture = {
   projectControls: ProjectControls | null;
   restoredTexts: string[];
   routeControls: RouteControls | null;
+  runRegistry: RunRetirementControls | null;
   runtimeControls: RuntimeControls | null;
   snapshots: RuntimeSnapshot[];
 };
@@ -358,6 +361,7 @@ export function createPublicRuntimeCapture(
     projectControls: null,
     restoredTexts: [],
     routeControls: null,
+    runRegistry: null,
     runtimeControls: null,
     snapshots: [],
   };
@@ -553,6 +557,20 @@ function ChatActionsProbe({
   return null;
 }
 
+function ChatRunRegistryProbe({
+  onControls,
+}: {
+  onControls: (controls: RunRetirementControls) => void;
+}) {
+  const { retireRunsForProject, retireRunsForThread } = useChatRunRegistry();
+
+  useEffect(() => {
+    onControls({ retireRunsForProject, retireRunsForThread });
+  }, [onControls, retireRunsForProject, retireRunsForThread]);
+
+  return null;
+}
+
 export function ChatRuntimeTestHarness({
   children,
   currentPdfContext = currentPdfContextValue,
@@ -560,6 +578,7 @@ export function ChatRuntimeTestHarness({
   onUrlUpdate = () => {},
   pdfHighlights = pdfHighlightContextValue,
   queryClient,
+  withWorkspaceNavigationProvider = true,
 }: {
   children?: ReactNode;
   currentPdfContext?: PdfCurrentContextValue;
@@ -567,6 +586,7 @@ export function ChatRuntimeTestHarness({
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfHighlights?: PdfViewerHighlightContextValue;
   queryClient: QueryClient;
+  withWorkspaceNavigationProvider?: boolean;
 }) {
   const [searchParams, setSearchParams] = useState(
     () => new URLSearchParams(initialSearchParams),
@@ -578,6 +598,27 @@ export function ChatRuntimeTestHarness({
     },
     [queryClient],
   );
+
+  const runtimeChildren = createElement(
+    PdfCurrentContext.Provider,
+    {
+      value: currentPdfContext,
+    },
+    createElement(
+      PdfViewerHighlightContext.Provider,
+      {
+        value: pdfHighlights,
+      },
+      children,
+    ),
+  );
+  const navigationChildren = withWorkspaceNavigationProvider
+    ? createElement(
+        WorkspaceNavigationProvider,
+        { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
+        runtimeChildren,
+      )
+    : runtimeChildren;
 
   // eslint-disable-next-line react/no-children-prop
   return createElement(NuqsTestingAdapter, {
@@ -600,24 +641,7 @@ export function ChatRuntimeTestHarness({
             createElement(
               ChatRunRegistryProvider,
               null,
-              createElement(ChatRunRetirementCompatibilityBridge, null),
-              createElement(
-                WorkspaceNavigationProvider,
-                { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
-                createElement(
-                  PdfCurrentContext.Provider,
-                  {
-                    value: currentPdfContext,
-                  },
-                  createElement(
-                    PdfViewerHighlightContext.Provider,
-                    {
-                      value: pdfHighlights,
-                    },
-                    children,
-                  ),
-                ),
-              ),
+              navigationChildren,
             ),
           ),
         ),
@@ -630,32 +654,6 @@ export function ChatRuntimeTestHarness({
     },
     searchParams,
   });
-}
-
-function ChatRunRetirementCompatibilityBridge() {
-  const { retireRunsForProject, retireRunsForThread } = useChatRunRegistry();
-
-  useEffect(
-    () =>
-      subscribeChatRunRetirement((event: ChatRunRetirementEvent) => {
-        if (event.type === "project") {
-          retireRunsForProject({
-            apiUrl: event.apiUrl,
-            projectId: event.projectId,
-          });
-          return;
-        }
-
-        retireRunsForThread({
-          apiUrl: event.apiUrl,
-          projectId: event.projectId,
-          threadId: event.threadId,
-        });
-      }),
-    [retireRunsForProject, retireRunsForThread],
-  );
-
-  return null;
 }
 
 export function createQueryClient(
@@ -702,6 +700,9 @@ export function renderCapturedRuntime({
     },
     onRouteControls: (controls) => {
       capture.routeControls = controls;
+    },
+    onRunRegistry: (controls) => {
+      capture.runRegistry = controls;
     },
     onRuntimeControls: (controls) => {
       capture.runtimeControls = controls;
@@ -903,6 +904,7 @@ export function renderRuntime({
   onRuntimeSnapshot,
   onProjectControls = () => {},
   onRouteControls = () => {},
+  onRunRegistry = () => {},
   onUrlUpdate = () => {},
   pdfHighlights = pdfHighlightContextValue,
   queryClient,
@@ -917,6 +919,7 @@ export function renderRuntime({
   onRuntimeSnapshot?: (snapshot: RuntimeSnapshot) => void;
   onProjectControls?: (controls: ProjectControls) => void;
   onRouteControls?: (controls: RouteControls) => void;
+  onRunRegistry?: (controls: RunRetirementControls) => void;
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfHighlights?: PdfViewerHighlightContextValue;
   queryClient: QueryClient;
@@ -934,6 +937,7 @@ export function renderRuntime({
       createElement(
         RuntimeTestFragment,
         null,
+        createElement(ChatRunRegistryProbe, { onControls: onRunRegistry }),
         createElement(ProjectProbe, { onControls: onProjectControls }),
         createElement(RouteProbe, { onControls: onRouteControls }),
         createElement(ChatActionsProbe, {

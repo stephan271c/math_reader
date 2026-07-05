@@ -7,10 +7,6 @@ import { toast } from "sonner";
 
 import { queryKeys } from "@/lib/query-keys";
 import {
-  retireChatRunsForProject,
-  retireChatRunsForThread,
-} from "@/sections/chat/run/chat-run-retirement";
-import {
   apiUrl,
   assertDocumentChatAnchorCache,
   assertDocumentChatAnchorCacheMissing,
@@ -434,6 +430,7 @@ for (const retirement of ["thread", "project"] as const) {
     });
 
     await waitFor(() => {
+      assert.ok(capture.runRegistry);
       assert.equal(capture.currentSearchParams.get("threadId"), "thread-first");
       assert.equal(counters.anchorRequests, 1);
       assert.equal(capture.snapshots.at(-1)?.isLoading, false);
@@ -442,13 +439,13 @@ for (const retirement of ["thread", "project"] as const) {
 
     await act(async () => {
       if (retirement === "thread") {
-        retireChatRunsForThread({
+        capture.runRegistry?.retireRunsForThread({
           apiUrl,
           projectId: "project-1",
           threadId: "thread-first",
         });
       } else {
-        retireChatRunsForProject({
+        capture.runRegistry?.retireRunsForProject({
           apiUrl,
           projectId: "project-1",
         });

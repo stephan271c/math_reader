@@ -312,6 +312,25 @@ test("deleteProject removes visible project state and persists fallback workspac
     await waitFor(() => {
       assert.ok(harness.controls);
     });
+    const projectAScope = {
+      apiUrl,
+      projectId: "project-a",
+      threadId: "thread-a",
+    };
+    const projectBScope = {
+      apiUrl,
+      projectId: "project-b",
+      threadId: "thread-b",
+    };
+    const releaseReasons: string[] = [];
+    act(() => {
+      harness.runRegistry.admitThreadRun(projectAScope, {
+        onRelease: (reason) => releaseReasons.push(`project-a:${reason}`),
+      });
+      harness.runRegistry.admitThreadRun(projectBScope, {
+        onRelease: (reason) => releaseReasons.push(`project-b:${reason}`),
+      });
+    });
 
     await act(async () => {
       await harness.controls.deleteProject("project-a");
@@ -350,6 +369,11 @@ test("deleteProject removes visible project state and persists fallback workspac
       useWorkspaceStateStore.getState().activeProjectId,
       "project-b",
     );
+    assert.equal(harness.runRegistry.visibleRunForScope(projectAScope), null);
+    const projectBRun = harness.runRegistry.visibleRunForScope(projectBScope);
+    assert.ok(projectBRun);
+    assert.equal(projectBRun.lifecycle, "streaming");
+    assert.deepEqual(releaseReasons, ["project-a:scope-cleanup"]);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

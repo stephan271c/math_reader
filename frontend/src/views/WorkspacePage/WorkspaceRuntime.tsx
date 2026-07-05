@@ -6,8 +6,7 @@ import { PdfViewerProvider } from "@/sections/pdf-viewer/PdfViewerRuntime";
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
-import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { useNoThreadDraftResetBoundary } from "@/sections/workspace/no-thread-draft-reset-boundary";
+import { WorkspaceNavigationChatBoundary } from "@/sections/workspace/workspace-navigation-chat-boundary";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 export function WorkspaceRuntime() {
@@ -22,22 +21,15 @@ export function WorkspaceRuntime() {
 }
 
 function WorkspaceLifecycleRuntime() {
-  const draftResetBoundary = useNoThreadDraftResetBoundary();
-
   return (
     <WorkspaceScopeProvider>
       <ChatRunRegistryProvider>
-        <WorkspaceNavigationProvider
-          noThreadDraftReset={draftResetBoundary.noThreadDraftReset}
-        >
+        <WorkspaceNavigationChatBoundary>
           <PdfViewerProvider>
             {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
-            <ReaderWorkspace
-              draftResetBoundary={draftResetBoundary}
-              provideNavigationBoundary={false}
-            />
+            <ReaderWorkspace />
           </PdfViewerProvider>
-        </WorkspaceNavigationProvider>
+        </WorkspaceNavigationChatBoundary>
       </ChatRunRegistryProvider>
     </WorkspaceScopeProvider>
   );

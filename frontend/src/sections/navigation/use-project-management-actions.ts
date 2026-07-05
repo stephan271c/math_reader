@@ -85,10 +85,11 @@ export function useProjectManagementActions({
 
   return useMemo(
     () => ({
+      beginProjectAction: cancelRename,
       deleteDialog,
       renameAction,
       requestDelete,
     }),
-    [deleteDialog, renameAction, requestDelete],
+    [cancelRename, deleteDialog, renameAction, requestDelete],
   );
 }
