@@ -9,6 +9,7 @@ import pytest
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import PdfChatContextBaseline
 from app.chat.models import ChatThread
+from app.chat.repository import ChatRepository
 from app.chat.runs.baseline import (
     ChatContextBaselineInvalidError,
     ensure_context_baseline,
@@ -692,6 +693,58 @@ async def test_missing_context_baseline_builds_and_persists() -> None:
     assert baseline.schema_version == 1
     assert baseline.project_document_snapshots == (document,)
     assert "projectDocumentIds" not in baseline.to_metadata()
+
+
+async def test_missing_context_baseline_uses_thread_metadata_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _baseline_snapshot("doc-fresh", title="Fresh.pdf")
+    loader = _FakeBaselineDocumentLoader([document])
+    workspace_metadata = {
+        "schema_version": 1,
+        "open_document_ids": ["doc-fresh"],
+        "active_document_id": "doc-fresh",
+        "page_by_document_id": {},
+    }
+    thread = ChatThread(
+        project_id=uuid4(),
+        title="Thread",
+        metadata_json={
+            "retained": "thread metadata",
+            "thread_workspace_state": workspace_metadata,
+        },
+    )
+    merge_value_keys: list[frozenset[str]] = []
+    original_merge = ChatRepository.merge_thread_metadata
+
+    def track_merge(
+        self: ChatRepository,
+        thread,
+        *,
+        values=None,
+        remove_keys=(),
+    ):
+        merge_value_keys.append(frozenset((values or {}).keys()))
+        return original_merge(
+            self,
+            thread,
+            values=values,
+            remove_keys=remove_keys,
+        )
+
+    monkeypatch.setattr(ChatRepository, "merge_thread_metadata", track_merge)
+
+    baseline = await ensure_context_baseline(
+        thread=thread,
+        current_pdf=CurrentPdfContext(name="Fresh.pdf", document_id="doc-fresh"),
+        current_page=None,
+        document_loader=cast(Any, loader),
+    )
+
+    assert any("context_baseline" in keys for keys in merge_value_keys)
+    assert thread.metadata_json["retained"] == "thread metadata"
+    assert thread.metadata_json["thread_workspace_state"] == workspace_metadata
+    assert thread.metadata_json["context_baseline"] == baseline.to_metadata()
 
 
 async def test_malformed_existing_context_baseline_raises_without_rebuild() -> None:

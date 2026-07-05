@@ -150,6 +150,73 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
     ] == []
 
 
+async def test_prepare_new_run_persists_current_pdf_through_thread_metadata_merge(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    workspace_metadata = {
+        "schema_version": 1,
+        "open_document_ids": [str(document_id)],
+        "active_document_id": str(document_id),
+        "page_by_document_id": {},
+    }
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "retained": "metadata",
+            "thread_workspace_state": workspace_metadata,
+        }
+        await session.commit()
+
+    merge_value_keys: list[frozenset[str]] = []
+    original_merge = ChatRepository.merge_thread_metadata
+
+    def track_merge(
+        self: ChatRepository,
+        thread,
+        *,
+        values=None,
+        remove_keys=(),
+    ):
+        merge_value_keys.append(frozenset((values or {}).keys()))
+        return original_merge(
+            self,
+            thread,
+            values=values,
+            remove_keys=remove_keys,
+        )
+
+    monkeypatch.setattr(ChatRepository, "merge_thread_metadata", track_merge)
+
+    async with session_factory() as session:
+        await ChatRunService(session, service_request()).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=ChatRunRequest(
+                message="Open this PDF",
+                currentPdfName="paper.pdf",
+                currentPdfDocumentId=str(document_id),
+            ),
+        )
+
+    assert any("current_pdf_state" in keys for keys in merge_value_keys)
+    async with session_factory() as session:
+        thread = await ChatRepository(session).get_thread(thread_id)
+
+    assert thread is not None
+    assert thread.metadata_json is not None
+    assert thread.metadata_json["retained"] == "metadata"
+    assert thread.metadata_json["thread_workspace_state"] == workspace_metadata
+    assert thread.metadata_json["current_pdf_state"] == {
+        "name": "paper.pdf",
+        "document_id": str(document_id),
+        "page": None,
+    }
+
+
 async def test_prepare_new_run_rejects_malformed_persisted_current_pdf_state_without_mutation(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,

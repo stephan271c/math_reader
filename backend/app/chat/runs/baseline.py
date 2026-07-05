@@ -23,6 +23,7 @@ from app.chat.context.project_documents import build_project_documents_context
 from app.chat.context.selection_types import SelectionInput
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.models import ChatThread
+from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
@@ -79,7 +80,10 @@ async def ensure_context_baseline(
         initial_current_pdf_document_id=current_pdf.document_id,
         initial_current_pdf_page=current_page,
     )
-    thread.metadata_json = {**metadata, "context_baseline": baseline.to_metadata()}
+    ChatRepository(document_loader.session).merge_thread_context_baseline(
+        thread,
+        baseline_metadata=baseline.to_metadata(),
+    )
     await document_loader.session.flush()
     return baseline
 

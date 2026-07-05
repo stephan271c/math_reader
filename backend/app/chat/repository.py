@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
@@ -73,6 +74,12 @@ class ChatMessagesMissingError(RuntimeError):
         super().__init__(f"Chat messages not found for thread {thread_id}: {missing}.")
 
 
+@dataclass(frozen=True, slots=True)
+class ChatThreadWorkspaceRead:
+    thread: ChatThread
+    workspace_state: ThreadWorkspaceState
+
+
 _CHAT_METADATA_KEYS = frozenset(
     (
         "selection",
@@ -127,6 +134,29 @@ class ChatRepository:
         result = await self.session.scalars(statement)
         return list(result.all())
 
+    async def list_project_thread_workspace_reads(
+        self,
+        project_id: UUID,
+        *,
+        offset: int | None = None,
+        limit: int | None = None,
+    ) -> list[ChatThreadWorkspaceRead]:
+        threads = await self.list_project_thread_previews(
+            project_id,
+            offset=offset,
+            limit=limit,
+        )
+        project_document_ids = await ProjectsRepository(
+            self.session
+        ).list_project_document_ids(project_id)
+        return [
+            await self.thread_workspace_read(
+                thread,
+                project_document_ids=project_document_ids,
+            )
+            for thread in threads
+        ]
+
     async def get_thread(self, thread_id: UUID) -> ChatThread | None:
         result = await self.session.scalar(
             select(ChatThread)
@@ -137,6 +167,30 @@ class ChatRepository:
 
     async def get_thread_basic(self, thread_id: UUID) -> ChatThread | None:
         return await self.session.get(ChatThread, thread_id)
+
+    async def get_thread_workspace_read(
+        self,
+        thread_id: UUID,
+    ) -> ChatThreadWorkspaceRead | None:
+        thread = await self.get_thread_basic(thread_id)
+        if thread is None:
+            return None
+        return await self.thread_workspace_read(thread)
+
+    async def thread_workspace_read(
+        self,
+        thread: ChatThread,
+        *,
+        project_document_ids: Collection[UUID] | None = None,
+    ) -> ChatThreadWorkspaceRead:
+        workspace_state_result = await self.read_thread_workspace_state(
+            thread,
+            project_document_ids=project_document_ids,
+        )
+        return ChatThreadWorkspaceRead(
+            thread=thread,
+            workspace_state=workspace_state_result.workspace_state,
+        )
 
     async def update_thread(
         self,
@@ -191,12 +245,11 @@ class ChatRepository:
                 repaired=False,
             )
 
-        next_metadata = await self._metadata_with_thread_workspace_state(
+        await self._merge_thread_workspace_state_metadata(
+            thread,
             project_id=project_id,
-            metadata=metadata,
             workspace_state=workspace_state,
         )
-        thread.metadata_json = next_metadata
         return ThreadWorkspaceStateResult(
             workspace_state=workspace_state,
             repaired=True,
@@ -222,10 +275,9 @@ class ChatRepository:
             page_by_document_id=page_by_document_id,
             valid_document_ids=valid_document_ids,
         )
-        metadata = thread_metadata_dict(thread.metadata_json)
-        thread.metadata_json = await self._metadata_with_thread_workspace_state(
+        await self._merge_thread_workspace_state_metadata(
+            thread,
             project_id=project_id,
-            metadata=metadata,
             workspace_state=workspace_state,
         )
         await self.session.flush()
@@ -248,6 +300,33 @@ class ChatRepository:
             metadata[key] = deepcopy(value)
         thread.metadata_json = metadata
         return metadata
+
+    def merge_thread_current_pdf_state_if_changed(
+        self,
+        thread: ChatThread,
+        *,
+        current_pdf: CurrentPdfContext,
+    ) -> bool:
+        state = current_pdf.to_metadata()
+        metadata = thread_metadata_dict(thread.metadata_json)
+        if metadata.get(CURRENT_PDF_STATE_METADATA_KEY) == state:
+            return False
+        self.merge_thread_metadata(
+            thread,
+            values={CURRENT_PDF_STATE_METADATA_KEY: state},
+        )
+        return True
+
+    def merge_thread_context_baseline(
+        self,
+        thread: ChatThread,
+        *,
+        baseline_metadata: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return self.merge_thread_metadata(
+            thread,
+            values={"context_baseline": baseline_metadata},
+        )
 
     async def delete_thread(self, thread: ChatThread) -> None:
         await self.session.delete(thread)
@@ -554,27 +633,34 @@ class ChatRepository:
             await self._touch_thread(thread_id)
         await self.session.flush()
 
-    async def _metadata_with_thread_workspace_state(
+    async def _merge_thread_workspace_state_metadata(
         self,
+        thread: ChatThread,
         *,
         project_id: UUID,
-        metadata: Mapping[str, Any],
         workspace_state: ThreadWorkspaceState,
-    ) -> dict[str, Any]:
-        next_metadata = dict(deepcopy(dict(metadata)))
-        next_metadata[THREAD_WORKSPACE_STATE_METADATA_KEY] = (
-            workspace_state_to_metadata(workspace_state)
-        )
+    ) -> None:
+        metadata = thread_metadata_dict(thread.metadata_json)
         current_pdf_state = await self._current_pdf_state_for_workspace_state(
             project_id=project_id,
             metadata=metadata,
             workspace_state=workspace_state,
         )
+        values: dict[str, Any] = {
+            THREAD_WORKSPACE_STATE_METADATA_KEY: workspace_state_to_metadata(
+                workspace_state
+            )
+        }
+        remove_keys: tuple[str, ...] = ()
         if current_pdf_state is None:
-            next_metadata.pop(CURRENT_PDF_STATE_METADATA_KEY, None)
+            remove_keys = (CURRENT_PDF_STATE_METADATA_KEY,)
         else:
-            next_metadata[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
-        return next_metadata
+            values[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
+        self.merge_thread_metadata(
+            thread,
+            values=values,
+            remove_keys=remove_keys,
+        )
 
     async def _current_pdf_state_for_workspace_state(
         self,

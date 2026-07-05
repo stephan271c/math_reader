@@ -69,33 +69,20 @@ async def list_project_chat_threads(
 ) -> list[ChatThreadRead]:
     await _require_project(session, project_id)
     repository = ChatRepository(session)
-    thread_previews = await repository.list_project_thread_previews(
+    thread_reads = await repository.list_project_thread_workspace_reads(
         project_id,
         offset=offset,
         limit=limit,
     )
-    project_document_ids = await ProjectsRepository(session).list_project_document_ids(
-        project_id
-    )
-    serialized_threads: list[ChatThreadRead] = []
-    repaired_workspace_state = False
-    for thread in thread_previews:
-        workspace_state_result = await repository.read_thread_workspace_state(
-            thread,
-            project_document_ids=project_document_ids,
+    serialized_threads = [
+        _serialize_thread(
+            thread_read.thread,
+            preview=thread_read.thread.title,
+            workspace_state=thread_read.workspace_state,
         )
-        repaired_workspace_state = (
-            repaired_workspace_state or workspace_state_result.repaired
-        )
-        serialized_threads.append(
-            _serialize_thread(
-                thread,
-                preview=thread.title,
-                workspace_state=workspace_state_result.workspace_state,
-            )
-        )
-    if repaired_workspace_state:
-        await session.commit()
+        for thread_read in thread_reads
+    ]
+    await session.commit()
     return serialized_threads
 
 
@@ -157,15 +144,15 @@ async def get_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     repository = ChatRepository(session)
-    thread = await require_thread(repository, thread_id)
-    workspace_state_result = await repository.read_thread_workspace_state(thread)
+    thread_read = await repository.get_thread_workspace_read(thread_id)
+    if thread_read is None:
+        raise ThreadNotFoundError()
     serialized_thread = _serialize_thread(
-        thread,
-        preview=thread.title,
-        workspace_state=workspace_state_result.workspace_state,
+        thread_read.thread,
+        preview=thread_read.thread.title,
+        workspace_state=thread_read.workspace_state,
     )
-    if workspace_state_result.repaired:
-        await session.commit()
+    await session.commit()
     return serialized_thread
 
 
@@ -206,13 +193,14 @@ async def update_chat_thread(
         thread,
         title=payload.title,
     )
-    workspace_state_result = await repository.read_thread_workspace_state(thread)
-    await session.commit()
-    return _serialize_thread(
-        thread,
-        preview=thread.title,
-        workspace_state=workspace_state_result.workspace_state,
+    thread_read = await repository.thread_workspace_read(thread)
+    serialized_thread = _serialize_thread(
+        thread_read.thread,
+        preview=thread_read.thread.title,
+        workspace_state=thread_read.workspace_state,
     )
+    await session.commit()
+    return serialized_thread
 
 
 @router.patch(

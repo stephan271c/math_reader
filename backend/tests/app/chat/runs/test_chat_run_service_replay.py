@@ -187,6 +187,7 @@ async def test_prepare_replay_later_turn_does_not_rebuild_initial_prompt(
 @pytest.mark.parametrize("path", ["rerun", "edit"])
 async def test_prepare_replay_commits_current_pdf_state_before_streaming(
     path: str,
+    monkeypatch: pytest.MonkeyPatch,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -199,6 +200,25 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
             (ChatMessageRole.ai, "old answer"),
         ],
     )
+    merge_value_keys: list[frozenset[str]] = []
+    original_merge = ChatRepository.merge_thread_metadata
+
+    def track_merge(
+        self: ChatRepository,
+        thread,
+        *,
+        values=None,
+        remove_keys=(),
+    ):
+        merge_value_keys.append(frozenset((values or {}).keys()))
+        return original_merge(
+            self,
+            thread,
+            values=values,
+            remove_keys=remove_keys,
+        )
+
+    monkeypatch.setattr(ChatRepository, "merge_thread_metadata", track_merge)
 
     if path == "rerun":
         async with session_factory() as session:
@@ -238,6 +258,7 @@ async def test_prepare_replay_commits_current_pdf_state_before_streaming(
         "document_id": str(document_id),
         "page": None,
     }
+    assert any("current_pdf_state" in keys for keys in merge_value_keys)
 
 
 async def test_prepare_edit_later_turn_replays_edited_human_payload(

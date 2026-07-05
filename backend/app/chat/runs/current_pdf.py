@@ -23,6 +23,7 @@ from app.chat.context.generated_records import (
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.models import ChatThread
+from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
 
@@ -102,20 +103,24 @@ async def resolve_and_persist_current_pdf_for_payload(
         current_page = None
 
     effective = CurrentPdfContext(name=name, document_id=document_id, page=current_page)
-    persist_current_pdf_state_if_changed(thread=thread, current_pdf=effective)
+    persist_current_pdf_state_if_changed(
+        repository=ChatRepository(session),
+        thread=thread,
+        current_pdf=effective,
+    )
     return effective
 
 
 def persist_current_pdf_state_if_changed(
     *,
+    repository: ChatRepository,
     thread: ChatThread,
     current_pdf: CurrentPdfContext,
 ) -> None:
-    metadata = thread.metadata_json if isinstance(thread.metadata_json, dict) else {}
-    state = current_pdf.to_metadata()
-    if metadata.get("current_pdf_state") == state:
-        return
-    thread.metadata_json = {**metadata, "current_pdf_state": state}
+    repository.merge_thread_current_pdf_state_if_changed(
+        thread,
+        current_pdf=current_pdf,
+    )
 
 
 async def current_page_from_payload(

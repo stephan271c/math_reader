@@ -287,6 +287,7 @@ def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
         "activeDocumentId",
         "pageByDocumentId",
     }
+    assert request_schema["additionalProperties"] is False
     assert "schemaVersion" not in request_properties
     assert set(response_properties) == {
         "schemaVersion",
@@ -300,6 +301,7 @@ def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
         "activeDocumentId",
         "pageByDocumentId",
     }
+    assert response_schema["additionalProperties"] is False
     assert not any("_" in field_name for field_name in response_properties)
 
 

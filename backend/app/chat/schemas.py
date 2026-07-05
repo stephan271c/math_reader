@@ -11,7 +11,7 @@ import math
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.chat.enums import ChatMessageRole
 from app.chat.context.selection_types import (
@@ -63,26 +63,6 @@ class _ChatThreadWorkspaceStateCore(BaseModel):
     page_by_document_id: dict[UUID, PositivePageNumber] = Field(
         alias="pageByDocumentId"
     )
-
-    @model_validator(mode="after")
-    def validate_workspace_references(self):
-        open_document_ids = self.open_document_ids
-        open_document_id_set = set(open_document_ids)
-        if len(open_document_id_set) != len(open_document_ids):
-            raise ValueError("openDocumentIds must not contain duplicates")
-        if (
-            self.active_document_id is not None
-            and self.active_document_id not in open_document_id_set
-        ):
-            raise ValueError("activeDocumentId must be one of openDocumentIds")
-        unopened_page_document_ids = [
-            document_id
-            for document_id in self.page_by_document_id
-            if document_id not in open_document_id_set
-        ]
-        if unopened_page_document_ids:
-            raise ValueError("pageByDocumentId keys must be in openDocumentIds")
-        return self
 
 
 class ChatThreadWorkspaceStateUpdate(_ChatThreadWorkspaceStateCore):

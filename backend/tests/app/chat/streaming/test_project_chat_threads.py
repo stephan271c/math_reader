@@ -393,6 +393,60 @@ async def test_chat_thread_list_drops_stale_workspace_document_ids_and_repairs_m
     }
 
 
+async def test_get_chat_thread_drops_stale_workspace_document_ids_and_repairs_metadata(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    stale_document_id = uuid4()
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "context_baseline": {"stable": True},
+            "current_pdf_state": {
+                "name": "Stale.pdf",
+                "document_id": str(stale_document_id),
+                "page": None,
+            },
+            "thread_workspace_state": {
+                "schema_version": 1,
+                "open_document_ids": [str(document_id), str(stale_document_id)],
+                "active_document_id": str(stale_document_id),
+                "page_by_document_id": {
+                    str(document_id): 4,
+                    str(stale_document_id): 11,
+                },
+            },
+        }
+        await session.commit()
+
+    response = await client.get(f"/api/v1/chat/threads/{thread_id}")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["workspaceState"] == {
+        "schemaVersion": 1,
+        "openDocumentIds": [str(document_id)],
+        "activeDocumentId": None,
+        "pageByDocumentId": {str(document_id): 4},
+    }
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json is not None
+    assert persisted.metadata_json["context_baseline"] == {"stable": True}
+    assert "current_pdf_state" not in persisted.metadata_json
+    assert persisted.metadata_json["thread_workspace_state"] == {
+        "schema_version": 1,
+        "open_document_ids": [str(document_id)],
+        "active_document_id": None,
+        "page_by_document_id": {str(document_id): 4},
+    }
+
+
 async def test_chat_thread_title_is_required_and_not_blank(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
 

@@ -125,6 +125,46 @@ async def test_update_thread_workspace_state_merges_metadata_without_clobbering(
     }
 
 
+async def test_merge_thread_metadata_preserves_unrelated_keys_and_deep_copies(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            "context_baseline": {"schemaVersion": 1},
+            "current_pdf_state": {
+                "name": "Old.pdf",
+                "document_id": "doc-old",
+                "page": None,
+            },
+            "retained": {"nested": ["original"]},
+        }
+        incoming_value = {"nested": ["value"]}
+
+        repository.merge_thread_metadata(
+            thread,
+            values={"added": incoming_value},
+            remove_keys=("current_pdf_state",),
+        )
+        incoming_value["nested"].append("mutated")
+        await session.commit()
+
+    async with session_factory() as session:
+        persisted = await session.get(ChatThread, thread_id)
+
+    assert persisted is not None
+    assert persisted.metadata_json == {
+        "context_baseline": {"schemaVersion": 1},
+        "retained": {"nested": ["original"]},
+        "added": {"nested": ["value"]},
+    }
+
+
 async def test_create_message_rejects_generated_context_identity_metadata(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
