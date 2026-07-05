@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { act, waitFor } from "@testing-library/react";
-import { toast } from "sonner";
+import { toast, type ToastT } from "sonner";
 
 import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
@@ -23,6 +23,13 @@ import {
   type RuntimeControls,
   type RuntimeSnapshot,
 } from "./use-chat-actions-test-utils";
+
+function lastToast(): ToastT {
+  const toastEntry = toast.getToasts().at(-1);
+  assert.ok(toastEntry);
+  assert.equal("dismiss" in toastEntry, false);
+  return toastEntry;
+}
 
 test("useChatActions records non-abort failure without showing a hook-level toast", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
@@ -165,7 +172,7 @@ test("current-scope anchor failure logs and shows a warning toast", async (t) =>
       true,
     );
   });
-  assert.equal(toast.getToasts().at(-1)?.title, "Chat anchor was not saved");
+  assert.equal(lastToast().title, "Chat anchor was not saved");
 });
 
 test("rerun request failure rolls back the cache", async (t) => {

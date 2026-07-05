@@ -34,7 +34,7 @@ import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider
 import {
   useChatActions,
   type ChatActions,
-} from "@/sections/chat/hooks/use-chat-actions";
+} from "@/sections/chat/run/use-chat-actions";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";

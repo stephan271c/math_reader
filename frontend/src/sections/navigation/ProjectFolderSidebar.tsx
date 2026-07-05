@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectRead } from "@/lib/backend-api";
-import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
+import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { ProjectFolderRow } from "@/sections/navigation/ProjectFolderRow";

@@ -15,25 +15,18 @@ import { queryKeys } from "@/lib/query-keys";
 import {
   createSubmittedAnchorPayload,
   type SubmitAnchorPlan,
-} from "@/sections/chat/api/chat-submit-anchor";
-
-type SubmittedChatAnchorScope = {
-  apiUrl: string;
-  projectId: string;
-  threadId: string;
-};
+} from "@/sections/chat/run/chat-submit-anchor";
+import type { ChatRunResultOwnership } from "@/sections/chat/run/chat-run-lifecycle";
 
 type CreateSubmittedChatAnchorInput = {
-  canHandleResult: () => boolean;
-  scope: SubmittedChatAnchorScope;
+  ownership: ChatRunResultOwnership;
   submitAnchor: SubmitAnchorPlan;
 };
 
 type CreateSubmittedChatAnchorVariables = {
-  canHandleResult: () => boolean;
   documentId: string;
+  ownership: ChatRunResultOwnership;
   payload: DocumentChatAnchorCreate;
-  scope: SubmittedChatAnchorScope;
 };
 
 export function useChatAnchorActions() {
@@ -45,10 +38,10 @@ export function useChatAnchorActions() {
       Error,
       CreateSubmittedChatAnchorVariables
     >({
-      mutationFn: ({ documentId, payload, scope }) =>
-        createDocumentChatAnchor(scope.apiUrl, documentId, payload),
+      mutationFn: ({ documentId, ownership, payload }) =>
+        createDocumentChatAnchor(ownership.scope.apiUrl, documentId, payload),
       onError: (error, variables) => {
-        if (!variables.canHandleResult()) {
+        if (!variables.ownership.canApplyResult()) {
           return;
         }
         logApiError("Failed to create chat anchor", error);
@@ -57,18 +50,18 @@ export function useChatAnchorActions() {
         });
       },
       onSuccess: (anchor, variables) => {
-        if (!variables.canHandleResult()) {
+        if (!variables.ownership.canApplyResult()) {
           return;
         }
         if (
           anchor.document_id !== variables.documentId ||
-          anchor.thread_id !== variables.scope.threadId
+          anchor.thread_id !== variables.ownership.scope.threadId
         ) {
           return;
         }
         queryClient.setQueryData<DocumentChatAnchorRead[]>(
           queryKeys.documentChatAnchors(
-            variables.scope.apiUrl,
+            variables.ownership.scope.apiUrl,
             variables.documentId,
           ),
           (anchors) => upsertChatAnchorInDocument(anchors, anchor),
@@ -77,16 +70,14 @@ export function useChatAnchorActions() {
     });
 
   const createAnchorForSubmittedMessage = useCallback(
-    ({
-      canHandleResult,
-      scope,
-      submitAnchor,
-    }: CreateSubmittedChatAnchorInput) => {
+    ({ ownership, submitAnchor }: CreateSubmittedChatAnchorInput) => {
       createSubmittedAnchor({
-        canHandleResult,
         documentId: submitAnchor.documentId,
-        payload: createSubmittedAnchorPayload(submitAnchor, scope.threadId),
-        scope,
+        ownership,
+        payload: createSubmittedAnchorPayload(
+          submitAnchor,
+          ownership.scope.threadId,
+        ),
       });
     },
     [createSubmittedAnchor],

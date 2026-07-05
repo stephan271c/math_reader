@@ -2,56 +2,16 @@
 
 import { useCallback, useRef, useState } from "react";
 
-export type ChatRunScope = {
-  apiUrl: string;
-  projectId: string;
-  threadId: string | null;
-};
-
-export type ThreadChatRunScope = ChatRunScope & { threadId: string };
-
-export type ChatRunReleaseReason =
-  | "abort"
-  | "failure"
-  | "finish"
-  | "scope-cleanup"
-  | "supersede"
-  | "user-stop";
-
-type ChatRunReleaseState = {
-  failureDismissed: boolean;
-  released: boolean;
-};
-
-export type ActiveThreadChatRun = {
-  scope: ThreadChatRunScope;
-  controller: AbortController;
-  error: Error | null;
-  onFailureDismissed?: () => void;
-  onRelease?: (reason: ChatRunReleaseReason) => void;
-  onUserStop?: () => void;
-  releaseState: ChatRunReleaseState;
-};
-
-export type StartChatRunOptions = Pick<
-  ActiveThreadChatRun,
-  "onFailureDismissed" | "onRelease" | "onUserStop"
->;
-
-export type AbortChatRunOptions = {
-  userStop?: boolean;
-};
-
-export function sameChatRunScope(
-  left: ChatRunScope,
-  right: ChatRunScope,
-): boolean {
-  return (
-    left.apiUrl === right.apiUrl &&
-    left.projectId === right.projectId &&
-    left.threadId === right.threadId
-  );
-}
+import {
+  sameChatRunScope,
+  type AbortChatRunOptions,
+  type ActiveChatRunStreamOwnership,
+  type ActiveThreadChatRun,
+  type ChatRunReleaseReason,
+  type ChatRunScope,
+  type StartChatRunOptions,
+  type ThreadChatRunScope,
+} from "@/sections/chat/run/chat-run-lifecycle";
 
 export function useActiveChatRun() {
   const [activeRun, setActiveRun] = useState<ActiveThreadChatRun | null>(null);
@@ -72,6 +32,16 @@ export function useActiveChatRun() {
       sameChatRunScope(currentRun.scope, run.scope)
     );
   }, []);
+
+  const createActiveRunStreamOwnership = useCallback(
+    (run: ActiveThreadChatRun): ActiveChatRunStreamOwnership => ({
+      canApplyResult: () => isRunCurrent(run),
+      run,
+      scope: run.scope,
+      signal: run.controller.signal,
+    }),
+    [isRunCurrent],
+  );
 
   const releaseRun = useCallback(
     (run: ActiveThreadChatRun, reason: ChatRunReleaseReason) => {
@@ -214,9 +184,9 @@ export function useActiveChatRun() {
     abortCurrentRunUnlessScope,
     abortRun,
     abortRunForScope,
+    createActiveRunStreamOwnership,
     failRun,
     finishRun,
-    isRunCurrent,
     startRun,
   };
 }

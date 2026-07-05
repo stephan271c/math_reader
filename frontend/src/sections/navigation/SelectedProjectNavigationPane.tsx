@@ -28,7 +28,7 @@ import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory
 import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
 import { DeleteProjectDialog } from "@/sections/navigation/project-management-controls";
 import { useProjectActionController } from "@/sections/navigation/use-project-action-controller";
-import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
+import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 

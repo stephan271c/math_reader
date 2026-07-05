@@ -14,23 +14,23 @@ import { toast } from "sonner";
 import { ChatComposer } from "@/sections/chat/chat-composer";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { showStreamErrorToastOnce } from "@/sections/chat/chat-panel-error-toast";
-import { MessageList, ScrollToBottom } from "@/sections/chat/message-list";
+import { MessageList, ScrollToBottom } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
-import { latestRenderableMessageId } from "@/sections/chat/renderable-message-id";
-import { useChatRunContext } from "@/sections/chat/hooks/use-chat-run-context";
-import { useStatementCitationTargets } from "@/sections/chat/hooks/use-statement-citation-targets";
+import { latestRenderableMessageId } from "@/sections/chat/messages/renderable-message-id";
+import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
+import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import {
   backendSelectionForChat,
   buildHumanMessage,
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
-import { hasAssistantTextOutput } from "@/sections/chat/transforms/chat-message-transforms";
+import { hasAssistantTextOutput } from "@/sections/chat/messages/chat-message-transforms";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
-import { useChatActions } from "@/sections/chat/hooks/use-chat-actions";
-import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
+import { useChatActions } from "@/sections/chat/run/use-chat-actions";
+import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
 import { useThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";

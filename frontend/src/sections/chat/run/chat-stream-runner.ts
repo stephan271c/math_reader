@@ -9,11 +9,16 @@ import {
 import {
   patchThreadMessages,
   setThreadMessages,
-} from "@/sections/chat/cache/chat-message-cache";
-import { applyStreamingAssistantSnapshot } from "@/sections/chat/transforms/chat-message-transforms";
+} from "@/sections/chat/messages/chat-message-cache";
+import { applyStreamingAssistantSnapshot } from "@/sections/chat/messages/chat-message-transforms";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import { invalidateProjectThreads } from "@/lib/thread-list-cache";
+import type {
+  ChatRunResultOwnership,
+  ChatRunStreamOwnership,
+  ThreadChatRunScope,
+} from "@/sections/chat/run/chat-run-lifecycle";
 
 export type ChatStreamRequest = (
   context: ChatRunContext,
@@ -33,19 +38,21 @@ export function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-export function pdfContextKey(apiUrl: string, threadId: string): string {
+export function pdfContextKey({
+  apiUrl,
+  threadId,
+}: ThreadChatRunScope): string {
   return `${apiUrl}\u0000${threadId}`;
 }
 
 export function refreshChatThreadMetadata({
-  apiUrl,
-  projectId,
   queryClient,
+  ownership,
 }: {
-  apiUrl: string;
-  projectId: string;
   queryClient: QueryClient;
+  ownership: ChatRunResultOwnership;
 }): void {
+  const { apiUrl, projectId } = ownership.scope;
   void invalidateProjectThreads(queryClient, { apiUrl, projectId }).catch(
     (error) => {
       logApiError("Failed to refresh threads", error);
@@ -54,20 +61,17 @@ export function refreshChatThreadMetadata({
 }
 
 export async function consumeChatStream({
-  apiUrl,
-  isCurrentRun,
+  ownership,
   queryClient,
   source,
-  threadId,
 }: {
-  apiUrl: string;
-  isCurrentRun: () => boolean;
+  ownership: ChatRunResultOwnership;
   queryClient: QueryClient;
   source: ChatUiMessageStream;
-  threadId: string;
 }): Promise<void> {
+  const { apiUrl, threadId } = ownership.scope;
   for await (const assistant of readChatSse(source)) {
-    if (!isCurrentRun()) {
+    if (!ownership.canApplyResult()) {
       return;
     }
     patchThreadMessages(queryClient, apiUrl, threadId, (currentMessages) =>
@@ -77,57 +81,49 @@ export async function consumeChatStream({
 }
 
 export async function runChatStream({
-  apiUrl,
   context,
-  isCurrentRun,
+  ownership,
   pdfContextSnapshots,
-  projectId,
   queryClient,
   request,
   rollbackMessages,
-  signal,
-  threadId,
 }: {
-  apiUrl: string;
   context: ChatRunContext;
-  isCurrentRun: () => boolean;
+  ownership: ChatRunStreamOwnership;
   pdfContextSnapshots: Map<string, ChatPdfContextSnapshot>;
-  projectId: string;
   queryClient: QueryClient;
   request: ChatStreamRequest;
   rollbackMessages?: Message[];
-  signal: AbortSignal;
-  threadId: string;
 }): Promise<void> {
+  const { signal } = ownership;
+  const { apiUrl, threadId } = ownership.scope;
   try {
-    const contextKey = pdfContextKey(apiUrl, threadId);
+    const contextKey = pdfContextKey(ownership.scope);
     const pdfDelta = buildChatRunContextWithPdfDelta(
       context,
       pdfContextSnapshots.get(contextKey),
     );
     const source = await request(pdfDelta.context, signal);
-    if (!isCurrentRun() || signal.aborted) {
+    if (!ownership.canApplyResult() || signal.aborted) {
       return;
     }
     pdfContextSnapshots.set(contextKey, pdfDelta.nextSnapshot);
 
     await consumeChatStream({
-      apiUrl,
-      isCurrentRun,
+      ownership,
       queryClient,
       source,
-      threadId,
     });
-    if (!isCurrentRun() || signal.aborted) {
+    if (!ownership.canApplyResult() || signal.aborted) {
       return;
     }
 
-    refreshChatThreadMetadata({ apiUrl, projectId, queryClient });
+    refreshChatThreadMetadata({ ownership, queryClient });
   } catch (error) {
     if (isAbortError(error) || signal.aborted) {
       return;
     }
-    if (!isCurrentRun()) {
+    if (!ownership.canApplyResult()) {
       return;
     }
     if (rollbackMessages) {

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import type { StartNewChatOptions } from "@/sections/chat/hooks/use-chat-actions";
+import type { StartNewChatOptions } from "@/sections/chat/run/use-chat-actions";
 import { ProjectFolderSidebar } from "@/sections/navigation/ProjectFolderSidebar";
 import {
   SelectedProjectNavigationPane,

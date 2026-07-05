@@ -9,7 +9,7 @@ import remarkMath from "remark-math";
 import { lazy, Suspense, useMemo, useState, type FC } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
-import { CitationButton } from "@/sections/chat/thread/citation-button";
+import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
 import { citationUrlTransform } from "@/lib/chat-citation-markdown";
 import type { CitationTarget } from "@/lib/chat-citation-targets";

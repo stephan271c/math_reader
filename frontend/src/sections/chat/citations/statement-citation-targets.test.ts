@@ -8,7 +8,7 @@ import { render, waitFor } from "@testing-library/react";
 
 import type { CitationTarget } from "@/lib/chat-citation-targets";
 import type { Message } from "@/lib/chat-types";
-import { useStatementCitationTargets } from "./use-statement-citation-targets";
+import { useStatementCitationTargets } from "./statement-citation-targets";
 
 const apiUrl = "http://api.test";
 

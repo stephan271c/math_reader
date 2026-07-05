@@ -7,7 +7,7 @@ import {
   selectionDocumentTitle,
   type SelectionDocumentTitleSource,
 } from "@/lib/chat-scope";
-import { contentToString } from "@/sections/chat/transforms/chat-message-transforms";
+import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { MarkdownText } from "../markdown-text";

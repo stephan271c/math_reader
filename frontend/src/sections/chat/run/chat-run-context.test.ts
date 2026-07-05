@@ -8,7 +8,7 @@ import { render } from "@testing-library/react";
 import type { ChatRunContext, CurrentPdfPageContext } from "@/lib/chat-scope";
 import { PdfCurrentContext } from "@/sections/pdf-viewer/pdf-current-context";
 import type { PdfViewerCurrentContextSnapshot } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import { useChatRunContext } from "./use-chat-run-context";
+import { useChatRunContext } from "./chat-run-context";
 
 test("chat run context reads current PDF snapshot only when callbacks run", () => {
   let snapshot: PdfViewerCurrentContextSnapshot = {

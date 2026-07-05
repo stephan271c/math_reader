@@ -1,15 +1,15 @@
 import { memo, useCallback, useState } from "react";
 import type { AssistantChatMessage } from "@/lib/chat-types";
 import { isToolUIPart } from "ai";
-import { contentToString } from "@/sections/chat/transforms/chat-message-transforms";
+import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { AssistantActionRow } from "./shared";
 import { toast } from "sonner";
 import type { CitationTarget } from "@/lib/chat-citation-targets";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { CitationButton } from "@/sections/chat/thread/citation-button";
-import { useAssistantCitations } from "./use-assistant-citations";
+import { CitationButton } from "@/sections/chat/citations/citation-button";
+import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
 
 const emptyStatementCitationTargetsByDocument: Record<
   string,

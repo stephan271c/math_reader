@@ -39,7 +39,7 @@ import {
   initialWorkspaceData,
   installFetchMock,
   threadFixture,
-} from "@/sections/chat/hooks/use-chat-actions-test-utils";
+} from "@/sections/chat/run/use-chat-actions-test-utils";
 import {
   ChatPanelHarness,
   documentFixture,

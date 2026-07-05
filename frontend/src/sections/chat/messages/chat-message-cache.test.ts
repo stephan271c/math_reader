@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { QueryClient } from "@tanstack/react-query";
 
 import type { Message } from "@/lib/chat-types";
-import { patchThreadMessages } from "@/sections/chat/cache/chat-message-cache";
+import { patchThreadMessages } from "@/sections/chat/messages/chat-message-cache";
 import { queryKeys } from "@/lib/query-keys";
 
 const apiUrl = "http://api.test";

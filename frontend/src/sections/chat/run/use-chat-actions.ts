@@ -16,31 +16,32 @@ import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
 import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ThreadWorkspaceHandoff } from "@/sections/pdf-viewer/workspace/thread-workspace-handoff";
-import { createSubmitAnchorPlan } from "@/sections/chat/api/chat-submit-anchor";
+import { createSubmitAnchorPlan } from "@/sections/chat/run/chat-submit-anchor";
 import {
   runChatStream,
   toError,
   type ChatStreamRequest,
-} from "@/sections/chat/api/chat-stream-runner";
+} from "@/sections/chat/run/chat-stream-runner";
 import {
   sameChatRunScope,
-  useActiveChatRun,
-  type ActiveThreadChatRun,
+  createVisibleChatRunResultOwnership,
+  type ActiveChatRunStreamOwnership,
   type ChatRunScope,
   type ThreadChatRunScope,
-} from "@/sections/chat/hooks/use-active-chat-run";
-import { useChatAnchorActions } from "@/sections/chat/hooks/use-chat-anchor-actions";
-import { useFirstThreadSubmit } from "@/sections/chat/hooks/use-first-thread-submit";
+} from "@/sections/chat/run/chat-run-lifecycle";
+import { useActiveChatRun } from "@/sections/chat/run/active-chat-run";
+import { useChatAnchorActions } from "@/sections/chat/run/chat-anchor-actions";
+import { useFirstThreadSubmit } from "@/sections/chat/run/first-thread-submit";
 import {
   patchThreadMessages,
   setThreadMessages,
-} from "@/sections/chat/cache/chat-message-cache";
+} from "@/sections/chat/messages/chat-message-cache";
 import {
   appendOrReplaceHumanMessage,
   planEditMessages,
   planRerunMessages,
   prepareSubmittedHumanMessage,
-} from "@/sections/chat/transforms/chat-message-transforms";
+} from "@/sections/chat/messages/chat-message-transforms";
 
 export type ChatActions = {
   edit: (
@@ -95,9 +96,9 @@ export function useChatActions({
     activeRun,
     abortRun,
     abortCurrentRunUnlessScope,
+    createActiveRunStreamOwnership,
     failRun,
     finishRun,
-    isRunCurrent,
     startRun,
   } = useActiveChatRun();
   const { createAnchorForSubmittedMessage } = useChatAnchorActions();
@@ -116,42 +117,37 @@ export function useChatActions({
   const runStream = useCallback(
     async (options: {
       context: ChatRunContext;
+      ownership: ActiveChatRunStreamOwnership;
       request: ChatStreamRequest;
       rollbackMessages?: Message[];
-      run: ActiveThreadChatRun;
     }) => {
-      const { context, request, rollbackMessages, run } = options;
-      if (!isRunCurrent(run)) {
+      const { context, ownership, request, rollbackMessages } = options;
+      if (!ownership.canApplyResult()) {
         return null;
       }
-      const { apiUrl, projectId, threadId } = run.scope;
 
       try {
         await runChatStream({
-          apiUrl,
           context,
-          isCurrentRun: () => isRunCurrent(run),
+          ownership,
           pdfContextSnapshots: lastSentPdfContextByThread.current,
-          projectId,
           queryClient,
           request,
           rollbackMessages,
-          signal: run.controller.signal,
-          threadId,
         });
-        finishRun(run);
+        finishRun(ownership.run);
         return null;
       } catch (error) {
-        if (!isRunCurrent(run)) {
+        if (!ownership.canApplyResult()) {
           return null;
         }
         const nextError = toError(error);
         logApiError("Chat request failed", error);
-        failRun(run, nextError);
+        failRun(ownership.run, nextError);
         return nextError;
       }
     },
-    [failRun, finishRun, isRunCurrent, queryClient],
+    [failRun, finishRun, queryClient],
   );
 
   const firstThreadSubmit = useFirstThreadSubmit({
@@ -159,7 +155,7 @@ export function useChatActions({
     apiUrl,
     captureWorkspaceState,
     createAnchorForSubmittedMessage,
-    isRunCurrent,
+    createActiveRunStreamOwnership,
     onRestoreSubmittedText,
     projectId,
     queryClient,
@@ -196,12 +192,6 @@ export function useChatActions({
     [activeRun, displayScope],
   );
 
-  const canHandleVisibleAnchorResult = useCallback(
-    (scope: ThreadChatRunScope) => () =>
-      sameChatRunScope(displayScopeRef.current, scope),
-    [displayScopeRef],
-  );
-
   const messages = useMemo(() => {
     if (displayThreadId) {
       return (
@@ -221,21 +211,24 @@ export function useChatActions({
     (visibleRun !== null && visibleRun.error === null) ||
     (visibleFirstThreadDraft?.isLoading ?? false);
 
-  const startNewChat = useCallback((options?: StartNewChatOptions) => {
-    if (visibleRun) {
-      abortRun(visibleRun);
-    }
-    clearVisibleFirstThreadDraft();
-    if (options?.updateRoute === false) {
-      return;
-    }
-    requestThreadNavigation(null);
-  }, [
-    abortRun,
-    clearVisibleFirstThreadDraft,
-    requestThreadNavigation,
-    visibleRun,
-  ]);
+  const startNewChat = useCallback(
+    (options?: StartNewChatOptions) => {
+      if (visibleRun) {
+        abortRun(visibleRun);
+      }
+      clearVisibleFirstThreadDraft();
+      if (options?.updateRoute === false) {
+        return;
+      }
+      requestThreadNavigation(null);
+    },
+    [
+      abortRun,
+      clearVisibleFirstThreadDraft,
+      requestThreadNavigation,
+      visibleRun,
+    ],
+  );
 
   useEffect(() => {
     const cleanupScope = routeScope;
@@ -318,6 +311,11 @@ export function useChatActions({
             onRestoreSubmittedText?.(submitPlan.trimmedMessage);
           },
         });
+        const streamOwnership = createActiveRunStreamOwnership(run);
+        const anchorOwnership = createVisibleChatRunResultOwnership(
+          streamOwnership.scope,
+          displayScopeRef,
+        );
         patchThreadMessages(
           queryClient,
           apiUrl,
@@ -330,18 +328,18 @@ export function useChatActions({
         );
         if (
           submitAnchor &&
-          isRunCurrent(run) &&
-          sameChatRunScope(displayScopeRef.current, run.scope) &&
-          !run.controller.signal.aborted
+          streamOwnership.canApplyResult() &&
+          anchorOwnership.canApplyResult() &&
+          !streamOwnership.signal.aborted
         ) {
           createAnchorForSubmittedMessage({
-            canHandleResult: canHandleVisibleAnchorResult(run.scope),
-            scope: run.scope,
+            ownership: anchorOwnership,
             submitAnchor,
           });
         }
         void runStream({
           context,
+          ownership: streamOwnership,
           request: (nextContext, signal) =>
             streamChatRun(
               apiUrl,
@@ -351,7 +349,6 @@ export function useChatActions({
               submitPlan.humanMessage.id,
               signal,
             ),
-          run,
         });
         return;
       }
@@ -364,11 +361,10 @@ export function useChatActions({
     },
     [
       apiUrl,
-      canHandleVisibleAnchorResult,
+      createActiveRunStreamOwnership,
       createAnchorForSubmittedMessage,
       displayScopeRef,
       displayThreadId,
-      isRunCurrent,
       onRestoreSubmittedText,
       projectId,
       queryClient,
@@ -391,6 +387,7 @@ export function useChatActions({
       };
       const rerunPlan = planRerunMessages(messages, assistantMessageId);
       const run = startRun(runScope);
+      const ownership = createActiveRunStreamOwnership(run);
       setThreadMessages(
         queryClient,
         apiUrl,
@@ -399,6 +396,7 @@ export function useChatActions({
       );
       void runStream({
         context,
+        ownership,
         request: (nextContext, signal) =>
           rerunChatMessage(
             apiUrl,
@@ -408,11 +406,11 @@ export function useChatActions({
             signal,
           ),
         rollbackMessages: rerunPlan.rollbackMessages,
-        run,
       });
     },
     [
       apiUrl,
+      createActiveRunStreamOwnership,
       displayThreadId,
       isLoading,
       messages,
@@ -435,6 +433,7 @@ export function useChatActions({
         threadId: concreteThreadId,
       };
       const run = startRun(runScope);
+      const ownership = createActiveRunStreamOwnership(run);
       setThreadMessages(
         queryClient,
         apiUrl,
@@ -443,6 +442,7 @@ export function useChatActions({
       );
       void runStream({
         context,
+        ownership,
         request: (nextContext, signal) =>
           editChatMessage(
             apiUrl,
@@ -453,11 +453,11 @@ export function useChatActions({
             signal,
           ),
         rollbackMessages: editPlan.rollbackMessages,
-        run,
       });
     },
     [
       apiUrl,
+      createActiveRunStreamOwnership,
       displayThreadId,
       isLoading,
       messages,
