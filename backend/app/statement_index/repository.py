@@ -8,8 +8,6 @@ rows are serialized into app read models.
 from __future__ import annotations
 
 from collections.abc import Sequence
-import hashlib
-import json
 from typing import Any
 from uuid import UUID
 
@@ -17,6 +15,7 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from core.digests import canonical_json_sha256
 from app.documents.regions import (
     AppLineRegion,
     AppPdfRegion,
@@ -55,8 +54,7 @@ from doc_processing.latex_utils.references.normalization import (
 def _canonical_json_sha256(payload: Any) -> str | None:
     if payload is None:
         return None
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return canonical_json_sha256(payload)
 
 
 def _nullable_list(

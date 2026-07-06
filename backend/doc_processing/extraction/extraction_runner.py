@@ -10,14 +10,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
-import hashlib
-import json
 import logging
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
 from app.observability.contracts import LlmUsageObserver
+from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
@@ -88,17 +87,11 @@ class ExtractionPart:
 
 
 def extraction_source_text_sha256(source_text: str) -> str:
-    return hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+    return sha256_hex(source_text)
 
 
 def _canonical_json_sha256(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return canonical_json_sha256(payload, ensure_ascii=False)
 
 
 def build_extraction_run_key(
@@ -208,7 +201,7 @@ def _llm_post_provider_payload(
     if completion is not None:
         payload.update(safe_provider_completion_summary(completion))
     if run_key is not None:
-        payload["run_key_sha256"] = hashlib.sha256(run_key.encode("utf-8")).hexdigest()
+        payload["run_key_sha256"] = sha256_hex(run_key)
     return payload
 
 

@@ -8,10 +8,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-import hashlib
-import json
-from typing import Any, TypedDict
+from typing import TypedDict
 
+from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.layout.bbox_index import OcrBlocksPayload, iter_ocr_page_blocks
 
 _SHA256_HEX_LENGTH = 64
@@ -139,24 +138,14 @@ class AlignmentSourceSnapshot:
         return deepcopy(self._ocr_blocks)
 
 
-def _sha256(data: bytes | str) -> str:
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    return hashlib.sha256(data).hexdigest()
-
-
 def compute_ocr_markdown_sha256(markdown_text: str) -> str:
     if not isinstance(markdown_text, str) or not markdown_text.strip():
         raise ValueError("OCR markdown hash requires non-empty OCR markdown.")
-    return _sha256(markdown_text)
+    return sha256_hex(markdown_text)
 
 
 def _optional_sha256(data: bytes | str | None) -> str | None:
-    return None if data is None else _sha256(data)
-
-
-def _canonical_json_sha256(payload: Any) -> str:
-    return _sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    return None if data is None else sha256_hex(data)
 
 
 def _require_source_pdf(source_pdf: object, context: str) -> None:
@@ -242,8 +231,8 @@ def _build_alignment_source_hashes_from_ready_material(
 ) -> AlignmentSourceHashes:
     return AlignmentSourceHashes(
         ocr_markdown_sha256=compute_ocr_markdown_sha256(markdown_text),
-        ocr_blocks_sha256=_canonical_json_sha256(ocr_blocks),
-        source_pdf_sha256=_sha256(source_pdf),
+        ocr_blocks_sha256=canonical_json_sha256(ocr_blocks),
+        source_pdf_sha256=sha256_hex(source_pdf),
     )
 
 
@@ -262,7 +251,7 @@ def build_artifact_source_digest_update(
     return ArtifactSourceDigests(
         ocr_markdown_sha256=_optional_sha256(markdown_text),
         ocr_blocks_sha256=(
-            None if ocr_blocks is None else _canonical_json_sha256(ocr_blocks)
+            None if ocr_blocks is None else canonical_json_sha256(ocr_blocks)
         ),
         source_pdf_sha256=_optional_sha256(source_pdf),
     )

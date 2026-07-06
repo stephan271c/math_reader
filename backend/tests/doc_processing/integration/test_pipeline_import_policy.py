@@ -205,6 +205,12 @@ IMPORT_POLICY_RULES = (
         message="Shared doc_processing packages must not import research_pipeline:",
     ),
     ImportPolicyRule(
+        name="shared-doc-processing-no-app-core",
+        paths=_iter_non_research_doc_processing_python_files,
+        forbidden_prefixes=frozenset({"app.core"}),
+        message="Shared doc_processing packages must not import app.core:",
+    ),
+    ImportPolicyRule(
         name="app-no-research-pipeline",
         paths=_iter_app_python_files,
         forbidden_prefixes=frozenset({"doc_processing.research_pipeline"}),
