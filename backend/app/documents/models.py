@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Enum, ForeignKey, Index, Integer, LargeBinary
+from sqlalchemy import Enum, ForeignKey, Index, Integer, LargeBinary, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -17,7 +17,7 @@ from app.db.types import (
     NulStrippingString,
     NulStrippingText,
 )
-from app.documents.enums import DocumentStatus
+from app.documents.enums import DocumentChatAnchorSource, DocumentStatus
 from app.documents.progress import DocumentProcessingProgress
 from doc_processing.layout.bbox_index import OcrBlocksPayload
 
@@ -230,6 +230,19 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("ix_document_chat_anchors_document_id", "document_id"),
         Index("ix_document_chat_anchors_thread_id", "thread_id"),
+        Index(
+            "uq_document_chat_anchors_submitted_selection_message",
+            "document_id",
+            "thread_id",
+            "message_id",
+            unique=True,
+            sqlite_where=text(
+                "source = 'submitted_selection' AND message_id IS NOT NULL"
+            ),
+            postgresql_where=text(
+                "source = 'submitted_selection' AND message_id IS NOT NULL"
+            ),
+        ),
     )
 
     document_id: Mapped[object] = mapped_column(
@@ -243,6 +256,11 @@ class DocumentChatAnchor(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     message_id: Mapped[object | None] = mapped_column(
         ForeignKey("chat_messages.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    source: Mapped[DocumentChatAnchorSource] = mapped_column(
+        Enum(DocumentChatAnchorSource, native_enum=False),
+        default=DocumentChatAnchorSource.manual,
+        nullable=False,
     )
     selected_text: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
     pages_json: Mapped[list[dict[str, Any]]] = mapped_column(

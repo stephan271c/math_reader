@@ -19,3 +19,10 @@ class DocumentStatus(StrEnum):
     failed = "failed"
     statement_failed = "statement_failed"
     indexing_failed = "indexing_failed"
+
+
+class DocumentChatAnchorSource(StrEnum):
+    """Persisted origin for a document/chat selection anchor."""
+
+    manual = "manual"
+    submitted_selection = "submitted_selection"

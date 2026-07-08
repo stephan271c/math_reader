@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatMessage, ChatThread
+from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 
 
@@ -53,6 +54,104 @@ class DocumentChatAnchorRepository:
             document_id=document_id,
             thread_id=thread_id,
             message_id=message_id,
+            source=DocumentChatAnchorSource.manual,
+            selected_text=selected_text,
+            pages_json=pages_json,
+            source_offsets_json=source_offsets_json,
+            sentence_indices_json=sentence_indices_json,
+        )
+        self.session.add(anchor)
+        await self.session.flush()
+        await self.session.refresh(anchor)
+        return anchor
+
+    async def get_submitted_selection_anchor_for_message(
+        self,
+        *,
+        document_id: UUID,
+        thread_id: UUID,
+        message_id: UUID,
+    ) -> DocumentChatAnchor | None:
+        """Return the server-owned anchor for one saved human message."""
+
+        return await self.session.scalar(
+            select(DocumentChatAnchor)
+            .where(
+                DocumentChatAnchor.document_id == document_id,
+                DocumentChatAnchor.thread_id == thread_id,
+                DocumentChatAnchor.message_id == message_id,
+                DocumentChatAnchor.source
+                == DocumentChatAnchorSource.submitted_selection,
+            )
+            .limit(1)
+        )
+
+    async def delete_submitted_selection_anchors_for_message(
+        self,
+        *,
+        thread_id: UUID,
+        message_id: UUID,
+        keep_anchor_id: UUID | None = None,
+    ) -> None:
+        """Delete only server-owned anchors for a replaced human message."""
+
+        statement = delete(DocumentChatAnchor).where(
+            DocumentChatAnchor.thread_id == thread_id,
+            DocumentChatAnchor.message_id == message_id,
+            DocumentChatAnchor.source == DocumentChatAnchorSource.submitted_selection,
+        )
+        if keep_anchor_id is not None:
+            statement = statement.where(DocumentChatAnchor.id != keep_anchor_id)
+        await self.session.execute(statement)
+        await self.session.flush()
+
+    async def update_submitted_selection_anchor(
+        self,
+        anchor: DocumentChatAnchor,
+        *,
+        selected_text: str,
+        pages_json: list[dict[str, Any]],
+        source_offsets_json: dict[str, int | None] | None,
+        sentence_indices_json: list[int] | None,
+    ) -> DocumentChatAnchor:
+        """Update one same-document submitted anchor without changing its identity."""
+
+        if anchor.source != DocumentChatAnchorSource.submitted_selection:
+            raise ValueError("Cannot synchronize a manual chat anchor.")
+        anchor.selected_text = selected_text
+        anchor.pages_json = pages_json
+        anchor.source_offsets_json = source_offsets_json
+        anchor.sentence_indices_json = sentence_indices_json
+        await self.session.flush()
+        await self.session.refresh(anchor)
+        return anchor
+
+    async def create_submitted_selection_anchor(
+        self,
+        *,
+        document_id: UUID,
+        thread_id: UUID,
+        message_id: UUID,
+        selected_text: str,
+        pages_json: list[dict[str, Any]],
+        source_offsets_json: dict[str, int | None] | None,
+        sentence_indices_json: list[int] | None,
+    ) -> DocumentChatAnchor:
+        """Create once for a message, relying on the local thread lock for writes."""
+
+        existing = await self.get_submitted_selection_anchor_for_message(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=message_id,
+        )
+        if existing is not None:
+            return existing
+
+        anchor = DocumentChatAnchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=message_id,
+            source=DocumentChatAnchorSource.submitted_selection,
             selected_text=selected_text,
             pages_json=pages_json,
             source_offsets_json=source_offsets_json,

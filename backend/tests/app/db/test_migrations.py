@@ -157,7 +157,8 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
     ):
         command.upgrade(config, "head")
 
-        tables = set(inspect(engine).get_table_names())
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
         assert {
             "projects",
             "documents",
@@ -174,6 +175,35 @@ def test_alembic_upgrade_creates_scaffold_tables(tmp_path: Path, monkeypatch) ->
             "llm_usage_events",
             "extraction_pipeline_configs",
         }.issubset(tables)
+        assert "chat_turns" not in tables
+        assert "chat_turn_admissions" not in tables
+
+        chat_message_turn_fks = [
+            foreign_key
+            for foreign_key in inspector.get_foreign_keys("chat_messages")
+            if foreign_key["constrained_columns"] == ["turn_id"]
+        ]
+        assert chat_message_turn_fks == []
+
+        chat_anchor_columns = {
+            column["name"]: column
+            for column in inspector.get_columns("document_chat_anchors")
+        }
+        assert chat_anchor_columns["source"]["nullable"] is False
+
+        chat_anchor_indexes = {
+            index["name"]: index
+            for index in inspector.get_indexes("document_chat_anchors")
+        }
+        submitted_anchor_index = chat_anchor_indexes[
+            "uq_document_chat_anchors_submitted_selection_message"
+        ]
+        assert submitted_anchor_index["unique"] == 1
+        assert submitted_anchor_index["column_names"] == [
+            "document_id",
+            "thread_id",
+            "message_id",
+        ]
 
 
 @pytest.mark.parametrize(
