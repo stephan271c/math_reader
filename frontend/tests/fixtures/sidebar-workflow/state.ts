@@ -1,6 +1,7 @@
 import type { DocumentRead, ProjectRead } from "../../../src/lib/backend-api";
 import type { PendingSelectionInput } from "../../../src/lib/chat-scope";
 import type {
+  ChatMessageRead,
   ChatThreadRead,
   DocumentChatAnchorRead,
   ExtractionPipelineConfig,
@@ -22,8 +23,7 @@ export const PROJECT_CREATED_ID = "11111111-1111-4111-8111-111111111113";
 export const DOC_INDEXED_ID = "22222222-2222-4222-8222-222222222221";
 export const DOC_SECOND_ID = "22222222-2222-4222-8222-222222222222";
 export const DOC_FAILED_ID = "22222222-2222-4222-8222-222222222223";
-export const DOC_STATEMENT_FAILED_ID =
-  "22222222-2222-4222-8222-222222222224";
+export const DOC_STATEMENT_FAILED_ID = "22222222-2222-4222-8222-222222222224";
 export const DOC_UPLOADED_ID = "22222222-2222-4222-8222-222222222225";
 
 export const THREAD_FIRST_ID = "33333333-3333-4333-8333-333333333331";
@@ -42,6 +42,10 @@ export type SidebarWorkflowRequestLog = {
   editBodies: unknown[];
   rerunBodies: unknown[];
   streamBodies: unknown[];
+  threadCreateBodies: Array<{
+    body: unknown;
+    projectId: string;
+  }>;
   threadListRequests: Array<{
     limit: number;
     offset: number;
@@ -58,6 +62,7 @@ export type SidebarWorkflowState = {
   documentsByProject: Partial<Record<string, DocumentRead[]>>;
   knownDocumentIds: Set<string>;
   log: SidebarWorkflowRequestLog;
+  messagesByThread: Partial<Record<string, ChatMessageRead[]>>;
   projects: ProjectRead[];
   threadsByProject: Partial<Record<string, ChatThreadRead[]>>;
 };
@@ -138,10 +143,12 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       editBodies: [],
       rerunBodies: [],
       streamBodies: [],
+      threadCreateBodies: [],
       threadListRequests: [],
       uploadedFiles: [],
       workspacePatchBodies: [],
     },
+    messagesByThread: {},
     projects: [
       projectFixture(PROJECT_ALPHA_ID, "Alpha Project"),
       projectFixture(PROJECT_BETA_ID, "Beta Project"),
@@ -149,7 +156,11 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
     threadsByProject: {
       [PROJECT_ALPHA_ID]: [
         threadFixture(THREAD_FIRST_ID, "First thread", "First thread preview"),
-        threadFixture(THREAD_SECOND_ID, "Second thread", "Second thread preview"),
+        threadFixture(
+          THREAD_SECOND_ID,
+          "Second thread",
+          "Second thread preview",
+        ),
         ...Array.from({ length: 59 }, (_, index) =>
           alphaExtraThread(index + 3),
         ),
@@ -186,11 +197,11 @@ export function hasResolvableExtractionConfig(
 ): body is ExtractionPipelineConfig {
   return Boolean(
     body &&
-      typeof body.api_key === "string" &&
-      body.api_key.trim() &&
-      typeof body.model === "string" &&
-      body.model.trim() &&
-      typeof body.base_url === "string" &&
-      body.base_url.trim(),
+    typeof body.api_key === "string" &&
+    body.api_key.trim() &&
+    typeof body.model === "string" &&
+    body.model.trim() &&
+    typeof body.base_url === "string" &&
+    body.base_url.trim(),
   );
 }

@@ -134,7 +134,11 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        await fulfillJson(route, threadMessages(messagesMatch.threadId));
+        await fulfillJson(
+          route,
+          state.messagesByThread[messagesMatch.threadId] ??
+            threadMessages(messagesMatch.threadId),
+        );
         return true;
       }
 
@@ -203,7 +207,15 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        if (editMatch.humanMessageId !== MESSAGE_HUMAN_ID) {
+        const existingMessages =
+          state.messagesByThread[editMatch.threadId] ??
+          threadMessages(editMatch.threadId);
+        const humanMessageIndex = existingMessages.findIndex(
+          (message) =>
+            message.role === "human" && message.id === editMatch.humanMessageId,
+        );
+        const existingHumanMessage = existingMessages[humanMessageIndex];
+        if (!existingHumanMessage) {
           await fulfillJson(
             route,
             errorResponse("message_not_found", "Message not found."),
@@ -211,8 +223,34 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        state.log.editBodies.push(request.postDataJSON());
-        await fulfillUiStream(route, "Edited answer");
+        const body = request.postDataJSON() as { message?: string };
+        state.log.editBodies.push(body);
+        const isInitialRun = !existingMessages.some(
+          (message) => message.role === "ai",
+        );
+        const humanMessage = {
+          ...existingHumanMessage,
+          content: body.message ?? existingHumanMessage.content,
+          updated_at: now,
+        };
+        const responseText = isInitialRun
+          ? body.message?.includes("Markdown verification")
+            ? markdownVerificationResponse()
+            : `Streamed answer for ${body.message ?? ""}`
+          : "Edited answer";
+        state.messagesByThread[editMatch.threadId] = [
+          humanMessage,
+          {
+            content: responseText,
+            created_at: now,
+            id: MESSAGE_STREAMED_ID,
+            metadata_json: null,
+            role: "ai",
+            thread_id: editMatch.threadId,
+            updated_at: now,
+          },
+        ];
+        await fulfillUiStream(route, responseText);
         return true;
       }
 

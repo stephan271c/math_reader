@@ -125,14 +125,18 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
   await expect(page.getByText("First thread preview")).toBeHidden();
 
   await alphaProject.hover();
-  await expect.poll(() => effectiveOpacity(newThreadButton)).toBeGreaterThan(0.9);
+  await expect
+    .poll(() => effectiveOpacity(newThreadButton))
+    .toBeGreaterThan(0.9);
   await expect
     .poll(() => effectiveOpacity(projectActionsButton))
     .toBeGreaterThan(0.9);
 
   await page.mouse.move(1240, 720);
   await alphaProject.focus();
-  await expect.poll(() => effectiveOpacity(newThreadButton)).toBeGreaterThan(0.9);
+  await expect
+    .poll(() => effectiveOpacity(newThreadButton))
+    .toBeGreaterThan(0.9);
   await page.keyboard.press("Tab");
   await expect(newThreadButton).toBeFocused();
   await page.keyboard.press("Tab");
@@ -242,7 +246,9 @@ test("selected project detail keeps the right panel as chat across navigation ac
   const newThreadInAlpha = page.getByLabel("New thread in Alpha Project");
   await expect(newThreadInAlpha).toBeEnabled();
   await newThreadInAlpha.click();
-  await expect(page.getByRole("heading", { name: "Alpha Project" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Alpha Project" }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
     "aria-pressed",
     "false",
@@ -266,7 +272,9 @@ test("selected project detail keeps the right panel as chat across navigation ac
     .click();
   await page.getByText("First thread preview").click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
-  await expect(page.getByRole("heading", { name: "Alpha Project" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Alpha Project" }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
     "aria-pressed",
     "true",
@@ -289,7 +297,9 @@ test("project row actions rename and delete inactive projects without changing t
 }) => {
   await setupSidebarWorkflowMocks(page);
 
-  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`);
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
 
   await page.getByLabel("Project actions for Beta Project").click();
@@ -355,10 +365,13 @@ test("selected project detail keeps chat active when project plus starts a new t
 
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await page.getByLabel("New thread in Beta Project").click();
-  await expect(page.getByRole("heading", { name: "Beta Project" })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Chats" }),
-  ).toHaveAttribute("aria-pressed", "false");
+    page.getByRole("heading", { name: "Beta Project" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
 
   await page
     .getByPlaceholder("Ask about the open PDFs...")
@@ -380,9 +393,18 @@ test("selected project detail keeps chat active when project plus starts a new t
       name: "Delete thread Beta detail question",
     }),
   ).toBeVisible();
-  await expect
-    .poll(() => log.streamBodies.length)
-    .toBe(1);
+  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+  expect(log.threadCreateBodies[0]).toMatchObject({
+    projectId: PROJECT_BETA_ID,
+    body: {
+      title: "Beta detail question",
+    },
+  });
+  await expect.poll(() => log.streamBodies.length).toBe(1);
+  expect(log.streamBodies[0]).toMatchObject({
+    message: "Beta detail question",
+    message_id: expect.any(String),
+  });
 });
 
 test("chat composition workflows preserve send, cancel, edit, rerun, toggles, and citation clicks", async ({

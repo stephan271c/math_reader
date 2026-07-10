@@ -363,11 +363,9 @@ test("project workspace updates do not patch thread workspace without a selected
 
   const secondCard = projectDocumentCard(page, "Alpha Second Paper");
   await secondCard.getByRole("button", { name: "Open" }).click();
-  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible(
-    {
-      timeout: 15000,
-    },
-  );
+  await expect(secondCard.getByRole("button", { name: "Active" })).toBeVisible({
+    timeout: 15000,
+  });
   await expect
     .poll(() => readProbeState(page), { timeout: 20000 })
     .toMatchObject({
@@ -406,7 +404,7 @@ test("project plus keeps currently opened PDFs for a new-thread entry", async ({
   await expectRestoredProjectAWorkspace(page);
 });
 
-test("first submit for a new thread persists already-open PDFs and pages once", async ({
+test("new-thread submit creates an empty thread with the open PDF workspace", async ({
   page,
 }) => {
   const log = await setupWorkspacePersistenceMocks(page);
@@ -423,34 +421,29 @@ test("first submit for a new thread persists already-open PDFs and pages once", 
   await expect(page).toHaveURL(
     new RegExp(`threadId=${THREAD_ALPHA_CREATED_ID}`),
   );
-  await expect
-    .poll(
-      () =>
-        log.workspacePatchBodies.filter(
-          (request) => request.threadId === THREAD_ALPHA_CREATED_ID,
-        ).length,
-      { timeout: 5000 },
-    )
-    .toBe(1);
-  expect(
-    log.workspacePatchBodies.find(
-      (request) => request.threadId === THREAD_ALPHA_CREATED_ID,
-    )?.body,
-  ).toEqual({
-    activeDocumentId: DOC_ALPHA_SECOND_ID,
-    openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
-    pageByDocumentId: {
-      [DOC_ALPHA_FIRST_ID]: 2,
-      [DOC_ALPHA_SECOND_ID]: 1,
+  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+  expect(log.threadCreateBodies[0]).toMatchObject({
+    projectId: PROJECT_ALPHA_ID,
+    body: {
+      title: "Persist this workspace",
+      workspaceState: {
+        activeDocumentId: DOC_ALPHA_SECOND_ID,
+        openDocumentIds: [DOC_ALPHA_FIRST_ID, DOC_ALPHA_SECOND_ID],
+        pageByDocumentId: {
+          [DOC_ALPHA_FIRST_ID]: 2,
+          [DOC_ALPHA_SECOND_ID]: 1,
+        },
+      },
     },
+  });
+  await expect.poll(() => log.streamBodies.length).toBe(1);
+  expect(log.streamBodies[0]).toMatchObject({
+    message: "Persist this workspace",
+    message_id: expect.any(String),
   });
 
   await page.waitForTimeout(700);
-  expect(
-    log.workspacePatchBodies.filter(
-      (request) => request.threadId === THREAD_ALPHA_CREATED_ID,
-    ),
-  ).toHaveLength(1);
+  expect(log.workspacePatchBodies).toEqual([]);
 });
 
 test("thread workspace metadata that references removed documents is omitted", async ({

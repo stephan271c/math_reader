@@ -2,8 +2,10 @@ import { expect, type Page, type Route } from "@playwright/test";
 
 import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
 import type {
+  ChatMessageRead,
   ChatThreadRead,
   ChatThreadWorkspaceStateRead,
+  ChatThreadWorkspaceStateUpdate,
 } from "../../src/lib/api-client/types.gen";
 import {
   corsHeaders,
@@ -39,6 +41,11 @@ export const THREAD_ALPHA_STALE_ID = "33333333-3333-4333-8333-333333333334";
 
 export type WorkspacePersistenceRequestLog = {
   documentPdfRequests: string[];
+  streamBodies: unknown[];
+  threadCreateBodies: Array<{
+    body: unknown;
+    projectId: string;
+  }>;
   threadListRequests: Array<{
     limit: number;
     offset: number;
@@ -86,6 +93,7 @@ const projects: ProjectRead[] = [
 type WorkspacePersistenceState = {
   documents: Partial<Record<string, DocumentRead[]>>;
   log: WorkspacePersistenceRequestLog;
+  messagesByThread: Partial<Record<string, ChatMessageRead[]>>;
   pdfBuffer: Buffer;
   threads: Partial<Record<string, ChatThreadRead[]>>;
   validDocumentIds: Set<string>;
@@ -192,9 +200,12 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
     documents,
     log: {
       documentPdfRequests: [],
+      streamBodies: [],
+      threadCreateBodies: [],
       threadListRequests: [],
       workspacePatchBodies: [],
     },
+    messagesByThread: {},
     pdfBuffer: twoPagePdfBuffer(),
     threads,
     validDocumentIds: new Set(
@@ -338,16 +349,33 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      const body = request.postDataJSON() as { title?: string };
+      const body = request.postDataJSON() as {
+        title?: string;
+        workspaceState?: ChatThreadWorkspaceStateUpdate;
+      };
+      state.log.threadCreateBodies.push({
+        body,
+        projectId: createThreadMatch.projectId,
+      });
       const title = body.title ?? "New chat";
-      const thread = threadFixture(
+      const baseThread = threadFixture(
         THREAD_ALPHA_CREATED_ID,
         title,
         title,
         createThreadMatch.projectId,
         now,
       );
+      const thread = body.workspaceState
+        ? {
+            ...baseThread,
+            workspaceState: {
+              ...body.workspaceState,
+              schemaVersion: 1 as const,
+            },
+          }
+        : baseThread;
       projectThreads.unshift(thread);
+      state.messagesByThread[thread.id] = [];
       await fulfillJson(route, thread, 201);
       return true;
     },
@@ -391,7 +419,10 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      await fulfillJson(route, []);
+      await fulfillJson(
+        route,
+        state.messagesByThread[messagesMatch.threadId] ?? [],
+      );
       return true;
     },
     async (context) => {
@@ -454,6 +485,53 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         errorResponse("thread_not_found", "Thread not found."),
         404,
       );
+      return true;
+    },
+    async (context) => {
+      const { request, route } = context;
+      const streamMatch = matchApiRoute(context, apiRoutes.streamChatRun);
+      if (!streamMatch) {
+        return false;
+      }
+      const thread = Object.values(state.threads)
+        .flatMap((threads) => threads ?? [])
+        .find((item) => item.id === streamMatch.threadId);
+      if (!thread) {
+        await fulfillJson(
+          route,
+          errorResponse("thread_not_found", "Thread not found."),
+          404,
+        );
+        return true;
+      }
+      const body = request.postDataJSON() as {
+        message?: string;
+        message_id?: string;
+      };
+      state.log.streamBodies.push(body);
+      const submittedMessage = body.message ?? "";
+      const responseText = `Persisted answer for ${submittedMessage}`;
+      state.messagesByThread[streamMatch.threadId] = [
+        {
+          content: submittedMessage,
+          created_at: now,
+          id: body.message_id ?? "workspace-human-message",
+          metadata_json: null,
+          role: "human",
+          thread_id: streamMatch.threadId,
+          updated_at: now,
+        },
+        {
+          content: responseText,
+          created_at: now,
+          id: "workspace-assistant-message",
+          metadata_json: null,
+          role: "ai",
+          thread_id: streamMatch.threadId,
+          updated_at: now,
+        },
+      ];
+      await fulfillUiStream(route, responseText);
       return true;
     },
     async (context) => {

@@ -10,7 +10,10 @@ import {
   type SidebarWorkflowState,
 } from "./state";
 import { apiRoutes, matchApiRoute } from "../api-routes";
-import type { ChatThreadWorkspaceStateRead } from "../../../src/lib/api-client/types.gen";
+import type {
+  ChatThreadWorkspaceStateRead,
+  ChatThreadWorkspaceStateUpdate,
+} from "../../../src/lib/api-client/types.gen";
 
 export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
   return [
@@ -58,14 +61,28 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        const body = request.postDataJSON() as { title: string };
-        const thread = threadFixture(
+        const body = request.postDataJSON() as {
+          title: string;
+          workspaceState?: ChatThreadWorkspaceStateUpdate;
+        };
+        state.log.threadCreateBodies.push({ body, projectId });
+        const baseThread = threadFixture(
           THREAD_CREATED_ID,
           body.title,
           body.title,
           projectId,
         );
+        const thread = body.workspaceState
+          ? {
+              ...baseThread,
+              workspaceState: {
+                ...body.workspaceState,
+                schemaVersion: 1 as const,
+              },
+            }
+          : baseThread;
         projectThreads.unshift(thread);
+        state.messagesByThread[thread.id] = [];
         await fulfillJson(route, thread, 201);
         return true;
       }
