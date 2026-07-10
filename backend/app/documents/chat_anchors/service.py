@@ -8,14 +8,29 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from pydantic import ValidationError
+
 from app.chat.exceptions import (
     ChatMessageThreadMismatchError,
     ChatThreadNotFoundForAnchorError,
 )
-from app.documents.exceptions import ChatAnchorNotFoundError, DocumentNotFoundError
+from app.chat.context.selection_types import SelectionInput
+from app.chat.runs.message_metadata import EditSelectionKind
+from app.documents.exceptions import (
+    ChatAnchorNotFoundError,
+    DocumentNotFoundError,
+    DocumentSelectionInvariantError,
+)
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.documents.schemas import DocumentChatAnchorCreate
+from app.documents.schemas import (
+    DocumentChatAnchorCreate,
+    DocumentChatAnchorPageCreate,
+    DocumentChatAnchorRead,
+    SelectionOffsetRange,
+)
+from app.documents.serialization.documents import serialize_chat_anchor
+from app.projects.repository import ProjectsRepository
 
 
 class DocumentChatAnchorService:
@@ -25,9 +40,11 @@ class DocumentChatAnchorService:
         self,
         documents: DocumentsRepository,
         chat_anchors: DocumentChatAnchorRepository,
+        projects: ProjectsRepository | None = None,
     ) -> None:
         self.documents = documents
         self.chat_anchors = chat_anchors
+        self.projects = projects
 
     async def validate_scope(
         self,
@@ -87,6 +104,191 @@ class DocumentChatAnchorService:
             sentence_indices_json=payload.sentence_indices,
         )
 
+    async def create_for_submitted_message_selection(
+        self,
+        *,
+        project_id: UUID,
+        thread_id: UUID,
+        human_message_id: UUID,
+        selection: SelectionInput,
+    ) -> DocumentChatAnchorRead | None:
+        """Create the server-owned anchor for a saved human-message selection.
+
+        The caller owns the transaction, so the human message and its anchor
+        can be committed together. A selection outside the thread's project is
+        ignored instead of creating cross-project provenance.
+        """
+
+        if self.projects is None:
+            raise RuntimeError(
+                "Submitted selection anchor creation requires a project repository."
+            )
+        try:
+            document_id = UUID(selection["document_id"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not await self.projects.has_document(project_id, document_id):
+            return None
+
+        payload = _submitted_selection_anchor_payload(
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            selection=selection,
+        )
+        await self.validate_scope(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        source_offsets_json = (
+            payload.source_offsets.model_dump(mode="json")
+            if payload.source_offsets is not None
+            and payload.source_offsets.has_known_span
+            else None
+        )
+        anchor = await self.chat_anchors.create_submitted_selection_anchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=human_message_id,
+            selected_text=payload.selected_text or "",
+            pages_json=[page.model_dump(mode="json") for page in payload.pages],
+            source_offsets_json=source_offsets_json,
+            sentence_indices_json=payload.sentence_indices,
+        )
+        return serialize_chat_anchor(anchor)
+
+    async def sync_for_replaced_message_selection(
+        self,
+        *,
+        project_id: UUID,
+        thread_id: UUID,
+        human_message_id: UUID,
+        selection: SelectionInput | None,
+        selection_kind: EditSelectionKind = EditSelectionKind.OMITTED,
+    ) -> DocumentChatAnchorRead | None:
+        """Make submitted anchors match a destructively replaced human message."""
+
+        if selection is None:
+            await self.chat_anchors.delete_submitted_selection_anchors_for_message(
+                thread_id=thread_id,
+                message_id=human_message_id,
+            )
+            return None
+        if self.projects is None:
+            raise RuntimeError(
+                "Submitted selection anchor synchronization requires a project "
+                "repository."
+            )
+        try:
+            document_id = UUID(selection["document_id"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DocumentSelectionInvariantError(
+                "Replaced chat selection is missing a valid document_id."
+            ) from exc
+
+        if not await self.projects.has_document(project_id, document_id):
+            await self.chat_anchors.delete_submitted_selection_anchors_for_message(
+                thread_id=thread_id,
+                message_id=human_message_id,
+            )
+            return None
+
+        try:
+            payload = _submitted_selection_anchor_payload(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+                selection=selection,
+            )
+        except ValidationError:
+            return await self._settle_unanchorable_replaced_selection(
+                document_id=document_id,
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+                selection_kind=selection_kind,
+            )
+        await self.validate_scope(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        source_offsets_json = (
+            payload.source_offsets.model_dump(mode="json")
+            if payload.source_offsets is not None
+            and payload.source_offsets.has_known_span
+            else None
+        )
+        pages_json = [page.model_dump(mode="json") for page in payload.pages]
+        existing = await self.chat_anchors.get_submitted_selection_anchor_for_message(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        if existing is not None:
+            await self.chat_anchors.delete_submitted_selection_anchors_for_message(
+                thread_id=thread_id,
+                message_id=human_message_id,
+                keep_anchor_id=UUID(str(existing.id)),
+            )
+            anchor = await self.chat_anchors.update_submitted_selection_anchor(
+                existing,
+                selected_text=payload.selected_text or "",
+                pages_json=pages_json,
+                source_offsets_json=source_offsets_json,
+                sentence_indices_json=payload.sentence_indices,
+            )
+            return serialize_chat_anchor(anchor)
+
+        await self.chat_anchors.delete_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        anchor = await self.chat_anchors.create_submitted_selection_anchor(
+            document_id=document_id,
+            thread_id=thread_id,
+            message_id=human_message_id,
+            selected_text=payload.selected_text or "",
+            pages_json=pages_json,
+            source_offsets_json=source_offsets_json,
+            sentence_indices_json=payload.sentence_indices,
+        )
+        return serialize_chat_anchor(anchor)
+
+    async def _settle_unanchorable_replaced_selection(
+        self,
+        *,
+        document_id: UUID,
+        thread_id: UUID,
+        human_message_id: UUID,
+        selection_kind: EditSelectionKind,
+    ) -> DocumentChatAnchorRead | None:
+        """Tolerate legacy geometry without preserving a stale replacement."""
+
+        if selection_kind is EditSelectionKind.OMITTED:
+            existing = (
+                await self.chat_anchors.get_submitted_selection_anchor_for_message(
+                    document_id=document_id,
+                    thread_id=thread_id,
+                    message_id=human_message_id,
+                )
+            )
+            if existing is not None:
+                await self.chat_anchors.delete_submitted_selection_anchors_for_message(
+                    thread_id=thread_id,
+                    message_id=human_message_id,
+                    keep_anchor_id=UUID(str(existing.id)),
+                )
+                return serialize_chat_anchor(existing)
+        elif selection_kind is not EditSelectionKind.EXPLICIT_SELECTION:
+            raise ValueError(
+                "A non-null replaced selection must be omitted or explicit."
+            )
+
+        await self.chat_anchors.delete_submitted_selection_anchors_for_message(
+            thread_id=thread_id,
+            message_id=human_message_id,
+        )
+        return None
+
     async def require_anchor_for_document(
         self,
         *,
@@ -120,3 +322,27 @@ class DocumentChatAnchorService:
             document_id=document_id,
             anchor_id=anchor_id,
         )
+
+
+def _submitted_selection_anchor_payload(
+    *,
+    thread_id: UUID,
+    human_message_id: UUID,
+    selection: SelectionInput,
+) -> DocumentChatAnchorCreate:
+    source_offsets = selection.get("source_offsets")
+    return DocumentChatAnchorCreate(
+        thread_id=thread_id,
+        message_id=human_message_id,
+        selected_text=selection["text"],
+        pages=[
+            DocumentChatAnchorPageCreate.model_validate(page)
+            for page in selection["pages"]
+        ],
+        source_offsets=(
+            None
+            if source_offsets is None
+            else SelectionOffsetRange.model_validate(source_offsets)
+        ),
+        sentence_indices=selection.get("sentence_indices"),
+    )
