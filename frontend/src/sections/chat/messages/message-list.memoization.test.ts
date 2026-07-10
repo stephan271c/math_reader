@@ -77,8 +77,8 @@ register(
 type MessageListProps = Parameters<typeof MessageListComponent>[0];
 
 async function loadMessageList(): Promise<typeof MessageListComponent> {
-  const module = await import("./message-list");
-  return module.MessageList;
+  const loadedModule = await import("./message-list");
+  return loadedModule.MessageList;
 }
 
 const userMessage: Message = {

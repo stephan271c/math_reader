@@ -78,10 +78,10 @@ test("finds the largest scrollable viewport and relative scroller inside documen
     size: { width: 260, height: 500 },
   });
 
-  assert.deepEqual(getEmbedPdfLayoutElements(container), {
-    viewportElement,
-    scrollerElement,
-  });
+  const layoutElements = getEmbedPdfLayoutElements(container);
+  assert.ok(layoutElements);
+  assert.equal(layoutElements.viewportElement === viewportElement, true);
+  assert.equal(layoutElements.scrollerElement === scrollerElement, true);
 });
 
 test("reuses connected cached elements unless a rescan is forced", () => {
@@ -111,31 +111,34 @@ test("reuses connected cached elements unless a rescan is forced", () => {
     scrollerElement: cachedScroller,
   };
 
-  assert.equal(
-    getEmbedPdfLayoutElements(container, { cachedElements })?.viewportElement,
-    cachedViewport,
-  );
-  assert.deepEqual(
-    getEmbedPdfLayoutElements(container, {
-      cachedElements,
-      forceRescan: true,
-    }),
-    {
-      viewportElement: nextViewport,
-      scrollerElement: nextScroller,
-    },
-  );
+  const cachedLayoutElements = getEmbedPdfLayoutElements(container, {
+    cachedElements,
+  });
+  assert.ok(cachedLayoutElements);
+  assert.equal(cachedLayoutElements.viewportElement === cachedViewport, true);
+  assert.equal(cachedLayoutElements.scrollerElement === cachedScroller, true);
+
+  const rescannedLayoutElements = getEmbedPdfLayoutElements(container, {
+    cachedElements,
+    forceRescan: true,
+  });
+  assert.ok(rescannedLayoutElements);
+  assert.equal(rescannedLayoutElements.viewportElement === nextViewport, true);
+  assert.equal(rescannedLayoutElements.scrollerElement === nextScroller, true);
 });
 
 test("returns the document content element as the layout mutation target", () => {
   const { container, documentContent } = createEmbedPdfContainer();
 
-  assert.equal(getEmbedPdfLayoutMutationTarget(container), documentContent);
+  assert.equal(
+    getEmbedPdfLayoutMutationTarget(container) === documentContent,
+    true,
+  );
 });
 
 test("falls back to the shadow root as mutation target before document content exists", () => {
   const container = document.createElement("div");
   const shadowRoot = container.attachShadow({ mode: "open" });
 
-  assert.equal(getEmbedPdfLayoutMutationTarget(container), shadowRoot);
+  assert.equal(getEmbedPdfLayoutMutationTarget(container) === shadowRoot, true);
 });

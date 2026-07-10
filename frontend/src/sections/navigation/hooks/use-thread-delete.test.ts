@@ -21,6 +21,7 @@ import {
   useChatRunRegistry,
   type ChatRunRegistry,
 } from "@/sections/chat/run/active-chat-run";
+import type { ChatRunHandle } from "@/sections/chat/run/chat-run-transport";
 import { useThreadDelete } from "./use-thread-delete";
 
 type ThreadDeleteControls = ReturnType<typeof useThreadDelete>;
@@ -149,7 +150,8 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
   const response = createDeferred<Response>();
   let clearedActiveThread = false;
   let deleteRequest: Promise<void> | undefined;
-  const releaseReasons: string[] = [];
+  let deletedHandle!: ChatRunHandle;
+  let backgroundHandle!: ChatRunHandle;
   queryClient.setQueryData(key, [
     threadFixture("thread-1"),
     threadFixture("thread-2"),
@@ -171,12 +173,8 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
     threadId: "thread-2",
   };
   act(() => {
-    harness.runRegistry.admitThreadRun(deletedScope, {
-      onRelease: (reason) => releaseReasons.push(`thread-1:${reason}`),
-    });
-    harness.runRegistry.admitThreadRun(backgroundScope, {
-      onRelease: (reason) => releaseReasons.push(`thread-2:${reason}`),
-    });
+    deletedHandle = harness.runRegistry.tryStartThreadRun(deletedScope)!;
+    backgroundHandle = harness.runRegistry.tryStartThreadRun(backgroundScope)!;
   });
 
   await withMockFetch(
@@ -213,11 +211,16 @@ test("useThreadDelete exposes pending id, patches cache, clears active thread, a
     })}`,
   );
   assert.deepEqual(queryClient.getQueryData(key), [threadFixture("thread-2")]);
-  assert.equal(harness.runRegistry.visibleRunForScope(deletedScope), null);
-  const backgroundRun = harness.runRegistry.visibleRunForScope(backgroundScope);
-  assert.ok(backgroundRun);
-  assert.equal(backgroundRun.lifecycle, "streaming");
-  assert.deepEqual(releaseReasons, ["thread-1:scope-cleanup"]);
+  assert.equal(
+    harness.runRegistry.isThreadRunActive(deletedScope.threadId),
+    false,
+  );
+  assert.equal(
+    harness.runRegistry.isThreadRunActive(backgroundScope.threadId),
+    true,
+  );
+  assert.equal(deletedHandle.signal.aborted, true);
+  assert.equal(backgroundHandle.signal.aborted, false);
   assert.equal(clearedActiveThread, true);
   await waitFor(() => {
     assert.equal(harness.controls.current!.deletingThreadId, null);

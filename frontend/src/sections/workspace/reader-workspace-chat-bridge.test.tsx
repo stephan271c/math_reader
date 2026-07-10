@@ -16,7 +16,7 @@ import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { render, waitFor, type RenderResult } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
-import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
+import type { CreateProjectChatThreadInput } from "@/lib/chat-api";
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
@@ -85,24 +85,31 @@ test("workspace owns New Chat routing while chat reset stays route-neutral", asy
   const committedRouteThreadIds: Array<string | null> = [];
   let createThreadCount = 0;
 
-  installFetchMock(t, (request) => {
+  installFetchMock(t, async (request) => {
     const url = new URL(request.url);
 
     if (
       request.method === "POST" &&
       url.pathname === "/api/v1/projects/project-1/chat/threads"
     ) {
+      const body = (await request.json()) as CreateProjectChatThreadInput;
       createThreadCount += 1;
-      if (createThreadCount === 1) {
-        return Response.json(threadFixture("thread-header", "project-1"));
-      }
-      return Response.json(threadFixture("thread-sidebar", "project-1"));
+      const threadId =
+        createThreadCount === 1 ? "thread-header" : "thread-sidebar";
+      assert.equal(body.title.length > 0, true);
+      return Response.json(threadFixture(threadId, "project-1"));
     }
 
-    if (
-      request.method === "POST" &&
-      /^\/api\/v1\/chat\/threads\/[^/]+\/runs\/stream$/.test(url.pathname)
-    ) {
+    const runStreamMatch = url.pathname.match(
+      /^\/api\/v1\/chat\/threads\/([^/]+)\/runs\/stream$/,
+    );
+    if (request.method === "POST" && runStreamMatch) {
+      const body = (await request.json()) as {
+        message: string;
+        message_id: string;
+      };
+      assert.equal(body.message.length > 0, true);
+      assert.equal(body.message_id.length > 0, true);
       return finishedUiStream(`assistant-${createThreadCount}`);
     }
 
@@ -153,10 +160,9 @@ test("workspace owns New Chat routing while chat reset stays route-neutral", asy
 
   await waitFor(() => {
     assert.equal(committedRouteThreadIds.at(-1), null);
-    assert.equal(view.queryByText("header path prompt"), null);
-    assert.equal(view.queryByText("Hello stream"), null);
+    assert.equal(view.queryAllByText("header path prompt").length, 0);
+    assert.equal(view.queryAllByText("Hello stream").length, 0);
   });
-
 });
 
 test("cross-project PDF anchor navigation writes project and thread atomically", async (t) => {
@@ -254,7 +260,8 @@ test("no-thread workspace capture uses active project documents", async (t) => {
     queryClient.clear();
   });
 
-  let workspacePatchBody: ChatThreadWorkspaceStateUpdateForApi | null = null;
+  let createThreadBody: CreateProjectChatThreadInput | null = null;
+  const runBodies: Array<{ message: string; message_id: string }> = [];
 
   installFetchMock(t, async (request) => {
     const url = new URL(request.url);
@@ -263,22 +270,26 @@ test("no-thread workspace capture uses active project documents", async (t) => {
       request.method === "POST" &&
       url.pathname === "/api/v1/projects/project-1/chat/threads"
     ) {
-      return Response.json(threadFixture("thread-created", "project-1"));
-    }
-
-    if (
-      request.method === "PATCH" &&
-      url.pathname === "/api/v1/chat/threads/thread-created/workspace-state"
-    ) {
-      workspacePatchBody =
-        (await request.json()) as ChatThreadWorkspaceStateUpdateForApi;
-      return Response.json({ ...workspacePatchBody, schemaVersion: 1 });
+      createThreadBody = (await request.json()) as CreateProjectChatThreadInput;
+      const thread = threadFixture("thread-created", "project-1");
+      return Response.json({
+        ...thread,
+        workspaceState: createThreadBody.workspaceState
+          ? { ...createThreadBody.workspaceState, schemaVersion: 1 }
+          : thread.workspaceState,
+      });
     }
 
     if (
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-created/runs/stream"
     ) {
+      runBodies.push(
+        (await request.json()) as {
+          message: string;
+          message_id: string;
+        },
+      );
       return finishedUiStream("assistant-created");
     }
 
@@ -318,11 +329,12 @@ test("no-thread workspace capture uses active project documents", async (t) => {
   await submitPrompt(view, user, "capture active project docs");
 
   await waitFor(() => {
-    assert.deepEqual(workspacePatchBody, {
+    assert.deepEqual(createThreadBody?.workspaceState, {
       activeDocumentId: "doc-active",
       openDocumentIds: ["doc-active"],
       pageByDocumentId: { "doc-active": 4 },
     });
+    assert.equal(runBodies[0]?.message, "capture active project docs");
   });
 });
 
@@ -339,7 +351,8 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
   });
 
   let projectDocumentGetCount = 0;
-  const workspacePatchBodies: ChatThreadWorkspaceStateUpdateForApi[] = [];
+  const createThreadBodies: CreateProjectChatThreadInput[] = [];
+  const capturedRunBodies: Array<{ message: string; message_id: string }> = [];
 
   installFetchMock(t, async (request) => {
     const url = new URL(request.url);
@@ -356,23 +369,21 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
       request.method === "POST" &&
       url.pathname === "/api/v1/projects/project-1/chat/threads"
     ) {
+      const body = (await request.json()) as CreateProjectChatThreadInput;
+      createThreadBodies.push(body);
       return Response.json(threadFixture("thread-created", "project-1"));
-    }
-
-    if (
-      request.method === "PATCH" &&
-      url.pathname === "/api/v1/chat/threads/thread-created/workspace-state"
-    ) {
-      const workspacePatchBody =
-        (await request.json()) as ChatThreadWorkspaceStateUpdateForApi;
-      workspacePatchBodies.push(workspacePatchBody);
-      return Response.json({ ...workspacePatchBody, schemaVersion: 1 });
     }
 
     if (
       request.method === "POST" &&
       url.pathname === "/api/v1/chat/threads/thread-created/runs/stream"
     ) {
+      capturedRunBodies.push(
+        (await request.json()) as {
+          message: string;
+          message_id: string;
+        },
+      );
       return finishedUiStream("assistant-created");
     }
 
@@ -415,7 +426,9 @@ test("no-thread workspace capture waits for safe project documents", async (t) =
 
   await submitPrompt(view, user, "capture waits for project docs");
 
-  assert.deepEqual(workspacePatchBodies, []);
+  assert.equal(createThreadBodies.length, 1);
+  assert.equal(createThreadBodies[0].workspaceState, undefined);
+  assert.equal(capturedRunBodies[0]?.message, "capture waits for project docs");
 });
 
 test("workspace runtime provider order mounts shell and E2E bridge", async (t) => {
@@ -499,18 +512,6 @@ async function submitPrompt(
 
   assert.ok(await view.findByText(prompt));
   assert.ok(await view.findByText("Hello stream"));
-}
-
-async function submitDraftPrompt(
-  view: RenderResult,
-  user: UserEvent,
-  prompt: string,
-) {
-  const input = await view.findByPlaceholderText("Ask about the open PDFs...");
-  await user.type(input, prompt);
-  await user.click(view.getByRole("button", { name: "Send" }));
-
-  assert.ok(await view.findByText(prompt));
 }
 
 function RouteThreadProbe({

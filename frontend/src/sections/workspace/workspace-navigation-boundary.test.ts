@@ -17,10 +17,7 @@ const ALLOWED_ROUTE_SETTER_OWNERS = new Set([
 ]);
 
 const FORBIDDEN_CHAT_NAVIGATION_REGISTRARS = [
-  "onNoThreadDraftCommandsChange",
-  "registerNoThreadDraftCommands",
   "setResetChatDraftCommand",
-  "WorkspaceNoThreadDraftCommands",
   "WorkspaceChatBridgeProvider",
   "useWorkspaceChatBridge",
   "workspace-chat-bridge",
@@ -116,12 +113,7 @@ test("chat panel does not publish draft reset commands into navigation", () => {
   const source = readFileSync(CHAT_PANEL_SOURCE_PATH, "utf8");
 
   assert.deepEqual(source.match(COMMAND_CHANGE_REGISTRAR_PATTERN) ?? [], []);
-  assert.equal(
-    /use(?:Layout)?Effect\s*\([\s\S]*resetNoThreadDraftForNew(?:Chat|Thread)/.test(
-      source,
-    ),
-    false,
-  );
+  assert.equal(source.includes("useWorkspaceNavigationChatBoundary"), false);
 });
 
 test("project actions do not own route api currentness", () => {

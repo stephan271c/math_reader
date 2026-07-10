@@ -59,11 +59,11 @@ test("ChatPanel shows one stream failure toast at the UI boundary", async (t) =>
   const queryClient = createQueryClient(initialData);
   queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), []);
   const view = render(
-    createElement(ChatPanelHarness, {
-      children: createElement(ChatPanel, { noThreadDraftResetToken: 0 }),
-      initialSearchParams,
-      queryClient,
-    }),
+    createElement(
+      ChatPanelHarness,
+      { initialSearchParams, queryClient },
+      createElement(ChatPanel, { pendingNewThreadSubmissionResetToken: 0 }),
+    ),
   );
   const user = userEvent.setup();
   const input = await view.findByPlaceholderText("Ask about the open PDFs...");

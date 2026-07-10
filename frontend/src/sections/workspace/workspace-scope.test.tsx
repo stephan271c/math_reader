@@ -52,10 +52,7 @@ type NuqsAdapterProps = Omit<
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 
-const NOOP_NO_THREAD_DRAFT_RESET = {
-  resetNoThreadDraftForNewChat: () => undefined,
-  resetNoThreadDraftForNewThread: () => undefined,
-};
+const NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET = () => undefined;
 
 const API_URL = "http://api.test";
 const now = "2026-07-04T12:00:00.000Z";
@@ -195,7 +192,10 @@ function WorkspaceScopeHarness({
           null,
           createElement(
             WorkspaceNavigationProvider,
-            { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
+            {
+              resetPendingNewThreadSubmission:
+                NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET,
+            },
             children,
           ),
         ),

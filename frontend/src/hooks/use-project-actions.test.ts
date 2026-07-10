@@ -12,6 +12,7 @@ import {
 import type { ProjectRead } from "@/lib/backend-api";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import type { ChatRunHandle } from "@/sections/chat/run/chat-run-transport";
 
 test("createProject composes mutation cache updates with optional route selection", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
@@ -63,7 +64,7 @@ test("createProject composes mutation cache updates with optional route selectio
   }
 });
 
-test("createProject can preserve no-thread draft workspace by skipping route selection", async () => {
+test("createProject can preserve pending new-thread submission workspace by skipping route selection", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.test";
   const projectOne = projectFixture("project-1");
@@ -93,7 +94,7 @@ test("createProject can preserve no-thread draft workspace by skipping route sel
 
     await act(async () => {
       await harness.controls.createProject("Created Project", {
-        preserveNoThreadDraft: true,
+        preservePendingNewThreadSubmission: true,
         select: true,
       });
     });
@@ -322,14 +323,11 @@ test("deleteProject removes visible project state and persists fallback workspac
       projectId: "project-b",
       threadId: "thread-b",
     };
-    const releaseReasons: string[] = [];
+    let projectAHandle!: ChatRunHandle;
+    let projectBHandle!: ChatRunHandle;
     act(() => {
-      harness.runRegistry.admitThreadRun(projectAScope, {
-        onRelease: (reason) => releaseReasons.push(`project-a:${reason}`),
-      });
-      harness.runRegistry.admitThreadRun(projectBScope, {
-        onRelease: (reason) => releaseReasons.push(`project-b:${reason}`),
-      });
+      projectAHandle = harness.runRegistry.tryStartThreadRun(projectAScope)!;
+      projectBHandle = harness.runRegistry.tryStartThreadRun(projectBScope)!;
     });
 
     await act(async () => {
@@ -369,11 +367,16 @@ test("deleteProject removes visible project state and persists fallback workspac
       useWorkspaceStateStore.getState().activeProjectId,
       "project-b",
     );
-    assert.equal(harness.runRegistry.visibleRunForScope(projectAScope), null);
-    const projectBRun = harness.runRegistry.visibleRunForScope(projectBScope);
-    assert.ok(projectBRun);
-    assert.equal(projectBRun.lifecycle, "streaming");
-    assert.deepEqual(releaseReasons, ["project-a:scope-cleanup"]);
+    assert.equal(
+      harness.runRegistry.isThreadRunActive(projectAScope.threadId),
+      false,
+    );
+    assert.equal(
+      harness.runRegistry.isThreadRunActive(projectBScope.threadId),
+      true,
+    );
+    assert.equal(projectAHandle.signal.aborted, true);
+    assert.equal(projectBHandle.signal.aborted, false);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

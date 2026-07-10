@@ -5,10 +5,11 @@ import { createElement } from "react";
 import { register } from "node:module";
 import test from "node:test";
 
-import { render } from "@testing-library/react";
+import { act, render, type RenderResult } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import type { Message } from "@/lib/chat-types";
+import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import type { MessageList as MessageListComponent } from "./message-list";
 
 const cssLoaderSource = `
@@ -33,14 +34,25 @@ register(
 type MessageListProps = Parameters<typeof MessageListComponent>[0];
 
 async function loadMessageList(): Promise<typeof MessageListComponent> {
-  const module = await import("./message-list");
-  return module.MessageList;
+  const loadedModule = await import("./message-list");
+  return loadedModule.MessageList;
 }
 
 const userMessage: Message = {
   id: "h1",
   role: "user",
   parts: [{ type: "text", text: "Question" }],
+};
+
+const assistantMessage: Message = {
+  id: "a1",
+  role: "assistant",
+  parts: [{ type: "text", text: "Answer", state: "done" }],
+};
+
+const pdfHighlights = {
+  clearDocumentHighlights: () => true,
+  highlightBackendDocumentRegions: async () => true,
 };
 
 function propsFixture(events: string[] = []) {
@@ -56,10 +68,14 @@ function propsFixture(events: string[] = []) {
     onRegenerate: () => {
       events.push("regenerate");
     },
+    onRetryHuman: (messageId: string, content: string) => {
+      events.push(`retry:${messageId}:${content}`);
+    },
     onSubmitEdit: (messageId: string, content: string) => {
       events.push(`edit:${messageId}:${content}`);
     },
     projectDocuments: [],
+    retryableHumanMessageId: "h1",
     showLoadingAssistantMessage: false,
     showReasoning: false,
     statementCitationTargetsByDocument: {},
@@ -79,6 +95,46 @@ test("message list uses the required user message id for edit submission", async
   await user.click(view.getByRole("button", { name: "Submit edit" }));
 
   assert.deepEqual(events, ["edit:h1:Edited question"]);
+});
+
+test("message list exposes Retry, not Regenerate, for a trailing human", async () => {
+  const MessageList = await loadMessageList();
+  const events: string[] = [];
+  const user = userEvent.setup();
+  const view = render(createElement(MessageList, propsFixture(events)));
+
+  await user.click(view.getByRole("button", { name: "Retry response" }));
+
+  assert.deepEqual(events, ["retry:h1:Question"]);
+  assert.equal(view.queryAllByRole("button", { name: "Refresh" }).length, 0);
+});
+
+test("message list hides actions when durable message identities are omitted", async () => {
+  const MessageList = await loadMessageList();
+  let view!: RenderResult;
+  await act(async () => {
+    view = render(
+      createElement(
+        PdfViewerHighlightContext.Provider,
+        { value: pdfHighlights },
+        createElement(MessageList, {
+          ...propsFixture(),
+          latestAssistantMessageId: undefined,
+          latestHumanMessageId: undefined,
+          messages: [userMessage, assistantMessage],
+          retryableHumanMessageId: undefined,
+        }),
+      ),
+    );
+  });
+  await view.findByText("Answer", { selector: "p" });
+
+  assert.equal(view.queryAllByRole("button", { name: "Edit" }).length, 0);
+  assert.equal(
+    view.queryAllByRole("button", { name: "Retry response" }).length,
+    0,
+  );
+  assert.equal(view.queryAllByRole("button", { name: "Refresh" }).length, 0);
 });
 
 test("message list rejects blank renderable user message ids", async () => {
@@ -102,10 +158,13 @@ test("message list keeps system messages non-renderable", async () => {
     createElement(MessageList, {
       ...propsFixture(),
       messages: [
-        { role: "system", parts: [{ type: "text", text: "Hidden" }] } as Message,
+        {
+          role: "system",
+          parts: [{ type: "text", text: "Hidden" }],
+        } as Message,
       ],
     }),
   );
 
-  assert.equal(view.queryByText("Hidden"), null);
+  assert.equal(view.queryAllByText("Hidden").length, 0);
 });

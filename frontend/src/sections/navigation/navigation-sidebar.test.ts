@@ -10,7 +10,6 @@ import {
   createElement,
   useCallback,
   useEffect,
-  useMemo,
   useState,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -158,17 +157,9 @@ function SidebarHarness({
     },
     [onUrlUpdate],
   );
-  const noThreadDraftReset = useMemo(
-    () => ({
-      resetNoThreadDraftForNewChat: () => {
-        onNewChatCommand?.();
-      },
-      resetNoThreadDraftForNewThread: () => {
-        onNewChatCommand?.();
-      },
-    }),
-    [onNewChatCommand],
-  );
+  const resetPendingNewThreadSubmission = useCallback(() => {
+    onNewChatCommand?.();
+  }, [onNewChatCommand]);
   const navigationContent = createElement(
     SelectionProvider,
     null,
@@ -180,7 +171,7 @@ function SidebarHarness({
         null,
         createElement(
           WorkspaceNavigationProvider,
-          { noThreadDraftReset },
+          { resetPendingNewThreadSubmission },
           createElement(
             PdfViewerProvider,
             null,
@@ -352,8 +343,8 @@ test("default sidebar shows project folders instead of the old threads/projects 
 
   await view.findByRole("heading", { name: "Projects" });
   assert.ok(view.getByRole("button", { name: "Project 1" }));
-  assert.equal(view.queryByRole("heading", { name: "Threads" }), null);
-  assert.equal(view.queryByRole("button", { name: "Projects" }), null);
+  assert.equal(view.queryAllByRole("heading", { name: "Threads" }).length, 0);
+  assert.equal(view.queryAllByRole("button", { name: "Projects" }).length, 0);
 });
 
 test("empty project folder sidebar can create and select a project", async (t) => {
@@ -391,7 +382,7 @@ test("empty project folder sidebar can create and select a project", async (t) =
   );
 
   await view.findByRole("heading", { name: "Projects" });
-  assert.equal(view.queryByText("No projects yet."), null);
+  assert.equal(view.queryAllByText("No projects yet.").length, 0);
 
   await user.type(view.getByPlaceholderText("Project name"), "Created Project");
   await user.click(view.getByTitle("Create project"));
@@ -435,14 +426,14 @@ test("project folder expands latest threads and Show more appends ten", async (t
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
   await view.findByText("Preview project-1 4");
-  assert.equal(view.queryByText("Preview project-1 5"), null);
+  assert.equal(view.queryAllByText("Preview project-1 5").length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
 
   await user.click(view.getByRole("button", { name: "Show more" }));
 
   await view.findByText("Preview project-1 14");
-  assert.equal(view.queryByText("Preview project-1 15"), null);
+  assert.equal(view.queryAllByText("Preview project-1 15").length, 0);
   assert.equal(threadRequests[1].searchParams.get("offset"), "5");
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
 });
@@ -478,7 +469,7 @@ test("project folder hides Show more without an over-fetch row", async (t) => {
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
   await view.findByText("Preview project-1 4");
-  assert.equal(view.queryByRole("button", { name: "Show more" }), null);
+  assert.equal(view.queryAllByRole("button", { name: "Show more" }).length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
 });
@@ -536,7 +527,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   assert.equal(latestSearchParams.get("threadId"), "project-2-thread-1");
 });
 
-test("project plus clears same-project no-thread draft state and preserves documents", async (t) => {
+test("project plus retires same-project pending new-thread submission and preserves documents", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData();
   let newChatCommandCount = 0;
@@ -711,7 +702,7 @@ test("selected project history fetches fifty then appends ten near the bottom", 
   await user.click(await view.findByLabelText("New thread in Project 1"));
 
   await view.findByText("Preview project-1 49");
-  assert.equal(view.queryByText("Preview project-1 50"), null);
+  assert.equal(view.queryAllByText("Preview project-1 50").length, 0);
   await act(async () => {
     for (const trigger of intersectionTriggers) {
       trigger();
@@ -722,7 +713,7 @@ test("selected project history fetches fifty then appends ten near the bottom", 
   assert.equal(threadRequests[0].searchParams.get("limit"), "51");
   assert.equal(threadRequests[1].searchParams.get("offset"), "50");
   assert.equal(threadRequests[1].searchParams.get("limit"), "11");
-  assert.equal(view.queryByText("Preview project-1 60"), null);
+  assert.equal(view.queryAllByText("Preview project-1 60").length, 0);
 });
 
 test("cross-project project plus writes the target new-thread route atomically", async (t) => {
@@ -970,7 +961,7 @@ test("selected project header delete returns to the project list", async (t) => 
     assert.deepEqual(deleteCalls, ["project-1"]);
     assert.ok(view.getByRole("heading", { name: "Projects" }));
   });
-  assert.equal(view.queryByLabelText("Back to projects"), null);
+  assert.equal(view.queryAllByLabelText("Back to projects").length, 0);
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);
 });
@@ -1082,7 +1073,10 @@ test("selected project header rename no-op closes without mutating", async (t) =
   await user.keyboard("[Enter]");
 
   await waitFor(() => {
-    assert.equal(view.queryByLabelText("Rename project Project 1"), null);
+    assert.equal(
+      view.queryAllByLabelText("Rename project Project 1").length,
+      0,
+    );
   });
   assert.deepEqual(renameCalls, []);
   assert.ok(view.getByRole("heading", { name: "Project 1" }));
@@ -1137,7 +1131,7 @@ test("selected project header delete cancels active rename before opening dialog
 
   const dialog = await view.findByRole("dialog", { name: "Delete project?" });
   assert.deepEqual(renameCalls, []);
-  assert.equal(view.queryByLabelText("Rename project Project 1"), null);
+  assert.equal(view.queryAllByLabelText("Rename project Project 1").length, 0);
   assert.match(dialog.textContent ?? "", /Project 1/);
 });
 
@@ -1188,12 +1182,12 @@ test("project row action menu supports keyboard navigation", async (t) => {
 
   const renameItem = await view.findByRole("menuitem", { name: "Rename" });
   await waitFor(() => {
-    assert.equal(document.activeElement, renameItem);
+    assert.equal(document.activeElement === renameItem, true);
   });
   await user.keyboard("[Escape]");
   await waitFor(() => {
-    assert.equal(view.queryByRole("menu"), null);
-    assert.equal(document.activeElement, actionsButton);
+    assert.equal(view.queryAllByRole("menu").length, 0);
+    assert.equal(document.activeElement === actionsButton, true);
   });
 
   await user.keyboard("[ArrowDown]");
@@ -1201,16 +1195,16 @@ test("project row action menu supports keyboard navigation", async (t) => {
     name: "Rename",
   });
   await waitFor(() => {
-    assert.equal(document.activeElement, reopenedRenameItem);
+    assert.equal(document.activeElement === reopenedRenameItem, true);
   });
   await user.keyboard("[ArrowDown]");
   const deleteItem = view.getByRole("menuitem", { name: "Delete" });
   await waitFor(() => {
-    assert.equal(document.activeElement, deleteItem);
+    assert.equal(document.activeElement === deleteItem, true);
   });
   await user.keyboard("[ArrowUp]");
   await waitFor(() => {
-    assert.equal(document.activeElement, reopenedRenameItem);
+    assert.equal(document.activeElement === reopenedRenameItem, true);
   });
   await user.keyboard("[Enter]");
 
@@ -1283,7 +1277,10 @@ test("project inline rename handles blank unchanged escape and conflict cases", 
   await user.keyboard("[Enter]");
 
   await waitFor(() => {
-    assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+    assert.equal(
+      view.queryAllByLabelText("Rename project Project 2").length,
+      0,
+    );
   });
   assert.deepEqual(renameAttempts, []);
 
@@ -1293,7 +1290,10 @@ test("project inline rename handles blank unchanged escape and conflict cases", 
   await user.keyboard("[Enter]");
 
   await waitFor(() => {
-    assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+    assert.equal(
+      view.queryAllByLabelText("Rename project Project 2").length,
+      0,
+    );
   });
   assert.deepEqual(renameAttempts, []);
 
@@ -1305,7 +1305,10 @@ test("project inline rename handles blank unchanged escape and conflict cases", 
   await user.keyboard("[Escape]");
 
   await waitFor(() => {
-    assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+    assert.equal(
+      view.queryAllByLabelText("Rename project Project 2").length,
+      0,
+    );
   });
   assert.ok(view.getByRole("button", { name: "Project 2" }));
   assert.deepEqual(renameAttempts, []);
@@ -1453,7 +1456,7 @@ test("project row delete cancels active row rename before opening dialog", async
 
   const dialog = view.getByRole("dialog", { name: "Delete project?" });
   assert.deepEqual(renameCalls, []);
-  assert.equal(view.queryByLabelText("Rename project Project 2"), null);
+  assert.equal(view.queryAllByLabelText("Rename project Project 2").length, 0);
   assert.match(dialog.textContent ?? "", /Project 1/);
 });
 

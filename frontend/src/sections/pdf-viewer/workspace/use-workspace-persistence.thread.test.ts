@@ -138,7 +138,7 @@ function createWorkspacePatchErrorResponse({
   );
 }
 
-test("thread workspace persistence skips an already seeded first-submit payload", async (t) => {
+test("thread workspace persistence skips an already seeded new-thread payload", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: unknown[] = [];
   t.after(() => {

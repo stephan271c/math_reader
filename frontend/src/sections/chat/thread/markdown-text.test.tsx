@@ -37,8 +37,8 @@ type MarkdownTextComponent = ComponentType<{
 }>;
 
 async function loadMarkdownText(): Promise<MarkdownTextComponent> {
-  const module = await import("./markdown-text");
-  return module.MarkdownText;
+  const markdownTextModule = await import("./markdown-text");
+  return markdownTextModule.MarkdownText;
 }
 
 function citationTarget(
@@ -106,7 +106,7 @@ test("MarkdownText falls back to normal links for regular and unknown citation l
 test("MarkdownText suppresses links and images when requested", async () => {
   const MarkdownText = await loadMarkdownText();
 
-  const { findByText, getByText, queryByRole } = render(
+  const { findByText, getByText, queryAllByRole } = render(
     <MarkdownText suppressLinksAndImages>
       {
         "Read [paper](https://example.test/paper). ![Diagram](figure.png) ![](empty.png)"
@@ -116,8 +116,8 @@ test("MarkdownText suppresses links and images when requested", async () => {
 
   await findByText("paper");
 
-  assert.equal(queryByRole("link"), null);
-  assert.equal(queryByRole("img"), null);
+  assert.equal(queryAllByRole("link").length, 0);
+  assert.equal(queryAllByRole("img").length, 0);
   assert.ok(getByText("paper"));
   assert.ok(getByText("Diagram"));
 });

@@ -80,8 +80,8 @@ test("reader workspace shell renders the desktop owners and resize controls", ()
   assert.equal(view.queryAllByTestId("chat-owner").length, 1);
   assert.ok(view.getByRole("separator", { name: "Resize navigation panel" }));
   assert.ok(view.getByRole("separator", { name: "Resize chat panel" }));
-  assert.equal(view.queryByRole("dialog", { name: "Navigation" }), null);
-  assert.equal(view.queryByRole("dialog", { name: "Chat" }), null);
+  assert.equal(view.queryAllByRole("dialog", { name: "Navigation" }).length, 0);
+  assert.equal(view.queryAllByRole("dialog", { name: "Chat" }).length, 0);
 });
 
 test("reader workspace shell collapses and expands navigation without remounting owners", async () => {
@@ -105,8 +105,9 @@ test("reader workspace shell collapses and expands navigation without remounting
 
   assert.ok(view.getByRole("button", { name: "Open navigation panel" }));
   assert.equal(
-    view.queryByRole("separator", { name: "Resize navigation panel" }),
-    null,
+    view.queryAllByRole("separator", { name: "Resize navigation panel" })
+      .length,
+    0,
   );
   assert.equal(chatMounts, 1);
   assert.equal(navigationMounts, 1);

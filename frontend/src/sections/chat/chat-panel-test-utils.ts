@@ -28,26 +28,32 @@ export function ChatPanelHarness({
   pdfHighlights = pdfHighlightContextValue,
   pendingSelection = null,
   queryClient,
+  withWorkspaceNavigationProvider,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   currentPdfContext?: PdfCurrentContextValue;
   initialSearchParams: string;
   pdfHighlights?: PdfViewerHighlightContextValue;
   pendingSelection?: PendingSelection | null;
   queryClient: QueryClient;
+  withWorkspaceNavigationProvider?: boolean;
 }) {
-  return createElement(ChatRuntimeTestHarness, {
-    children: createElement(
+  return createElement(
+    ChatRuntimeTestHarness,
+    {
+      currentPdfContext,
+      initialSearchParams,
+      pdfHighlights,
+      queryClient,
+      withWorkspaceNavigationProvider,
+    },
+    createElement(
       SelectionProvider,
       null,
       createElement(PendingSelectionSeed, { pendingSelection }),
       children,
     ),
-    currentPdfContext,
-    initialSearchParams,
-    pdfHighlights,
-    queryClient,
-  });
+  );
 }
 
 export function installNextImageTestDouble() {
@@ -115,14 +121,17 @@ export function renderChatPanel({
   return {
     queryClient,
     view: render(
-      createElement(ChatPanelHarness, {
-        children: createElement(LazyChatPanel),
-        currentPdfContext,
-        initialSearchParams,
-        pdfHighlights,
-        pendingSelection,
-        queryClient,
-      }),
+      createElement(
+        ChatPanelHarness,
+        {
+          currentPdfContext,
+          initialSearchParams,
+          pdfHighlights,
+          pendingSelection,
+          queryClient,
+        },
+        createElement(LazyChatPanel),
+      ),
     ),
   };
 }
@@ -148,7 +157,9 @@ function LazyChatPanel() {
     let mounted = true;
     void import("@/sections/chat/chat-panel").then(({ ChatPanel }) => {
       if (mounted) {
-        setComponent(createElement(ChatPanel, { noThreadDraftResetToken: 0 }));
+        setComponent(
+          createElement(ChatPanel, { pendingNewThreadSubmissionResetToken: 0 }),
+        );
       }
     });
     return () => {

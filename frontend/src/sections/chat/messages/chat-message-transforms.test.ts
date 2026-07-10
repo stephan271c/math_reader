@@ -3,12 +3,10 @@ import assert from "node:assert/strict";
 
 import type { Message } from "@/lib/chat-types";
 import {
-  appendOrReplaceHumanMessage,
+  appendSubmittedHumanMessage,
   applyStreamingAssistantSnapshot,
   contentToString,
   hasAssistantTextOutput,
-  planEditMessages,
-  planRerunMessages,
   prepareSubmittedHumanMessage,
   upsertStreamingAssistantMessage,
 } from "./chat-message-transforms";
@@ -62,13 +60,6 @@ test("chat stream state prepares submitted human messages", () => {
         role: "user",
         parts: [{ type: "text", text: "  Hi there  " }],
       },
-      pendingMessages: [
-        {
-          id: "h2",
-          role: "user",
-          parts: [{ type: "text", text: "  Hi there  " }],
-        },
-      ],
       trimmedMessage: "Hi there",
     },
   );
@@ -97,17 +88,8 @@ test("chat stream state rejects non-human submit messages", () => {
   );
 });
 
-test("chat stream state appends or replaces human messages", () => {
-  const first = appendOrReplaceHumanMessage([], human);
-  assert.deepEqual(first, [human]);
-
-  const replacement: Message = {
-    ...human,
-    parts: [{ type: "text", text: "Updated" }],
-  };
-  assert.deepEqual(appendOrReplaceHumanMessage(first, replacement), [
-    replacement,
-  ]);
+test("chat stream state appends submitted human messages", () => {
+  assert.deepEqual(appendSubmittedHumanMessage([], human), [human]);
 });
 
 test("chat stream state only treats assistant text as answer output", () => {
@@ -164,77 +146,4 @@ test("chat stream state only treats assistant text as answer output", () => {
     parts: [{ type: "text", text: "A" }],
   };
   assert.equal(hasAssistantTextOutput([withText]), true);
-});
-
-test("chat stream state plans rerun rollback state", () => {
-  const messages: Message[] = [
-    human,
-    {
-      id: "a1",
-      role: "assistant",
-      parts: [{ type: "text", text: "Old answer" }],
-    },
-  ];
-
-  assert.deepEqual(planRerunMessages(messages, "a1"), {
-    nextMessages: [human],
-    rollbackMessages: messages,
-  });
-});
-
-test("chat stream state rejects missing rerun target", () => {
-  assert.throws(
-    () => planRerunMessages([human], "missing"),
-    /Cannot rerun chat message: assistant message "missing" is not in current state\./,
-  );
-});
-
-test("chat stream state rejects non-assistant rerun target", () => {
-  assert.throws(
-    () => planRerunMessages([human], "h1"),
-    /Cannot rerun chat message: assistant message "h1" is not in current state\./,
-  );
-});
-
-test("chat stream state plans edit rollback state", () => {
-  const messages: Message[] = [
-    { id: "h1", role: "user", parts: [{ type: "text", text: "Original" }] },
-    {
-      id: "a1",
-      role: "assistant",
-      parts: [{ type: "text", text: "Old answer" }],
-    },
-  ];
-
-  assert.deepEqual(planEditMessages(messages, "h1", "  Edited  "), {
-    nextMessages: [
-      { id: "h1", role: "user", parts: [{ type: "text", text: "Edited" }] },
-    ],
-    rollbackMessages: messages,
-    trimmedMessage: "Edited",
-  });
-});
-
-test("chat stream state skips blank edit messages", () => {
-  assert.equal(planEditMessages([human], "h1", "   "), null);
-});
-
-test("chat stream state rejects missing edit target", () => {
-  assert.throws(
-    () => planEditMessages([human], "missing", "Edited"),
-    /Cannot edit chat message: user message "missing" is not in current state\./,
-  );
-});
-
-test("chat stream state rejects non-human edit target", () => {
-  const assistant: Message = {
-    id: "a1",
-    role: "assistant",
-    parts: [{ type: "text", text: "Old answer" }],
-  };
-
-  assert.throws(
-    () => planEditMessages([human, assistant], "a1", "Edited"),
-    /Cannot edit chat message: user message "a1" is not in current state\./,
-  );
 });

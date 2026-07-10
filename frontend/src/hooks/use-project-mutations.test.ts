@@ -56,10 +56,7 @@ function ProjectMutationsProbe({
   apiUrl: string;
   onControls: (controls: ProjectMutations) => void;
   onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
-  retireRunsForProject: (scope: {
-    apiUrl: string;
-    projectId: string;
-  }) => void;
+  retireRunsForProject: (scope: { apiUrl: string; projectId: string }) => void;
 }) {
   const mutations = useProjectMutations({
     activeProjectId,
@@ -93,10 +90,7 @@ interface RenderProjectMutationsHarnessOptions {
   activeProjectId: string;
   apiUrl: string;
   onSnapshot?: (snapshot: ProjectMutationSnapshot) => void;
-  retireRunsForProject?: (scope: {
-    apiUrl: string;
-    projectId: string;
-  }) => void;
+  retireRunsForProject?: (scope: { apiUrl: string; projectId: string }) => void;
 }
 
 function renderProjectMutationsHarness({
@@ -108,9 +102,10 @@ function renderProjectMutationsHarness({
   const queryClient = createTestQueryClient();
   let controls: ProjectMutations | null = null;
   const renderElement = (options: RenderProjectMutationsHarnessOptions) =>
-    createElement(QueryClientProvider, {
-      client: queryClient,
-      children: createElement(ProjectMutationsProbe, {
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(ProjectMutationsProbe, {
         activeProjectId: options.activeProjectId,
         apiUrl: options.apiUrl,
         onControls: (nextControls) => {
@@ -120,7 +115,7 @@ function renderProjectMutationsHarness({
         retireRunsForProject:
           options.retireRunsForProject ?? noopRetireRunsForProject,
       }),
-    });
+    );
   const view = render(
     renderElement({
       activeProjectId,
@@ -660,9 +655,7 @@ test("project delete removes scoped caches without coordinating route fallback",
     assert.deepEqual(harness.queryClient.getQueryData(projectsKey), [
       projectTwo,
     ]);
-    assert.deepEqual(retiredScopes, [
-      { apiUrl, projectId: "project-1" },
-    ]);
+    assert.deepEqual(retiredScopes, [{ apiUrl, projectId: "project-1" }]);
     assert.equal(operations[0], "retire");
     assert.ok(operations.indexOf("retire") < operations.indexOf("fetch"));
     assert.ok(operations.indexOf("fetch") < operations.indexOf("invalidate"));
@@ -801,10 +794,14 @@ test("project delete fails before backend and cache cleanup when run retirement 
   ]);
   const invalidations: unknown[] = [];
   const removals: unknown[] = [];
-  t.mock.method(harness.queryClient, "invalidateQueries", (filters: unknown) => {
-    invalidations.push(filters);
-    return Promise.resolve();
-  });
+  t.mock.method(
+    harness.queryClient,
+    "invalidateQueries",
+    (filters: unknown) => {
+      invalidations.push(filters);
+      return Promise.resolve();
+    },
+  );
   t.mock.method(harness.queryClient, "removeQueries", (filters: unknown) => {
     removals.push(filters);
   });
