@@ -33,17 +33,6 @@ StrictString = Annotated[str, Field(strict=True)]
 PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
 
 
-class ChatThreadCreate(BaseModel):
-    title: ThreadTitle
-
-    @field_validator("title", mode="before")
-    @classmethod
-    def normalize_title(cls, value: object) -> object:
-        if isinstance(value, str):
-            return " ".join(value.strip().split())
-        return value
-
-
 class ChatThreadUpdate(BaseModel):
     title: ThreadTitle
 
@@ -197,56 +186,59 @@ class ActiveSelectionRequest(BaseModel):
         return cast(SelectionInput, selection)
 
 
-class ChatRunRequest(BaseModel):
+class ChatThreadCreate(BaseModel):
+    """Create an empty thread with its initial workspace state."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    title: ThreadTitle
+    workspace_state: ChatThreadWorkspaceStateUpdate | None = Field(
+        default=None,
+        alias="workspaceState",
+    )
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def normalize_title(cls, value: object) -> object:
+        if isinstance(value, str):
+            return " ".join(value.strip().split())
+        return value
+
+
+class _ChatRuntimeContextRequest(BaseModel):
+    """Current-PDF and runtime overrides shared by direct chat operations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    currentPdfName: str | None = None
+    currentPdfDocumentId: str | None = None
+    currentPdfPage: CurrentPdfPageInput | None = None
+    agentModel: str | None = None
+    agentApiKey: str | None = None
+    agentProvider: str | None = None
+    agentBaseUrl: str | None = None
+    agentReasoningEffort: str | None = None
+
+
+class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
+    """Runtime context for operations that may change the human selection."""
+
+    selection: ActiveSelectionRequest | None = None
+
+    @field_validator("selection", mode="before")
+    @classmethod
+    def sanitize_selection_debug_metrics(cls, value: object) -> object:
+        return _selection_with_sanitized_debug_metrics(value)
+
+
+class ChatRunRequest(_SelectionChatRuntimeContextRequest):
     message: str
     message_id: UUID | None = None
-    selection: ActiveSelectionRequest | None = None
-    currentPdfName: str | None = None
-    currentPdfDocumentId: str | None = None
-    currentPdfPage: CurrentPdfPageInput | None = None
-    agentModel: str | None = None
-    agentApiKey: str | None = None
-    agentProvider: str | None = None
-    agentBaseUrl: str | None = None
-    agentReasoningEffort: str | None = None
-
-    @field_validator("selection", mode="before")
-    @classmethod
-    def sanitize_selection_debug_metrics(cls, value: object) -> object:
-        return _selection_with_sanitized_debug_metrics(value)
 
 
-class ChatRerunRequest(BaseModel):
-    selection: ActiveSelectionRequest | None = None
-    currentPdfName: str | None = None
-    currentPdfDocumentId: str | None = None
-    currentPdfPage: CurrentPdfPageInput | None = None
-    agentModel: str | None = None
-    agentApiKey: str | None = None
-    agentProvider: str | None = None
-    agentBaseUrl: str | None = None
-    agentReasoningEffort: str | None = None
-
-    @field_validator("selection", mode="before")
-    @classmethod
-    def sanitize_selection_debug_metrics(cls, value: object) -> object:
-        return _selection_with_sanitized_debug_metrics(value)
-
-
-class ChatEditRequest(ChatRunRequest):
+class ChatRerunRequest(_ChatRuntimeContextRequest):
     pass
 
 
-class ChatSseEvent(BaseModel):
-    """Legacy chat SSE envelope; active streams emit UI message chunks."""
-
-    event: Literal[
-        "message_start",
-        "step_start",
-        "step_end",
-        "text_delta",
-        "message_end",
-        "error",
-        "done",
-    ]
-    data: dict[str, Any] = Field(default_factory=dict)
+class ChatEditRequest(_SelectionChatRuntimeContextRequest):
+    message: str

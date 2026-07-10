@@ -48,20 +48,16 @@ class PdfChatCheckpointHistory:
         turn_id: UUID,
     ) -> str | None:
         """Return the checkpoint id that replays from before the given turn."""
-        previous_checkpoint_id: str | None = None
-
         for checkpoint in await self._checkpoints_oldest_first(thread_id):
             checkpoint_id = _checkpoint_id(checkpoint)
             checkpoint_turn_id = _checkpoint_turn_id(checkpoint)
             if checkpoint_turn_id == str(turn_id):
-                if previous_checkpoint_id is not None:
-                    return previous_checkpoint_id
+                parent_checkpoint_id = _parent_checkpoint_id(checkpoint)
+                if parent_checkpoint_id is not None:
+                    return parent_checkpoint_id
                 if not _messages_from_checkpoint_tuple(checkpoint):
                     return checkpoint_id
                 return None
-
-            if checkpoint_turn_id is not None and checkpoint_id is not None:
-                previous_checkpoint_id = checkpoint_id
 
         return None
 
@@ -86,6 +82,17 @@ def _messages_from_checkpoint_tuple(
 
 def _checkpoint_id(checkpoint: CheckpointTuple) -> str | None:
     checkpoint_id = _checkpoint_configurable(checkpoint).get("checkpoint_id")
+    return str(checkpoint_id) if checkpoint_id else None
+
+
+def _parent_checkpoint_id(checkpoint: CheckpointTuple) -> str | None:
+    parent_config = checkpoint.parent_config
+    if parent_config is None:
+        return None
+    configurable = parent_config.get("configurable")
+    if not isinstance(configurable, Mapping):
+        raise KeyError("configurable")
+    checkpoint_id = configurable.get("checkpoint_id")
     return str(checkpoint_id) if checkpoint_id else None
 
 

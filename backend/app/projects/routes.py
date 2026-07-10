@@ -143,7 +143,7 @@ async def delete_project(
 
     try:
         for thread_id in thread_ids:
-            acquired_locks.append(await lock_manager.acquire(thread_id))
+            acquired_locks.append(await lock_manager.acquire_when_available(thread_id))
         await projects.delete(project)
         # Documents are shared across projects, so only rows orphaned by the
         # project deletion are removed with their derived metadata.

@@ -211,6 +211,65 @@ def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
         assert content["text/event-stream"]["schema"] == {"type": "string"}
 
 
+def test_openapi_direct_chat_stream_requests_are_strict_and_operation_specific(
+    openapi_schema: dict,
+) -> None:
+    common_fields = {
+        "selection",
+        "currentPdfName",
+        "currentPdfDocumentId",
+        "currentPdfPage",
+        "agentModel",
+        "agentApiKey",
+        "agentProvider",
+        "agentBaseUrl",
+        "agentReasoningEffort",
+    }
+    expected = {
+        "ChatRunRequest": (common_fields | {"message", "message_id"}, {"message"}),
+        "ChatRerunRequest": (common_fields - {"selection"}, set()),
+        "ChatEditRequest": (common_fields | {"message"}, {"message"}),
+    }
+
+    for schema_name, (properties, required) in expected.items():
+        request_schema = openapi_schema["components"]["schemas"][schema_name]
+        assert request_schema["additionalProperties"] is False
+        assert set(request_schema["properties"]) == properties
+        assert set(request_schema.get("required", [])) == required
+
+    request_schemas_by_path = {
+        "/api/v1/chat/threads/{thread_id}/runs/stream": "ChatRunRequest",
+        (
+            "/api/v1/chat/threads/{thread_id}/messages/"
+            "{assistant_message_id}/rerun/stream"
+        ): "ChatRerunRequest",
+        (
+            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream"
+        ): "ChatEditRequest",
+    }
+    for path, schema_name in request_schemas_by_path.items():
+        request_schema = _operation(openapi_schema, path, "post")["requestBody"][
+            "content"
+        ]["application/json"]["schema"]
+        assert request_schema == {"$ref": f"#/components/schemas/{schema_name}"}
+
+
+def test_openapi_removed_chat_lifecycle_schemas_remain_absent(
+    openapi_schema: dict,
+) -> None:
+    schemas = openapi_schema["components"]["schemas"]
+
+    assert {
+        "ChatTurnRead",
+        "ChatSubmittedTurnStart",
+        "ChatAdmittedTurnStartBase",
+        "ChatEditTurnStart",
+        "ChatRerunTurnStart",
+        "ChatTurnPayloadBase",
+        "ChatSubmissionRequest",
+    }.isdisjoint(schemas)
+
+
 @pytest.mark.parametrize(
     ("schema_name", "field_name"),
     [

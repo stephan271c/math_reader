@@ -61,11 +61,12 @@ class NewContextRepository(Protocol):
 
 
 class ReplayContextRepository(Protocol):
-    async def list_generated_context_records_for_human(
+    async def list_generated_context_records_for_human_turn(
         self,
         *,
         thread_id: UUID,
         human_message_id: UUID,
+        turn_id: UUID,
     ) -> list[GeneratedContextRecord]: ...
 
 
@@ -73,10 +74,6 @@ class ReplayContextRepository(Protocol):
 class ResolvedTurnContext:
     """Complete turn context after current PDF, baseline, and drafts are resolved."""
 
-    selection: SelectionInput | None
-    current_pdf: CurrentPdfContext
-    current_page: CurrentPdfPageContext | None
-    baseline: PdfChatContextBaseline
     generated_context_drafts: tuple[GeneratedContextMessageDraft, ...]
     chat_context: PdfChatContext
 
@@ -166,10 +163,6 @@ async def resolve_new_turn_context(
         )
     )
     return ResolvedTurnContext(
-        selection=selection,
-        current_pdf=current_pdf,
-        current_page=current_page,
-        baseline=baseline,
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,
@@ -190,6 +183,7 @@ async def resolve_replay_turn_context(
     project_id: UUID,
     payload: ChatRerunRequest | ChatEditRequest,
     human_message_id: UUID,
+    source_turn_id: UUID,
     human_content: str,
     selection: SelectionInput | None,
     document_loader: ProjectDocumentLoader,
@@ -197,9 +191,10 @@ async def resolve_replay_turn_context(
     """Rebuild context for a rerun/edit using persisted turn records as input."""
 
     persisted_context_records = (
-        await repository.list_generated_context_records_for_human(
+        await repository.list_generated_context_records_for_human_turn(
             thread_id=UUID(str(thread.id)),
             human_message_id=human_message_id,
+            turn_id=source_turn_id,
         )
     )
     current_pdf = await resolve_and_persist_current_pdf_for_payload(
@@ -257,10 +252,6 @@ async def resolve_replay_turn_context(
         )
     )
     return ResolvedTurnContext(
-        selection=selection,
-        current_pdf=current_pdf,
-        current_page=current_page,
-        baseline=baseline,
         generated_context_drafts=generated_context_drafts,
         chat_context=chat_context(
             project_id=project_id,

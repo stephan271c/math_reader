@@ -429,23 +429,6 @@ class ChatRepository:
         )
         return list(result.all())
 
-    async def list_visible_tail_message_ids(
-        self,
-        *,
-        thread_id: UUID,
-        limit: int,
-    ) -> tuple[UUID, ...]:
-        if limit <= 0:
-            return ()
-        result = await self.session.scalars(
-            _visible_messages_select(thread_id)
-            .order_by(ChatMessage.created_at.desc())
-            .limit(limit)
-        )
-        messages = list(result.all())
-        messages.reverse()
-        return tuple(UUID(str(message.id)) for message in messages)
-
     async def list_messages_by_ids(
         self,
         *,
@@ -483,6 +466,36 @@ class ChatRepository:
         result = await self.session.scalars(
             _generated_context_messages_select(thread_id)
             .where(ChatMessage.context_human_message_id == human_message_id)
+            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
+        )
+        entries: list[tuple[ChatMessage, GeneratedContextRecord]] = []
+        for message in result.all():
+            record = required_generated_context_record_from_message(message)
+            entries.append((message, record))
+        return [
+            record
+            for message, record in sorted(
+                entries,
+                key=lambda entry: generated_context_record_order_key(
+                    entry[1],
+                    message_id=entry[0].id,
+                ),
+            )
+        ]
+
+    async def list_generated_context_records_for_human_turn(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+    ) -> list[GeneratedContextRecord]:
+        """Load generated context for one human prompt and loose turn snapshot."""
+
+        result = await self.session.scalars(
+            _generated_context_messages_select(thread_id)
+            .where(ChatMessage.context_human_message_id == human_message_id)
+            .where(ChatMessage.turn_id == turn_id)
             .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
         )
         entries: list[tuple[ChatMessage, GeneratedContextRecord]] = []

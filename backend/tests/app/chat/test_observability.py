@@ -49,10 +49,8 @@ def test_agent_context_with_observability_requires_routed_ids() -> None:
     turn_id = uuid4()
     prepared = PreparedChatRun(
         thread_id=thread_id,
-        human_message_id=uuid4(),
         turn_id=turn_id,
         agent_input={"messages": []},
-        title_text="Track usage",
         context=_pdf_chat_context(project_id=str(uuid4())),
     )
 
@@ -116,10 +114,8 @@ def test_agent_context_with_observability_rejects_incomplete_correlation(
 ) -> None:
     prepared = PreparedChatRun(
         thread_id=uuid4(),
-        human_message_id=uuid4(),
         turn_id=uuid4(),
         agent_input={"messages": []},
-        title_text="Track usage",
         context=_pdf_chat_context(project_id=str(uuid4())),
     )
 

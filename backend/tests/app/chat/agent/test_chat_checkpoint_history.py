@@ -31,6 +31,7 @@ async def _run_turn(
     turn_id: str,
     content: str,
     message_id: str | None = None,
+    checkpoint_id: str | None = None,
 ) -> None:
     agent = create_pdf_chat_agent(model=EchoChatModel(), checkpointer=checkpointer)
     await agent.ainvoke(
@@ -42,7 +43,11 @@ async def _run_turn(
                 )
             ]
         },
-        config=pdf_chat_agent_config(thread_id, turn_id=turn_id),
+        config=pdf_chat_agent_config(
+            thread_id,
+            checkpoint_id=checkpoint_id,
+            turn_id=turn_id,
+        ),
         context=_chat_context(),
     )
 
@@ -145,6 +150,57 @@ async def test_checkpoint_before_turn_returns_previous_turn_checkpoint_for_secon
     )
 
     assert checkpoint_id is not None
+    messages = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(thread_id),
+        checkpoint_id=checkpoint_id,
+    )
+    assert [message.content for message in messages] == [
+        "First question",
+        "Echo: First question",
+    ]
+
+
+async def test_checkpoint_before_turn_follows_branch_parent() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    thread_id = uuid4()
+    first_turn_id = uuid4()
+    replaced_turn_id = uuid4()
+    replacement_turn_id = uuid4()
+
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(first_turn_id),
+        content="First question",
+    )
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(replaced_turn_id),
+        content="Question to replace",
+    )
+    branch_parent_id = await history.checkpoint_before_turn(
+        thread_id=thread_id,
+        turn_id=replaced_turn_id,
+    )
+    assert branch_parent_id is not None
+
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(replacement_turn_id),
+        content="Replacement question",
+        checkpoint_id=branch_parent_id,
+    )
+
+    checkpoint_id = await history.checkpoint_before_turn(
+        thread_id=thread_id,
+        turn_id=replacement_turn_id,
+    )
+
+    assert checkpoint_id == branch_parent_id
     messages = await _checkpoint_messages(
         checkpointer,
         thread_id=str(thread_id),

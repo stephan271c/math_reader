@@ -98,16 +98,27 @@ async def create_project_chat_thread(
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
     await _require_project(session, project_id)
-    thread = await ChatRepository(session).create_thread(
+    repository = ChatRepository(session)
+    thread = await repository.create_thread(
         project_id=project_id,
         title=payload.title,
     )
-    await session.commit()
-    return _serialize_thread(
+    workspace_state = empty_thread_workspace_state()
+    if payload.workspace_state is not None:
+        workspace_state = await repository.update_thread_workspace_state(
+            thread,
+            open_document_ids=payload.workspace_state.open_document_ids,
+            active_document_id=payload.workspace_state.active_document_id,
+            page_by_document_id=payload.workspace_state.page_by_document_id,
+        )
+
+    serialized_thread = _serialize_thread(
         thread,
         preview=thread.title,
-        workspace_state=empty_thread_workspace_state(),
+        workspace_state=workspace_state,
     )
+    await session.commit()
+    return serialized_thread
 
 
 @router.delete(
@@ -121,13 +132,15 @@ async def delete_project_chat_thread(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> None:
-    await _require_project(session, project_id)
-    repository = ChatRepository(session)
-    thread = await repository.get_thread_basic(thread_id)
-    if thread is None or UUID(str(thread.project_id)) != project_id:
-        raise ThreadNotFoundError()
-    turn_lock = await get_thread_turn_lock_manager(request).acquire(thread_id)
+    turn_lock = await get_thread_turn_lock_manager(request).acquire_when_available(
+        thread_id
+    )
     try:
+        await _require_project(session, project_id)
+        repository = ChatRepository(session)
+        thread = await repository.get_thread_basic(thread_id)
+        if thread is None or UUID(str(thread.project_id)) != project_id:
+            raise ThreadNotFoundError()
         await repository.delete_thread(thread)
         await session.commit()
     finally:

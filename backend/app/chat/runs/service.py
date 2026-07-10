@@ -21,16 +21,22 @@ from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.context.types import PdfChatContext
 from app.chat.runs.message_metadata import (
-    ReplaySelectionState,
+    EditSelectionState,
+    edit_selection_or_message_selection as _edit_selection_or_message_selection,
     edited_message_metadata as _edited_message_metadata,
     log_selection_debug_metrics as _log_selection_debug_metrics,
     message_metadata_from_selection as _message_metadata_from_selection,
     message_turn_id as _message_turn_id,
-    payload_selection_or_message_selection as _payload_selection_or_message_selection,
     selection_without_debug_metrics as _selection_without_debug_metrics,
+    stored_message_selection as _stored_message_selection,
 )
 from app.chat.models import ChatMessage, ChatThread
-from app.chat.runs.replacement import ChatMessageUpdatePlan, ChatReplacementPlan
+from app.chat.runs.replacement import (
+    ChatMessageUpdatePlan,
+    ChatReplacementPlan,
+    EditReplacementPlan,
+    RerunReplacementPlan,
+)
 from app.chat.repository import ChatRepository
 from app.chat.schemas import (
     ChatEditRequest,
@@ -44,6 +50,10 @@ from app.chat.runs.turn_context import (
     resolve_new_turn_context as _resolve_new_turn_context,
     resolve_replay_turn_context as _resolve_replay_turn_context,
 )
+from app.documents.chat_anchors.service import DocumentChatAnchorService
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.repositories.documents import DocumentsRepository
+from app.projects.repository import ProjectsRepository
 
 
 @dataclass(slots=True)
@@ -51,10 +61,8 @@ class PreparedChatRun:
     """Prepared run state handed to the streaming layer."""
 
     thread_id: UUID
-    human_message_id: UUID
     turn_id: UUID
     agent_input: PdfTurnAgentInput
-    title_text: str
     context: PdfChatContext
     checkpoint_id: str | None = None
     replacement_plan: ChatReplacementPlan | None = None
@@ -72,7 +80,7 @@ class _ReplayPreparation:
 
     human_message_id: UUID
     turn_id: UUID
-    checkpoint_id: str
+    checkpoint_id: str | None
     is_initial_turn: bool
     resolved_context: ResolvedTurnContext
 
@@ -112,6 +120,33 @@ class ChatRunService:
             thread_id=thread_id,
             human_message_id=human_message_id,
         )
+        is_initial_turn = (
+            await self.repository.get_latest_visible_message(thread_id)
+        ) is None
+        # The human message is the durable admission boundary for this local
+        # app.  If context preparation or the process fails afterwards, the
+        # prompt remains visible and can be retried explicitly by the user.
+        await self.repository.create_message(
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content=payload.message,
+            message_id=human_message_id,
+            metadata_json=_message_metadata_from_selection(selection),
+            turn_id=turn_id,
+        )
+        if selection is not None:
+            await DocumentChatAnchorService(
+                DocumentsRepository(self.session),
+                DocumentChatAnchorRepository(self.session),
+                ProjectsRepository(self.session),
+            ).create_for_submitted_message_selection(
+                project_id=loaded.project_id,
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+                selection=selection,
+            )
+        await self.session.commit()
+
         resolved_context = await _resolve_new_turn_context(
             session=self.session,
             repository=self.repository,
@@ -125,17 +160,6 @@ class ChatRunService:
                 project_id=loaded.project_id,
             ),
         )
-        is_initial_turn = (
-            await self.repository.get_latest_visible_message(thread_id)
-        ) is None
-        await self.repository.create_message(
-            thread_id=thread_id,
-            role=ChatMessageRole.human,
-            content=payload.message,
-            message_id=human_message_id,
-            metadata_json=_message_metadata_from_selection(selection),
-            turn_id=turn_id,
-        )
         await self.repository.replace_context_messages_for_human(
             thread_id=thread_id,
             human_message_id=human_message_id,
@@ -146,7 +170,6 @@ class ChatRunService:
 
         return PreparedChatRun(
             thread_id=thread_id,
-            human_message_id=human_message_id,
             turn_id=turn_id,
             agent_input=build_pdf_turn_agent_input(
                 human_message_id=human_message_id,
@@ -155,7 +178,6 @@ class ChatRunService:
                 chat_context=resolved_context.chat_context,
                 is_initial_turn=is_initial_turn,
             ),
-            title_text=payload.message,
             context=resolved_context.chat_context,
         )
 
@@ -182,21 +204,19 @@ class ChatRunService:
                 "Cannot rerun a response without a preceding user message."
             )
         assistant_id = UUID(str(assistant_message.id))
-        selection_state = _request_selection_state(payload)
+        selection = _selection_without_debug_metrics(
+            _stored_message_selection(human_message)
+        )
         replay = await self._prepare_replay(
             loaded=loaded,
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
-            selection=_payload_selection_or_message_selection(
-                selection_state=selection_state,
-                human_message=human_message,
-            ),
+            selection=selection,
             missing_checkpoint_detail="Cannot rerun this response because its checkpoint history is unavailable.",
         )
         prepared = PreparedChatRun(
             thread_id=thread_id,
-            human_message_id=replay.human_message_id,
             turn_id=replay.turn_id,
             agent_input=build_pdf_turn_agent_input(
                 human_message_id=replay.human_message_id,
@@ -205,10 +225,9 @@ class ChatRunService:
                 chat_context=replay.resolved_context.chat_context,
                 is_initial_turn=replay.is_initial_turn,
             ),
-            title_text=human_message.content,
             context=replay.resolved_context.chat_context,
             checkpoint_id=replay.checkpoint_id,
-            replacement_plan=ChatReplacementPlan.for_rerun(
+            replacement_plan=RerunReplacementPlan(
                 assistant_message_id=assistant_id,
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
@@ -240,7 +259,7 @@ class ChatRunService:
             human_message_id,
         )
 
-        selection_state = _request_selection_state(payload)
+        selection_state = _edit_selection_state(payload)
         next_metadata = _edited_message_metadata(
             selection_state=selection_state,
             human_message=human_message,
@@ -254,11 +273,12 @@ class ChatRunService:
             thread_id=thread_id,
             human_message=human_message,
             payload=payload,
-            selection=_payload_selection_or_message_selection(
+            selection=_edit_selection_or_message_selection(
                 selection_state=selection_state,
                 human_message=human_message,
             ),
             missing_checkpoint_detail="Cannot edit this message because its checkpoint history is unavailable.",
+            allow_missing_checkpoint=not following_messages,
         )
         agent_input = build_pdf_turn_agent_input(
             human_message_id=replay.human_message_id,
@@ -273,21 +293,18 @@ class ChatRunService:
         )
         prepared = PreparedChatRun(
             thread_id=thread_id,
-            human_message_id=replay.human_message_id,
             turn_id=replay.turn_id,
             agent_input=agent_input,
-            title_text=payload.message,
             context=replay.resolved_context.chat_context,
             checkpoint_id=replay.checkpoint_id,
-            replacement_plan=ChatReplacementPlan.for_edit(
+            replacement_plan=EditReplacementPlan(
                 human_message_id=replay.human_message_id,
                 turn_id=replay.turn_id,
                 delete_message_ids=following_message_ids,
-                update_human_message=ChatMessageUpdatePlan(
-                    message_id=replay.human_message_id,
+                selection_kind=selection_state.kind,
+                human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
                     metadata_json=next_metadata,
-                    turn_id=replay.turn_id,
                 ),
                 generated_context_drafts=replay.resolved_context.generated_context_drafts,
             ),
@@ -304,6 +321,7 @@ class ChatRunService:
         payload: ChatRerunRequest | ChatEditRequest,
         selection: SelectionInput | None,
         missing_checkpoint_detail: str,
+        allow_missing_checkpoint: bool = False,
     ) -> _ReplayPreparation:
         """Resolve checkpoint and context shared by rerun and edit flows."""
 
@@ -316,7 +334,7 @@ class ChatRunService:
             thread_id=thread_id,
             turn_id=turn_id,
         )
-        if checkpoint_id is None:
+        if checkpoint_id is None and not allow_missing_checkpoint:
             raise ChatCheckpointUnavailableError(missing_checkpoint_detail)
 
         human_message_id = UUID(str(human_message.id))
@@ -333,6 +351,7 @@ class ChatRunService:
             project_id=loaded.project_id,
             payload=payload,
             human_message_id=human_message_id,
+            source_turn_id=turn_id,
             human_content=payload.message
             if isinstance(payload, ChatEditRequest)
             else human_message.content,
@@ -388,15 +407,11 @@ def _require_latest_human_message(
     return target
 
 
-def _request_selection_state(
-    payload: ChatRerunRequest | ChatEditRequest,
-) -> ReplaySelectionState:
+def _edit_selection_state(payload: ChatEditRequest) -> EditSelectionState:
     """Preserve omitted/null/explicit selection semantics from the payload."""
 
     if "selection" not in payload.model_fields_set:
-        return ReplaySelectionState.omitted()
+        return EditSelectionState.omitted()
     if payload.selection is None:
-        return ReplaySelectionState.explicit_null()
-    return ReplaySelectionState.explicit_selection(
-        payload.selection.to_selection_input()
-    )
+        return EditSelectionState.explicit_null()
+    return EditSelectionState.explicit_selection(payload.selection.to_selection_input())

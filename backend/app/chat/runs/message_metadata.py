@@ -25,8 +25,8 @@ class ChatSelectionMetadataInvalidError(RuntimeError):
     pass
 
 
-class ReplaySelectionKind(Enum):
-    """Payload selection states that must stay distinct during replay."""
+class EditSelectionKind(Enum):
+    """Selection states that must stay distinct while applying an edit."""
 
     OMITTED = "omitted"
     EXPLICIT_NULL = "explicit_null"
@@ -34,26 +34,23 @@ class ReplaySelectionKind(Enum):
 
 
 @dataclass(frozen=True, slots=True)
-class ReplaySelectionState:
-    """Validated selection intent for rerun/edit requests.
+class EditSelectionState:
+    """Validated selection intent for edit requests.
 
     Omitted reuses stored message metadata, explicit null clears the selection,
     and explicit selection replaces it.
     """
 
-    kind: ReplaySelectionKind
+    kind: EditSelectionKind
     selection: SelectionInput | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.kind, ReplaySelectionKind):
-            raise ValueError(f"unknown replay selection state: {self.kind!r}")
-        if (
-            self.kind is ReplaySelectionKind.EXPLICIT_SELECTION
-            and self.selection is None
-        ):
+        if not isinstance(self.kind, EditSelectionKind):
+            raise ValueError(f"unknown edit selection state: {self.kind!r}")
+        if self.kind is EditSelectionKind.EXPLICIT_SELECTION and self.selection is None:
             raise ValueError("explicit selection state requires a selection")
         if (
-            self.kind is not ReplaySelectionKind.EXPLICIT_SELECTION
+            self.kind is not EditSelectionKind.EXPLICIT_SELECTION
             and self.selection is not None
         ):
             raise ValueError(
@@ -61,16 +58,16 @@ class ReplaySelectionState:
             )
 
     @classmethod
-    def omitted(cls) -> ReplaySelectionState:
-        return cls(kind=ReplaySelectionKind.OMITTED)
+    def omitted(cls) -> EditSelectionState:
+        return cls(kind=EditSelectionKind.OMITTED)
 
     @classmethod
-    def explicit_null(cls) -> ReplaySelectionState:
-        return cls(kind=ReplaySelectionKind.EXPLICIT_NULL)
+    def explicit_null(cls) -> EditSelectionState:
+        return cls(kind=EditSelectionKind.EXPLICIT_NULL)
 
     @classmethod
-    def explicit_selection(cls, selection: SelectionInput) -> ReplaySelectionState:
-        return cls(kind=ReplaySelectionKind.EXPLICIT_SELECTION, selection=selection)
+    def explicit_selection(cls, selection: SelectionInput) -> EditSelectionState:
+        return cls(kind=EditSelectionKind.EXPLICIT_SELECTION, selection=selection)
 
 
 def message_metadata_from_selection(
@@ -118,38 +115,34 @@ def log_selection_debug_metrics(
 
 def edited_message_metadata(
     *,
-    selection_state: ReplaySelectionState,
+    selection_state: EditSelectionState,
     human_message: ChatMessage,
 ) -> ChatMessageMetadata | None:
-    """Apply replay selection intent to the metadata for an edited message."""
+    """Apply selection intent to the metadata for an edited message."""
 
-    if selection_state.kind is ReplaySelectionKind.OMITTED:
+    if selection_state.kind is EditSelectionKind.OMITTED:
         return coerce_chat_message_metadata(human_message.metadata_json)
-    if selection_state.kind is ReplaySelectionKind.EXPLICIT_NULL:
+    if selection_state.kind is EditSelectionKind.EXPLICIT_NULL:
         return message_metadata_from_selection(None)
-    if selection_state.kind is ReplaySelectionKind.EXPLICIT_SELECTION:
+    if selection_state.kind is EditSelectionKind.EXPLICIT_SELECTION:
         return message_metadata_from_selection(selection_state.selection)
-    raise AssertionError(
-        f"unreachable replay selection state: {selection_state.kind!r}"
-    )
+    raise AssertionError(f"unreachable edit selection state: {selection_state.kind!r}")
 
 
-def payload_selection_or_message_selection(
+def edit_selection_or_message_selection(
     *,
-    selection_state: ReplaySelectionState,
+    selection_state: EditSelectionState,
     human_message: ChatMessage,
 ) -> SelectionInput | None:
-    """Choose the selection that should be used to build replay turn context."""
+    """Choose the selection that should be used to rebuild edited turn context."""
 
-    if selection_state.kind is ReplaySelectionKind.OMITTED:
+    if selection_state.kind is EditSelectionKind.OMITTED:
         return selection_without_debug_metrics(stored_message_selection(human_message))
-    if selection_state.kind is ReplaySelectionKind.EXPLICIT_NULL:
+    if selection_state.kind is EditSelectionKind.EXPLICIT_NULL:
         return selection_without_debug_metrics(None)
-    if selection_state.kind is ReplaySelectionKind.EXPLICIT_SELECTION:
+    if selection_state.kind is EditSelectionKind.EXPLICIT_SELECTION:
         return selection_without_debug_metrics(selection_state.selection)
-    raise AssertionError(
-        f"unreachable replay selection state: {selection_state.kind!r}"
-    )
+    raise AssertionError(f"unreachable edit selection state: {selection_state.kind!r}")
 
 
 def stored_message_selection(message: ChatMessage) -> SelectionInput | None:

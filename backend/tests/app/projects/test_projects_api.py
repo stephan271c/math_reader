@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -8,7 +9,7 @@ from sqlalchemy import func, select
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
-from app.chat.runs.turn_locks import ThreadTurnLockManager
+from app.chat.runs.turn_locks import ThreadTurnLock, ThreadTurnLockManager
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -21,6 +22,18 @@ from app.ingestion.models import ExtractionPipelineConfigRecord
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
+
+
+class _ObservedThreadTurnLockManager(ThreadTurnLockManager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting_acquire_started = asyncio.Event()
+        self.acquired_thread_ids: list[UUID] = []
+
+    async def acquire_when_available(self, thread_id: UUID) -> ThreadTurnLock:
+        self.waiting_acquire_started.set()
+        self.acquired_thread_ids.append(thread_id)
+        return await super().acquire_when_available(thread_id)
 
 
 async def test_create_list_and_update_projects(client) -> None:
@@ -322,7 +335,7 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
 
-async def test_delete_project_returns_conflict_for_busy_thread_without_deleting(
+async def test_delete_project_waits_for_busy_thread_then_deletes(
     client,
     app,
 ) -> None:
@@ -333,23 +346,49 @@ async def test_delete_project_returns_conflict_for_busy_thread_without_deleting(
             json={"title": "Busy thread"},
         )
     ).json()
-    manager = ThreadTurnLockManager()
+    manager = _ObservedThreadTurnLockManager()
     app.state.thread_turn_lock_manager = manager
     turn_lock = await manager.acquire(UUID(thread["id"]))
 
-    try:
-        response = await client.delete(f"/api/v1/projects/{project['id']}")
-    finally:
-        await turn_lock.release()
+    delete_task = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}")
+    )
+    await asyncio.wait_for(manager.waiting_acquire_started.wait(), timeout=2)
+    assert not delete_task.done()
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "chat_turn_conflict"
+    await turn_lock.release()
+    response = await asyncio.wait_for(delete_task, timeout=2)
+
+    assert response.status_code == 204
     projects = (await client.get("/api/v1/projects")).json()
-    assert [item["id"] for item in projects] == [project["id"]]
-    threads = (
-        await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
+    assert projects == []
+    thread_response = await client.get(f"/api/v1/chat/threads/{thread['id']}")
+    assert thread_response.status_code == 404
+
+
+async def test_delete_project_acquires_thread_locks_in_deterministic_order(
+    client,
+    app,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Ordered delete"})
     ).json()
-    assert [item["id"] for item in threads] == [thread["id"]]
+    thread_ids: list[UUID] = []
+    for title in ("First", "Second", "Third"):
+        thread = (
+            await client.post(
+                f"/api/v1/projects/{project['id']}/chat/threads",
+                json={"title": title},
+            )
+        ).json()
+        thread_ids.append(UUID(thread["id"]))
+    manager = _ObservedThreadTurnLockManager()
+    app.state.thread_turn_lock_manager = manager
+
+    response = await client.delete(f"/api/v1/projects/{project['id']}")
+
+    assert response.status_code == 204
+    assert manager.acquired_thread_ids == sorted(thread_ids, key=str)
 
 
 async def _add_document_with_metadata(session, document_id: UUID, title: str) -> None:

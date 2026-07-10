@@ -422,6 +422,118 @@ async def test_list_generated_context_records_for_human_ignores_metadata_only_ro
     ]
 
 
+async def test_list_generated_context_records_for_human_turn_filters_in_sql(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    project_id, thread_id = await _seed_thread(session_factory)
+    human_id = uuid4()
+    other_human_id = uuid4()
+    source_turn_id = uuid4()
+    leaked_turn_id = uuid4()
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async with session_factory() as session:
+        other_thread = await ChatRepository(session).create_thread(
+            project_id=project_id,
+            title="Other repository test",
+        )
+        other_thread_id = UUID(str(other_thread.id))
+        session.add_all(
+            [
+                ChatMessage(
+                    id=human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="human",
+                    turn_id=source_turn_id,
+                    created_at=base_time,
+                    updated_at=base_time,
+                ),
+                ChatMessage(
+                    id=other_human_id,
+                    thread_id=thread_id,
+                    role=ChatMessageRole.human,
+                    content="other human",
+                    turn_id=source_turn_id,
+                    created_at=base_time,
+                    updated_at=base_time,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="source projected context",
+                    metadata_json={"selection": _selection("source selected text")},
+                    turn_id=source_turn_id,
+                    is_generated_context=True,
+                    context_event="active_selection",
+                    context_human_message_id=human_id,
+                    created_at=base_time + timedelta(seconds=1),
+                    updated_at=base_time + timedelta(seconds=1),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="failed-attempt context",
+                    metadata_json={"selection": "malformed"},
+                    turn_id=leaked_turn_id,
+                    is_generated_context=True,
+                    context_event="active_selection",
+                    context_human_message_id=human_id,
+                    created_at=base_time + timedelta(seconds=2),
+                    updated_at=base_time + timedelta(seconds=2),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="other-human context",
+                    metadata_json={"selection": "malformed"},
+                    turn_id=source_turn_id,
+                    is_generated_context=True,
+                    context_event="active_selection",
+                    context_human_message_id=other_human_id,
+                    created_at=base_time + timedelta(seconds=3),
+                    updated_at=base_time + timedelta(seconds=3),
+                ),
+                ChatMessage(
+                    id=uuid4(),
+                    thread_id=other_thread_id,
+                    role=ChatMessageRole.context,
+                    content="other-thread context",
+                    metadata_json={"selection": "malformed"},
+                    turn_id=source_turn_id,
+                    is_generated_context=True,
+                    context_event="active_selection",
+                    context_human_message_id=human_id,
+                    created_at=base_time + timedelta(seconds=4),
+                    updated_at=base_time + timedelta(seconds=4),
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        records = await ChatRepository(
+            session
+        ).list_generated_context_records_for_human_turn(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=source_turn_id,
+        )
+
+    assert [record.event for record in records] == ["active_selection"]
+    assert [record.metadata_json for record in records] == [
+        {"selection": _selection("source selected text")}
+    ]
+
+
 async def test_replace_context_messages_for_human_deletes_projected_rows_only(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
