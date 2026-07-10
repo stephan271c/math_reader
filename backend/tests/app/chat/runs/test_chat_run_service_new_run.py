@@ -22,6 +22,8 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRunRequest
+from app.documents.enums import DocumentChatAnchorSource
+from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import service_request
 from tests.app.chat_run_service_helpers import (
@@ -319,10 +321,6 @@ async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_con
             thread_id=thread_id,
             message=previous_human,
         )
-        tail_ids = await repository.list_visible_tail_message_ids(
-            thread_id=thread_id,
-            limit=2,
-        )
 
     assert UUID(str(latest_visible.id)) == human_2_id
     assert UUID(str(latest_human.id)) == human_2_id
@@ -331,7 +329,6 @@ async def test_visible_message_order_helpers_use_targeted_queries_and_ignore_con
         assistant_id,
         human_2_id,
     ]
-    assert tail_ids == (assistant_id, human_2_id)
 
 
 async def test_prepare_new_run_creates_human_message_and_prepared_run(
@@ -367,9 +364,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
         )
 
     assert prepared.thread_id == thread_id
-    assert prepared.human_message_id == message_id
     assert prepared.turn_id is not None
-    assert prepared.title_text == "Explain the proof"
     assert prepared.context["project_id"] == str(project_id)
     assert prepared.context["selection"] == enriched_selection
     assert prepared.context["currentPdfName"] == "paper.pdf"
@@ -387,6 +382,11 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread(thread_id)
         messages = await ChatRepository(session).list_messages(thread_id)
+        submitted_anchor = await session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.message_id == message_id
+            )
+        )
 
     assert thread is not None
     assert thread.title == "New chat"
@@ -417,6 +417,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert UUID(str(messages[0].context_human_message_id)) == message_id
     assert messages[1].metadata_json == {"selection": selection}
     assert messages[1].turn_id == prepared.turn_id
+    assert submitted_anchor is not None
+    assert submitted_anchor.document_id == document_id
+    assert submitted_anchor.thread_id == thread_id
+    assert submitted_anchor.source == DocumentChatAnchorSource.submitted_selection
 
 
 async def test_prepare_new_run_for_streaming_leaves_session_open(
@@ -433,7 +437,7 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
         assert await session.scalar(text("select 1")) == 1
 
 
-async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
+async def test_prepare_new_run_for_streaming_failure_keeps_committed_human_message(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
@@ -456,14 +460,17 @@ async def test_prepare_new_run_for_streaming_failure_does_not_commit_messages(
                 session, service_request()
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=ChatRunRequest(message="This must roll back"),
+                payload=ChatRunRequest(message="Retry me after the failure"),
             )
         await session.rollback()
 
     async with session_factory() as session:
         messages = await ChatRepository(session).list_messages(thread_id)
 
-    assert messages == []
+    assert [(message.role, message.content) for message in messages] == [
+        (ChatMessageRole.human, "Retry me after the failure")
+    ]
+    assert messages[0].turn_id is not None
 
 
 async def test_prepare_new_run_logs_and_strips_selection_debug_metrics(
@@ -569,10 +576,12 @@ async def test_prepare_new_run_does_not_load_full_message_list(
             ),
         )
 
-    assert prepared.human_message_id is not None
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
+    human_message = prepared.agent_input["messages"][1]
+    assert isinstance(human_message, HumanMessage)
+    assert human_message.id is not None
+    assert human_message.content == "Explain without full load"
 
 
 async def test_replace_context_messages_for_human_batches_context_creation(

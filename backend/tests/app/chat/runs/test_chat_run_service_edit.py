@@ -14,8 +14,8 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import (
     ChatSelectionMetadataInvalidError,
-    ReplaySelectionKind,
-    ReplaySelectionState,
+    EditSelectionKind,
+    EditSelectionState,
     edited_message_metadata,
 )
 from app.chat.runs.service import ChatRunService
@@ -87,24 +87,24 @@ def test_edit_selection_state_contract_controls_next_metadata() -> None:
     )
 
     assert edited_message_metadata(
-        selection_state=ReplaySelectionState.omitted(),
+        selection_state=EditSelectionState.omitted(),
         human_message=human_message,
     ) == {"other": "metadata", "selection": selection}
     assert (
         edited_message_metadata(
-            selection_state=ReplaySelectionState.explicit_null(),
+            selection_state=EditSelectionState.explicit_null(),
             human_message=human_message,
         )
         is None
     )
     assert edited_message_metadata(
-        selection_state=ReplaySelectionState.explicit_selection(explicit_selection),
+        selection_state=EditSelectionState.explicit_selection(explicit_selection),
         human_message=human_message,
     ) == {"selection": explicit_selection}
 
     with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
-        ReplaySelectionState(
-            kind=ReplaySelectionKind.EXPLICIT_NULL,
+        EditSelectionState(
+            kind=EditSelectionKind.EXPLICIT_NULL,
             selection=selection,
         )
 
@@ -171,23 +171,14 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
             payload=ChatEditRequest(message="new question"),
         )
 
-    assert prepared.human_message_id == human_id
     assert prepared.turn_id is not None
-    assert prepared.title_text == "new question"
     assert prepared.checkpoint_id == "cp-before-edit"
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.expected_tail_message_ids == (
-        human_id,
-        assistant_id,
-    )
     assert prepared.replacement_plan.human_message_id == human_id
     assert prepared.replacement_plan.turn_id == prepared.turn_id
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
-    assert prepared.replacement_plan.update_human_message is not None
-    assert prepared.replacement_plan.update_human_message.message_id == human_id
-    assert prepared.replacement_plan.update_human_message.content == "new question"
-    assert prepared.replacement_plan.update_human_message.metadata_json is None
-    assert prepared.replacement_plan.update_human_message.turn_id == prepared.turn_id
+    assert prepared.replacement_plan.human_message_update.content == "new question"
+    assert prepared.replacement_plan.human_message_update.metadata_json is None
     assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
@@ -202,6 +193,38 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
         (human_id, ChatMessageRole.human, "old question"),
         (assistant_id, ChatMessageRole.ai, "old answer"),
     ]
+
+
+async def test_prepare_edit_retries_dangling_human_without_checkpoint(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question saved before a crash")],
+    )
+    checkpoint_history = _FakeCheckpointHistory(
+        before_human_checkpoint_id=None,
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            service_request(checkpoint_history=checkpoint_history),
+        ).prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            payload=ChatEditRequest(message="question saved before a crash"),
+        )
+
+    assert prepared.checkpoint_id is None
+    assert prepared.replacement_plan is not None
+    assert prepared.replacement_plan.delete_message_ids == ()
+    assert prepared.replacement_plan.human_message_update.content == (
+        "question saved before a crash"
+    )
+    assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
 
 
 async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails(
@@ -230,8 +253,8 @@ async def test_prepare_edit_does_not_commit_when_prepared_run_construction_fails
 
     monkeypatch.setattr(AsyncSession, "commit", record_commit)
     monkeypatch.setattr(
-        chat_run_service_module.ChatReplacementPlan,
-        "for_edit",
+        chat_run_service_module,
+        "EditReplacementPlan",
         fail_for_edit,
     )
 
@@ -277,11 +300,10 @@ async def test_prepare_edit_preserves_omitted_selection_in_human_update(
         )
 
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.update_human_message is not None
-    assert prepared.replacement_plan.update_human_message.metadata_json == {
+    assert prepared.replacement_plan.human_message_update.metadata_json == {
         "selection": expected_selection
     }
-    assert prepared.replacement_plan.update_human_message.content == "new question"
+    assert prepared.replacement_plan.human_message_update.content == "new question"
 
 
 async def test_prepare_edit_clears_selection_in_human_update(
@@ -310,8 +332,7 @@ async def test_prepare_edit_clears_selection_in_human_update(
         )
 
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.update_human_message is not None
-    assert prepared.replacement_plan.update_human_message.metadata_json is None
+    assert prepared.replacement_plan.human_message_update.metadata_json is None
 
 
 async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
@@ -342,8 +363,7 @@ async def test_prepare_edit_explicit_null_clears_malformed_stored_selection(
 
     assert prepared.context["selection"] is None
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.update_human_message is not None
-    assert prepared.replacement_plan.update_human_message.metadata_json is None
+    assert prepared.replacement_plan.human_message_update.metadata_json is None
     assert prepared.replacement_plan.generated_context_drafts == ()
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "<active_selection>" not in prepared.agent_input["messages"][0].content
@@ -416,8 +436,7 @@ async def test_prepare_edit_omitted_selection_preserves_legacy_empty_rects(
 
     assert prepared.context["selection"] == legacy_selection
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.update_human_message is not None
-    assert prepared.replacement_plan.update_human_message.metadata_json == {
+    assert prepared.replacement_plan.human_message_update.metadata_json == {
         "selection": legacy_selection
     }
     assert len(prepared.replacement_plan.generated_context_drafts) == 1

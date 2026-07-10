@@ -3,11 +3,17 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.documents.enums import DocumentChatAnchorSource
+from app.documents.models import DocumentChatAnchor
+
+from tests.app.factories import AppTestFactory
 
 from tests.app.chat_streaming_helpers import (
     assert_empty_success_chunks,
@@ -44,7 +50,7 @@ async def test_rerun_stream_error_keeps_existing_turn(client, app) -> None:
     with pytest.raises(RuntimeError, match="bad llm configuration"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[-1]['id']}/rerun/stream",
-            json={"selection": None},
+            json={},
         )
 
     messages = (
@@ -87,6 +93,180 @@ async def test_edit_stream_error_keeps_existing_turn(client, app) -> None:
     ).json()
     assert messages == original_messages
     assert messages[0]["metadata_json"] == {"selection": selection}
+
+
+async def test_successful_rerun_preserves_saved_selection_and_anchor(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    selection = {
+        "document_id": str(document_id),
+        "text": "selected theorem",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+    }
+
+    initial = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/runs/stream",
+        json={"message": "Original rerun text", "selection": selection},
+    )
+    assert initial.status_code == 200
+    messages = (await client.get(f"/api/v1/chat/threads/{thread_id}/messages")).json()
+    human_message_id = UUID(messages[0]["id"])
+    async with session_factory() as session:
+        original_anchor = await session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.thread_id == thread_id,
+                DocumentChatAnchor.message_id == human_message_id,
+                DocumentChatAnchor.source
+                == DocumentChatAnchorSource.submitted_selection,
+            )
+        )
+        assert original_anchor is not None
+        original_anchor_id = UUID(str(original_anchor.id))
+
+    rerun = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/messages/{messages[-1]['id']}/rerun/stream",
+        json={},
+    )
+
+    assert rerun.status_code == 200
+    messages = (await client.get(f"/api/v1/chat/threads/{thread_id}/messages")).json()
+    assert messages[0]["metadata_json"] == {"selection": selection}
+    async with session_factory() as session:
+        submitted_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == thread_id,
+                        DocumentChatAnchor.message_id == human_message_id,
+                        DocumentChatAnchor.source
+                        == DocumentChatAnchorSource.submitted_selection,
+                    )
+                )
+            ).all()
+        )
+    assert [UUID(str(anchor.id)) for anchor in submitted_anchors] == [
+        original_anchor_id
+    ]
+
+
+async def test_edit_persistence_failure_rolls_back_replacement_and_assistant(
+    client,
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Edit rollback"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+    await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs/stream",
+        json={"message": "Original rollback text"},
+    )
+    original_messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    original_create_message = ChatRepository.create_message
+
+    async def fail_assistant_creation(
+        self: ChatRepository,
+        **kwargs: object,
+    ) -> ChatMessage:
+        if kwargs.get("role") == ChatMessageRole.ai:
+            raise RuntimeError("assistant persistence failed")
+        return await original_create_message(self, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ChatRepository, "create_message", fail_assistant_creation)
+
+    with pytest.raises(RuntimeError, match="assistant persistence failed"):
+        await client.post(
+            f"/api/v1/chat/threads/{thread['id']}/messages/{original_messages[0]['id']}/edit/stream",
+            json={"message": "Edited rollback text"},
+        )
+
+    messages = (
+        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    ).json()
+    assert messages == original_messages
+
+
+async def test_linked_legacy_empty_rect_selection_completes_edit_and_keeps_anchor(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    model = _CountingStreamingChatModel()
+    _install_test_pdf_chat_agent(app, model=model)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    selection = {
+        "document_id": str(document_id),
+        "text": "selected lemma",
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+    }
+    initial = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/runs/stream",
+        json={"message": "Original edit text", "selection": selection},
+    )
+    assert initial.status_code == 200
+    messages = (await client.get(f"/api/v1/chat/threads/{thread_id}/messages")).json()
+    human_message_id = UUID(messages[0]["id"])
+    legacy_selection = {
+        **selection,
+        "pages": [{"page_index": 0, "rects": []}],
+    }
+
+    async with session_factory() as session:
+        human_message = await session.get(ChatMessage, human_message_id)
+        assert human_message is not None
+        human_message.metadata_json = {"selection": legacy_selection}
+        anchor = await session.scalar(
+            select(DocumentChatAnchor).where(
+                DocumentChatAnchor.thread_id == thread_id,
+                DocumentChatAnchor.message_id == human_message_id,
+                DocumentChatAnchor.source
+                == DocumentChatAnchorSource.submitted_selection,
+            )
+        )
+        assert anchor is not None
+        original_anchor_id = UUID(str(anchor.id))
+        await session.commit()
+
+    edited = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
+        json={"message": "Edited text"},
+    )
+
+    assert edited.status_code == 200
+    messages = (await client.get(f"/api/v1/chat/threads/{thread_id}/messages")).json()
+    assert [message["content"] for message in messages] == [
+        "Edited text",
+        "Answer 2: Edited text",
+    ]
+    assert messages[0]["metadata_json"] == {"selection": legacy_selection}
+    async with session_factory() as session:
+        anchor = await session.get(DocumentChatAnchor, original_anchor_id)
+    assert anchor is not None
+    assert anchor.source == DocumentChatAnchorSource.submitted_selection
 
 
 async def test_rerun_replaces_latest_assistant_response(client, app) -> None:

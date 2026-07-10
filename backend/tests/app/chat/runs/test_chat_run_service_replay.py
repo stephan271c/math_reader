@@ -18,6 +18,7 @@ from app.chat.context.generated_records import GeneratedContextInvariantError
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.chat.runs.message_metadata import ChatSelectionMetadataInvalidError
+from app.chat.runs.replacement import EditReplacementPlan, RerunReplacementPlan
 from app.chat.runs.service import ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatEditRequest, ChatRerunRequest
 from tests.app.factories import AppTestFactory
@@ -78,17 +79,6 @@ _SELECTION_REPLAY_SCENARIOS = (
         expected_agent_message_types=(SystemMessage, HumanMessage),
         expected_human_metadata=_VALID_SELECTION_METADATA,
     ),
-    _SelectionReplayScenario(
-        id="clear-explicit-none",
-        original_metadata=_VALID_SELECTION_METADATA,
-        edit_payload=ChatEditRequest(message="new question", selection=None),
-        rerun_payload=ChatRerunRequest(selection=None),
-        expected_context_selection=None,
-        expected_generated_context_events=(),
-        expected_active_selection_prompt=False,
-        expected_agent_message_types=(SystemMessage, HumanMessage),
-        expected_human_metadata=_VALID_SELECTION_METADATA,
-    ),
 )
 
 
@@ -104,7 +94,14 @@ async def test_prepare_replay_uses_targeted_queries_and_rebuilds_context(
         human_id,
         assistant_id,
         page_context,
-    ) = await _seed_thread_with_replay_reading_position(session_factory, app_factory)
+    ) = await _seed_thread_with_replay_reading_position(
+        session_factory,
+        app_factory,
+        failed_attempt_reading_position_metadata={
+            "reading_position": "bad",
+            "current_pdf_page": None,
+        },
+    )
     monkeypatch.setattr(ChatRepository, "list_messages", _fail_list_messages)
 
     async with session_factory() as session:
@@ -282,9 +279,8 @@ async def test_prepare_edit_later_turn_replays_edited_human_payload(
             payload=ChatEditRequest(message="new follow-up"),
         )
 
-    assert prepared.human_message_id == second_human_id
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.delete_message_ids == (second_assistant_id,)
+    _assert_replacement_deletes(prepared, second_assistant_id)
     assert len(prepared.agent_input["messages"]) == 1
     replay_message = prepared.agent_input["messages"][0]
     assert isinstance(replay_message, HumanMessage)
@@ -311,9 +307,8 @@ async def test_prepare_rerun_later_turn_replays_target_human_payload(
             payload=ChatRerunRequest(),
         )
 
-    assert prepared.human_message_id == second_human_id
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.delete_message_ids == (second_assistant_id,)
+    _assert_replacement_deletes(prepared, second_assistant_id)
     assert len(prepared.agent_input["messages"]) == 1
     replay_message = prepared.agent_input["messages"][0]
     assert isinstance(replay_message, HumanMessage)
@@ -472,9 +467,7 @@ async def test_prepare_replay_omitted_selection_rejects_malformed_metadata(
     assert [message.id for message in messages] == [human_id, assistant_id]
 
 
-@pytest.mark.parametrize("mode", ["edit", "rerun"])
-async def test_prepare_replay_explicit_null_clears_malformed_selection_metadata(
-    mode: str,
+async def test_prepare_edit_explicit_null_clears_malformed_selection_metadata(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -491,13 +484,12 @@ async def test_prepare_replay_explicit_null_clears_malformed_selection_metadata(
 
     async with session_factory() as session:
         prepared = await _prepare_replay(
-            mode,
+            "edit",
             session=session,
             thread_id=thread_id,
             human_id=human_id,
             assistant_id=assistant_id,
             edit_payload=ChatEditRequest(message="new question", selection=None),
-            rerun_payload=ChatRerunRequest(selection=None),
         )
 
     assert prepared.context["selection"] is None
@@ -511,6 +503,7 @@ async def _seed_thread_with_replay_reading_position(
     app_factory: AppTestFactory,
     *,
     reading_position_metadata: dict[str, Any] | None = None,
+    failed_attempt_reading_position_metadata: dict[str, Any] | None = None,
 ) -> tuple[UUID, UUID, UUID, dict[str, Any]]:
     _, thread_id = await app_factory.create_thread()
     human_id, assistant_id = await app_factory.seed_messages(
@@ -528,6 +521,10 @@ async def _seed_thread_with_replay_reading_position(
     async with session_factory() as session:
         thread = await ChatRepository(session).get_thread_basic(thread_id)
         assert thread is not None
+        human_message = await session.get(ChatMessage, human_id)
+        assert human_message is not None
+        assert human_message.turn_id is not None
+        source_turn_id = UUID(str(human_message.turn_id))
         thread.metadata_json = {
             "context_baseline": {
                 "schemaVersion": 1,
@@ -543,7 +540,7 @@ async def _seed_thread_with_replay_reading_position(
                 "initialCurrentPdfPage": None,
             }
         }
-        session.add(
+        context_messages = [
             ChatMessage(
                 thread_id=thread_id,
                 role=ChatMessageRole.context,
@@ -556,11 +553,26 @@ async def _seed_thread_with_replay_reading_position(
                     },
                     "current_pdf_page": page_context,
                 },
+                turn_id=source_turn_id,
                 is_generated_context=True,
                 context_event="reading_position",
                 context_human_message_id=human_id,
             )
-        )
+        ]
+        if failed_attempt_reading_position_metadata is not None:
+            context_messages.append(
+                ChatMessage(
+                    thread_id=thread_id,
+                    role=ChatMessageRole.context,
+                    content="failed-attempt reading position",
+                    metadata_json=failed_attempt_reading_position_metadata,
+                    turn_id=uuid4(),
+                    is_generated_context=True,
+                    context_event="reading_position",
+                    context_human_message_id=human_id,
+                )
+            )
+        session.add_all(context_messages)
         await session.commit()
     return thread_id, human_id, assistant_id, page_context
 
@@ -629,7 +641,7 @@ def _assert_replay_rebuilt_reading_position(
     assert prepared.context["currentPdfName"] == "paper.pdf"
     assert prepared.context["currentPdfPage"] == page_context
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
+    _assert_replacement_deletes(prepared, assistant_id)
     assert len(prepared.replacement_plan.generated_context_drafts) == 1
     assert (
         prepared.replacement_plan.generated_context_drafts[0].event
@@ -645,10 +657,23 @@ def _assert_later_turn_replay_without_initial_prompt(
     second_assistant_id: UUID,
 ) -> None:
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.delete_message_ids == (second_assistant_id,)
+    _assert_replacement_deletes(prepared, second_assistant_id)
     assert len(prepared.agent_input["messages"]) == 1
     replay_message = prepared.agent_input["messages"][0]
     assert isinstance(replay_message, HumanMessage)
+
+
+def _assert_replacement_deletes(
+    prepared: PreparedChatRun,
+    assistant_message_id: UUID,
+) -> None:
+    plan = prepared.replacement_plan
+    assert plan is not None
+    if isinstance(plan, RerunReplacementPlan):
+        assert plan.assistant_message_id == assistant_message_id
+    else:
+        assert isinstance(plan, EditReplacementPlan)
+        assert plan.delete_message_ids == (assistant_message_id,)
 
 
 def _assert_missing_checkpoint_error(

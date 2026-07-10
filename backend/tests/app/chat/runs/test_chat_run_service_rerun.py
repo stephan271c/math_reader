@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
@@ -14,11 +13,6 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from app.chat.runs.message_metadata import (
-    ReplaySelectionKind,
-    ReplaySelectionState,
-    payload_selection_or_message_selection,
-)
 from app.chat.runs.service import ChatRunService
 from app.chat.schemas import ChatRerunRequest, ChatRunRequest
 from app.statement_index.repository import StatementIndexRepository
@@ -30,80 +24,6 @@ from tests.app.chat_request_helpers import service_request
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
 )
-
-
-@pytest.mark.parametrize(
-    "pages",
-    [
-        [{"page_index": 0, "rects": []}],
-        [{"page_index": "0", "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
-        [{"page_index": 0.0, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
-        [{"page_index": True, "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}]}],
-        [{"page_index": 0, "rects": [{"x0": "1", "y0": 2, "x1": 3, "y1": 4}]}],
-    ],
-)
-def test_chat_rerun_request_rejects_explicit_invalid_active_selection(
-    pages: list[dict[str, object]],
-) -> None:
-    with pytest.raises(ValidationError):
-        ChatRerunRequest(
-            selection={
-                "document_id": str(uuid4()),
-                "text": "selected text",
-                "pages": pages,
-            }
-        )
-
-
-def test_rerun_selection_state_contract_makes_selection_intent_explicit() -> None:
-    selection = {
-        "document_id": "doc-1",
-        "text": "selected text",
-        "pages": [{"page_index": 0, "rects": []}],
-    }
-    human_message = ChatMessage(
-        thread_id=uuid4(),
-        role=ChatMessageRole.human,
-        content="question",
-        metadata_json={"selection": selection},
-    )
-
-    assert (
-        payload_selection_or_message_selection(
-            selection_state=ReplaySelectionState.omitted(),
-            human_message=human_message,
-        )
-        == selection
-    )
-    assert (
-        payload_selection_or_message_selection(
-            selection_state=ReplaySelectionState.explicit_null(),
-            human_message=human_message,
-        )
-        is None
-    )
-    assert (
-        payload_selection_or_message_selection(
-            selection_state=ReplaySelectionState.explicit_selection(selection),
-            human_message=human_message,
-        )
-        == selection
-    )
-
-    with pytest.raises(ValueError, match="omitted selection state cannot carry"):
-        ReplaySelectionState(
-            kind=ReplaySelectionKind.OMITTED,
-            selection=selection,
-        )
-    with pytest.raises(ValueError, match="explicit_null selection state cannot carry"):
-        ReplaySelectionState(
-            kind=ReplaySelectionKind.EXPLICIT_NULL,
-            selection=selection,
-        )
-    with pytest.raises(ValueError, match="requires a selection"):
-        ReplaySelectionState(kind=ReplaySelectionKind.EXPLICIT_SELECTION)
-    with pytest.raises(ValueError, match="unknown replay selection state"):
-        ReplaySelectionState(kind="bogus")  # type: ignore[arg-type]
 
 
 async def test_prepare_rerun_with_omitted_pdf_fields_uses_persisted_state(
@@ -400,20 +320,18 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
             payload=ChatRerunRequest(),
         )
 
-    assert prepared.human_message_id == human_id
     assert prepared.turn_id is not None
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     assert "You are an expert assistant" in prepared.agent_input["messages"][0].content
     assert isinstance(prepared.agent_input["messages"][1], HumanMessage)
+    assert prepared.agent_input["messages"][1].id == str(human_id)
     assert prepared.agent_input["messages"][1].content == "question"
     assert prepared.checkpoint_id == "cp-rerun-before-human"
     assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.expected_tail_message_ids == (assistant_id,)
     assert prepared.replacement_plan.human_message_id == human_id
     assert prepared.replacement_plan.turn_id == prepared.turn_id
-    assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
-    assert prepared.replacement_plan.update_human_message is None
+    assert prepared.replacement_plan.assistant_message_id == assistant_id
     assert prepared.replacement_plan.generated_context_drafts == ()
     assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
 
@@ -423,6 +341,48 @@ async def test_prepare_rerun_plans_assistant_replacement_and_uses_checkpoint_rep
         (human_id, ChatMessageRole.human, "question"),
         (assistant_id, ChatMessageRole.ai, "answer"),
     ]
+
+
+async def test_prepare_rerun_uses_saved_selection_without_human_update(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    stored_selection = {
+        "document_id": str(uuid4()),
+        "text": "stored selection",
+        "pages": [{"page_index": 0, "rects": []}],
+    }
+    _, thread_id = await app_factory.create_thread()
+    human_id, assistant_id = await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
+        ],
+        metadata_by_index={0: {"selection": stored_selection}},
+    )
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            service_request(checkpoint_history=_FakeCheckpointHistory()),
+        ).prepare_rerun_for_streaming(
+            thread_id=thread_id,
+            assistant_message_id=assistant_id,
+            payload=ChatRerunRequest(),
+        )
+
+    assert prepared.replacement_plan is not None
+    assert prepared.context["selection"] == stored_selection
+    assert len(prepared.replacement_plan.generated_context_drafts) == 1
+    assert prepared.replacement_plan.generated_context_drafts[0].event == (
+        "active_selection"
+    )
+
+    async with session_factory() as session:
+        human_message = await session.get(ChatMessage, human_id)
+    assert human_message is not None
+    assert human_message.metadata_json == {"selection": stored_selection}
 
 
 async def test_prepare_rerun_does_not_commit_when_prepared_run_construction_fails(
@@ -451,8 +411,8 @@ async def test_prepare_rerun_does_not_commit_when_prepared_run_construction_fail
 
     monkeypatch.setattr(AsyncSession, "commit", record_commit)
     monkeypatch.setattr(
-        chat_run_service_module.ChatReplacementPlan,
-        "for_rerun",
+        chat_run_service_module,
+        "RerunReplacementPlan",
         fail_for_rerun,
     )
 
@@ -486,6 +446,9 @@ async def test_prepare_rerun_replays_projected_project_document_context(
     document_id = str(uuid4())
 
     async with session_factory() as session:
+        human_message = await session.get(ChatMessage, human_id)
+        assert human_message is not None
+        assert human_message.turn_id is not None
         session.add(
             ChatMessage(
                 thread_id=thread_id,
@@ -512,6 +475,7 @@ async def test_prepare_rerun_replays_projected_project_document_context(
                         }
                     ],
                 },
+                turn_id=human_message.turn_id,
                 is_generated_context=True,
                 context_event="project_document_added",
                 context_human_message_id=human_id,
@@ -559,6 +523,9 @@ async def test_prepare_rerun_replays_aggregated_project_document_context(
     document_ids = [str(uuid4()), str(uuid4())]
 
     async with session_factory() as session:
+        human_message = await session.get(ChatMessage, human_id)
+        assert human_message is not None
+        assert human_message.turn_id is not None
         session.add(
             ChatMessage(
                 thread_id=thread_id,
@@ -602,6 +569,7 @@ async def test_prepare_rerun_replays_aggregated_project_document_context(
                         },
                     ],
                 },
+                turn_id=human_message.turn_id,
                 is_generated_context=True,
                 context_event="project_document_added",
                 context_human_message_id=human_id,

@@ -1,406 +1,293 @@
 from __future__ import annotations
 
-from dataclasses import fields
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.context.generated_types import GeneratedContextMessageDraft
+from app.chat.context.message_metadata_types import ChatMessageMetadata
+from app.chat.context.selection_types import SelectionInput
+from app.chat.enums import ChatMessageRole
+from app.chat.models import ChatMessage
+from app.chat.repository import ChatRepository
 from app.chat.runs.replacement import (
     ChatMessageUpdatePlan,
-    ChatReplacementPlan,
+    EditReplacementPlan,
     apply_replacement_plan,
 )
+from app.chat.runs.message_metadata import EditSelectionKind
+from app.documents.chat_anchors.service import DocumentChatAnchorService
+from app.documents.enums import DocumentChatAnchorSource
+from app.documents.models import DocumentChatAnchor
+from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.repositories.documents import DocumentsRepository
+from app.documents.schemas import DocumentChatAnchorCreate, DocumentChatAnchorPageCreate
+from app.projects.repository import ProjectsRepository
+from tests.app.factories import AppTestFactory
 
 
-class _ReplacementRepositorySpy:
-    def __init__(self, *, actual_tail: tuple[UUID, ...]) -> None:
-        self.actual_tail = actual_tail
-        self.updated_metadata_json: object = None
-        self.context_metadata_jsons: tuple[object, ...] = ()
+def _selection(document_id: UUID, *, text: str) -> SelectionInput:
+    return {
+        "document_id": str(document_id),
+        "pages": [
+            {
+                "page_index": 0,
+                "rects": [{"x0": 1, "y0": 2, "x1": 3, "y1": 4}],
+            }
+        ],
+        "sentence_indices": [0],
+        "source_offsets": {"start": 2, "end": 8},
+        "text": text,
+    }
 
-    async def list_visible_tail_message_ids(
-        self,
-        *,
-        thread_id: UUID,
-        limit: int,
-    ) -> tuple[UUID, ...]:
-        return self.actual_tail[:limit]
 
-    async def replace_context_messages_for_human(
-        self,
-        *,
-        thread_id: UUID,
-        human_message_id: UUID,
-        turn_id: UUID,
-        generated_context_drafts: tuple[GeneratedContextMessageDraft, ...],
-    ) -> None:
-        self.context_metadata_jsons = tuple(
-            draft.metadata_json for draft in generated_context_drafts
+def _selection_metadata(selection: SelectionInput) -> ChatMessageMetadata:
+    return {"selection": selection}
+
+
+async def _create_anchored_human_message(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> tuple[UUID, UUID, UUID, UUID, UUID]:
+    project_id, thread_id = await app_factory.create_thread()
+    document_id = await app_factory.create_document(title="Original anchor document")
+    await app_factory.link_document(project_id, document_id)
+    original_selection = _selection(document_id, text="original selection")
+    [human_message_id] = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "original prompt")],
+        metadata_by_index={0: _selection_metadata(original_selection)},
+    )
+    async with session_factory() as session:
+        created = await DocumentChatAnchorService(
+            DocumentsRepository(session),
+            DocumentChatAnchorRepository(session),
+            ProjectsRepository(session),
+        ).create_for_submitted_message_selection(
+            project_id=project_id,
+            thread_id=thread_id,
+            human_message_id=human_message_id,
+            selection=original_selection,
         )
-
-    async def get_message(self, *, thread_id: UUID, message_id: UUID) -> object:
-        return object()
-
-    async def update_message(
-        self,
-        message: object,
-        *,
-        content: str,
-        metadata_json: object,
-        turn_id: UUID,
-    ) -> object:
-        self.updated_metadata_json = metadata_json
-        return message
-
-    async def list_messages_by_ids(
-        self,
-        *,
-        thread_id: UUID,
-        message_ids: tuple[UUID, ...],
-    ) -> tuple[object, ...]:
-        return ()
+        assert created is not None
+        anchor_id = created.id
+        await session.commit()
+    return project_id, thread_id, human_message_id, document_id, anchor_id
 
 
-def test_message_update_plan_metadata_is_copy_isolated() -> None:
-    metadata_json = {
-        "citation_context": {"current_pdf_document_id": "original-document"}
-    }
-    update_plan = ChatMessageUpdatePlan(
-        message_id=uuid4(),
-        content="edited",
-        metadata_json=metadata_json,
-        turn_id=uuid4(),
-    )
-
-    metadata_json["citation_context"]["current_pdf_document_id"] = "mutated-document"
-    assert update_plan.metadata_json == {
-        "citation_context": {"current_pdf_document_id": "original-document"}
-    }
-
-    projected_metadata = update_plan.metadata_json
-    assert projected_metadata is not None
-    projected_metadata["citation_context"]["current_pdf_document_id"] = (
-        "accessor-mutated-document"
-    )
-
-    assert update_plan.metadata_json == {
-        "citation_context": {"current_pdf_document_id": "original-document"}
-    }
-
-
-def test_generated_context_draft_metadata_is_copy_isolated_in_replacement_plan() -> (
-    None
-):
-    metadata_json = {
-        "reading_position": {
-            "current_pdf_name": "original.pdf",
-            "document_id": "document-1",
-        },
-        "current_pdf_page": None,
-    }
-    draft = GeneratedContextMessageDraft(
-        event="reading_position",
-        content="Reading original.pdf",
-        metadata_json=metadata_json,
-    )
-    plan = ChatReplacementPlan.for_rerun(
-        assistant_message_id=uuid4(),
-        human_message_id=uuid4(),
-        turn_id=uuid4(),
-        generated_context_drafts=(draft,),
-    )
-
-    assert "generated_context_drafts" not in {
-        field.name for field in fields(ChatReplacementPlan)
-    }
-
-    metadata_json["reading_position"]["current_pdf_name"] = "mutated.pdf"
-    first_property_projection = plan.generated_context_drafts
-    assert first_property_projection[0].metadata_json == {
-        "reading_position": {
-            "current_pdf_name": "original.pdf",
-            "document_id": "document-1",
-        },
-        "current_pdf_page": None,
-    }
-
-    projected_metadata = plan.generated_context_draft_projections()[0].metadata_json
-    projected_metadata["reading_position"]["current_pdf_name"] = "accessor-mutated.pdf"
-
-    first_property_projection[0].metadata_json["reading_position"][
-        "current_pdf_name"
-    ] = "property-view-mutated.pdf"
-
-    second_property_projection = plan.generated_context_drafts
-    assert (
-        first_property_projection[0].metadata_json
-        is not second_property_projection[0].metadata_json
-    )
-    assert second_property_projection[0].metadata_json == {
-        "reading_position": {
-            "current_pdf_name": "original.pdf",
-            "document_id": "document-1",
-        },
-        "current_pdf_page": None,
-    }
-
-    assert plan.generated_context_draft_projections()[0].metadata_json == {
-        "reading_position": {
-            "current_pdf_name": "original.pdf",
-            "document_id": "document-1",
-        },
-        "current_pdf_page": None,
-    }
-
-
-async def test_apply_replacement_plan_uses_stable_metadata_projections() -> None:
-    human_message_id = uuid4()
+def _edit_replacement_plan(
+    *,
+    human_message_id: UUID,
+    metadata_json: ChatMessageMetadata | None,
+    selection_kind: EditSelectionKind = EditSelectionKind.OMITTED,
+) -> EditReplacementPlan:
     turn_id = uuid4()
-    assistant_message_id = uuid4()
-    update_metadata_json = {
-        "citation_context": {"current_pdf_document_id": "original-document"}
-    }
-    context_metadata_json = {
-        "reading_position": {
-            "current_pdf_name": "original.pdf",
-            "document_id": "document-1",
-        },
-        "current_pdf_page": None,
-    }
-    update_plan = ChatMessageUpdatePlan(
-        message_id=human_message_id,
-        content="edited",
-        metadata_json=update_metadata_json,
-        turn_id=turn_id,
-    )
-    draft = GeneratedContextMessageDraft(
-        event="reading_position",
-        content="Reading original.pdf",
-        metadata_json=context_metadata_json,
-    )
-    plan = ChatReplacementPlan.for_edit(
+    return EditReplacementPlan(
         human_message_id=human_message_id,
         turn_id=turn_id,
-        delete_message_ids=(assistant_message_id,),
-        update_human_message=update_plan,
-        generated_context_drafts=(draft,),
-    )
-
-    update_metadata_json["citation_context"]["current_pdf_document_id"] = (
-        "mutated-document"
-    )
-    context_metadata_json["reading_position"]["current_pdf_name"] = "mutated.pdf"
-    assert plan.update_human_message is not None
-    update_projection = plan.update_human_message.metadata_json
-    assert update_projection is not None
-    update_projection["citation_context"]["current_pdf_document_id"] = (
-        "accessor-mutated-document"
-    )
-    context_projection = plan.generated_context_drafts[0].metadata_json
-    context_projection["reading_position"]["current_pdf_name"] = "accessor-mutated.pdf"
-
-    repository = _ReplacementRepositorySpy(
-        actual_tail=(human_message_id, assistant_message_id)
-    )
-
-    await apply_replacement_plan(
-        repository=repository,
-        thread_id=uuid4(),
-        replacement_plan=plan,
-    )
-
-    assert repository.updated_metadata_json == {
-        "citation_context": {"current_pdf_document_id": "original-document"}
-    }
-    assert repository.context_metadata_jsons == (
-        {
-            "reading_position": {
-                "current_pdf_name": "original.pdf",
-                "document_id": "document-1",
-            },
-            "current_pdf_page": None,
-        },
+        delete_message_ids=(),
+        selection_kind=selection_kind,
+        human_message_update=ChatMessageUpdatePlan(
+            content="edited prompt",
+            metadata_json=metadata_json,
+        ),
     )
 
 
-def test_replacement_plan_normalizes_list_inputs_to_tuples() -> None:
-    human_message_id = uuid4()
-    turn_id = uuid4()
-    assistant_message_id = uuid4()
-    update_plan = ChatMessageUpdatePlan(
-        message_id=human_message_id,
-        content="edited",
-        metadata_json=None,
-        turn_id=turn_id,
-    )
-
-    plan = ChatReplacementPlan(
-        expected_tail_message_ids=[human_message_id, assistant_message_id],
-        human_message_id=human_message_id,
-        turn_id=turn_id,
-        delete_message_ids=[assistant_message_id],
-        update_human_message=update_plan,
-        generated_context_drafts=[],
-    )
-
-    assert plan.expected_tail_message_ids == (human_message_id, assistant_message_id)
-    assert plan.delete_message_ids == (assistant_message_id,)
-    assert plan.generated_context_drafts == ()
-    assert isinstance(plan.expected_tail_message_ids, tuple)
-    assert isinstance(plan.delete_message_ids, tuple)
-    assert isinstance(plan.generated_context_drafts, tuple)
-
-
-def test_replacement_plan_rejects_invalid_edit_update_message_id() -> None:
-    human_message_id = uuid4()
-    turn_id = uuid4()
-
-    with pytest.raises(ValueError, match="update message id"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(human_message_id,),
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            update_human_message=ChatMessageUpdatePlan(
-                message_id=uuid4(),
-                content="edited",
-                metadata_json=None,
-                turn_id=turn_id,
-            ),
-        )
-
-
-def test_replacement_plan_rejects_invalid_edit_update_turn_id() -> None:
-    human_message_id = uuid4()
-
-    with pytest.raises(ValueError, match="update turn id"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(human_message_id,),
-            human_message_id=human_message_id,
-            turn_id=uuid4(),
-            update_human_message=ChatMessageUpdatePlan(
-                message_id=human_message_id,
-                content="edited",
-                metadata_json=None,
-                turn_id=uuid4(),
-            ),
-        )
-
-
-def test_replacement_plan_rejects_invalid_rerun_delete_ids() -> None:
-    assistant_message_id = uuid4()
-
-    with pytest.raises(ValueError, match="delete ids"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(assistant_message_id,),
-            human_message_id=uuid4(),
-            turn_id=uuid4(),
-            delete_message_ids=(uuid4(),),
-        )
-
-
-def test_replacement_plan_rejects_rerun_deleting_human_message() -> None:
-    human_message_id = uuid4()
-
-    with pytest.raises(ValueError, match="must differ from the human message id"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(human_message_id,),
-            human_message_id=human_message_id,
-            turn_id=uuid4(),
-            delete_message_ids=(human_message_id,),
-        )
-
-
-def test_replacement_plan_rejects_edit_tail_without_human_message_first() -> None:
-    human_message_id = uuid4()
-    turn_id = uuid4()
-
-    with pytest.raises(ValueError, match="expected tail must start"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(uuid4(),),
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            update_human_message=ChatMessageUpdatePlan(
-                message_id=human_message_id,
-                content="edited",
-                metadata_json=None,
-                turn_id=turn_id,
-            ),
-        )
-
-
-def test_replacement_plan_rejects_edit_deleting_human_message() -> None:
-    human_message_id = uuid4()
-    turn_id = uuid4()
-
-    with pytest.raises(ValueError, match="must not include the human message id"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(human_message_id, human_message_id),
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            delete_message_ids=(human_message_id,),
-            update_human_message=ChatMessageUpdatePlan(
-                message_id=human_message_id,
-                content="edited",
-                metadata_json=None,
-                turn_id=turn_id,
-            ),
-        )
-
-
-def test_replacement_plan_rejects_edit_duplicate_delete_ids() -> None:
-    human_message_id = uuid4()
-    turn_id = uuid4()
-    assistant_message_id = uuid4()
-
-    with pytest.raises(ValueError, match="duplicate ids"):
-        ChatReplacementPlan(
-            expected_tail_message_ids=(
-                human_message_id,
-                assistant_message_id,
-                assistant_message_id,
-            ),
-            human_message_id=human_message_id,
-            turn_id=turn_id,
-            delete_message_ids=(assistant_message_id, assistant_message_id),
-            update_human_message=ChatMessageUpdatePlan(
-                message_id=human_message_id,
-                content="edited",
-                metadata_json=None,
-                turn_id=turn_id,
-            ),
-        )
-
-
-def test_replacement_plan_named_constructors_build_valid_rerun_and_edit_plans() -> None:
-    human_message_id = uuid4()
-    turn_id = uuid4()
-    assistant_message_id = uuid4()
-    update_plan = ChatMessageUpdatePlan(
-        message_id=human_message_id,
-        content="edited",
-        metadata_json=None,
-        turn_id=turn_id,
-    )
-
-    rerun_plan = ChatReplacementPlan.for_rerun(
-        assistant_message_id=assistant_message_id,
-        human_message_id=human_message_id,
-        turn_id=turn_id,
-    )
-    edit_plan = ChatReplacementPlan.for_edit(
-        human_message_id=human_message_id,
-        turn_id=turn_id,
-        delete_message_ids=(assistant_message_id,),
-        update_human_message=update_plan,
-    )
-
-    assert rerun_plan.expected_tail_message_ids == (assistant_message_id,)
-    assert rerun_plan.delete_message_ids == (assistant_message_id,)
-    assert rerun_plan.update_human_message is None
-    assert edit_plan.expected_tail_message_ids == (
+@pytest.mark.parametrize(
+    "replacement_text",
+    ["original selection", "updated same-document selection"],
+    ids=["omitted-selection-metadata", "explicit-same-document-selection"],
+)
+async def test_edit_replacement_updates_same_document_anchor_in_place(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    replacement_text: str,
+) -> None:
+    (
+        _,
+        thread_id,
         human_message_id,
-        assistant_message_id,
+        document_id,
+        original_anchor_id,
+    ) = await _create_anchored_human_message(
+        session_factory=session_factory,
+        app_factory=app_factory,
     )
-    assert edit_plan.delete_message_ids == (assistant_message_id,)
-    assert edit_plan.update_human_message == update_plan
+    final_selection = _selection(document_id, text=replacement_text)
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json=_selection_metadata(final_selection),
+            ),
+        )
+        anchor = await session.get(DocumentChatAnchor, original_anchor_id)
+        message = await session.get(ChatMessage, human_message_id)
+
+        assert anchor is not None
+        assert anchor.source == DocumentChatAnchorSource.submitted_selection
+        assert anchor.selected_text == replacement_text
+        assert message is not None
+        assert message.metadata_json == _selection_metadata(final_selection)
+
+
+async def test_edit_replacement_explicit_null_deletes_only_submitted_anchor(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    (
+        _,
+        thread_id,
+        human_message_id,
+        document_id,
+        submitted_anchor_id,
+    ) = await _create_anchored_human_message(
+        session_factory=session_factory,
+        app_factory=app_factory,
+    )
+    async with session_factory() as session:
+        manual = await DocumentChatAnchorService(
+            DocumentsRepository(session),
+            DocumentChatAnchorRepository(session),
+        ).create_anchor(
+            document_id=document_id,
+            payload=DocumentChatAnchorCreate(
+                thread_id=thread_id,
+                message_id=human_message_id,
+                selected_text="manual selection",
+                pages=[
+                    DocumentChatAnchorPageCreate(
+                        page_index=0,
+                        rects=[{"x0": 5, "y0": 6, "x1": 7, "y1": 8}],
+                    )
+                ],
+            ),
+        )
+        manual_anchor_id = UUID(str(manual.id))
+        await session.commit()
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json=None,
+                selection_kind=EditSelectionKind.EXPLICIT_NULL,
+            ),
+        )
+        anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == thread_id,
+                        DocumentChatAnchor.message_id == human_message_id,
+                    )
+                )
+            ).all()
+        )
+        message = await session.get(ChatMessage, human_message_id)
+
+        assert await session.get(DocumentChatAnchor, submitted_anchor_id) is None
+        assert [UUID(str(anchor.id)) for anchor in anchors] == [manual_anchor_id]
+        assert anchors[0].source == DocumentChatAnchorSource.manual
+        assert message is not None
+        assert message.metadata_json is None
+
+
+async def test_edit_replacement_changed_document_replaces_submitted_anchor(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    (
+        project_id,
+        thread_id,
+        human_message_id,
+        _,
+        original_anchor_id,
+    ) = await _create_anchored_human_message(
+        session_factory=session_factory,
+        app_factory=app_factory,
+    )
+    replacement_document_id = await app_factory.create_document(
+        title="Replacement anchor document"
+    )
+    await app_factory.link_document(project_id, replacement_document_id)
+    final_selection = _selection(
+        replacement_document_id,
+        text="replacement document selection",
+    )
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json=_selection_metadata(final_selection),
+                selection_kind=EditSelectionKind.EXPLICIT_SELECTION,
+            ),
+        )
+        submitted_anchors = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == thread_id,
+                        DocumentChatAnchor.message_id == human_message_id,
+                        DocumentChatAnchor.source
+                        == DocumentChatAnchorSource.submitted_selection,
+                    )
+                )
+            ).all()
+        )
+
+        assert await session.get(DocumentChatAnchor, original_anchor_id) is None
+        assert len(submitted_anchors) == 1
+        assert UUID(str(submitted_anchors[0].id)) != original_anchor_id
+        assert submitted_anchors[0].document_id == replacement_document_id
+        assert submitted_anchors[0].selected_text == final_selection["text"]
+
+
+async def test_edit_replacement_anchor_sync_rolls_back_with_message_update(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    (
+        _,
+        thread_id,
+        human_message_id,
+        document_id,
+        original_anchor_id,
+    ) = await _create_anchored_human_message(
+        session_factory=session_factory,
+        app_factory=app_factory,
+    )
+
+    async with session_factory() as session:
+        await apply_replacement_plan(
+            repository=ChatRepository(session),
+            thread_id=thread_id,
+            replacement_plan=_edit_replacement_plan(
+                human_message_id=human_message_id,
+                metadata_json=None,
+            ),
+        )
+        await session.rollback()
+
+    async with session_factory() as session:
+        message = await session.get(ChatMessage, human_message_id)
+        anchor = await session.get(DocumentChatAnchor, original_anchor_id)
+
+        assert message is not None
+        assert message.content == "original prompt"
+        assert message.metadata_json == _selection_metadata(
+            _selection(document_id, text="original selection")
+        )
+        assert anchor is not None
+        assert anchor.source == DocumentChatAnchorSource.submitted_selection
