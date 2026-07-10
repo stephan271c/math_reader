@@ -8,10 +8,12 @@ import {
 } from "./api-client/sdk.gen";
 import { createClient } from "./api-client/client";
 import type {
+  ActiveSelectionRequest,
   ChatEditRequest,
   ChatMessageRead,
   ChatRerunRequest,
   ChatRunRequest,
+  ChatThreadCreate,
   ChatThreadRead,
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
@@ -44,6 +46,22 @@ export type ChatThreadWorkspaceStateUpdateForApi =
   ChatThreadWorkspaceStateUpdate;
 export type UpdateChatThreadWorkspaceStateResponseForApi =
   ChatThreadWorkspaceStateRead;
+
+const CHAT_THREAD_TITLE_MAX_LENGTH = 255;
+
+export type CreateProjectChatThreadInput = {
+  title: string;
+  workspaceState?: ChatThreadWorkspaceStateUpdate;
+};
+
+export type ChatEditSelectionMutation =
+  | Readonly<{ kind: "preserve" }>
+  | Readonly<{ kind: "replace"; selection: ActiveSelectionRequest }>
+  | Readonly<{ kind: "clear" }>;
+
+export const PRESERVE_CHAT_EDIT_SELECTION = {
+  kind: "preserve",
+} as const satisfies ChatEditSelectionMutation;
 
 export interface ChatUiMessageStream {
   messages: AsyncIterable<PdfChatMessage>;
@@ -164,13 +182,21 @@ export async function getChatThreadForApi(
 export async function createProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
-  title: string,
+  input: string | CreateProjectChatThreadInput,
   signal?: AbortSignal,
 ): Promise<ChatThread> {
+  const options = typeof input === "string" ? { title: input } : input;
+  const body = {
+    title: defaultThreadTitle(options.title),
+    ...(options.workspaceState
+      ? { workspaceState: options.workspaceState }
+      : {}),
+  } satisfies ChatThreadCreate;
+
   try {
     const thread = await createProjectChatThread({
       baseUrl: apiUrl,
-      body: { title: defaultThreadTitle(title) },
+      body,
       path: { project_id: projectId },
       signal,
       throwOnError: true,
@@ -224,7 +250,9 @@ export async function deleteProjectChatThreadForApi(
 
 function defaultThreadTitle(text: string): string {
   const title = text.trim().replace(/\s+/g, " ");
-  return title ? title.slice(0, 80) : "New chat";
+  return title
+    ? Array.from(title).slice(0, CHAT_THREAD_TITLE_MAX_LENGTH).join("")
+    : "New chat";
 }
 
 export async function listChatThreadMessagesForApi(
@@ -256,6 +284,19 @@ function rerunRunBody(context: ChatRunContext): ChatRerunRequest {
     agentBaseUrl: context.agentBaseUrl,
     agentReasoningEffort: context.agentReasoningEffort,
   };
+}
+
+function editSelectionRequestFields(
+  mutation: ChatEditSelectionMutation,
+): Pick<ChatEditRequest, "selection"> {
+  switch (mutation.kind) {
+    case "preserve":
+      return {};
+    case "replace":
+      return { selection: mutation.selection };
+    case "clear":
+      return { selection: null };
+  }
 }
 
 function parseUiMessageChunkStream(
@@ -327,9 +368,10 @@ async function postUiMessageStream(
   });
   const requestId = response.headers.get("X-Request-ID") ?? undefined;
   if (!response.ok) {
-    throw toApiError(
+    throw toApiErrorWithStatus(
       parseJsonText(await response.text()),
       "Chat stream request failed",
+      response,
     );
   }
   if (!response.body) {
@@ -416,10 +458,12 @@ export async function editChatMessage(
   message: string,
   context: ChatRunContext,
   signal?: AbortSignal,
+  selectionMutation: ChatEditSelectionMutation = PRESERVE_CHAT_EDIT_SELECTION,
 ): Promise<ChatUiMessageStream> {
   const body: ChatEditRequest = {
     ...rerunRunBody(context),
     message,
+    ...editSelectionRequestFields(selectionMutation),
   };
 
   return postUiMessageStream(

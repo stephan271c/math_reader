@@ -515,6 +515,72 @@ test("createProjectChatThreadForApi creates thread without document scope", asyn
   );
 });
 
+test("createProjectChatThreadForApi normalizes titles and keeps up to 255 characters", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  const supportedTitle = `${"T".repeat(100)} ${"U".repeat(99)}`;
+  const unnormalizedSupportedTitle = `  ${"T".repeat(100)} \n\t ${"U".repeat(99)}  `;
+  const oversizedTitle = "L".repeat(300);
+  const oversizedUnicodeTitle = "😀".repeat(256);
+
+  await withMockFetch(
+    async (input, init) => {
+      const request = await captureFetchRequest(input, init);
+      calls.push(request);
+      const title = (request.jsonBody as { title: string }).title;
+      return new Response(
+        JSON.stringify({
+          id: `thread-${calls.length}`,
+          project_id: "project-1",
+          title,
+          preview: title,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    },
+    async () => {
+      await createProjectChatThreadForApi(
+        "http://api.test",
+        "project-1",
+        unnormalizedSupportedTitle,
+      );
+      await createProjectChatThreadForApi(
+        "http://api.test",
+        "project-1",
+        oversizedTitle,
+      );
+      await createProjectChatThreadForApi(
+        "http://api.test",
+        "project-1",
+        oversizedUnicodeTitle,
+      );
+      await createProjectChatThreadForApi(
+        "http://api.test",
+        "project-1",
+        " \n\t ",
+      );
+    },
+  );
+
+  assert.equal(supportedTitle.length > 80, true);
+  assert.equal(supportedTitle.length <= 255, true);
+  assert.equal(oversizedTitle.slice(0, 255).length, 255);
+  assert.deepEqual(
+    calls.map((call) => call.jsonBody),
+    [
+      { title: supportedTitle },
+      { title: oversizedTitle.slice(0, 255) },
+      { title: "😀".repeat(255) },
+      { title: "New chat" },
+    ],
+  );
+  assert.equal(
+    Array.from((calls[2].jsonBody as { title: string }).title).length,
+    255,
+  );
+});
+
 test("getChatThreadForApi fetches a single thread with workspace state", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
@@ -539,10 +605,7 @@ test("getChatThreadForApi fetches a single thread with workspace state", async (
       );
     },
     async () => {
-      const thread = await getChatThreadForApi(
-        "http://api.test",
-        "thread-1",
-      );
+      const thread = await getChatThreadForApi("http://api.test", "thread-1");
 
       assert.equal(thread.id, "thread-1");
       assert.equal(thread.project_id, "project-1");
@@ -583,7 +646,10 @@ test("updateChatThreadWorkspaceStateForApi patches workspace and preserves error
         }),
         (error) => {
           assert.equal(error instanceof ApiError, true);
-          assert.equal((error as ApiError).code, "chat_workspace_state_invalid");
+          assert.equal(
+            (error as ApiError).code,
+            "chat_workspace_state_invalid",
+          );
           assert.equal((error as ApiError).status, 422);
           return true;
         },
@@ -634,7 +700,7 @@ test("deleteProjectChatThreadForApi deletes a project scoped thread", async () =
   );
 });
 
-test("streamChatRun posts optional client human message id", async () => {
+test("streamChatRun posts complete PDF snapshots on repeated submits and close", async () => {
   const calls: RecordedFetchRequest[] = [];
   await withMockFetch(
     async (input, init) => {
@@ -657,7 +723,24 @@ test("streamChatRun posts optional client human message id", async () => {
       await drain(
         await streamChatRun("http://api.test", "thread-1", "No id", context),
       );
+      await drain(
+        await streamChatRun("http://api.test", "thread-1", "PDF closed", {
+          ...context,
+          currentPdfName: null,
+          currentPdfDocumentId: null,
+          currentPdfPage: null,
+        }),
+      );
 
+      for (const call of calls) {
+        assert.equal(call.method, "POST");
+        assert.equal(
+          call.url,
+          `http://api.test${buildApiPath(apiRoutes.streamChatRun, {
+            thread_id: "thread-1",
+          })}`,
+        );
+      }
       assert.deepEqual(calls[0].jsonBody, {
         message: "With id",
         message_id: "human-1",
@@ -676,6 +759,18 @@ test("streamChatRun posts optional client human message id", async () => {
         selection: null,
         currentPdfName: "Active Paper.pdf",
         currentPdfDocumentId: "doc-active",
+        currentPdfPage: null,
+        agentModel: null,
+        agentApiKey: null,
+        agentProvider: null,
+        agentBaseUrl: null,
+        agentReasoningEffort: null,
+      });
+      assert.deepEqual(calls[2].jsonBody, {
+        message: "PDF closed",
+        selection: null,
+        currentPdfName: null,
+        currentPdfDocumentId: null,
         currentPdfPage: null,
         agentModel: null,
         agentApiKey: null,
@@ -794,8 +889,30 @@ test("rerunChatMessage posts rewritten run settings without selection", async ()
   );
 });
 
-test("editChatMessage posts edited text and rewritten run settings", async () => {
+test("editChatMessage preserves, replaces, or clears selection explicitly", async () => {
   const calls: RecordedFetchRequest[] = [];
+  const ambientSelection = {
+    document_id: "doc-ambient",
+    pages: [],
+    text: "ambient selection",
+  };
+  const replacementSelection = {
+    document_id: "doc-replacement",
+    pages: [],
+    text: "replacement selection",
+  };
+  const editContext = {
+    project_id: "project-1",
+    selection: ambientSelection,
+    currentPdfName: "Active Paper.pdf",
+    currentPdfDocumentId: null,
+    currentPdfPage: null,
+    agentModel: null,
+    agentApiKey: null,
+    agentProvider: null,
+    agentBaseUrl: null,
+    agentReasoningEffort: null,
+  };
   await withMockFetch(
     async (input, init) => {
       calls.push(await captureFetchRequest(input, init));
@@ -810,19 +927,30 @@ test("editChatMessage posts edited text and rewritten run settings", async () =>
           "http://api.test",
           "thread-1",
           "human-1",
-          "Edited",
-          {
-            project_id: "project-1",
-            selection: null,
-            currentPdfName: "Active Paper.pdf",
-            currentPdfDocumentId: null,
-            currentPdfPage: null,
-            agentModel: null,
-            agentApiKey: null,
-            agentProvider: null,
-            agentBaseUrl: null,
-            agentReasoningEffort: null,
-          },
+          "Preserve selection",
+          editContext,
+        ),
+      );
+      await drain(
+        await editChatMessage(
+          "http://api.test",
+          "thread-1",
+          "human-1",
+          "Replace selection",
+          editContext,
+          undefined,
+          { kind: "replace", selection: replacementSelection },
+        ),
+      );
+      await drain(
+        await editChatMessage(
+          "http://api.test",
+          "thread-1",
+          "human-1",
+          "Clear selection",
+          editContext,
+          undefined,
+          { kind: "clear" },
         ),
       );
 
@@ -834,7 +962,31 @@ test("editChatMessage posts edited text and rewritten run settings", async () =>
         })}`,
       );
       assert.deepEqual(calls[0].jsonBody, {
-        message: "Edited",
+        message: "Preserve selection",
+        currentPdfName: "Active Paper.pdf",
+        currentPdfDocumentId: null,
+        currentPdfPage: null,
+        agentModel: null,
+        agentApiKey: null,
+        agentProvider: null,
+        agentBaseUrl: null,
+        agentReasoningEffort: null,
+      });
+      assert.deepEqual(calls[1].jsonBody, {
+        message: "Replace selection",
+        selection: replacementSelection,
+        currentPdfName: "Active Paper.pdf",
+        currentPdfDocumentId: null,
+        currentPdfPage: null,
+        agentModel: null,
+        agentApiKey: null,
+        agentProvider: null,
+        agentBaseUrl: null,
+        agentReasoningEffort: null,
+      });
+      assert.deepEqual(calls[2].jsonBody, {
+        message: "Clear selection",
+        selection: null,
         currentPdfName: "Active Paper.pdf",
         currentPdfDocumentId: null,
         currentPdfPage: null,
@@ -876,6 +1028,7 @@ test("streamChatRun exposes structured setup errors", async () => {
           );
           assert.equal((error as ApiError).code, "chat_turn_conflict");
           assert.equal((error as ApiError).requestId, "req_chat_conflict");
+          assert.equal((error as ApiError).status, 409);
           return true;
         },
       );

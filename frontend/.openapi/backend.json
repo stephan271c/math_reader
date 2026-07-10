@@ -305,6 +305,7 @@
         "type": "object"
       },
       "ChatEditRequest": {
+        "additionalProperties": false,
         "properties": {
           "agentApiKey": {
             "anyOf": [
@@ -397,18 +398,6 @@
             "title": "Message",
             "type": "string"
           },
-          "message_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message Id"
-          },
           "selection": {
             "anyOf": [
               {
@@ -491,6 +480,7 @@
         "type": "string"
       },
       "ChatRerunRequest": {
+        "additionalProperties": false,
         "properties": {
           "agentApiKey": {
             "anyOf": [
@@ -578,22 +568,13 @@
                 "type": "null"
               }
             ]
-          },
-          "selection": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ActiveSelectionRequest"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "title": "ChatRerunRequest",
         "type": "object"
       },
       "ChatRunRequest": {
+        "additionalProperties": false,
         "properties": {
           "agentApiKey": {
             "anyOf": [
@@ -716,12 +697,24 @@
         "type": "object"
       },
       "ChatThreadCreate": {
+        "additionalProperties": false,
+        "description": "Create an empty thread with its initial workspace state.",
         "properties": {
           "title": {
             "maxLength": 255,
             "minLength": 1,
             "title": "Title",
             "type": "string"
+          },
+          "workspaceState": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatThreadWorkspaceStateUpdate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

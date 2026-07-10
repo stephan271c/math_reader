@@ -1,19 +1,15 @@
-import type { QueryClient } from "@tanstack/react-query";
-
 import type {
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
 } from "@/lib/api-client/types.gen";
 import type { DocumentRead } from "@/lib/backend-api";
-import type { ChatThread } from "@/lib/chat-types";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
-import { queryKeys } from "@/lib/query-keys";
 import { isValidWorkspacePageNumber } from "@/lib/workspace-state-transitions";
 import type { PersistedProjectWorkspaceState } from "@/lib/workspace-state-types";
 
 export type ThreadWorkspacePayload = ChatThreadWorkspaceStateUpdate;
 export type ThreadWorkspaceReadState = ChatThreadWorkspaceStateRead;
-export type FirstThreadWorkspaceHandoff = {
+export type NewThreadWorkspaceHandoff = {
   scope: {
     apiUrl: string;
     projectId: string;
@@ -26,16 +22,6 @@ type ThreadWorkspaceShape = Pick<
   ChatThreadWorkspaceStateRead,
   "activeDocumentId" | "openDocumentIds" | "pageByDocumentId"
 >;
-
-export type FirstThreadWorkspaceSnapshotApplication = {
-  apply: () => Promise<void>;
-  seededWorkspaceState: ThreadWorkspaceReadState | null;
-  thread: ChatThread;
-};
-
-type PersistFirstThreadWorkspaceState = (
-  payload: ThreadWorkspacePayload,
-) => Promise<ThreadWorkspaceReadState>;
 
 export const EMPTY_THREAD_WORKSPACE_STATE: ThreadWorkspaceReadState = {
   activeDocumentId: null,
@@ -74,10 +60,10 @@ export function cloneThreadWorkspacePayload(
   };
 }
 
-export function createFirstThreadWorkspaceHandoff({
+export function createNewThreadWorkspaceHandoff({
   payload,
   scope,
-}: FirstThreadWorkspaceHandoff): FirstThreadWorkspaceHandoff {
+}: NewThreadWorkspaceHandoff): NewThreadWorkspaceHandoff {
   return {
     scope,
     payload: payload ? cloneThreadWorkspacePayload(payload) : null,
@@ -121,95 +107,6 @@ export function sameThreadWorkspaceState(
     threadWorkspacePayloadSignature(left) ===
     threadWorkspacePayloadSignature(right)
   );
-}
-
-function patchInitialWorkspaceCache({
-  apiUrl,
-  expectedWorkspaceState,
-  nextWorkspaceState,
-  queryClient,
-  thread,
-}: {
-  apiUrl: string;
-  expectedWorkspaceState: ThreadWorkspaceReadState;
-  nextWorkspaceState: ThreadWorkspaceReadState;
-  queryClient: QueryClient;
-  thread: ChatThread;
-}): void {
-  queryClient.setQueryData<ChatThread>(
-    queryKeys.chatThread(apiUrl, thread.id),
-    (currentThread) => {
-      if (!currentThread) {
-        return { ...thread, workspaceState: nextWorkspaceState };
-      }
-      if (
-        !sameThreadWorkspaceState(
-          currentThread.workspaceState,
-          expectedWorkspaceState,
-        )
-      ) {
-        return currentThread;
-      }
-      return { ...currentThread, workspaceState: nextWorkspaceState };
-    },
-  );
-}
-
-export function createFirstThreadWorkspaceSnapshotApplication({
-  apiUrl,
-  handoff,
-  persistWorkspaceState,
-  projectId,
-  queryClient,
-  thread,
-}: {
-  apiUrl: string;
-  handoff: FirstThreadWorkspaceHandoff | null;
-  persistWorkspaceState: PersistFirstThreadWorkspaceState;
-  projectId: string;
-  queryClient: QueryClient;
-  thread: ChatThread;
-}): FirstThreadWorkspaceSnapshotApplication {
-  const snapshotWorkspacePayload =
-    handoff?.scope.apiUrl === apiUrl &&
-    handoff.scope.projectId === projectId &&
-    handoff.scope.threadId === null &&
-    handoff.payload
-      ? cloneThreadWorkspacePayload(handoff.payload)
-      : null;
-
-  if (!snapshotWorkspacePayload) {
-    return {
-      apply: async () => undefined,
-      seededWorkspaceState: null,
-      thread,
-    };
-  }
-
-  const seededWorkspaceState = threadWorkspaceStateWithSchemaVersion(
-    snapshotWorkspacePayload,
-  );
-  const threadWithSeededWorkspaceState = {
-    ...thread,
-    workspaceState: seededWorkspaceState,
-  };
-
-  return {
-    apply: async () => {
-      const persistedWorkspaceState = await persistWorkspaceState(
-        cloneThreadWorkspacePayload(snapshotWorkspacePayload),
-      );
-      patchInitialWorkspaceCache({
-        apiUrl,
-        expectedWorkspaceState: seededWorkspaceState,
-        nextWorkspaceState: persistedWorkspaceState,
-        queryClient,
-        thread,
-      });
-    },
-    seededWorkspaceState,
-    thread: threadWithSeededWorkspaceState,
-  };
 }
 
 export function createThreadWorkspacePayloadFromViewerState({

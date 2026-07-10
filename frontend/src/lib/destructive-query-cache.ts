@@ -107,6 +107,7 @@ export function removeDeletedThreadFromCache(
   scope: DeletedThreadCacheScope,
 ): void {
   removeProjectThread(queryClient, scope, scope.threadId);
+  removeSingleChatThread(queryClient, scope.apiUrl, scope.threadId);
   removeThreadMessages(queryClient, scope.apiUrl, scope.threadId);
   removeChatAnchorsForThreadFromCachedDocuments(
     queryClient,

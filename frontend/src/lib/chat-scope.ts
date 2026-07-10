@@ -442,9 +442,9 @@ export interface CurrentPdfPageContext {
 export interface ChatRunContext {
   project_id: string;
   selection: ActiveSelectionRequest | null;
-  currentPdfName?: string | null;
-  currentPdfDocumentId?: string | null;
-  currentPdfPage?: CurrentPdfPageContext | null;
+  currentPdfName: string | null;
+  currentPdfDocumentId: string | null;
+  currentPdfPage: CurrentPdfPageContext | null;
   agentModel: string | null;
   agentApiKey: string | null;
   agentProvider: string | null;

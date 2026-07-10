@@ -188,10 +188,6 @@ export type ChatEditRequest = {
      * Message
      */
     message: string;
-    /**
-     * Message Id
-     */
-    message_id?: string | null;
     selection?: ActiveSelectionRequest | null;
 };
 
@@ -270,7 +266,6 @@ export type ChatRerunRequest = {
      */
     currentPdfName?: string | null;
     currentPdfPage?: CurrentPdfPageInput | null;
-    selection?: ActiveSelectionRequest | null;
 };
 
 /**
@@ -319,12 +314,15 @@ export type ChatRunRequest = {
 
 /**
  * ChatThreadCreate
+ *
+ * Create an empty thread with its initial workspace state.
  */
 export type ChatThreadCreate = {
     /**
      * Title
      */
     title: string;
+    workspaceState?: ChatThreadWorkspaceStateUpdate | null;
 };
 
 /**
