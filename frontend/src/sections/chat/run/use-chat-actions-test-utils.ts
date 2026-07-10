@@ -4,6 +4,7 @@ import {
   createElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useState,
   type ReactNode,
 } from "react";
@@ -14,9 +15,14 @@ import { useQueryState } from "nuqs";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { DocumentChatAnchorRead, ProjectRead } from "@/lib/backend-api";
+import type { ChatMessageRead } from "@/lib/api-client/types.gen";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThreadWorkspaceStateUpdateForApi } from "@/lib/chat-api";
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type {
+  ChatMessageSelection,
+  ChatThread,
+  Message,
+} from "@/lib/chat-types";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
   PdfCurrentContext,
@@ -34,6 +40,7 @@ import {
   type ChatActions,
 } from "@/sections/chat/run/use-chat-actions";
 import {
+  ChatRunBackendTransitionBoundary,
   ChatRunRegistryProvider,
   useChatRunRegistry,
   type ChatRunRegistry,
@@ -48,15 +55,12 @@ import {
 } from "@/sections/workspace/workspace-navigation";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
-import { createFirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
+import { createNewThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
 
-const NOOP_NO_THREAD_DRAFT_RESET = {
-  resetNoThreadDraftForNewChat: () => undefined,
-  resetNoThreadDraftForNewThread: () => undefined,
-};
+const NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET = () => undefined;
 
 export type Deferred<T> = {
   promise: Promise<T>;
@@ -74,14 +78,14 @@ export type RouteControls = {
 };
 
 export type ThreadNavigationHandler = (
-  nextThreadId: string | null,
-  commit: (nextThreadId: string | null) => Promise<unknown>,
+  nextThreadId: string,
+  commit: (nextThreadId: string) => Promise<unknown>,
 ) => Promise<unknown>;
 
 export type RuntimeControls = {
   edit: ChatActions["edit"];
   rerun: ChatActions["rerun"];
-  startNewChat: ChatActions["startNewChat"];
+  resetPendingNewThreadSubmission: ChatActions["resetPendingNewThreadSubmission"];
   stop: ChatActions["stop"];
   submit: ChatActions["submit"];
 };
@@ -91,8 +95,13 @@ export type RunRetirementControls = Pick<
   "retireRunsForProject" | "retireRunsForThread"
 >;
 
+export type RunRegistryTestControls = RunRetirementControls &
+  Pick<ChatRunRegistry, "settleThreadRun" | "tryStartThreadRun">;
+
 export type RuntimeSnapshot = {
+  canStop: boolean;
   error: Error | null;
+  isBusy: boolean;
   isLoading: boolean;
   messages: Message[];
 };
@@ -107,40 +116,23 @@ export type PublicRuntimeCapture = {
   projectControls: ProjectControls | null;
   restoredTexts: string[];
   routeControls: RouteControls | null;
-  runRegistry: RunRetirementControls | null;
+  runRegistry: RunRegistryTestControls | null;
   runtimeControls: RuntimeControls | null;
   snapshots: RuntimeSnapshot[];
 };
 
 export type AnchorTextOffsets = { start: number; end: number };
 
-export type FirstSubmitAnchorSelectionOptions = {
+export type SelectedRunSelectionOptions = {
   pageIndex?: number;
   selectedText?: string;
   sentenceIndices?: number[] | null;
   sourceOffsets?: AnchorTextOffsets | null;
 };
 
-export type FirstSubmitAnchorContextOptions =
-  FirstSubmitAnchorSelectionOptions & {
-    documentId?: string;
-    projectId?: string;
-  };
-
-export type FirstSubmitAnchorRequestOptions =
-  FirstSubmitAnchorSelectionOptions & {
-    messageId?: string;
-    threadId?: string;
-  };
-
-export type FirstSubmitAnchorResponseOptions = {
+export type SelectedRunContextOptions = SelectedRunSelectionOptions & {
   documentId?: string;
-  id: string;
-  messageId?: string;
-  selectedText?: string;
-  sentenceIndices?: number[] | null;
-  sourceOffsets?: AnchorTextOffsets | null;
-  threadId?: string;
+  projectId?: string;
 };
 
 export function createDeferred<T>(): Deferred<T> {
@@ -196,6 +188,30 @@ export function assistantMessage(id: string, text: string): Message {
     id,
     parts: [{ type: "text", text, state: "done" }],
     role: "assistant",
+  };
+}
+
+export function chatMessageReadFixture({
+  content,
+  id,
+  metadataJson = null,
+  role,
+  threadId = "thread-1",
+}: {
+  content: string;
+  id: string;
+  metadataJson?: ChatMessageRead["metadata_json"];
+  role: ChatMessageRead["role"];
+  threadId?: string;
+}): ChatMessageRead {
+  return {
+    content,
+    created_at: now,
+    id,
+    metadata_json: metadataJson,
+    role,
+    thread_id: threadId,
+    updated_at: now,
   };
 }
 
@@ -256,14 +272,14 @@ export function runContext(projectId: string): ChatRunContext {
   };
 }
 
-export function firstSubmitAnchorContext({
+export function selectedRunContext({
   documentId = "doc-1",
   pageIndex = 0,
   projectId = "project-1",
   selectedText = "selected first prompt",
   sentenceIndices = [2],
   sourceOffsets = { start: 5, end: 18 },
-}: FirstSubmitAnchorContextOptions = {}): ChatRunContext {
+}: SelectedRunContextOptions = {}): ChatRunContext {
   return {
     ...runContext(projectId),
     selection: {
@@ -276,44 +292,19 @@ export function firstSubmitAnchorContext({
   };
 }
 
-export function firstSubmitAnchorRequestBody({
-  messageId = "human-first",
-  pageIndex = 0,
-  selectedText = "selected first prompt",
-  sentenceIndices = [2],
-  sourceOffsets = { start: 5, end: 18 },
-  threadId = "thread-first",
-}: FirstSubmitAnchorRequestOptions = {}) {
+export function storedSelectionFixture(
+  options: SelectedRunContextOptions = {},
+): ChatMessageSelection {
+  const selection = selectedRunContext(options).selection;
+  if (!selection) {
+    throw new Error("Stored selection fixture requires a selection.");
+  }
   return {
-    message_id: messageId,
-    pages: [{ page_index: pageIndex, rects: [] }],
-    selected_text: selectedText,
-    sentence_indices: sentenceIndices,
-    source_offsets: sourceOffsets,
-    thread_id: threadId,
-  };
-}
-
-export function firstSubmitAnchorResponse({
-  documentId = "doc-1",
-  id,
-  messageId = "human-first",
-  selectedText = "selected first prompt",
-  sentenceIndices = [2],
-  sourceOffsets = { start: 5, end: 18 },
-  threadId = "thread-first",
-}: FirstSubmitAnchorResponseOptions): DocumentChatAnchorRead {
-  return {
-    created_at: now,
-    document_id: documentId,
-    id,
-    message_id: messageId,
-    pages: [],
-    selected_text: selectedText,
-    sentence_indices: sentenceIndices,
-    source_offsets: sourceOffsets,
-    thread_id: threadId,
-    updated_at: now,
+    ...selection,
+    pages: selection.pages.map((page) => ({
+      ...page,
+      rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }],
+    })),
   };
 }
 
@@ -400,6 +391,12 @@ export function defaultFetchResponse(request: Request): Response | null {
   ) {
     return Response.json([]);
   }
+  if (
+    request.method === "DELETE" &&
+    /^\/api\/v1\/projects\/[^/]+\/chat\/threads\/[^/]+$/.test(url.pathname)
+  ) {
+    return new Response(null, { status: 204 });
+  }
   const threadMatch = url.pathname.match(/^\/api\/v1\/chat\/threads\/([^/]+)$/);
   if (request.method === "GET" && threadMatch) {
     return Response.json(threadFixture(threadMatch[1], "project-1"));
@@ -471,31 +468,28 @@ function RouteProbe({
 function ChatActionsProbe({
   captureWorkspaceState,
   onControls,
+  onLayout,
   onThreadNavigation,
   onRestoreSubmittedText,
   onSnapshot = () => {},
 }: {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onControls: (controls: RuntimeControls) => void;
+  onLayout?: (threadId: string | null) => void;
   onThreadNavigation?: ThreadNavigationHandler;
   onRestoreSubmittedText?: (text: string) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
   const { activeProjectId, apiUrl, threadId } = useWorkspaceScope();
-  const { clearThreadForCurrentProject, selectProjectThread } =
-    useWorkspaceNavigation();
+  const { selectProjectThread } = useWorkspaceNavigation();
   const commitThreadNavigation = useCallback(
-    async (nextThreadId: string | null) => {
-      if (nextThreadId) {
-        selectProjectThread(activeProjectId, nextThreadId);
-      } else {
-        await clearThreadForCurrentProject();
-      }
+    async (nextThreadId: string) => {
+      await selectProjectThread(activeProjectId, nextThreadId);
     },
-    [activeProjectId, clearThreadForCurrentProject, selectProjectThread],
+    [activeProjectId, selectProjectThread],
   );
   const requestThreadNavigation = useCallback(
-    (nextThreadId: string | null) => {
+    (nextThreadId: string) => {
       void (onThreadNavigation
         ? onThreadNavigation(nextThreadId, commitThreadNavigation)
         : commitThreadNavigation(nextThreadId));
@@ -506,7 +500,7 @@ function ChatActionsProbe({
     if (threadId) {
       return null;
     }
-    return createFirstThreadWorkspaceHandoff({
+    return createNewThreadWorkspaceHandoff({
       scope: {
         apiUrl,
         projectId: activeProjectId,
@@ -524,18 +518,23 @@ function ChatActionsProbe({
     threadId,
   });
 
+  useLayoutEffect(() => {
+    onLayout?.(threadId);
+  }, [onLayout, threadId]);
+
   useEffect(() => {
     onControls({
       edit: chatActions.edit,
       rerun: chatActions.rerun,
-      startNewChat: chatActions.startNewChat,
+      resetPendingNewThreadSubmission:
+        chatActions.resetPendingNewThreadSubmission,
       stop: chatActions.stop,
       submit: chatActions.submit,
     });
   }, [
     chatActions.edit,
     chatActions.rerun,
-    chatActions.startNewChat,
+    chatActions.resetPendingNewThreadSubmission,
     chatActions.stop,
     chatActions.submit,
     onControls,
@@ -543,12 +542,16 @@ function ChatActionsProbe({
 
   useEffect(() => {
     onSnapshot({
+      canStop: chatActions.canStop,
       error: chatActions.error,
+      isBusy: chatActions.isBusy,
       isLoading: chatActions.isLoading,
       messages: chatActions.messages,
     });
   }, [
+    chatActions.canStop,
     chatActions.error,
+    chatActions.isBusy,
     chatActions.isLoading,
     chatActions.messages,
     onSnapshot,
@@ -560,15 +563,45 @@ function ChatActionsProbe({
 function ChatRunRegistryProbe({
   onControls,
 }: {
-  onControls: (controls: RunRetirementControls) => void;
+  onControls: (controls: RunRegistryTestControls) => void;
 }) {
-  const { retireRunsForProject, retireRunsForThread } = useChatRunRegistry();
+  const {
+    retireRunsForProject,
+    retireRunsForThread,
+    settleThreadRun,
+    tryStartThreadRun,
+  } = useChatRunRegistry();
 
   useEffect(() => {
-    onControls({ retireRunsForProject, retireRunsForThread });
-  }, [onControls, retireRunsForProject, retireRunsForThread]);
+    onControls({
+      retireRunsForProject,
+      retireRunsForThread,
+      settleThreadRun,
+      tryStartThreadRun,
+    });
+  }, [
+    onControls,
+    retireRunsForProject,
+    retireRunsForThread,
+    settleThreadRun,
+    tryStartThreadRun,
+  ]);
 
   return null;
+}
+
+function WorkspaceChatRunRegistry({ children }: { children: ReactNode }) {
+  const { apiUrl: currentApiUrl } = useWorkspaceScope();
+
+  return createElement(
+    ChatRunRegistryProvider,
+    null,
+    createElement(
+      ChatRunBackendTransitionBoundary,
+      { apiUrl: currentApiUrl },
+      children,
+    ),
+  );
 }
 
 export function ChatRuntimeTestHarness({
@@ -615,7 +648,10 @@ export function ChatRuntimeTestHarness({
   const navigationChildren = withWorkspaceNavigationProvider
     ? createElement(
         WorkspaceNavigationProvider,
-        { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
+        {
+          resetPendingNewThreadSubmission:
+            NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET,
+        },
         runtimeChildren,
       )
     : runtimeChildren;
@@ -638,11 +674,7 @@ export function ChatRuntimeTestHarness({
           createElement(
             WorkspaceScopeProvider,
             null,
-            createElement(
-              ChatRunRegistryProvider,
-              null,
-              navigationChildren,
-            ),
+            createElement(WorkspaceChatRunRegistry, null, navigationChildren),
           ),
         ),
       ),
@@ -735,7 +767,7 @@ export async function waitForRuntimeControls(
   });
 }
 
-export async function submitFirstMessageAndWaitForPending(
+export async function submitNewThreadMessageAndWaitForPending(
   capture: PublicRuntimeCapture,
   message: Message,
   context: ChatRunContext,
@@ -745,12 +777,9 @@ export async function submitFirstMessageAndWaitForPending(
   });
 
   await waitFor(() => {
-    assert.deepEqual(
-      capture.snapshots
-        .at(-1)
-        ?.messages.map((snapshotMessage) => snapshotMessage.id),
-      [message.id],
-    );
+    assert.equal(capture.snapshots.at(-1)?.isBusy, true);
+    assert.equal(capture.snapshots.at(-1)?.isLoading, false);
+    assert.deepEqual(capture.snapshots.at(-1)?.messages, []);
   });
 }
 
@@ -900,6 +929,7 @@ export function renderRuntime({
   initialSearchParams,
   onChatThreadNavigation,
   onRuntimeControls,
+  onRuntimeLayout,
   onRestoreSubmittedText,
   onRuntimeSnapshot,
   onProjectControls = () => {},
@@ -915,11 +945,12 @@ export function renderRuntime({
   initialSearchParams: string;
   onChatThreadNavigation?: ThreadNavigationHandler;
   onRuntimeControls: (controls: RuntimeControls) => void;
+  onRuntimeLayout?: (threadId: string | null) => void;
   onRestoreSubmittedText?: (text: string) => void;
   onRuntimeSnapshot?: (snapshot: RuntimeSnapshot) => void;
   onProjectControls?: (controls: ProjectControls) => void;
   onRouteControls?: (controls: RouteControls) => void;
-  onRunRegistry?: (controls: RunRetirementControls) => void;
+  onRunRegistry?: (controls: RunRegistryTestControls) => void;
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfHighlights?: PdfViewerHighlightContextValue;
   queryClient: QueryClient;
@@ -943,6 +974,7 @@ export function renderRuntime({
         createElement(ChatActionsProbe, {
           captureWorkspaceState,
           onControls: onRuntimeControls,
+          onLayout: onRuntimeLayout,
           onThreadNavigation: onChatThreadNavigation,
           onRestoreSubmittedText,
           onSnapshot: onRuntimeSnapshot,

@@ -1,533 +1,451 @@
 import "@/test/dom-test-setup";
 
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { act, waitFor } from "@testing-library/react";
-import { toast } from "sonner";
 
 import type { ChatRunContext } from "@/lib/chat-scope";
+import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
-  assistantMessage,
-  createDeferred,
+  chatMessageReadFixture,
   createQueryClient,
   defaultFetchResponse,
   emptyUiStream,
+  selectedRunContext,
   humanMessage,
   initialWorkspaceData,
   installFetchMock,
-  now,
   renderRuntime,
   requireRuntimeControls,
-  runContext,
+  storedSelectionFixture,
   threadFixture,
-  type RunRetirementControls,
   type RuntimeControls,
-  type RuntimeSnapshot,
 } from "./use-chat-actions-test-utils";
 
-function captureAnchorConsoleErrors(t: TestContext): unknown[][] {
-  const consoleErrors: unknown[][] = [];
-  const originalConsoleError = console.error;
-
-  t.after(() => {
-    console.error = originalConsoleError;
-  });
-  console.error = (...args: unknown[]) => {
-    consoleErrors.push(args);
-  };
-
-  return consoleErrors;
+function requireStreamController(
+  controller: ReadableStreamDefaultController<Uint8Array> | null,
+): ReadableStreamDefaultController<Uint8Array> {
+  assert.ok(controller);
+  return controller;
 }
 
-function assertNoAnchorFailureNotification(
-  consoleErrors: unknown[][],
-  toastCount: number,
-): void {
-  assert.equal(toast.getToasts().length, toastCount);
+test("selected existing-thread submit relies on the backend anchor and invalidates its cache", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  const anchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-1");
+  queryClient.setQueryData(anchorKey, []);
+  const streamBodies: unknown[] = [];
+  let anchorPostCount = 0;
+  let runtimeControls: RuntimeControls | null = null;
+  const context: ChatRunContext = selectedRunContext({
+    selectedText: "selected theorem",
+    sentenceIndices: [2],
+    sourceOffsets: { start: 5, end: 18 },
+  });
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
+    ) {
+      streamBodies.push(await request.clone().json());
+      return emptyUiStream();
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/chat-anchors")) {
+      anchorPostCount += 1;
+      return new Response("Submitted anchors are backend-owned", {
+        status: 500,
+      });
+    }
+    return (
+      defaultFetchResponse(request) ??
+      new Response("Unexpected request", { status: 500 })
+    );
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+  await act(async () => {
+    requireRuntimeControls(runtimeControls).submit(
+      humanMessage("human-selected", "explain this"),
+      context,
+    );
+  });
+
+  await waitFor(() => assert.equal(streamBodies.length, 1));
+  assert.deepEqual(
+    (streamBodies[0] as { selection?: unknown }).selection,
+    context.selection,
+  );
+  assert.equal(anchorPostCount, 0);
+  assert.equal(queryClient.getQueryState(anchorKey)?.isInvalidated, true);
+});
+
+test("selected new-thread submit creates empty thread then sends selection through ordinary run", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const anchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-1");
+  queryClient.setQueryData(anchorKey, []);
+  const createBodies: unknown[] = [];
+  const runBodies: unknown[] = [];
+  let anchorPostCount = 0;
+  let runtimeControls: RuntimeControls | null = null;
+  const context = selectedRunContext({
+    selectedText: "first selected text",
+    sentenceIndices: [4],
+    sourceOffsets: { start: 10, end: 30 },
+  });
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      createBodies.push(await request.clone().json());
+      return Response.json(threadFixture("thread-first", "project-1"));
+    }
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/chat/threads/thread-first/runs/stream"
+    ) {
+      runBodies.push(await request.clone().json());
+      return emptyUiStream();
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/chat-anchors")) {
+      anchorPostCount += 1;
+      return new Response("Submitted anchors are backend-owned", {
+        status: 500,
+      });
+    }
+    return (
+      defaultFetchResponse(request) ??
+      new Response("Unexpected request", { status: 500 })
+    );
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+  await act(async () => {
+    requireRuntimeControls(runtimeControls).submit(
+      humanMessage("human-first", "anchored first prompt"),
+      context,
+    );
+  });
+
+  await waitFor(() => assert.equal(runBodies.length, 1));
+  assert.deepEqual(createBodies, [
+    {
+      title: "anchored first prompt",
+    },
+  ]);
+  assert.deepEqual(
+    (runBodies[0] as { selection?: unknown }).selection,
+    context.selection,
+  );
   assert.equal(
-    consoleErrors.some((args) => args[0] === "Failed to create chat anchor"),
+    (runBodies[0] as { message_id?: string }).message_id,
+    "human-first",
+  );
+  assert.equal(anchorPostCount, 0);
+  assert.equal(queryClient.getQueryState(anchorKey)?.isInvalidated, true);
+});
+
+test("ordinary edit preserves saved selection and ignores ambient selection", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  const savedSelection = storedSelectionFixture({
+    documentId: "doc-old",
+    selectedText: "old selection",
+  });
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), [
+    {
+      ...humanMessage("human-edit", "original prompt"),
+      metadata: { selection: savedSelection },
+    },
+  ]);
+  const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-old");
+  const ambientAnchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-ambient");
+  queryClient.setQueryData(oldAnchorKey, []);
+  queryClient.setQueryData(ambientAnchorKey, []);
+  const ambientContext = selectedRunContext({
+    documentId: "doc-ambient",
+    selectedText: "ambient selection",
+  });
+  const editBodies: Record<string, unknown>[] = [];
+  let editRequestCount = 0;
+  let editStreamController: ReadableStreamDefaultController<Uint8Array> | null =
+    null;
+  let runtimeControls: RuntimeControls | null = null;
+
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname ===
+        "/api/v1/chat/threads/thread-1/messages/human-edit/edit/stream"
+    ) {
+      editRequestCount += 1;
+      editBodies.push(
+        (await request.clone().json()) as Record<string, unknown>,
+      );
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            editStreamController = controller;
+          },
+        }),
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        },
+      );
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/messages"
+    ) {
+      return Response.json([
+        chatMessageReadFixture({
+          content: "updated prompt",
+          id: "human-edit",
+          metadataJson: { selection: savedSelection },
+          role: "human",
+        }),
+      ]);
+    }
+    return (
+      defaultFetchResponse(request) ??
+      new Response("Unexpected request", { status: 500 })
+    );
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+  await act(async () => {
+    requireRuntimeControls(runtimeControls).edit(
+      "human-edit",
+      "updated prompt",
+      ambientContext,
+    );
+  });
+
+  await waitFor(() => assert.equal(editRequestCount, 1));
+  assert.ok(editBodies[0]);
+  assert.equal("selection" in editBodies[0], false);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(
+      queryKeys.threadMessages(apiUrl, "thread-1"),
+    )?.[0]?.metadata?.selection,
+    savedSelection,
+  );
+  assert.equal(queryClient.getQueryState(oldAnchorKey)?.isInvalidated, false);
+  assert.equal(
+    queryClient.getQueryState(ambientAnchorKey)?.isInvalidated,
     false,
   );
-}
 
-test("submit without selection, edit, and rerun do not create chat anchors", async (t) => {
-  const initialData = initialWorkspaceData("project-1", [
-    threadFixture("thread-1", "project-1"),
-  ]);
-  const queryClient = createQueryClient(initialData);
-  const initialMessages = [
-    humanMessage("human-old", "old prompt"),
-    assistantMessage("assistant-old", "old answer"),
-  ];
-  queryClient.setQueryData(
-    queryKeys.threadMessages(apiUrl, "thread-1"),
-    initialMessages,
-  );
-  const contextWithSelection: ChatRunContext = {
-    ...runContext("project-1"),
-    selection: {
-      document_id: "doc-1",
-      pages: [{ page_index: 0, rects: [] }],
-      sentence_indices: null,
-      source_offsets: null,
-      text: "selected text",
-    },
-  };
-  const snapshots: RuntimeSnapshot[] = [];
-  let anchorRequests = 0;
-  let runtimeControls: RuntimeControls | null = null;
-
-  installFetchMock(t, (request) => {
-    const url = new URL(request.url);
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
-    ) {
-      return emptyUiStream();
-    }
-    if (
-      request.method === "POST" &&
-      url.pathname ===
-        "/api/v1/chat/threads/thread-1/messages/human-old/edit/stream"
-    ) {
-      return emptyUiStream();
-    }
-    if (
-      request.method === "POST" &&
-      url.pathname ===
-        "/api/v1/chat/threads/thread-1/messages/assistant-old/rerun/stream"
-    ) {
-      return emptyUiStream();
-    }
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorRequests += 1;
-      return Response.json({});
-    }
-    const defaultResponse = defaultFetchResponse(request);
-    if (defaultResponse) {
-      return defaultResponse;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  });
-
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-      threadId: "thread-1",
-    }).toString(),
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    queryClient,
-  });
-
-  await waitFor(() => assert.ok(runtimeControls));
-  const controls = requireRuntimeControls(runtimeControls);
-
+  const controller = requireStreamController(editStreamController);
   await act(async () => {
-    controls.submit(
-      humanMessage("human-submit", "submit prompt"),
-      runContext("project-1"),
-    );
+    controller.close();
   });
-  await waitFor(() => assert.equal(snapshots.at(-1)?.isLoading, false));
-
-  queryClient.setQueryData(
-    queryKeys.threadMessages(apiUrl, "thread-1"),
-    initialMessages,
-  );
-  await waitFor(() =>
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-old", "assistant-old"],
-    ),
-  );
-
-  await act(async () => {
-    controls.edit("human-old", "edited prompt", contextWithSelection);
-  });
-  await waitFor(() => assert.equal(snapshots.at(-1)?.isLoading, false));
-
-  queryClient.setQueryData(
-    queryKeys.threadMessages(apiUrl, "thread-1"),
-    initialMessages,
-  );
-  await waitFor(() =>
-    assert.deepEqual(
-      snapshots.at(-1)?.messages.map((message) => message.id),
-      ["human-old", "assistant-old"],
-    ),
-  );
-
-  await act(async () => {
-    controls.rerun("assistant-old", contextWithSelection);
-  });
-  await waitFor(() => assert.equal(snapshots.at(-1)?.isLoading, false));
-
-  assert.equal(anchorRequests, 0);
-});
-
-test("submit with a PDF selection creates and caches a chat anchor for the current run", async (t) => {
-  const initialData = initialWorkspaceData("project-1", [
-    threadFixture("thread-1", "project-1"),
-  ]);
-  const queryClient = createQueryClient(initialData);
-  const anchorBodies: unknown[] = [];
-  let runtimeControls: RuntimeControls | null = null;
-  const context: ChatRunContext = {
-    ...runContext("project-1"),
-    selection: {
-      document_id: "doc-1",
-      pages: [{ page_index: 0, rects: [] }],
-      sentence_indices: [2],
-      source_offsets: { start: 5, end: 18 },
-      text: "selected text",
-    },
-  };
-
-  installFetchMock(t, async (request) => {
-    const url = new URL(request.url);
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
-    ) {
-      return emptyUiStream();
-    }
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorBodies.push(await request.clone().json());
-      return Response.json({
-        created_at: now,
-        document_id: "doc-1",
-        id: "anchor-1",
-        message_id: "human-anchor",
-        pages: [],
-        selected_text: "selected text",
-        sentence_indices: [2],
-        source_offsets: { start: 5, end: 18 },
-        thread_id: "thread-1",
-        updated_at: now,
-      });
-    }
-    const defaultResponse = defaultFetchResponse(request);
-    if (defaultResponse) {
-      return defaultResponse;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  });
-
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-      threadId: "thread-1",
-    }).toString(),
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    queryClient,
-  });
-
-  await waitFor(() => assert.ok(runtimeControls));
-
-  await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-anchor", "anchored prompt"),
-      context,
-    );
-  });
-
-  await waitFor(() =>
-    assert.deepEqual(
-      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-      [
-        {
-          created_at: now,
-          document_id: "doc-1",
-          id: "anchor-1",
-          message_id: "human-anchor",
-          pages: [],
-          selected_text: "selected text",
-          sentence_indices: [2],
-          source_offsets: { start: 5, end: 18 },
-          thread_id: "thread-1",
-          updated_at: now,
-        },
-      ],
-    ),
-  );
-  assert.deepEqual(anchorBodies, [
-    {
-      message_id: "human-anchor",
-      pages: [{ page_index: 0, rects: [] }],
-      selected_text: "selected text",
-      sentence_indices: [2],
-      source_offsets: { start: 5, end: 18 },
-      thread_id: "thread-1",
-    },
-  ]);
-});
-
-test("submit with a PDF selection caches a chat anchor that resolves after the stream finishes", async (t) => {
-  const initialData = initialWorkspaceData("project-1", [
-    threadFixture("thread-1", "project-1"),
-  ]);
-  const queryClient = createQueryClient(initialData);
-  const anchorResponse = createDeferred<Response>();
-  const anchorBodies: unknown[] = [];
-  const snapshots: RuntimeSnapshot[] = [];
-  let runtimeControls: RuntimeControls | null = null;
-  const context: ChatRunContext = {
-    ...runContext("project-1"),
-    selection: {
-      document_id: "doc-1",
-      pages: [{ page_index: 0, rects: [] }],
-      sentence_indices: null,
-      source_offsets: null,
-      text: "late selected text",
-    },
-  };
-
-  installFetchMock(t, async (request) => {
-    const url = new URL(request.url);
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
-    ) {
-      return emptyUiStream();
-    }
-    if (
-      request.method === "POST" &&
-      url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-    ) {
-      anchorBodies.push(await request.clone().json());
-      return anchorResponse.promise;
-    }
-    const defaultResponse = defaultFetchResponse(request);
-    if (defaultResponse) {
-      return defaultResponse;
-    }
-    return new Response("Unexpected request", { status: 500 });
-  });
-
-  renderRuntime({
-    initialData,
-    initialSearchParams: new URLSearchParams({
-      apiUrl,
-      assistantId: "assistant-1",
-      projectId: "project-1",
-      threadId: "thread-1",
-    }).toString(),
-    onRuntimeControls: (controls) => {
-      runtimeControls = controls;
-    },
-    onRuntimeSnapshot: (snapshot) => {
-      snapshots.push(snapshot);
-    },
-    queryClient,
-  });
-
-  await waitFor(() => assert.ok(runtimeControls));
-
-  await act(async () => {
-    runtimeControls?.submit(
-      humanMessage("human-late-anchor", "anchored prompt"),
-      context,
-    );
-  });
-
   await waitFor(() => {
-    assert.equal(anchorBodies.length, 1);
-    assert.equal(snapshots.at(-1)?.isLoading, false);
-  });
-  assert.equal(
-    queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-    undefined,
-  );
-
-  await act(async () => {
-    anchorResponse.resolve(
-      Response.json({
-        created_at: now,
-        document_id: "doc-1",
-        id: "anchor-late",
-        message_id: "human-late-anchor",
-        pages: [],
-        selected_text: "late selected text",
-        sentence_indices: null,
-        source_offsets: null,
-        thread_id: "thread-1",
-        updated_at: now,
-      }),
+    assert.equal(queryClient.getQueryState(oldAnchorKey)?.isInvalidated, true);
+    assert.equal(
+      queryClient.getQueryState(ambientAnchorKey)?.isInvalidated,
+      false,
     );
-    await anchorResponse.promise;
   });
-
-  await waitFor(() =>
-    assert.deepEqual(
-      queryClient.getQueryData(queryKeys.documentChatAnchors(apiUrl, "doc-1")),
-      [
-        {
-          created_at: now,
-          document_id: "doc-1",
-          id: "anchor-late",
-          message_id: "human-late-anchor",
-          pages: [],
-          selected_text: "late selected text",
-          sentence_indices: null,
-          source_offsets: null,
-          thread_id: "thread-1",
-          updated_at: now,
-        },
-      ],
-    ),
-  );
 });
 
-for (const retirement of ["thread", "project"] as const) {
-  for (const result of ["success", "failure"] as const) {
-    test(`selected-thread anchor ${result} after stream completion and ${retirement} retirement is ignored`, async (t) => {
-      const initialData = initialWorkspaceData("project-1", [
-        threadFixture("thread-1", "project-1"),
-      ]);
-      const queryClient = createQueryClient(initialData);
-      const anchorResponse = createDeferred<Response>();
-      const consoleErrors = captureAnchorConsoleErrors(t);
-      const toastCount = toast.getToasts().length;
-      const snapshots: RuntimeSnapshot[] = [];
-      let anchorRequests = 0;
-      let runRegistry: RunRetirementControls | null = null;
-      let runtimeControls: RuntimeControls | null = null;
-      const context: ChatRunContext = {
-        ...runContext("project-1"),
-        selection: {
-          document_id: "doc-1",
-          pages: [{ page_index: 0, rects: [] }],
-          sentence_indices: null,
-          source_offsets: null,
-          text: "retired selected text",
-        },
-      };
+test("explicit selection replacement installs canonical metadata and refreshes anchor scopes", async (t) => {
+  const initialData = initialWorkspaceData("project-1", [
+    threadFixture("thread-1", "project-1"),
+  ]);
+  const queryClient = createQueryClient(initialData);
+  const savedSelection = storedSelectionFixture({
+    documentId: "doc-old",
+    selectedText: "old selection",
+  });
+  const replacementSelection = storedSelectionFixture({
+    documentId: "doc-new",
+    selectedText: "new selection",
+  });
+  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, "thread-1"), [
+    {
+      ...humanMessage("human-edit", "original prompt"),
+      metadata: {
+        backend_message_id: "human-edit",
+        selection: savedSelection,
+      },
+    },
+  ]);
+  const oldAnchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-old");
+  const newAnchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-new");
+  const ambientAnchorKey = queryKeys.documentChatAnchors(apiUrl, "doc-ambient");
+  queryClient.setQueryData(oldAnchorKey, []);
+  queryClient.setQueryData(newAnchorKey, []);
+  queryClient.setQueryData(ambientAnchorKey, []);
+  const ambientContext = selectedRunContext({
+    documentId: "doc-ambient",
+    selectedText: "ambient selection",
+  });
+  const editBodies: Record<string, unknown>[] = [];
+  let editStreamController: ReadableStreamDefaultController<Uint8Array> | null =
+    null;
+  let runtimeControls: RuntimeControls | null = null;
 
-      installFetchMock(t, (request) => {
-        const url = new URL(request.url);
-        if (
-          request.method === "POST" &&
-          url.pathname === "/api/v1/chat/threads/thread-1/runs/stream"
-        ) {
-          return emptyUiStream();
-        }
-        if (
-          request.method === "POST" &&
-          url.pathname === "/api/v1/documents/doc-1/chat-anchors"
-        ) {
-          anchorRequests += 1;
-          return anchorResponse.promise;
-        }
-        const defaultResponse = defaultFetchResponse(request);
-        if (defaultResponse) {
-          return defaultResponse;
-        }
-        return new Response("Unexpected request", { status: 500 });
-      });
-
-      renderRuntime({
-        initialData,
-        initialSearchParams: new URLSearchParams({
-          apiUrl,
-          assistantId: "assistant-1",
-          projectId: "project-1",
-          threadId: "thread-1",
-        }).toString(),
-        onRuntimeControls: (controls) => {
-          runtimeControls = controls;
-        },
-        onRuntimeSnapshot: (snapshot) => {
-          snapshots.push(snapshot);
-        },
-        onRunRegistry: (controls) => {
-          runRegistry = controls;
-        },
-        queryClient,
-      });
-
-      await waitFor(() => {
-        assert.ok(runRegistry);
-        assert.ok(runtimeControls);
-      });
-
-      await act(async () => {
-        runtimeControls?.submit(
-          humanMessage("human-retired-anchor", "anchored prompt"),
-          context,
-        );
-      });
-
-      await waitFor(() => {
-        assert.equal(anchorRequests, 1);
-        assert.equal(snapshots.at(-1)?.isLoading, false);
-      });
-
-      await act(async () => {
-        if (retirement === "thread") {
-          runRegistry?.retireRunsForThread({
-            apiUrl,
-            projectId: "project-1",
-            threadId: "thread-1",
-          });
-        } else {
-          runRegistry?.retireRunsForProject({
-            apiUrl,
-            projectId: "project-1",
-          });
-        }
-      });
-
-      await act(async () => {
-        if (result === "success") {
-          anchorResponse.resolve(
-            Response.json({
-              created_at: now,
-              document_id: "doc-1",
-              id: `anchor-${retirement}-retired`,
-              message_id: "human-retired-anchor",
-              pages: [],
-              selected_text: "retired selected text",
-              sentence_indices: null,
-              source_offsets: null,
-              thread_id: "thread-1",
-              updated_at: now,
-            }),
-          );
-          await anchorResponse.promise;
-        } else {
-          anchorResponse.reject(new Error("retired anchor failed"));
-          await anchorResponse.promise.catch(() => {});
-        }
-      });
-
-      assert.equal(
-        queryClient.getQueryData(
-          queryKeys.documentChatAnchors(apiUrl, "doc-1"),
-        ),
-        undefined,
+  installFetchMock(t, async (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname ===
+        "/api/v1/chat/threads/thread-1/messages/human-edit/edit/stream"
+    ) {
+      editBodies.push(
+        (await request.clone().json()) as Record<string, unknown>,
       );
-      assertNoAnchorFailureNotification(consoleErrors, toastCount);
-    });
-  }
-}
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            editStreamController = controller;
+          },
+        }),
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "x-vercel-ai-ui-message-stream": "v1",
+          },
+        },
+      );
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-1/messages"
+    ) {
+      return Response.json([
+        chatMessageReadFixture({
+          content: "updated prompt",
+          id: "human-edit",
+          metadataJson: { selection: replacementSelection },
+          role: "human",
+        }),
+      ]);
+    }
+    return (
+      defaultFetchResponse(request) ??
+      new Response("Unexpected request", { status: 500 })
+    );
+  });
+
+  renderRuntime({
+    initialData,
+    initialSearchParams: new URLSearchParams({
+      apiUrl,
+      assistantId: "assistant-1",
+      projectId: "project-1",
+      threadId: "thread-1",
+    }).toString(),
+    onRuntimeControls: (controls) => {
+      runtimeControls = controls;
+    },
+    queryClient,
+  });
+
+  await waitFor(() => assert.ok(runtimeControls));
+  await act(async () => {
+    requireRuntimeControls(runtimeControls).edit(
+      "human-edit",
+      "updated prompt",
+      ambientContext,
+      {
+        selectionMutation: {
+          kind: "replace",
+          selection: replacementSelection,
+        },
+      },
+    );
+  });
+
+  await waitFor(() => assert.equal(editBodies.length, 1));
+  assert.ok(editBodies[0]);
+  assert.deepEqual(editBodies[0].selection, replacementSelection);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(
+      queryKeys.threadMessages(apiUrl, "thread-1"),
+    )?.[0]?.metadata,
+    {
+      backend_message_id: "human-edit",
+      selection: savedSelection,
+    },
+  );
+
+  const controller = requireStreamController(editStreamController);
+  await act(async () => {
+    controller.close();
+  });
+  await waitFor(() => {
+    assert.deepEqual(
+      queryClient.getQueryData<Message[]>(
+        queryKeys.threadMessages(apiUrl, "thread-1"),
+      )?.[0]?.metadata,
+      {
+        backend_message_id: "human-edit",
+        selection: replacementSelection,
+      },
+    );
+    assert.equal(queryClient.getQueryState(oldAnchorKey)?.isInvalidated, true);
+    assert.equal(queryClient.getQueryState(newAnchorKey)?.isInvalidated, true);
+    assert.equal(
+      queryClient.getQueryState(ambientAnchorKey)?.isInvalidated,
+      false,
+    );
+  });
+});
