@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.exceptions import ChatTurnConflictError
-from app.chat.runs.turn_locks import ThreadTurnLockManager
+from app.chat.runs.turn_locks import ThreadTurnLock, ThreadTurnLockManager
 
 from tests.app.chat_streaming_helpers import (
     _CountingStreamingChatModel,
@@ -38,6 +38,16 @@ class _BlockingAgent:
         yield _message_stream_part("Released")
 
 
+class _ObservedThreadTurnLockManager(ThreadTurnLockManager):
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting_acquire_started = asyncio.Event()
+
+    async def acquire_when_available(self, thread_id: UUID) -> ThreadTurnLock:
+        self.waiting_acquire_started.set()
+        return await super().acquire_when_available(thread_id)
+
+
 async def test_thread_turn_lock_manager_raises_typed_conflict_for_busy_thread() -> None:
     manager = ThreadTurnLockManager()
     thread_id = uuid4()
@@ -54,6 +64,29 @@ async def test_thread_turn_lock_manager_raises_typed_conflict_for_busy_thread() 
         exc_info.value.detail
         == "Thread is busy. Wait for the active chat turn to finish."
     )
+
+
+async def test_waiting_delete_reservation_keeps_new_runs_fail_fast() -> None:
+    manager = _ObservedThreadTurnLockManager()
+    thread_id = uuid4()
+    active_lock = await manager.acquire(thread_id)
+    waiting_acquire = asyncio.create_task(manager.acquire_when_available(thread_id))
+
+    await asyncio.wait_for(manager.waiting_acquire_started.wait(), timeout=2)
+    assert not waiting_acquire.done()
+    with pytest.raises(ChatTurnConflictError):
+        await manager.acquire(thread_id)
+
+    await active_lock.release()
+    delete_lock = await asyncio.wait_for(waiting_acquire, timeout=2)
+    try:
+        with pytest.raises(ChatTurnConflictError):
+            await manager.acquire(thread_id)
+    finally:
+        await delete_lock.release()
+
+    followup_lock = await manager.acquire(thread_id)
+    await followup_lock.release()
 
 
 async def _start_blocking_stream(
@@ -117,34 +150,65 @@ async def test_concurrent_new_run_on_same_thread_returns_thread_busy(
         )
 
 
-async def test_project_chat_thread_delete_returns_busy_for_active_stream(
+async def test_run_on_different_thread_proceeds_while_stream_is_active(
+    client, app
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Independent threads"})
+    ).json()
+    blocked_thread = await _create_chat_thread(client, project["id"])
+    independent_thread = await _create_chat_thread(client, project["id"])
+    agent, task = await _start_blocking_stream(client, app, blocked_thread["id"])
+
+    try:
+        _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+        independent = await client.post(
+            f"/api/v1/chat/threads/{independent_thread['id']}/runs/stream",
+            json={"message": "Independent turn"},
+        )
+        assert independent.status_code == 200
+        assert "Answer 1: Independent turn" in independent.text
+    finally:
+        await _finish_blocking_stream(
+            client,
+            app,
+            thread_id=blocked_thread["id"],
+            agent=agent,
+            task=task,
+        )
+
+
+async def test_project_chat_thread_delete_waits_for_active_stream_then_deletes(
     client, app
 ) -> None:
     project = (
         await client.post("/api/v1/projects", json={"name": "Busy delete"})
     ).json()
     thread = await _create_chat_thread(client, project["id"])
+    manager = _ObservedThreadTurnLockManager()
+    app.state.thread_turn_lock_manager = manager
     agent, task = await _start_blocking_stream(client, app, thread["id"])
 
-    try:
-        busy = await client.delete(
-            f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}"
-        )
-        assert busy.status_code == 409
-        assert busy.json()["error"]["code"] == "chat_turn_conflict"
-    finally:
-        await _finish_blocking_stream(
-            client,
-            app,
-            thread_id=thread["id"],
-            agent=agent,
-            task=task,
-        )
+    delete_task = asyncio.create_task(
+        client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
+    )
+    await asyncio.wait_for(manager.waiting_acquire_started.wait(), timeout=2)
+    assert not delete_task.done()
 
+    agent.release.set()
+    stream_response = await asyncio.wait_for(task, timeout=2)
+    delete_response = await asyncio.wait_for(delete_task, timeout=2)
+
+    assert stream_response.status_code == 200
+    assert delete_response.status_code == 204
     threads = (
         await client.get(f"/api/v1/projects/{project['id']}/chat/threads")
     ).json()
-    assert [item["id"] for item in threads] == [thread["id"]]
+    assert threads == []
+    messages_response = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/messages"
+    )
+    assert messages_response.status_code == 404
 
 
 async def test_concurrent_rerun_on_same_thread_returns_thread_busy(client, app) -> None:

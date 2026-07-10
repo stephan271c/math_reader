@@ -32,6 +32,20 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
     assert threads[0]["preview"] == "A thread"
 
 
+async def test_create_chat_thread_rejects_unknown_fields(client) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Strict create"})
+    ).json()
+
+    for unexpected_field in ("firstRun", "unknownField"):
+        response = await client.post(
+            f"/api/v1/projects/{project['id']}/chat/threads",
+            json={"title": "A thread", unexpected_field: {}},
+        )
+
+        assert response.status_code == 422, response.text
+
+
 async def test_chat_thread_list_offset_skips_newer_threads(
     client,
     session_factory: async_sessionmaker[AsyncSession],

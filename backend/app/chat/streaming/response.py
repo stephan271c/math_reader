@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import suppress
 from time import perf_counter
+from typing import Any, Awaitable, Protocol, TypeGuard
 from uuid import UUID
 
 from fastapi import Request
@@ -28,7 +31,6 @@ from app.chat.streaming.protocol import (
     encode_ui_done,
     encode_ui_sse_chunk,
 )
-from app.chat.runs.turn_locks import ThreadTurnLock
 from app.core.request_id import require_request_id
 from app.observability.app_state import require_observability_service
 from app.observability.contracts import CorrelationSnapshot
@@ -38,6 +40,10 @@ __all__ = [
     "stream_chat_response",
     "stream_headers",
 ]
+
+AGENT_STREAM_CLOSE_TIMEOUT_SECONDS = 1.0
+logger = logging.getLogger(__name__)
+_AGENT_STREAM_CLOSE_TASKS: set[asyncio.Future[Any]] = set()
 
 
 def stream_headers() -> dict[str, str]:
@@ -52,12 +58,58 @@ def stream_headers() -> dict[str, str]:
     }
 
 
+class _AsyncClosable(Protocol):
+    def aclose(self) -> Awaitable[object]: ...
+
+
+def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
+    return callable(getattr(value, "aclose", None))
+
+
+def _observe_agent_stream_close_task(task: asyncio.Future[Any]) -> None:
+    _AGENT_STREAM_CLOSE_TASKS.discard(task)
+    with suppress(asyncio.CancelledError):
+        exc = task.exception()
+        if exc is not None:
+            logger.warning(
+                "Agent stream close failed after stream cleanup.",
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+
+
+def _retain_agent_stream_close_task(task: asyncio.Future[Any]) -> None:
+    _AGENT_STREAM_CLOSE_TASKS.add(task)
+    task.add_done_callback(_observe_agent_stream_close_task)
+
+
+async def _close_agent_stream_best_effort(agent_stream: object) -> None:
+    if not _supports_async_close(agent_stream):
+        return
+
+    close_task = asyncio.ensure_future(agent_stream.aclose())
+    _retain_agent_stream_close_task(close_task)
+    done, _pending = await asyncio.wait(
+        {close_task},
+        timeout=AGENT_STREAM_CLOSE_TIMEOUT_SECONDS,
+    )
+    if close_task in done:
+        return
+    close_task.cancel()
+
+
+def _schedule_agent_stream_close(agent_stream: object | None) -> None:
+    if agent_stream is None or not _supports_async_close(agent_stream):
+        return
+    close_task = asyncio.create_task(_close_agent_stream_best_effort(agent_stream))
+    _retain_agent_stream_close_task(close_task)
+
+
 async def stream_chat_response(
     *,
     request: Request,
     prepared: PreparedChatRun,
-    turn_lock: ThreadTurnLock | None = None,
-) -> AsyncIterator[str]:
+    release_turn_lock: Callable[[], Awaitable[None]],
+) -> AsyncGenerator[str, None]:
     """Run the agent and emit the successful UI Message Stream lifecycle.
 
     Failures and cancellations propagate after cleanup and observability.
@@ -69,6 +121,7 @@ async def stream_chat_response(
     status: str | None = None
     error_type: str | None = None
     error_message: str | None = None
+    agent_stream: AsyncIterator[object] | None = None
     try:
         request_id = require_request_id(request)
         thread_id = prepared.thread_id
@@ -94,7 +147,7 @@ async def stream_chat_response(
 
         # Updates carry tool lifecycle messages; messages carry token-level
         # content deltas. The mapper owns the merge into one UI event stream.
-        async for chunk in agent.astream(
+        agent_stream = agent.astream(
             prepared.agent_input,
             config=pdf_chat_agent_config(
                 str(thread_id),
@@ -107,7 +160,8 @@ async def stream_chat_response(
             ),
             stream_mode=["updates", "messages"],
             version="v2",
-        ):
+        )
+        async for chunk in agent_stream:
             for event_chunk in mapper.events_from_agent_chunk(chunk):
                 yield encode_ui_sse_chunk(event_chunk)
 
@@ -146,10 +200,11 @@ async def stream_chat_response(
         error_message = str(exc)
         raise
     finally:
-        if turn_lock is not None:
-            # Release the per-thread turn lock even when the client disconnects
-            # while this async generator is being closed.
-            await asyncio.shield(turn_lock.release())
+        # Provider iterators may block or fail while closing. Run close cleanup
+        # out of band so disconnect/error paths can release the thread lock and
+        # propagate the original stream outcome promptly.
+        _schedule_agent_stream_close(agent_stream)
+        await release_turn_lock()
         if correlation is not None:
             await record_chat_stream_timing(
                 service=require_observability_service(request),

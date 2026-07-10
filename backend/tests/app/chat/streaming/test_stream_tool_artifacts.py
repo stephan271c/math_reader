@@ -198,6 +198,35 @@ def test_rag_sources_artifact_rejects_numeric_coercion(
         )
 
 
+def test_rag_sources_artifact_rejects_page_indices_field_name() -> None:
+    source = {
+        "sourceId": "doc-1:chunk:chunk_001",
+        "sourceRef": "chunk_001",
+        "documentId": "doc-1",
+        "documentRef": "D1",
+        "documentTitle": "Doc One",
+        "chunkId": "chunk_001",
+        "citationId": "doc-1:chunk:chunk_001",
+        "title": "Doc One",
+        "page_indices": [2],
+        "markdownStartLine": 20,
+        "markdownEndLine": 30,
+        "line_regions": [],
+        "pdf_regions": [],
+        "snippet": "Chunk preview",
+    }
+
+    with pytest.raises(ChatStreamArtifactContractError, match="malformed"):
+        tool_output_result(
+            ToolMessage(
+                content='[{"chunk_id":"chunk_001","statements":[]}]',
+                name="retrieve_project_context",
+                tool_call_id="call-rag",
+                artifact={"toolCallId": None, "sources": [source]},
+            )
+        )
+
+
 def test_rag_sources_artifact_rejects_non_list_sources() -> None:
     with pytest.raises(
         ChatStreamArtifactContractError,

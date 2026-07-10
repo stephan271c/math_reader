@@ -34,7 +34,7 @@ from app.documents.regions import (
 class StreamChunkModel(BaseModel):
     """Base model for stream chunks whose JSON shape must stay explicit."""
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="forbid", populate_by_name=False)
 
 
 class StartChunk(StreamChunkModel):
@@ -128,44 +128,6 @@ class FinishChunk(StreamChunkModel):
     )
 
 
-class SourceUrlChunk(StreamChunkModel):
-    type: Literal["source-url"] = "source-url"
-    source_id: str = Field(alias="sourceId")
-    url: str
-    title: str | None = None
-
-
-class SourceDocumentChunk(StreamChunkModel):
-    type: Literal["source-document"] = "source-document"
-    source_id: str = Field(alias="sourceId")
-    media_type: str = Field(alias="mediaType")
-    title: str
-    filename: str | None = None
-
-
-class PublicCitationSource(StreamChunkModel):
-    source_id: str = Field(alias="sourceId")
-    document_id: str = Field(alias="documentId")
-    chunk_id: str = Field(alias="chunkId")
-    title: str
-    page: StrictInt | None = None
-    page_indices: list[StrictInt] | None = Field(default=None, alias="pageIndices")
-    markdown_start_line: StrictInt | None = Field(
-        default=None,
-        alias="markdownStartLine",
-    )
-    markdown_end_line: StrictInt | None = Field(default=None, alias="markdownEndLine")
-    url: str | None = None
-    snippet: str | None = None
-
-
-class DataSourcesChunk(StreamChunkModel):
-    type: Literal["data-sources"] = "data-sources"
-    id: str | None = None
-    data: list[PublicCitationSource]
-    transient: bool | None = None
-
-
 _source_page_indices_adapter = TypeAdapter(list[StrictInt])
 
 
@@ -182,11 +144,11 @@ class SourceGeometry:
         cls,
         payload: Mapping[str, Any],
         *,
-        page_indices_keys: tuple[str, ...],
+        page_indices_key: str,
     ) -> SourceGeometry:
         page_indices = _source_page_indices_from_payload(
             payload,
-            page_indices_keys=page_indices_keys,
+            page_indices_key=page_indices_key,
         )
         line_regions = line_regions_to_payload(
             normalize_line_regions_for_app(
@@ -217,50 +179,32 @@ class SourceGeometry:
 def _source_page_indices_from_payload(
     payload: Mapping[str, Any],
     *,
-    page_indices_keys: tuple[str, ...],
+    page_indices_key: str,
 ) -> list[StrictInt]:
-    page_indices: list[StrictInt] | None = None
-    for key in page_indices_keys:
-        if key in payload:
-            checked_page_indices = _source_page_indices_adapter.validate_python(
-                payload[key]
-            )
-            if page_indices is None:
-                page_indices = checked_page_indices
-    if page_indices is not None:
-        return page_indices
-    return _source_page_indices_adapter.validate_python(None)
+    return _source_page_indices_adapter.validate_python(payload[page_indices_key])
 
 
 def _normalize_source_geometry_payload(
     value: Any,
     *,
-    page_indices_keys: tuple[str, ...],
-    output_page_indices_key: str,
+    page_indices_key: str,
 ) -> Any:
-    """Accept one legacy page-index spelling and emit the event-owned spelling."""
+    """Validate geometry and emit the event-owned page-index spelling."""
 
     if not isinstance(value, Mapping):
         return value
-    present_page_indices_keys = tuple(key for key in page_indices_keys if key in value)
-    if len(present_page_indices_keys) > 1:
-        return value
     if (
-        not present_page_indices_keys
+        page_indices_key not in value
         or "line_regions" not in value
         or "pdf_regions" not in value
     ):
         return value
     geometry = SourceGeometry.from_flat_payload(
         value,
-        page_indices_keys=page_indices_keys,
+        page_indices_key=page_indices_key,
     )
     normalized = dict(value)
-    for key in page_indices_keys:
-        normalized.pop(key, None)
-    normalized.update(
-        geometry.to_flat_payload(page_indices_key=output_page_indices_key)
-    )
+    normalized.update(geometry.to_flat_payload(page_indices_key=page_indices_key))
     return normalized
 
 
@@ -285,10 +229,11 @@ class RagCitationSource(StreamChunkModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_source_geometry(cls, value: Any) -> Any:
+        if isinstance(value, Mapping) and "page_indices" in value:
+            raise ValueError("RAG source geometry must use pageIndices.")
         return _normalize_source_geometry_payload(
             value,
-            page_indices_keys=("pageIndices", "page_indices"),
-            output_page_indices_key="pageIndices",
+            page_indices_key="pageIndices",
         )
 
 
@@ -311,8 +256,7 @@ class StatementSearchSourceTarget(StreamChunkModel):
     def _normalize_source_geometry(cls, value: Any) -> Any:
         return _normalize_source_geometry_payload(
             value,
-            page_indices_keys=("page_indices",),
-            output_page_indices_key="page_indices",
+            page_indices_key="page_indices",
         )
 
 
@@ -355,9 +299,6 @@ StreamChunk = Annotated[
     | MessageMetadataChunk
     | ErrorChunk
     | FinishChunk
-    | SourceUrlChunk
-    | SourceDocumentChunk
-    | DataSourcesChunk
     | DataStatementSearchSourceChunk
     | DataRagSourcesChunk,
     Field(discriminator="type"),

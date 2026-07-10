@@ -7,10 +7,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from app.chat.runs.service import PreparedChatRun
 from app.chat.runs.turn_locks import ThreadTurnLockManager
+from app.chat.streaming.controller import prepare_locked_stream_response
 from app.chat.streaming import response as streaming_response
 from app.chat.streaming.tool_parts import ChatStreamArtifactContractError
 from app.observability.service import ObservabilityService
@@ -40,14 +41,11 @@ def _stream_test_request(
 def _prepared_stream_test_run(
     *,
     thread_id: UUID,
-    title_text: str = "Stream test",
 ) -> PreparedChatRun:
     return PreparedChatRun(
         thread_id=thread_id,
-        human_message_id=uuid4(),
         turn_id=uuid4(),
         agent_input={"messages": []},
-        title_text=title_text,
         context=_pdf_chat_context(project_id=str(uuid4())),
     )
 
@@ -94,6 +92,69 @@ async def _noop_persist_assistant_message(**kwargs: Any) -> None:
     del kwargs
 
 
+async def _noop_record_chat_stream_timing(**kwargs: Any) -> None:
+    del kwargs
+
+
+async def _wait_for_agent_stream_close_tasks() -> None:
+    while streaming_response._AGENT_STREAM_CLOSE_TASKS:
+        await asyncio.sleep(0)
+
+
+async def test_prepared_response_body_close_before_iteration_releases_lock() -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    request = _stream_test_request("req_unstarted_body_close")
+    request.app.state.thread_turn_lock_manager = manager
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+
+    async def prepare() -> PreparedChatRun:
+        return prepared
+
+    response = await prepare_locked_stream_response(
+        request=request,
+        thread_id=thread_id,
+        prepare=prepare,
+    )
+    body = response.body_iterator
+    assert callable(getattr(body, "aclose", None))
+
+    await body.aclose()
+    await body.aclose()
+
+    await _assert_thread_lock_released(manager, thread_id)
+
+
+async def test_disconnect_before_body_iteration_releases_lock() -> None:
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    request = _stream_test_request("req_disconnect_before_body_iteration")
+    request.app.state.thread_turn_lock_manager = manager
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+
+    async def prepare() -> PreparedChatRun:
+        return prepared
+
+    async def receive() -> dict[str, str]:
+        return {"type": "http.disconnect"}
+
+    async def send(_message: dict[str, object]) -> None:
+        await asyncio.Event().wait()
+
+    response = await prepare_locked_stream_response(
+        request=request,
+        thread_id=thread_id,
+        prepare=prepare,
+    )
+    await response(
+        {"type": "http", "asgi": {"spec_version": "2.3"}},
+        receive,
+        send,
+    )
+
+    await _assert_thread_lock_released(manager, thread_id)
+
+
 async def test_stream_finalization_releases_thread_turn_lock_when_timing_cancelled(
     monkeypatch,
 ) -> None:
@@ -101,10 +162,7 @@ async def test_stream_finalization_releases_thread_turn_lock_when_timing_cancell
     manager = ThreadTurnLockManager()
     turn_lock = await manager.acquire(thread_id)
     request = _stream_test_request("req_cancelled_cleanup")
-    prepared = _prepared_stream_test_run(
-        thread_id=thread_id,
-        title_text="Cancelled cleanup",
-    )
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
 
     async def cancelled_record_chat_stream_timing(**kwargs):
         del kwargs
@@ -128,7 +186,7 @@ async def test_stream_finalization_releases_thread_turn_lock_when_timing_cancell
             async for chunk in streaming_response.stream_chat_response(
                 request=request,
                 prepared=prepared,
-                turn_lock=turn_lock,
+                release_turn_lock=turn_lock.release,
             )
         ]
 
@@ -172,7 +230,7 @@ async def test_stream_finalization_duration_contract_failure_propagates(
             async for chunk in streaming_response.stream_chat_response(
                 request=request,
                 prepared=prepared,
-                turn_lock=turn_lock,
+                release_turn_lock=turn_lock.release,
             )
         ]
 
@@ -225,7 +283,7 @@ async def test_missing_or_invalid_observability_service_raises_after_releasing_l
             async for chunk in streaming_response.stream_chat_response(
                 request=request,
                 prepared=prepared,
-                turn_lock=turn_lock,
+                release_turn_lock=turn_lock.release,
             )
         ]
 
@@ -279,7 +337,7 @@ async def test_missing_or_blank_request_id_raises_before_agent_and_releases_lock
             async for chunk in streaming_response.stream_chat_response(
                 request=request,
                 prepared=prepared,
-                turn_lock=turn_lock,
+                release_turn_lock=turn_lock.release,
             )
         ]
 
@@ -321,7 +379,7 @@ async def test_stream_cancellation_before_first_chunk_records_cancelled(
         async for chunk in streaming_response.stream_chat_response(
             request=request,
             prepared=prepared,
-            turn_lock=turn_lock,
+            release_turn_lock=turn_lock.release,
         ):
             chunks.append(chunk)
 
@@ -358,7 +416,7 @@ async def test_stream_cancellation_after_chunk_records_cancelled(
         async for chunk in streaming_response.stream_chat_response(
             request=request,
             prepared=prepared,
-            turn_lock=turn_lock,
+            release_turn_lock=turn_lock.release,
         ):
             chunks.append(chunk)
 
@@ -400,7 +458,7 @@ async def test_stream_cancellation_thrown_into_generator_records_cancelled(
     generator = streaming_response.stream_chat_response(
         request=request,
         prepared=prepared,
-        turn_lock=turn_lock,
+        release_turn_lock=turn_lock.release,
     )
     first_chunk = await anext(generator)
 
@@ -443,7 +501,7 @@ async def test_stream_generator_close_records_cancelled(
     generator = streaming_response.stream_chat_response(
         request=request,
         prepared=prepared,
-        turn_lock=turn_lock,
+        release_turn_lock=turn_lock.release,
     )
     first_chunk = await anext(generator)
     await generator.aclose()
@@ -454,6 +512,133 @@ async def test_stream_generator_close_records_cancelled(
     assert recorded_calls[0]["error_type"] == "GeneratorExit"
     assert recorded_calls[0]["error_message"] is None
     await _assert_thread_lock_released(manager, thread_id)
+
+
+async def test_stream_disconnect_does_not_wait_for_hanging_provider_close(
+    monkeypatch,
+) -> None:
+    class HangingCloseStream:
+        def __init__(self) -> None:
+            self.close_attempted = asyncio.Event()
+            self.chunk_sent = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> dict:
+            if not self.chunk_sent:
+                self.chunk_sent = True
+                return {
+                    "type": "messages",
+                    "data": (AIMessageChunk(content="partial answer"), {}),
+                }
+            await asyncio.Event().wait()
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            self.close_attempted.set()
+            await asyncio.Event().wait()
+
+    class HangingCloseAgent:
+        def __init__(self) -> None:
+            self.stream = HangingCloseStream()
+
+        def astream(self, *args, **kwargs) -> HangingCloseStream:
+            del args, kwargs
+            return self.stream
+
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request("req_disconnect_hanging_provider_close")
+    agent = HangingCloseAgent()
+    request.app.state.pdf_chat_agent = agent
+
+    monkeypatch.setattr(
+        streaming_response,
+        "AGENT_STREAM_CLOSE_TIMEOUT_SECONDS",
+        0.01,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        _noop_record_chat_stream_timing,
+    )
+
+    generator = streaming_response.stream_chat_response(
+        request=request,
+        prepared=_prepared_stream_test_run(thread_id=thread_id),
+        release_turn_lock=turn_lock.release,
+    )
+    assert '"type":"start"' in await anext(generator)
+    await anext(generator)
+
+    await asyncio.wait_for(generator.aclose(), timeout=0.5)
+
+    await asyncio.wait_for(agent.stream.close_attempted.wait(), timeout=0.5)
+    await _assert_thread_lock_released(manager, thread_id)
+    await asyncio.wait_for(_wait_for_agent_stream_close_tasks(), timeout=0.5)
+
+
+async def test_stream_error_is_not_masked_by_provider_close_error(
+    monkeypatch,
+) -> None:
+    class ProviderStreamError(RuntimeError):
+        pass
+
+    class RaisingCloseStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> dict:
+            raise ProviderStreamError("provider stream failed")
+
+        async def aclose(self) -> None:
+            raise RuntimeError("provider close failed")
+
+    class RaisingCloseAgent:
+        def __init__(self) -> None:
+            self.stream = RaisingCloseStream()
+
+        def astream(self, *args, **kwargs) -> RaisingCloseStream:
+            del args, kwargs
+            return self.stream
+
+    warning_recorded = asyncio.Event()
+    warnings: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def capture_warning(*args: Any, **kwargs: Any) -> None:
+        warnings.append((args, kwargs))
+        warning_recorded.set()
+
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request("req_provider_and_close_error")
+    request.app.state.pdf_chat_agent = RaisingCloseAgent()
+
+    monkeypatch.setattr(streaming_response.logger, "warning", capture_warning)
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        _noop_record_chat_stream_timing,
+    )
+
+    generator = streaming_response.stream_chat_response(
+        request=request,
+        prepared=_prepared_stream_test_run(thread_id=thread_id),
+        release_turn_lock=turn_lock.release,
+    )
+    assert '"type":"start"' in await anext(generator)
+
+    with pytest.raises(ProviderStreamError, match="provider stream failed"):
+        await anext(generator)
+
+    await _assert_thread_lock_released(manager, thread_id)
+    await asyncio.wait_for(warning_recorded.wait(), timeout=0.5)
+    assert len(warnings) == 1
+    assert "Agent stream close failed" in warnings[0][0][0]
+    await asyncio.wait_for(_wait_for_agent_stream_close_tasks(), timeout=0.5)
 
 
 async def test_stream_escaped_exception_records_failed_and_releases_lock(
@@ -493,7 +678,7 @@ async def test_stream_escaped_exception_records_failed_and_releases_lock(
         async for chunk in streaming_response.stream_chat_response(
             request=request,
             prepared=prepared,
-            turn_lock=turn_lock,
+            release_turn_lock=turn_lock.release,
         ):
             chunks.append(chunk)
 
@@ -593,7 +778,7 @@ async def test_stream_artifact_contract_error_propagates_without_ui_error_chunks
         async for chunk in streaming_response.stream_chat_response(
             request=request,
             prepared=prepared,
-            turn_lock=turn_lock,
+            release_turn_lock=turn_lock.release,
         ):
             chunks.append(chunk)
 
@@ -649,7 +834,7 @@ async def test_stream_persistence_error_propagates_and_records_failed(
         async for chunk in streaming_response.stream_chat_response(
             request=request,
             prepared=prepared,
-            turn_lock=turn_lock,
+            release_turn_lock=turn_lock.release,
         ):
             chunks.append(chunk)
 
@@ -663,6 +848,67 @@ async def test_stream_persistence_error_propagates_and_records_failed(
     assert recorded_calls[0]["status"] == "failed"
     assert recorded_calls[0]["error_type"] == "RuntimeError"
     assert recorded_calls[0]["error_message"] == "assistant persistence failed"
+    await _assert_thread_lock_released(manager, thread_id)
+
+
+async def test_terminal_delivery_error_is_recorded_as_stream_failure(
+    monkeypatch,
+) -> None:
+    class TerminalDeliveryError(RuntimeError):
+        pass
+
+    thread_id = uuid4()
+    manager = ThreadTurnLockManager()
+    turn_lock = await manager.acquire(thread_id)
+    request = _stream_test_request("req_terminal_delivery_failure")
+    prepared = _prepared_stream_test_run(thread_id=thread_id)
+    recorded_calls = []
+    persist_calls = 0
+    encode_ui_sse_chunk = streaming_response.encode_ui_sse_chunk
+
+    async def capture_persist_assistant_message(**kwargs: Any) -> None:
+        nonlocal persist_calls
+        persist_calls += 1
+        del kwargs
+
+    async def capture_record_chat_stream_timing(**kwargs: Any) -> None:
+        recorded_calls.append(kwargs)
+
+    def fail_terminal_metadata(chunk: Any) -> str:
+        if isinstance(chunk, streaming_response.MessageMetadataChunk):
+            raise TerminalDeliveryError("terminal metadata delivery failed")
+        return encode_ui_sse_chunk(chunk)
+
+    _install_lifecycle_agent(request, _LifecycleAgent())
+    monkeypatch.setattr(
+        streaming_response,
+        "persist_assistant_message",
+        capture_persist_assistant_message,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "record_chat_stream_timing",
+        capture_record_chat_stream_timing,
+    )
+    monkeypatch.setattr(
+        streaming_response,
+        "encode_ui_sse_chunk",
+        fail_terminal_metadata,
+    )
+
+    with pytest.raises(TerminalDeliveryError, match="terminal metadata"):
+        async for _chunk in streaming_response.stream_chat_response(
+            request=request,
+            prepared=prepared,
+            release_turn_lock=turn_lock.release,
+        ):
+            pass
+
+    assert persist_calls == 1
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0]["status"] == "failed"
+    assert recorded_calls[0]["error_type"] == "TerminalDeliveryError"
+    assert recorded_calls[0]["error_message"] == "terminal metadata delivery failed"
     await _assert_thread_lock_released(manager, thread_id)
 
 
@@ -706,7 +952,7 @@ async def test_invalid_stream_correlation_skips_timing_and_releases_lock(
             async for chunk in streaming_response.stream_chat_response(
                 request=request,
                 prepared=prepared,
-                turn_lock=turn_lock,
+                release_turn_lock=turn_lock.release,
             )
         ]
 

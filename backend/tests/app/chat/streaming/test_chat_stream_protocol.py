@@ -7,9 +7,7 @@ from pydantic import ValidationError
 
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
-    DataSourcesChunk,
     DataStatementSearchSourceChunk,
-    PublicCitationSource,
     RagCitationSource,
     StatementSearchSourceTarget,
     StartChunk,
@@ -28,8 +26,8 @@ def _payload(frame: str) -> dict:
 def test_stream_chunk_serializes_public_aliases() -> None:
     frame = encode_ui_sse_chunk(
         StartChunk(
-            message_id="message-1",
-            message_metadata={
+            messageId="message-1",
+            messageMetadata={
                 "backend_message_id": "message-1",
                 "citation_context": {"current_pdf_document_id": "doc-active"},
             },
@@ -46,11 +44,11 @@ def test_stream_chunk_serializes_public_aliases() -> None:
     }
 
 
-def test_tool_input_chunk_serializes_existing_field_names() -> None:
+def test_tool_input_chunk_serializes_public_aliases() -> None:
     frame = encode_ui_sse_chunk(
         ToolInputAvailableChunk(
-            tool_call_id="call-1",
-            tool_name="retrieve_project_context",
+            toolCallId="call-1",
+            toolName="retrieve_project_context",
             input={"query": "compactness"},
             title="Retrieving context",
         )
@@ -62,45 +60,6 @@ def test_tool_input_chunk_serializes_existing_field_names() -> None:
         "toolName": "retrieve_project_context",
         "input": {"query": "compactness"},
         "title": "Retrieving context",
-    }
-
-
-def test_protocol_ready_sources_chunk_serializes_camel_case_metadata() -> None:
-    frame = encode_ui_sse_chunk(
-        DataSourcesChunk(
-            id="sources-1",
-            data=[
-                PublicCitationSource(
-                    source_id="src-1",
-                    document_id="doc-1",
-                    chunk_id="chunk-1",
-                    title="Paper",
-                    page=4,
-                    page_indices=[3],
-                    markdown_start_line=20,
-                    markdown_end_line=30,
-                    snippet="Sanitized excerpt",
-                )
-            ],
-        )
-    )
-
-    assert _payload(frame) == {
-        "type": "data-sources",
-        "id": "sources-1",
-        "data": [
-            {
-                "sourceId": "src-1",
-                "documentId": "doc-1",
-                "chunkId": "chunk-1",
-                "title": "Paper",
-                "page": 4,
-                "pageIndices": [3],
-                "markdownStartLine": 20,
-                "markdownEndLine": 30,
-                "snippet": "Sanitized excerpt",
-            }
-        ],
     }
 
 
@@ -198,6 +157,50 @@ def _statement_target_payload(**overrides: object) -> dict[str, object]:
     return payload
 
 
+def test_start_chunk_rejects_python_field_name_for_message_id() -> None:
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk({"type": "start", "message_id": "message-1"})
+
+
+def test_start_chunk_accepts_wire_alias_for_message_id() -> None:
+    frame = encode_ui_sse_chunk({"type": "start", "messageId": "message-1"})
+
+    assert _payload(frame) == {"type": "start", "messageId": "message-1"}
+
+
+@pytest.mark.parametrize("field", ["tool_call_id", "tool_name"])
+def test_tool_input_chunk_rejects_python_field_names(field: str) -> None:
+    chunk = {
+        "type": "tool-input-available",
+        "toolCallId": "call-1",
+        "toolName": "retrieve_project_context",
+        "input": {"query": "compactness"},
+    }
+    alias = {"tool_call_id": "toolCallId", "tool_name": "toolName"}[field]
+    chunk[field] = chunk.pop(alias)
+
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(chunk)
+
+
+def test_tool_input_chunk_accepts_wire_aliases() -> None:
+    frame = encode_ui_sse_chunk(
+        {
+            "type": "tool-input-available",
+            "toolCallId": "call-1",
+            "toolName": "retrieve_project_context",
+            "input": {"query": "compactness"},
+        }
+    )
+
+    assert _payload(frame) == {
+        "type": "tool-input-available",
+        "toolCallId": "call-1",
+        "toolName": "retrieve_project_context",
+        "input": {"query": "compactness"},
+    }
+
+
 @pytest.mark.parametrize(
     ("model_cls", "payload", "page_key"),
     [
@@ -220,17 +223,34 @@ def test_source_models_share_canonical_geometry_serialization(
     assert dumped["pdf_regions"] == [{"page_index": 3, "bbox_2d": [5.0, 6.0, 7.0, 8.0]}]
 
 
-def test_rag_source_geometry_accepts_page_indices_field_name() -> None:
+def test_rag_source_geometry_rejects_page_indices_field_name() -> None:
     payload = _rag_source_payload()
     payload["page_indices"] = payload.pop("pageIndices")
 
-    dumped = RagCitationSource.model_validate(payload).model_dump(by_alias=True)
+    with pytest.raises(ValidationError):
+        RagCitationSource.model_validate(payload)
 
-    assert dumped["pageIndices"] == [3, -1]
 
-
-def test_rag_source_geometry_rejects_duplicate_page_indices_spellings() -> None:
-    payload = _rag_source_payload(page_indices=[4])
+@pytest.mark.parametrize(
+    ("python_name", "wire_alias"),
+    [
+        ("source_id", "sourceId"),
+        ("source_ref", "sourceRef"),
+        ("document_id", "documentId"),
+        ("document_ref", "documentRef"),
+        ("document_title", "documentTitle"),
+        ("chunk_id", "chunkId"),
+        ("citation_id", "citationId"),
+        ("markdown_start_line", "markdownStartLine"),
+        ("markdown_end_line", "markdownEndLine"),
+    ],
+)
+def test_rag_source_rejects_python_field_names_for_aliased_fields(
+    python_name: str,
+    wire_alias: str,
+) -> None:
+    payload = _rag_source_payload()
+    payload[python_name] = payload.pop(wire_alias)
 
     with pytest.raises(ValidationError):
         RagCitationSource.model_validate(payload)
@@ -323,6 +343,79 @@ def test_rag_sources_chunk_rejects_malformed_region_geometry() -> None:
         )
 
 
+def test_rag_sources_chunk_rejects_page_indices_field_name() -> None:
+    source = _rag_source_payload()
+    source["page_indices"] = source.pop("pageIndices")
+
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(
+            {
+                "type": "data-rag-sources",
+                "id": "call-rag",
+                "data": {
+                    "toolCallId": "call-rag",
+                    "sources": [source],
+                },
+            }
+        )
+
+
+def test_rag_sources_chunk_rejects_data_tool_call_id_field_name() -> None:
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(
+            {
+                "type": "data-rag-sources",
+                "id": "call-rag",
+                "data": {"tool_call_id": "call-rag", "sources": []},
+            }
+        )
+
+
+def test_statement_search_source_chunk_rejects_data_tool_call_id_field_name() -> None:
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(
+            {
+                "type": "data-statement-search-source",
+                "id": "call-statement",
+                "data": {
+                    "tool_call_id": "call-statement",
+                    "document_id": "doc-1",
+                    "document_title": "Paper",
+                    "statement_index": 4,
+                    "name": "Lemma 4.4",
+                    "targets": [],
+                },
+            }
+        )
+
+
+def test_statement_search_source_chunk_accepts_target_page_indices_contract() -> None:
+    frame = encode_ui_sse_chunk(
+        {
+            "type": "data-statement-search-source",
+            "id": "call-statement",
+            "data": {
+                "toolCallId": "call-statement",
+                "document_id": "doc-1",
+                "document_title": "Paper",
+                "statement_index": 4,
+                "name": "Lemma 4.4",
+                "targets": [
+                    {
+                        "kind": "statement",
+                        "label": "Highlight statement",
+                        "page_indices": [2],
+                        "line_regions": [],
+                        "pdf_regions": [],
+                    }
+                ],
+            },
+        }
+    )
+
+    assert _payload(frame)["data"]["targets"][0]["page_indices"] == [2]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -398,6 +491,39 @@ def test_statement_search_source_chunk_rejects_numeric_coercion(
                 data=data,
             )
         )
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        {
+            "type": "source-url",
+            "sourceId": "src-1",
+            "url": "https://example.test/source",
+        },
+        {
+            "type": "source-document",
+            "sourceId": "src-1",
+            "mediaType": "application/pdf",
+            "title": "Paper",
+        },
+        {
+            "type": "data-sources",
+            "id": "sources-1",
+            "data": [
+                {
+                    "sourceId": "src-1",
+                    "documentId": "doc-1",
+                    "chunkId": "chunk-1",
+                    "title": "Paper",
+                }
+            ],
+        },
+    ],
+)
+def test_stream_chunk_rejects_legacy_source_chunks(chunk: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        encode_ui_sse_chunk(chunk)
 
 
 def test_stream_chunk_rejects_extra_fields() -> None:
