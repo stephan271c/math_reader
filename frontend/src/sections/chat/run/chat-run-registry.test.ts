@@ -11,10 +11,9 @@ import {
   type ChatRunRegistry,
 } from "@/sections/chat/run/active-chat-run";
 import type {
-  ChatRunAdmission,
-  ChatRunRetirement,
+  ChatRunHandle,
   ThreadChatRunScope,
-} from "@/sections/chat/run/chat-run-lifecycle";
+} from "@/sections/chat/run/chat-run-transport";
 
 const scope: ThreadChatRunScope = {
   apiUrl: "http://api.test",
@@ -22,20 +21,17 @@ const scope: ThreadChatRunScope = {
   threadId: "thread-1",
 };
 
-function renderRegistry() {
+function renderRegistry(onRender?: (registry: ChatRunRegistry) => void) {
   let registry: ChatRunRegistry | null = null;
 
   function Consumer() {
     registry = useChatRunRegistry();
+    onRender?.(registry);
     return null;
   }
 
   const view = render(
-    createElement(
-      ChatRunRegistryProvider,
-      null,
-      createElement(Consumer),
-    ),
+    createElement(ChatRunRegistryProvider, null, createElement(Consumer)),
   );
 
   return {
@@ -47,146 +43,224 @@ function renderRegistry() {
   };
 }
 
-test("stale admissions cannot finish or fail a newer run", async (t) => {
+function requireHandle(handle: ChatRunHandle | null): ChatRunHandle {
+  assert.ok(handle);
+  return handle;
+}
+
+test("atomic start rejects a same-thread run without replacing it", (t) => {
   const harness = renderRegistry();
   t.after(() => harness.view.unmount());
-  const releaseReasons: string[] = [];
 
-  let firstAdmission!: ChatRunAdmission;
+  let firstHandle!: ChatRunHandle;
+  let secondHandle: ChatRunHandle | null = null;
   act(() => {
-    firstAdmission = harness.registry.admitThreadRun(scope, {
-      onRelease: (reason) => releaseReasons.push(`first:${reason}`),
-    });
-  });
-  const firstOwnership =
-    harness.registry.createRunStreamOwnership(firstAdmission);
-
-  let secondAdmission!: ChatRunAdmission;
-  act(() => {
-    secondAdmission = harness.registry.admitThreadRun(scope, {
-      onRelease: (reason) => releaseReasons.push(`second:${reason}`),
+    firstHandle = requireHandle(harness.registry.tryStartThreadRun(scope));
+    secondHandle = harness.registry.tryStartThreadRun({
+      ...scope,
+      apiUrl: "http://other-api.test",
+      projectId: "project-2",
     });
   });
 
-  assert.deepEqual(releaseReasons, ["first:supersede"]);
-  assert.equal(firstOwnership.signal.aborted, true);
-  assert.equal(firstOwnership.canApplyResult(), false);
+  assert.equal(secondHandle, null);
+  assert.equal(firstHandle.signal.aborted, false);
+  assert.equal(firstHandle.canApplyResult(), true);
+  assert.equal(harness.registry.isThreadRunActive(scope.threadId), true);
+});
 
+test("different threads can run concurrently", (t) => {
+  const harness = renderRegistry();
+  t.after(() => harness.view.unmount());
+  const otherScope = { ...scope, threadId: "thread-2" };
+
+  let firstHandle!: ChatRunHandle;
+  let secondHandle!: ChatRunHandle;
   act(() => {
-    assert.equal(harness.registry.finishRun(firstAdmission), false);
-    assert.equal(
-      harness.registry.failRun(firstAdmission, new Error("stale failure")),
-      false,
+    firstHandle = requireHandle(harness.registry.tryStartThreadRun(scope));
+    secondHandle = requireHandle(
+      harness.registry.tryStartThreadRun(otherScope),
     );
   });
 
-  await waitFor(() => {
-    const visibleRun = harness.registry.visibleRunForScope(scope);
-    assert.ok(visibleRun);
-    assert.equal(visibleRun.runId, secondAdmission.runId);
-    assert.equal(visibleRun.error, null);
-    assert.equal(visibleRun.lifecycle, "streaming");
-  });
+  assert.equal(firstHandle.canApplyResult(), true);
+  assert.equal(secondHandle.canApplyResult(), true);
+  assert.equal(harness.registry.isThreadRunActive(scope.threadId), true);
+  assert.equal(harness.registry.isThreadRunActive(otherScope.threadId), true);
 });
 
-test("finish retains result authorization until thread retirement", async (t) => {
+test("settlement removes only the exact current handle", (t) => {
   const harness = renderRegistry();
   t.after(() => harness.view.unmount());
-  const releaseReasons: string[] = [];
 
-  let admission!: ChatRunAdmission;
+  let firstHandle!: ChatRunHandle;
+  let secondHandle!: ChatRunHandle;
   act(() => {
-    admission = harness.registry.admitThreadRun(scope, {
-      humanMessageId: "human-1",
-      onRelease: (reason) => releaseReasons.push(reason),
+    firstHandle = requireHandle(harness.registry.tryStartThreadRun(scope));
+    assert.equal(harness.registry.settleThreadRun(firstHandle), true);
+    secondHandle = requireHandle(harness.registry.tryStartThreadRun(scope));
+    assert.equal(harness.registry.settleThreadRun(firstHandle), false);
+  });
+
+  assert.equal(firstHandle.canApplyResult(), false);
+  assert.equal(secondHandle.canApplyResult(), true);
+  assert.equal(harness.registry.isThreadRunActive(scope.threadId), true);
+});
+
+test("stop removes before abort and restores at most once", (t) => {
+  const harness = renderRegistry();
+  t.after(() => harness.view.unmount());
+  let userStops = 0;
+  let activeDuringAbort: boolean | null = null;
+  let nestedStopResult: boolean | null = null;
+
+  let handle!: ChatRunHandle;
+  act(() => {
+    handle = requireHandle(
+      harness.registry.tryStartThreadRun(scope, {
+        onUserStop: () => {
+          userStops += 1;
+          nestedStopResult = harness.registry.stopThreadRun(scope.threadId);
+        },
+      }),
+    );
+    handle.signal.addEventListener("abort", () => {
+      activeDuringAbort = harness.registry.isThreadRunActive(scope.threadId);
+    });
+    assert.equal(harness.registry.stopThreadRun(scope.threadId), true);
+    assert.equal(harness.registry.stopThreadRun(scope.threadId), false);
+  });
+
+  assert.equal(handle.signal.aborted, true);
+  assert.equal(handle.canApplyResult(), false);
+  assert.equal(activeDuringAbort, false);
+  assert.equal(nestedStopResult, false);
+  assert.equal(userStops, 1);
+});
+
+test("thread retirement matches deletion scope and leaves other threads active", (t) => {
+  const harness = renderRegistry();
+  t.after(() => harness.view.unmount());
+  const backgroundScope = { ...scope, threadId: "thread-2" };
+
+  let retiredHandle!: ChatRunHandle;
+  let backgroundHandle!: ChatRunHandle;
+  act(() => {
+    retiredHandle = requireHandle(harness.registry.tryStartThreadRun(scope));
+    backgroundHandle = requireHandle(
+      harness.registry.tryStartThreadRun(backgroundScope),
+    );
+    harness.registry.retireRunsForThread({
+      ...scope,
+      projectId: "different-project",
     });
   });
-  const resultOwnership =
-    harness.registry.createRunResultOwnership(admission);
-
-  assert.equal(Object.isFrozen(admission), true);
-  assert.equal(Object.isFrozen(admission.scope), true);
-  act(() => {
-    assert.equal(harness.registry.finishRun(admission), true);
-  });
-  assert.deepEqual(releaseReasons, ["finish"]);
-  assert.equal(resultOwnership.canApplyResult(), true);
-
-  let retirements: ChatRunRetirement[] = [];
-  act(() => {
-    retirements = harness.registry.retireRunsForThread(scope);
-  });
-  assert.equal(retirements.length, 1);
-  assert.equal(retirements[0]?.runId, admission.runId);
-  assert.equal(retirements[0]?.lifecycle, "retired");
-  assert.equal(resultOwnership.canApplyResult(), false);
-});
-
-test("post-finish result ownership remains authorized until thread retirement", async (t) => {
-  const harness = renderRegistry();
-  t.after(() => harness.view.unmount());
-
-  let admission!: ChatRunAdmission;
-  act(() => {
-    admission = harness.registry.admitThreadRun(scope);
-  });
-  act(() => {
-    assert.equal(harness.registry.finishRun(admission), true);
-  });
-
-  const resultOwnership =
-    harness.registry.createRunResultOwnership(admission);
-  assert.equal(resultOwnership.canApplyResult(), true);
+  assert.equal(retiredHandle.canApplyResult(), true);
 
   act(() => {
     harness.registry.retireRunsForThread(scope);
   });
-  assert.equal(resultOwnership.canApplyResult(), false);
+
+  assert.equal(retiredHandle.signal.aborted, true);
+  assert.equal(retiredHandle.canApplyResult(), false);
+  assert.equal(backgroundHandle.signal.aborted, false);
+  assert.equal(backgroundHandle.canApplyResult(), true);
 });
 
-test("project retirement dismisses failed runs and exposes only public snapshots", async (t) => {
+test("project retirement aborts all and only matching active transports", (t) => {
   const harness = renderRegistry();
   t.after(() => harness.view.unmount());
-  let dismissed = 0;
+  const secondProjectThread = { ...scope, threadId: "thread-2" };
+  const otherProjectScope = {
+    ...scope,
+    projectId: "project-2",
+    threadId: "thread-3",
+  };
 
-  let admission!: ChatRunAdmission;
+  let firstHandle!: ChatRunHandle;
+  let secondHandle!: ChatRunHandle;
+  let otherHandle!: ChatRunHandle;
   act(() => {
-    admission = harness.registry.admitThreadRun(scope, {
-      blocksSameThreadSubmit: true,
-      onFailureDismissed: () => {
-        dismissed += 1;
-      },
-    });
-  });
-  act(() => {
-    assert.equal(
-      harness.registry.failRun(admission, new Error("visible failure")),
-      true,
+    firstHandle = requireHandle(harness.registry.tryStartThreadRun(scope));
+    secondHandle = requireHandle(
+      harness.registry.tryStartThreadRun(secondProjectThread),
     );
-  });
-
-  await waitFor(() => {
-    const visibleRun = harness.registry.visibleRunForScope(scope);
-    assert.ok(visibleRun);
-    assert.equal(visibleRun.blocksSameThreadSubmit, true);
-    assert.equal(visibleRun.lifecycle, "failed");
-    assert.equal("controller" in visibleRun, false);
-  });
-  assert.equal("controller" in harness.registry.runs[0]!, false);
-
-  let retirements: ChatRunRetirement[] = [];
-  act(() => {
-    retirements = harness.registry.retireRunsForProject({
+    otherHandle = requireHandle(
+      harness.registry.tryStartThreadRun(otherProjectScope),
+    );
+    harness.registry.retireRunsForProject({
       apiUrl: scope.apiUrl,
       projectId: scope.projectId,
     });
   });
-  assert.equal(retirements.length, 1);
-  assert.equal(retirements[0]?.runId, admission.runId);
-  assert.equal("controller" in retirements[0]!, false);
-  assert.equal(dismissed, 1);
+
+  assert.equal(firstHandle.signal.aborted, true);
+  assert.equal(secondHandle.signal.aborted, true);
+  assert.equal(otherHandle.signal.aborted, false);
+  assert.equal(otherHandle.canApplyResult(), true);
+});
+
+test("API retirement publishes removals before abort without user-stop effects", (t) => {
+  const harness = renderRegistry();
+  t.after(() => harness.view.unmount());
+  const otherApiScope = {
+    ...scope,
+    apiUrl: "http://other-api.test",
+    threadId: "thread-2",
+  };
+  const secondOldApiScope = { ...scope, threadId: "thread-3" };
+  let userStops = 0;
+  let activeDuringAbort: boolean | null = null;
+
+  let retiredHandle!: ChatRunHandle;
+  let secondRetiredHandle!: ChatRunHandle;
+  let otherHandle!: ChatRunHandle;
+  act(() => {
+    retiredHandle = requireHandle(
+      harness.registry.tryStartThreadRun(scope, {
+        onUserStop: () => {
+          userStops += 1;
+        },
+      }),
+    );
+    otherHandle = requireHandle(
+      harness.registry.tryStartThreadRun(otherApiScope),
+    );
+    secondRetiredHandle = requireHandle(
+      harness.registry.tryStartThreadRun(secondOldApiScope),
+    );
+    retiredHandle.signal.addEventListener("abort", () => {
+      activeDuringAbort = harness.registry.isThreadRunActive(scope.threadId);
+    });
+    harness.registry.retireRunsForApi(scope.apiUrl);
+  });
+
+  assert.equal(activeDuringAbort, false);
+  assert.equal(retiredHandle.signal.aborted, true);
+  assert.equal(retiredHandle.canApplyResult(), false);
+  assert.equal(secondRetiredHandle.signal.aborted, true);
+  assert.equal(secondRetiredHandle.canApplyResult(), false);
+  assert.equal(userStops, 0);
+  assert.equal(otherHandle.signal.aborted, false);
+  assert.equal(otherHandle.canApplyResult(), true);
+});
+
+test("React consumers observe inactive, active, and inactive publications", async (t) => {
+  const observed: boolean[] = [];
+  const harness = renderRegistry((registry) => {
+    observed.push(registry.isThreadRunActive(scope.threadId));
+  });
+  t.after(() => harness.view.unmount());
+
+  let handle!: ChatRunHandle;
+  act(() => {
+    handle = requireHandle(harness.registry.tryStartThreadRun(scope));
+  });
+  act(() => {
+    harness.registry.settleThreadRun(handle);
+  });
 
   await waitFor(() => {
-    assert.equal(harness.registry.visibleRunForScope(scope), null);
+    assert.deepEqual(observed, [false, true, false]);
   });
 });
