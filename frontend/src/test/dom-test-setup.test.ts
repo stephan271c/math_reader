@@ -15,10 +15,10 @@ test("DOM setup installs required browser globals", () => {
   assert.ok(window);
   assert.ok(document);
   assert.ok(navigator);
-  assert.equal(globalThis.window, window);
-  assert.equal(globalThis.document, window.document);
-  assert.equal(globalThis.HTMLElement, window.HTMLElement);
-  assert.equal(globalThis.PointerEvent, window.PointerEvent);
+  assert.equal(globalThis.window === window, true);
+  assert.equal(globalThis.document === window.document, true);
+  assert.equal(globalThis.HTMLElement === window.HTMLElement, true);
+  assert.equal(globalThis.PointerEvent === window.PointerEvent, true);
   assert.equal(typeof globalThis.requestAnimationFrame, "function");
   assert.equal(typeof globalThis.cancelAnimationFrame, "function");
   assert.equal(typeof globalThis.ResizeObserver, "function");
@@ -111,7 +111,9 @@ test("ResizeObserver fake records elements and triggers callbacks", () => {
 
   observer.observe(target);
 
-  assert.deepEqual(observedResizeElements(observer), [target]);
+  const observedElements = observedResizeElements(observer);
+  assert.equal(observedElements.length, 1);
+  assert.equal(observedElements[0] === target, true);
 
   triggerResize(target, { height: 20, width: 10 });
 
@@ -120,5 +122,5 @@ test("ResizeObserver fake records elements and triggers callbacks", () => {
   assert.equal(observedRects[0].height, 20);
 
   observer.unobserve(target);
-  assert.deepEqual(observedResizeElements(observer), []);
+  assert.equal(observedResizeElements(observer).length, 0);
 });
