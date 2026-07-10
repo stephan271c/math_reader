@@ -11,7 +11,7 @@ export type DeleteThreadRequest = ProjectThreadScope & {
   threadId: string;
 };
 
-type RetireRunsForThread = (scope: DeleteThreadRequest) => unknown;
+type RetireRunsForThread = (scope: DeleteThreadRequest) => void;
 
 export interface DeleteThreadOptions {
   clearThreadId: () => Promise<void> | void;

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Pencil, X } from "lucide-react";
+import { Check, ChevronDown, Pencil, RotateCcw, X } from "lucide-react";
 import { memo, useState } from "react";
 
 import type { HumanChatMessage } from "@/lib/chat-types";
@@ -19,6 +19,8 @@ interface HumanMessageProps {
   message: HumanChatMessage;
   isLoading: boolean;
   canEdit?: boolean;
+  canRetry?: boolean;
+  onRetry?: (messageId: string, content: string) => void;
   onSubmitEdit?: (messageId: string, content: string) => void;
   projectDocuments?: SelectionDocumentTitleSource[];
 }
@@ -28,6 +30,8 @@ export const HumanMessage = memo(function HumanMessage({
   message,
   isLoading,
   canEdit,
+  canRetry,
+  onRetry,
   onSubmitEdit,
   projectDocuments = emptyProjectDocuments,
 }: HumanMessageProps) {
@@ -135,20 +139,33 @@ export const HumanMessage = memo(function HumanMessage({
             </div>
           </div>
         )}
-        {!isEditing && canEdit && (
+        {!isEditing && (canEdit || canRetry) && (
           <div className="ml-auto opacity-0 transition-opacity group-hover:opacity-100">
-            <TooltipIconButton
-              variant="ghost"
-              className="size-8"
-              disabled={isLoading}
-              tooltip="Edit"
-              onClick={() => {
-                setDraft(contentString);
-                setIsEditing(true);
-              }}
-            >
-              <Pencil className="size-4" />
-            </TooltipIconButton>
+            {canRetry && (
+              <TooltipIconButton
+                variant="ghost"
+                className="size-8"
+                disabled={isLoading}
+                tooltip="Retry response"
+                onClick={() => onRetry?.(messageId, contentString)}
+              >
+                <RotateCcw className="size-4" />
+              </TooltipIconButton>
+            )}
+            {canEdit && (
+              <TooltipIconButton
+                variant="ghost"
+                className="size-8"
+                disabled={isLoading}
+                tooltip="Edit"
+                onClick={() => {
+                  setDraft(contentString);
+                  setIsEditing(true);
+                }}
+              >
+                <Pencil className="size-4" />
+              </TooltipIconButton>
+            )}
           </div>
         )}
       </div>

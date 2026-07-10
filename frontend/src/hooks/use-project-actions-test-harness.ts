@@ -36,10 +36,7 @@ type NuqsAdapterProps = Omit<
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 
-const NOOP_NO_THREAD_DRAFT_RESET = {
-  resetNoThreadDraftForNewChat: () => undefined,
-  resetNoThreadDraftForNewThread: () => undefined,
-};
+const NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET = () => undefined;
 
 export interface ProjectActionHarnessProps {
   activeProjectId: string;
@@ -139,6 +136,17 @@ export function renderProjectActionsHarness(
   let runRegistry: ChatRunRegistry | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
+  const observeControls = (nextControls: ProjectActions) => {
+    controls = nextControls;
+  };
+  const observeRunRegistry = (nextRegistry: ChatRunRegistry) => {
+    runRegistry = nextRegistry;
+  };
+  const observeRouteState = (
+    routeState: ReturnType<typeof useWorkspaceRouteState>,
+  ) => {
+    latestRouteState = routeState;
+  };
 
   function ProjectActionsHarness({
     props,
@@ -179,17 +187,14 @@ export function renderProjectActionsHarness(
               null,
               createElement(
                 WorkspaceNavigationProvider,
-                { noThreadDraftReset: NOOP_NO_THREAD_DRAFT_RESET },
+                {
+                  resetPendingNewThreadSubmission:
+                    NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET,
+                },
                 createElement(ProjectActionsProbe, {
-                  onControls: (nextControls) => {
-                    controls = nextControls;
-                  },
-                  onRunRegistry: (nextRegistry) => {
-                    runRegistry = nextRegistry;
-                  },
-                  onRouteState: (routeState) => {
-                    latestRouteState = routeState;
-                  },
+                  onControls: observeControls,
+                  onRunRegistry: observeRunRegistry,
+                  onRouteState: observeRouteState,
                 }),
               ),
             ),

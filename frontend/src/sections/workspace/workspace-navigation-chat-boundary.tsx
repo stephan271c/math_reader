@@ -4,26 +4,29 @@ import { createContext, use, type ReactNode } from "react";
 
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import {
-  useNoThreadDraftResetBoundary,
-  type NoThreadDraftResetBoundary,
-} from "@/sections/workspace/no-thread-draft-reset-boundary";
+  usePendingNewThreadSubmissionResetBoundary,
+  type PendingNewThreadSubmissionResetBoundary,
+} from "@/sections/workspace/pending-new-thread-submission-reset-boundary";
 
 const WorkspaceNavigationChatBoundaryContext =
-  createContext<NoThreadDraftResetBoundary | null>(null);
+  createContext<PendingNewThreadSubmissionResetBoundary | null>(null);
 
 export function WorkspaceNavigationChatBoundary({
   children,
 }: {
   children?: ReactNode;
 }) {
-  const draftResetBoundary = useNoThreadDraftResetBoundary();
+  const pendingSubmissionResetBoundary =
+    usePendingNewThreadSubmissionResetBoundary();
 
   return (
     <WorkspaceNavigationChatBoundaryContext.Provider
-      value={draftResetBoundary}
+      value={pendingSubmissionResetBoundary}
     >
       <WorkspaceNavigationProvider
-        noThreadDraftReset={draftResetBoundary.noThreadDraftReset}
+        resetPendingNewThreadSubmission={
+          pendingSubmissionResetBoundary.resetPendingNewThreadSubmission
+        }
       >
         {children}
       </WorkspaceNavigationProvider>

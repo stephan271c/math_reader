@@ -14,7 +14,7 @@ interface ProjectActionOptions {
 }
 
 interface CreateProjectOptions extends ProjectActionOptions {
-  preserveNoThreadDraft?: boolean;
+  preservePendingNewThreadSubmission?: boolean;
   select?: boolean;
 }
 
@@ -62,7 +62,7 @@ export function useProjectActions(): ProjectActions {
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
       const selectionIntent = navigation.prepareProjectSelectionIntent(
-        options?.select && !options.preserveNoThreadDraft
+        options?.select && !options.preservePendingNewThreadSubmission
           ? {
               requestApiUrl,
               type: "select-created-project",

@@ -74,11 +74,6 @@ type WorkspaceNavigationContextValue = {
   returnToProjectList: () => void;
 };
 
-export type WorkspaceNoThreadDraftReset = {
-  resetNoThreadDraftForNewChat: () => void;
-  resetNoThreadDraftForNewThread: () => void;
-};
-
 type ThreadRouteSelection = { projectId: string; threadId: string };
 type VisibleProjectScope = {
   apiUrl: string;
@@ -110,10 +105,10 @@ const NO_ROUTE_CHANGE: ProjectScopedRouteState = {};
 
 export function WorkspaceNavigationProvider({
   children,
-  noThreadDraftReset,
+  resetPendingNewThreadSubmission,
 }: {
   children?: ReactNode;
-  noThreadDraftReset: WorkspaceNoThreadDraftReset;
+  resetPendingNewThreadSubmission: () => void;
 }) {
   const queryClient = useQueryClient();
   const {
@@ -530,7 +525,7 @@ export function WorkspaceNavigationProvider({
     async (projectId: string) => {
       const transactionId = beginTransaction();
       const actionSequence = routeActionSequenceRef.current;
-      noThreadDraftReset.resetNoThreadDraftForNewThread();
+      resetPendingNewThreadSubmission();
       setDetailState({
         projectId,
         content: "thread-history",
@@ -548,7 +543,7 @@ export function WorkspaceNavigationProvider({
     [
       beginTransaction,
       isCurrentTransaction,
-      noThreadDraftReset,
+      resetPendingNewThreadSubmission,
       writeProjectForNewThreadRoute,
     ],
   );
@@ -582,7 +577,7 @@ export function WorkspaceNavigationProvider({
     const transactionId = beginTransaction();
     const actionSequence = routeActionSequenceRef.current;
     const projectId = activeProjectId || requestedProjectId;
-    noThreadDraftReset.resetNoThreadDraftForNewChat();
+    resetPendingNewThreadSubmission();
     if (!projectId) {
       void clearThreadRoute(actionSequence).catch((error) => {
         if (isCurrentTransaction(transactionId)) {
@@ -612,7 +607,7 @@ export function WorkspaceNavigationProvider({
     beginTransaction,
     clearThreadRoute,
     isCurrentTransaction,
-    noThreadDraftReset,
+    resetPendingNewThreadSubmission,
     requestedProjectId,
     writeProjectForNewThreadRoute,
   ]);

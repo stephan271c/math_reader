@@ -61,6 +61,7 @@ interface MessageListProps {
   isLoading: boolean;
   latestAssistantMessageId?: string;
   latestHumanMessageId?: string;
+  retryableHumanMessageId?: string;
   messages: Message[];
   projectDocuments: DocumentRead[];
   showLoadingAssistantMessage: boolean;
@@ -68,6 +69,7 @@ interface MessageListProps {
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   onRegenerate: () => void;
+  onRetryHuman?: (messageId: string, content: string) => void;
   onSubmitEdit: (messageId: string, content: string) => void;
 }
 
@@ -77,15 +79,19 @@ interface HumanMessageRowProps {
   message: Extract<Message, { role: "user" }>;
   messageId: string;
   onSubmitEdit: (messageId: string, content: string) => void;
+  onRetryHuman?: (messageId: string, content: string) => void;
   projectDocuments: DocumentRead[];
+  canRetry: boolean;
 }
 
 const HumanMessageRow = memo(function HumanMessageRow({
   canEdit,
+  canRetry,
   isLoading,
   message,
   messageId,
   onSubmitEdit,
+  onRetryHuman,
   projectDocuments,
 }: HumanMessageRowProps) {
   return (
@@ -94,8 +100,10 @@ const HumanMessageRow = memo(function HumanMessageRow({
       message={message}
       isLoading={isLoading}
       canEdit={canEdit}
+      canRetry={canRetry}
       projectDocuments={projectDocuments}
       onSubmitEdit={canEdit ? onSubmitEdit : undefined}
+      onRetry={canRetry ? onRetryHuman : undefined}
     />
   );
 });
@@ -161,8 +169,10 @@ export function MessageList(props: MessageListProps) {
                       message={message}
                       isLoading={props.isLoading}
                       canEdit={messageId === props.latestHumanMessageId}
+                      canRetry={messageId === props.retryableHumanMessageId}
                       projectDocuments={props.projectDocuments}
                       onSubmitEdit={props.onSubmitEdit}
+                      onRetryHuman={props.onRetryHuman}
                     />
                   );
                 }

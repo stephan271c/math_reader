@@ -34,7 +34,7 @@ import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlig
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
-import type { FirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
+import type { NewThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 
@@ -42,13 +42,13 @@ const STREAM_STALL_MS = 500;
 const MISSING_PROJECT_MESSAGE = "Select a project before starting a chat.";
 
 interface ChatPanelProps {
-  captureWorkspaceHandoff?: () => FirstThreadWorkspaceHandoff | null;
-  noThreadDraftResetToken: number;
+  captureWorkspaceHandoff?: () => NewThreadWorkspaceHandoff | null;
+  pendingNewThreadSubmissionResetToken: number;
 }
 
 export function ChatPanel({
   captureWorkspaceHandoff,
-  noThreadDraftResetToken,
+  pendingNewThreadSubmissionResetToken,
 }: ChatPanelProps) {
   const {
     activeProjectId: projectId,
@@ -56,11 +56,8 @@ export function ChatPanel({
     projectDocuments,
     threadId,
   } = useWorkspaceScope();
-  const {
-    clearThreadForCurrentProject,
-    selectProjectThread,
-    startNewChatFromHeader,
-  } = useWorkspaceNavigation();
+  const { selectProjectThread, startNewChatFromHeader } =
+    useWorkspaceNavigation();
   const [hideToolCalls, setHideToolCalls] = useQueryState(
     "hideToolCalls",
     parseAsBoolean.withDefault(false),
@@ -70,6 +67,8 @@ export function ChatPanel({
     parseAsBoolean.withDefault(false),
   );
   const [input, setInput] = useState("");
+  const composerRevisionRef = useRef(0);
+  const restorableComposerRevisionRef = useRef<number | null>(null);
   const [showStalledStreamIndicator, setShowStalledStreamIndicator] =
     useState(false);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -77,50 +76,74 @@ export function ChatPanel({
   const { clearPendingSelection, pendingSelection } = useSelection();
   const { clearDocumentHighlights } = usePdfViewerHighlights();
   const requestThreadNavigation = useCallback(
-    (nextThreadId: string | null) => {
-      if (nextThreadId) {
-        selectProjectThread(projectId, nextThreadId);
-      } else {
-        void clearThreadForCurrentProject();
-      }
+    (nextThreadId: string) => {
+      selectProjectThread(projectId, nextThreadId);
     },
-    [clearThreadForCurrentProject, projectId, selectProjectThread],
+    [projectId, selectProjectThread],
   );
+  const restoreSubmittedText = useCallback((text: string) => {
+    const submittedRevision = restorableComposerRevisionRef.current;
+    restorableComposerRevisionRef.current = null;
+    if (
+      submittedRevision === null ||
+      composerRevisionRef.current !== submittedRevision
+    ) {
+      return;
+    }
+    setInput(text);
+  }, []);
   const chatActions = useChatActions({
     apiUrl,
     captureWorkspaceHandoff,
-    onRestoreSubmittedText: setInput,
+    onRestoreSubmittedText: restoreSubmittedText,
     projectId,
     requestThreadNavigation,
     threadId: threadId ?? null,
   });
   const messages = chatActions.messages;
+  const isBusy = chatActions.isBusy;
   const isLoading = chatActions.isLoading;
-  const resetNoThreadDraftRef = useLatestRef(chatActions.resetNoThreadDraft);
-  const handledNoThreadDraftResetTokenRef = useRef(noThreadDraftResetToken);
+  const resetPendingNewThreadSubmissionRef = useLatestRef(
+    chatActions.resetPendingNewThreadSubmission,
+  );
+  const handledPendingNewThreadSubmissionResetTokenRef = useRef(
+    pendingNewThreadSubmissionResetToken,
+  );
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
       composerTextareaRef.current?.focus();
     });
   }, []);
-  const resetNoThreadDraftCommand = useCallback(() => {
-    resetNoThreadDraftRef.current();
+  const resetPendingNewThreadSubmissionCommand = useCallback(() => {
+    resetPendingNewThreadSubmissionRef.current();
+    restorableComposerRevisionRef.current = null;
     setInput("");
     focusComposer();
-  }, [focusComposer, resetNoThreadDraftRef]);
+  }, [focusComposer, resetPendingNewThreadSubmissionRef]);
+  const handleInputChange = useCallback((value: string) => {
+    composerRevisionRef.current += 1;
+    setInput(value);
+  }, []);
   const handleHeaderNewThread = useCallback(() => {
     startNewChatFromHeader();
   }, [startNewChatFromHeader]);
   const lastError = useRef<string | undefined>(undefined);
 
   useLayoutEffect(() => {
-    if (handledNoThreadDraftResetTokenRef.current === noThreadDraftResetToken) {
+    if (
+      handledPendingNewThreadSubmissionResetTokenRef.current ===
+      pendingNewThreadSubmissionResetToken
+    ) {
       return;
     }
 
-    handledNoThreadDraftResetTokenRef.current = noThreadDraftResetToken;
-    resetNoThreadDraftCommand();
-  }, [noThreadDraftResetToken, resetNoThreadDraftCommand]);
+    handledPendingNewThreadSubmissionResetTokenRef.current =
+      pendingNewThreadSubmissionResetToken;
+    resetPendingNewThreadSubmissionCommand();
+  }, [
+    pendingNewThreadSubmissionResetToken,
+    resetPendingNewThreadSubmissionCommand,
+  ]);
 
   const { buildCurrentRunContext, buildRunContextForSelection } =
     useChatRunContext({ projectId });
@@ -150,11 +173,22 @@ export function ChatPanel({
   }, [isLoading, messages]);
 
   const chatStarted = !!threadId || !!messages.length;
-  const latestAssistantMessageId = latestRenderableMessageId(
-    messages,
-    "assistant",
-  );
-  const latestHumanMessageId = latestRenderableMessageId(messages, "user");
+  const latestRenderableMessage = threadId
+    ? [...messages]
+        .reverse()
+        .find(
+          (message) => message.role === "assistant" || message.role === "user",
+        )
+    : undefined;
+  const latestAssistantMessageId =
+    latestRenderableMessage?.role === "assistant"
+      ? latestRenderableMessageId(messages, "assistant")
+      : undefined;
+  const latestHumanMessageId = threadId
+    ? latestRenderableMessageId(messages, "user")
+    : undefined;
+  const retryableHumanMessageId =
+    latestRenderableMessage?.role === "user" ? latestHumanMessageId : undefined;
   const latestHumanIndex = latestHumanMessageId
     ? messages.findIndex((message) => message.id === latestHumanMessageId)
     : -1;
@@ -169,7 +203,7 @@ export function ChatPanel({
     (event: FormEvent) => {
       event.preventDefault();
 
-      if (!input.trim() || isLoading) {
+      if (!input.trim() || isBusy) {
         return;
       }
 
@@ -186,8 +220,11 @@ export function ChatPanel({
       );
       const context = buildRunContextForSelection(pendingSelection);
 
-      chatActions.submit(newHumanMessage, context);
+      if (!chatActions.submit(newHumanMessage, context)) {
+        return;
+      }
 
+      restorableComposerRevisionRef.current = composerRevisionRef.current;
       setInput("");
       if (pendingSelection) {
         clearDocumentHighlights(
@@ -201,7 +238,7 @@ export function ChatPanel({
       clearPendingSelection,
       clearDocumentHighlights,
       input,
-      isLoading,
+      isBusy,
       pendingSelection,
       projectId,
       chatActions.submit,
@@ -209,21 +246,34 @@ export function ChatPanel({
   );
 
   const handleRegenerate = useCallback(() => {
-    if (!latestAssistantMessageId || isLoading) return;
+    if (!threadId || !latestAssistantMessageId || isBusy) return;
     chatActions.rerun(latestAssistantMessageId, buildCurrentRunContext());
   }, [
     buildCurrentRunContext,
-    isLoading,
+    isBusy,
     latestAssistantMessageId,
     chatActions.rerun,
+    threadId,
   ]);
 
   const handleSubmitEdit = useCallback(
     (messageId: string, content: string) => {
-      if (isLoading) return;
-      chatActions.edit(messageId, content, buildCurrentRunContext());
+      if (!threadId || isBusy) return;
+      chatActions.edit(messageId, content, buildCurrentRunContext(), {
+        selectionMutation: { kind: "preserve" },
+      });
     },
-    [buildCurrentRunContext, chatActions.edit, isLoading],
+    [buildCurrentRunContext, chatActions.edit, isBusy, threadId],
+  );
+
+  const handleRetryHuman = useCallback(
+    (messageId: string, content: string) => {
+      if (!threadId || isBusy) return;
+      chatActions.edit(messageId, content, buildCurrentRunContext(), {
+        selectionMutation: { kind: "preserve" },
+      });
+    },
+    [buildCurrentRunContext, chatActions.edit, isBusy, threadId],
   );
 
   const handleHideToolCallsChange = useCallback(
@@ -273,14 +323,15 @@ export function ChatPanel({
             <ScrollToBottom className="absolute bottom-full mb-4 animate-in fade-in-0 zoom-in-95" />
 
             <ChatComposer
+              canStop={chatActions.canStop}
               hideToolCalls={hideToolCalls ?? false}
               input={input}
-              isLoading={isLoading}
+              isBusy={isBusy}
               showReasoning={showReasoning ?? false}
               textareaRef={composerTextareaRef}
               onCancel={() => chatActions.stop()}
               onHideToolCallsChange={handleHideToolCallsChange}
-              onInputChange={setInput}
+              onInputChange={handleInputChange}
               onShowReasoningChange={handleShowReasoningChange}
               onSubmit={handleSubmit}
             />
@@ -291,12 +342,14 @@ export function ChatPanel({
         isLoading={isLoading}
         latestAssistantMessageId={latestAssistantMessageId}
         latestHumanMessageId={latestHumanMessageId}
+        retryableHumanMessageId={retryableHumanMessageId}
         messages={messages}
         projectDocuments={projectDocuments}
         showLoadingAssistantMessage={showLoadingAssistantMessage}
         showReasoning={showReasoning ?? false}
         statementCitationTargetsByDocument={statementCitationTargetsByDocument}
         onRegenerate={handleRegenerate}
+        onRetryHuman={handleRetryHuman}
         onSubmitEdit={handleSubmitEdit}
       />
     </div>

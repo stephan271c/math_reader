@@ -23,13 +23,8 @@ const DEFAULT_VISIBLE_THREAD_COUNT =
   PROJECT_FOLDER_THREAD_PREVIEW_PROFILE.pagination.initialVisibleCount;
 
 export function ProjectFolderSidebar() {
-  const {
-    activeProjectId,
-    apiUrl,
-    loading,
-    projects,
-    threadId,
-  } = useWorkspaceScope();
+  const { activeProjectId, apiUrl, loading, projects, threadId } =
+    useWorkspaceScope();
   const { selectProjectThread, startNewThreadInProject } =
     useWorkspaceNavigation();
   const projectActions = useProjectActions();
@@ -38,22 +33,19 @@ export function ProjectFolderSidebar() {
   );
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
-  const {
-    beginProjectAction,
-    deleteDialog,
-    renameAction,
-    requestDelete,
-  } = useProjectManagementActions({
-    apiUrl,
-    projectActions,
-    projects,
-  });
+  const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
+    useProjectManagementActions({
+      apiUrl,
+      projectActions,
+      projects,
+    });
   const requiresProject = !loading && projects.length === 0;
 
   const createAndSelectProject = useCallback(
     (name: string) =>
       projectActions.createProject(name, {
-        preserveNoThreadDraft: !threadId && Boolean(activeProjectId),
+        preservePendingNewThreadSubmission:
+          !threadId && Boolean(activeProjectId),
         select: true,
       }),
     [activeProjectId, projectActions, threadId],

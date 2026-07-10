@@ -1,45 +1,54 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useThreadMessages } from "@/hooks/use-server-state";
 import {
+  createProjectChatThreadForApi,
+  type ChatEditSelectionMutation,
   editChatMessage,
+  PRESERVE_CHAT_EDIT_SELECTION,
   rerunChatMessage,
   streamChatRun,
 } from "@/lib/chat-api";
-import type { FirstThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
+import {
+  cloneThreadWorkspacePayload,
+  type NewThreadWorkspaceHandoff,
+  type ThreadWorkspacePayload,
+} from "@/lib/thread-workspace-state";
 import type { ChatRunContext } from "@/lib/chat-scope";
-import type { ChatPdfContextSnapshot } from "@/lib/chat-pdf-context-delta";
-import type { Message } from "@/lib/chat-types";
+import type { ChatThread, Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
-import { createSubmitAnchorPlan } from "@/sections/chat/run/chat-submit-anchor";
+import { queryKeys } from "@/lib/query-keys";
+import {
+  invalidateProjectThreads,
+  upsertProjectThread,
+} from "@/lib/thread-list-cache";
 import {
   runChatStream,
   toError,
+  type ChatStreamRecovery,
+  type ChatStreamProjection,
   type ChatStreamRequest,
 } from "@/sections/chat/run/chat-stream-runner";
 import {
   sameChatRunScope,
-  type ChatRunAdmission,
-  type ChatRunStreamOwnership,
+  type ChatRunHandle,
   type ChatRunScope,
   type ThreadChatRunScope,
-} from "@/sections/chat/run/chat-run-lifecycle";
+} from "@/sections/chat/run/chat-run-transport";
 import { useChatRunRegistry } from "@/sections/chat/run/active-chat-run";
-import { useChatAnchorActions } from "@/sections/chat/run/chat-anchor-actions";
-import { useFirstThreadSubmit } from "@/sections/chat/run/first-thread-submit";
 import {
   patchThreadMessages,
   setThreadMessages,
 } from "@/sections/chat/messages/chat-message-cache";
 import {
-  appendOrReplaceHumanMessage,
-  planEditMessages,
-  planRerunMessages,
+  appendSubmittedHumanMessage,
+  contentToString,
   prepareSubmittedHumanMessage,
+  type SubmittedHumanMessage,
 } from "@/sections/chat/messages/chat-message-transforms";
 
 export type ChatActions = {
@@ -47,27 +56,139 @@ export type ChatActions = {
     humanMessageId: string,
     message: string,
     context: ChatRunContext,
+    options?: { selectionMutation?: ChatEditSelectionMutation },
   ) => void;
   error: Error | null;
+  canStop: boolean;
+  isBusy: boolean;
   isLoading: boolean;
   messages: Message[];
   rerun: (assistantMessageId: string, context: ChatRunContext) => void;
-  resetNoThreadDraft: () => void;
-  startNewChat: () => void;
+  resetPendingNewThreadSubmission: () => void;
   stop: () => void;
-  submit: (humanMessage: Message, context: ChatRunContext) => void;
+  submit: (humanMessage: Message, context: ChatRunContext) => boolean;
 };
 
 export type UseChatActionsOptions = {
   apiUrl: string;
-  captureWorkspaceHandoff?: () => FirstThreadWorkspaceHandoff | null;
+  captureWorkspaceHandoff?: () => NewThreadWorkspaceHandoff | null;
   onRestoreSubmittedText?: (text: string) => void;
   projectId: string;
-  requestThreadNavigation: (threadId: string | null) => void;
+  requestThreadNavigation: (threadId: string) => void;
   threadId: string | null;
 };
 
 const EMPTY_MESSAGES: Message[] = [];
+
+type NoThreadChatRunScope = ChatRunScope & { threadId: null };
+
+type PendingNewThreadSubmission = Readonly<{
+  scope: NoThreadChatRunScope;
+}>;
+
+type ScopedChatActionError = Readonly<{
+  error: Error;
+  scope: ChatRunScope;
+}>;
+
+function assistantFollowsHuman(
+  messages: Message[],
+  humanMessageId: string,
+): boolean {
+  const humanIndex = messages.findIndex(
+    (message) => message.id === humanMessageId && message.role === "user",
+  );
+  return humanIndex >= 0 && messages[humanIndex + 1]?.role === "assistant";
+}
+
+function messageTailFingerprint(
+  messages: Message[],
+  messageId: string,
+): string | null {
+  const index = messages.findIndex((message) => message.id === messageId);
+  if (index < 0) {
+    return null;
+  }
+  return JSON.stringify(
+    messages.slice(index).map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: contentToString(message),
+    })),
+  );
+}
+
+function workspaceStateForCreate({
+  apiUrl,
+  handoff,
+  projectId,
+}: {
+  apiUrl: string;
+  handoff: NewThreadWorkspaceHandoff | null;
+  projectId: string;
+}): ThreadWorkspacePayload | null {
+  if (
+    !handoff?.payload ||
+    handoff.scope.apiUrl !== apiUrl ||
+    handoff.scope.projectId !== projectId ||
+    handoff.scope.threadId !== null
+  ) {
+    return null;
+  }
+  return cloneThreadWorkspacePayload(handoff.payload);
+}
+
+function seedCreatedThreadCaches({
+  apiUrl,
+  projectId,
+  queryClient,
+  thread,
+}: {
+  apiUrl: string;
+  projectId: string;
+  queryClient: QueryClient;
+  thread: ChatThread;
+}): void {
+  queryClient.setQueryData<ChatThread>(
+    queryKeys.chatThread(apiUrl, thread.id),
+    thread,
+  );
+  upsertProjectThread(queryClient, { apiUrl, projectId }, thread);
+  setThreadMessages(queryClient, apiUrl, thread.id, []);
+}
+
+function refreshCreatedThreadList({
+  apiUrl,
+  projectId,
+  queryClient,
+}: {
+  apiUrl: string;
+  projectId: string;
+  queryClient: QueryClient;
+}): void {
+  void invalidateProjectThreads(queryClient, { apiUrl, projectId }).catch(
+    (error) => {
+      logApiError("Failed to refresh threads", error);
+    },
+  );
+}
+
+function refreshSubmittedAnchor(
+  queryClient: QueryClient,
+  apiUrl: string,
+  documentId: string | null,
+): void {
+  if (!documentId) {
+    return;
+  }
+  void queryClient
+    .invalidateQueries({
+      queryKey: queryKeys.documentChatAnchors(apiUrl, documentId),
+    })
+    .catch((error) => {
+      logApiError("Failed to refresh chat anchors", error);
+    });
+}
 
 export function useChatActions({
   apiUrl,
@@ -83,156 +204,104 @@ export function useChatActions({
   );
   const routeScopeRef = useLatestRef(routeScope);
   const queryClient = useQueryClient();
-  const lastSentPdfContextByThread = useRef<
-    Map<string, ChatPdfContextSnapshot>
-  >(new Map());
   const {
-    abortRun,
-    admitThreadRun,
-    createRunResultOwnership,
-    createRunStreamOwnership,
-    failRun,
-    finishRun,
-    visibleRunForScope,
+    isThreadRunActive,
+    settleThreadRun,
+    stopThreadRun,
+    tryStartThreadRun,
   } = useChatRunRegistry();
-  const { createAnchorForSubmittedMessage } = useChatAnchorActions();
+  const pendingNewThreadSubmissionRef =
+    useRef<PendingNewThreadSubmission | null>(null);
+  const [pendingNewThreadSubmission, setPendingNewThreadSubmission] =
+    useState<PendingNewThreadSubmission | null>(null);
+  const [scopedActionError, setScopedActionError] =
+    useState<ScopedChatActionError | null>(null);
 
-  const requestThreadNavigationSafely = useCallback(
-    (nextThreadId: string | null) => {
-      try {
-        requestThreadNavigation(nextThreadId);
-      } catch {
-        // Navigation cancellation should not surface as a chat failure.
+  const clearPendingNewThreadSubmission = useCallback(
+    (pending: PendingNewThreadSubmission) => {
+      if (pendingNewThreadSubmissionRef.current !== pending) {
+        return false;
       }
+      pendingNewThreadSubmissionRef.current = null;
+      setPendingNewThreadSubmission((current) =>
+        current === pending ? null : current,
+      );
+      return true;
     },
-    [requestThreadNavigation],
+    [],
   );
 
-  const runStream = useCallback(
+  const resetPendingNewThreadSubmission = useCallback(() => {
+    const pending = pendingNewThreadSubmissionRef.current;
+    if (pending) {
+      clearPendingNewThreadSubmission(pending);
+    }
+    setScopedActionError(null);
+  }, [clearPendingNewThreadSubmission]);
+
+  const runAndSettleStream = useCallback(
     async (options: {
       context: ChatRunContext;
-      ownership: ChatRunStreamOwnership;
+      handle: ChatRunHandle;
+      projection: ChatStreamProjection;
+      recovery?: ChatStreamRecovery;
       request: ChatStreamRequest;
-      rollbackMessages?: Message[];
     }) => {
-      const { context, ownership, request, rollbackMessages } = options;
-      if (!ownership.canApplyResult()) {
-        return null;
-      }
+      const { context, handle, projection, recovery, request } = options;
+      let streamError: Error | null = null;
 
       try {
         await runChatStream({
           context,
-          ownership,
-          pdfContextSnapshots: lastSentPdfContextByThread.current,
+          handle,
+          projection,
           queryClient,
+          recovery,
           request,
-          rollbackMessages,
         });
-        return null;
       } catch (error) {
-        if (!ownership.canApplyResult()) {
-          return null;
-        }
-        const nextError = toError(error);
-        logApiError("Chat request failed", error);
-        return nextError;
+        streamError = toError(error);
+      }
+
+      if (!settleThreadRun(handle) || !streamError) {
+        return;
+      }
+
+      logApiError("Chat request failed", streamError);
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.threadMessages(
+          handle.scope.apiUrl,
+          handle.scope.threadId,
+        ),
+        refetchType: "none",
+      });
+      if (sameChatRunScope(handle.scope, routeScopeRef.current)) {
+        setScopedActionError({ error: streamError, scope: handle.scope });
       }
     },
-    [queryClient],
+    [queryClient, routeScopeRef, settleThreadRun],
   );
 
-  const runVisibleStream = useCallback(
-    async (options: {
-      admission: ChatRunAdmission;
-      context: ChatRunContext;
-      ownership: ChatRunStreamOwnership;
-      request: ChatStreamRequest;
-      rollbackMessages?: Message[];
-    }) => {
-      const streamError = await runStream(options);
-      if (!options.ownership.canApplyResult()) {
-        return streamError;
-      }
-      if (streamError === null) {
-        finishRun(options.admission);
-      } else {
-        failRun(options.admission, streamError);
-      }
-      return streamError;
-    },
-    [failRun, finishRun, runStream],
-  );
-
-  const firstThreadSubmit = useFirstThreadSubmit({
-    admitThreadRun,
-    apiUrl,
-    captureWorkspaceHandoff,
-    createAnchorForSubmittedMessage,
-    createRunResultOwnership,
-    createRunStreamOwnership,
-    failRun,
-    finishRun,
-    onRestoreSubmittedText,
-    projectId,
-    queryClient,
-    requestThreadNavigation: requestThreadNavigationSafely,
-    runStream,
-    visibleScope: routeScope,
-    visibleScopeRef: routeScopeRef,
-  });
-  const {
-    cleanupFirstThreadScope,
-    detachVisibleFirstThreadSurface,
-    stopFirstThreadAttempt,
-    submitFirstThread,
-    visibleDurableFirstThreadDisplayAttachment,
-    visibleFirstThreadDraft,
-  } = firstThreadSubmit;
-  const displayThreadId =
-    threadId ?? visibleDurableFirstThreadDisplayAttachment?.threadId ?? null;
-  const displayScope = useMemo<ChatRunScope>(
-    () => ({ apiUrl, projectId, threadId: displayThreadId }),
-    [apiUrl, displayThreadId, projectId],
-  );
   const shouldFetchMessagesForRoute = Boolean(threadId);
-  const messagesQuery = useThreadMessages(apiUrl, displayThreadId ?? "", {
+  const messagesQuery = useThreadMessages(apiUrl, threadId ?? "", {
     enabled: shouldFetchMessagesForRoute,
   });
-  const visibleRun = useMemo(
-    () => visibleRunForScope(displayScope),
-    [displayScope, visibleRunForScope],
-  );
+  const messages = messagesQuery.data ?? EMPTY_MESSAGES;
 
-  const messages = useMemo(() => {
-    if (displayThreadId) {
-      return messagesQuery.data ?? EMPTY_MESSAGES;
-    }
-    return visibleFirstThreadDraft?.messages ?? EMPTY_MESSAGES;
-  }, [displayThreadId, messagesQuery.data, visibleFirstThreadDraft]);
-
+  const visibleActionError =
+    scopedActionError && sameChatRunScope(scopedActionError.scope, routeScope)
+      ? scopedActionError.error
+      : null;
   const error =
-    visibleRun?.error ??
-    (displayThreadId ? null : (visibleFirstThreadDraft?.error ?? null)) ??
+    visibleActionError ??
     (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
-  const isLoading =
-    (visibleRun !== null && visibleRun.lifecycle === "streaming") ||
-    (!displayThreadId && (visibleFirstThreadDraft?.isLoading ?? false));
-
-  const resetNoThreadDraft = useCallback(() => {
-    detachVisibleFirstThreadSurface();
-  }, [detachVisibleFirstThreadSurface]);
-
-  const startNewChat = useCallback(() => {
-    resetNoThreadDraft();
-    if (threadId) {
-      requestThreadNavigationSafely(null);
-    }
-  }, [requestThreadNavigationSafely, resetNoThreadDraft, threadId]);
+  const isLoading = Boolean(threadId && isThreadRunActive(threadId));
+  const isBusy = isLoading || pendingNewThreadSubmission !== null;
+  const canStop = isLoading;
 
   useEffect(() => {
     const cleanupScope = routeScope;
-    const pdfContextSnapshots = lastSentPdfContextByThread.current;
 
     return () => {
       const currentScope = routeScopeRef.current;
@@ -240,158 +309,261 @@ export function useChatActions({
         return;
       }
 
-      if (
-        cleanupScope.apiUrl !== currentScope.apiUrl ||
-        cleanupScope.projectId !== currentScope.projectId
-      ) {
-        pdfContextSnapshots.clear();
-      }
-
-      cleanupFirstThreadScope({ cleanupScope });
-    };
-  }, [cleanupFirstThreadScope, routeScope, routeScopeRef]);
-
-  const stop = useCallback(() => {
-    if (
-      !displayThreadId &&
-      visibleFirstThreadDraft &&
-      stopFirstThreadAttempt()
-    ) {
-      return;
-    }
-
-    if (visibleRun) {
-      abortRun(visibleRun.runId, { userStop: true });
-      return;
-    }
-
-    stopFirstThreadAttempt();
-  }, [
-    abortRun,
-    displayThreadId,
-    stopFirstThreadAttempt,
-    visibleFirstThreadDraft,
-    visibleRun,
-  ]);
-
-  const submit = useCallback(
-    (humanMessage: Message, context: ChatRunContext) => {
-      const submitPlan = prepareSubmittedHumanMessage(humanMessage);
-      if (!submitPlan) {
-        return;
-      }
-      if (!projectId) {
-        throw new Error("Cannot submit chat run: active project is required.");
-      }
-
-      const submitAnchor = createSubmitAnchorPlan(
-        submitPlan.humanMessage,
-        context,
+      setScopedActionError((currentError) =>
+        currentError && sameChatRunScope(currentError.scope, cleanupScope)
+          ? null
+          : currentError,
       );
 
-      const concreteThreadId = displayThreadId;
-      if (concreteThreadId) {
-        if (visibleRun?.blocksSameThreadSubmit && isLoading) {
-          return;
-        }
-        const runScope: ThreadChatRunScope = {
-          apiUrl,
-          projectId,
-          threadId: concreteThreadId,
-        };
-        const admission = admitThreadRun(runScope, {
-          humanMessageId: submitPlan.humanMessage.id,
-          onUserStop: () => {
-            onRestoreSubmittedText?.(submitPlan.trimmedMessage);
-          },
-        });
-        const streamOwnership = createRunStreamOwnership(admission);
-        const anchorOwnership = createRunResultOwnership(admission);
-        patchThreadMessages(
-          queryClient,
-          apiUrl,
-          concreteThreadId,
-          (currentMessages) =>
-            appendOrReplaceHumanMessage(
-              currentMessages,
-              submitPlan.humanMessage,
+      const pending = pendingNewThreadSubmissionRef.current;
+      if (pending && sameChatRunScope(pending.scope, cleanupScope)) {
+        clearPendingNewThreadSubmission(pending);
+      }
+    };
+  }, [clearPendingNewThreadSubmission, routeScope, routeScopeRef]);
+
+  useEffect(() => {
+    if (!threadId) {
+      return;
+    }
+    const pending = pendingNewThreadSubmissionRef.current;
+    if (pending) {
+      clearPendingNewThreadSubmission(pending);
+    }
+  }, [clearPendingNewThreadSubmission, threadId]);
+
+  const stop = useCallback(() => {
+    if (threadId) {
+      stopThreadRun(threadId);
+    }
+  }, [stopThreadRun, threadId]);
+
+  const submitHumanToThread = useCallback(
+    (
+      concreteThreadId: string,
+      submitPlan: SubmittedHumanMessage,
+      context: ChatRunContext,
+    ) => {
+      const runScope: ThreadChatRunScope = {
+        apiUrl,
+        projectId,
+        threadId: concreteThreadId,
+      };
+      const handle = tryStartThreadRun(runScope, {
+        onUserStop: () => {
+          onRestoreSubmittedText?.(submitPlan.trimmedMessage);
+        },
+      });
+      if (!handle) {
+        return false;
+      }
+      setScopedActionError(null);
+      patchThreadMessages(
+        queryClient,
+        apiUrl,
+        concreteThreadId,
+        (currentMessages) =>
+          appendSubmittedHumanMessage(currentMessages, submitPlan.humanMessage),
+      );
+      void runAndSettleStream({
+        context,
+        handle,
+        projection: "live",
+        recovery: {
+          isCompleted: (canonicalMessages) =>
+            assistantFollowsHuman(
+              canonicalMessages,
+              submitPlan.humanMessage.id,
             ),
-        );
-        if (
-          submitAnchor &&
-          anchorOwnership.canApplyResult() &&
-          !streamOwnership.signal.aborted
-        ) {
-          createAnchorForSubmittedMessage({
-            ownership: anchorOwnership,
-            submitAnchor,
-          });
-        }
-        void runVisibleStream({
-          admission,
-          context,
-          ownership: streamOwnership,
-          request: (nextContext, signal) =>
-            streamChatRun(
+          retryRequest: (nextContext, signal, canonicalMessages) => {
+            const humanWasPersisted = canonicalMessages.some(
+              (message) =>
+                message.id === submitPlan.humanMessage.id &&
+                message.role === "user",
+            );
+            return humanWasPersisted
+              ? editChatMessage(
+                  apiUrl,
+                  concreteThreadId,
+                  submitPlan.humanMessage.id,
+                  submitPlan.trimmedMessage,
+                  nextContext,
+                  signal,
+                )
+              : streamChatRun(
+                  apiUrl,
+                  concreteThreadId,
+                  submitPlan.trimmedMessage,
+                  nextContext,
+                  submitPlan.humanMessage.id,
+                  signal,
+                );
+          },
+        },
+        request: async (nextContext, signal) => {
+          try {
+            return await streamChatRun(
               apiUrl,
               concreteThreadId,
               submitPlan.trimmedMessage,
               nextContext,
               submitPlan.humanMessage.id,
               signal,
-            ),
-        });
-        return;
-      }
-
-      submitFirstThread({
-        context,
-        submitAnchor,
-        submitPlan,
+            );
+          } finally {
+            refreshSubmittedAnchor(
+              queryClient,
+              apiUrl,
+              context.selection?.document_id ?? null,
+            );
+          }
+        },
       });
+      return true;
     },
     [
       apiUrl,
-      createRunResultOwnership,
-      createRunStreamOwnership,
-      createAnchorForSubmittedMessage,
-      displayThreadId,
-      isLoading,
       onRestoreSubmittedText,
       projectId,
       queryClient,
-      runVisibleStream,
-      admitThreadRun,
-      submitFirstThread,
-      visibleRun,
+      runAndSettleStream,
+      tryStartThreadRun,
+    ],
+  );
+
+  const submit = useCallback(
+    (humanMessage: Message, context: ChatRunContext) => {
+      const submitPlan = prepareSubmittedHumanMessage(humanMessage);
+      if (!submitPlan) {
+        return false;
+      }
+      if (!projectId) {
+        throw new Error("Cannot submit chat run: active project is required.");
+      }
+
+      if (threadId) {
+        return submitHumanToThread(threadId, submitPlan, context);
+      }
+
+      if (pendingNewThreadSubmissionRef.current) {
+        return false;
+      }
+
+      const noThreadScope: NoThreadChatRunScope = {
+        apiUrl,
+        projectId,
+        threadId: null,
+      };
+      const pending: PendingNewThreadSubmission = { scope: noThreadScope };
+      pendingNewThreadSubmissionRef.current = pending;
+      setPendingNewThreadSubmission(pending);
+      setScopedActionError(null);
+
+      const workspaceState = workspaceStateForCreate({
+        apiUrl,
+        handoff: captureWorkspaceHandoff?.() ?? null,
+        projectId,
+      });
+
+      void (async () => {
+        let createdThread: ChatThread;
+        try {
+          createdThread = await createProjectChatThreadForApi(
+            apiUrl,
+            projectId,
+            {
+              title: submitPlan.trimmedMessage,
+              ...(workspaceState ? { workspaceState } : {}),
+            },
+          );
+        } catch (createError) {
+          if (
+            pendingNewThreadSubmissionRef.current !== pending ||
+            !sameChatRunScope(noThreadScope, routeScopeRef.current)
+          ) {
+            return;
+          }
+          clearPendingNewThreadSubmission(pending);
+          const nextError = toError(createError);
+          logApiError("Chat request failed", createError);
+          setScopedActionError({ error: nextError, scope: noThreadScope });
+          onRestoreSubmittedText?.(submitPlan.trimmedMessage);
+          return;
+        }
+
+        const canContinue =
+          pendingNewThreadSubmissionRef.current === pending &&
+          sameChatRunScope(noThreadScope, routeScopeRef.current);
+        if (!canContinue) {
+          refreshCreatedThreadList({ apiUrl, projectId, queryClient });
+          return;
+        }
+
+        seedCreatedThreadCaches({
+          apiUrl,
+          projectId,
+          queryClient,
+          thread: createdThread,
+        });
+        refreshCreatedThreadList({ apiUrl, projectId, queryClient });
+        requestThreadNavigation(createdThread.id);
+        if (!submitHumanToThread(createdThread.id, submitPlan, context)) {
+          logApiError(
+            "Failed to start the new thread chat response",
+            new Error(
+              `Created thread ${createdThread.id} unexpectedly already has an active run.`,
+            ),
+          );
+        }
+      })();
+      return true;
+    },
+    [
+      apiUrl,
+      captureWorkspaceHandoff,
+      clearPendingNewThreadSubmission,
+      onRestoreSubmittedText,
+      projectId,
+      queryClient,
+      requestThreadNavigation,
+      routeScopeRef,
+      submitHumanToThread,
+      threadId,
     ],
   );
 
   const rerun = useCallback(
     (assistantMessageId: string, context: ChatRunContext) => {
-      const concreteThreadId = displayThreadId;
-      if (!concreteThreadId || isLoading) return;
+      const concreteThreadId = threadId;
+      if (!concreteThreadId) return;
 
       const runScope: ThreadChatRunScope = {
         apiUrl,
         projectId,
         threadId: concreteThreadId,
       };
-      const rerunPlan = planRerunMessages(messages, assistantMessageId);
-      const admission = admitThreadRun(runScope, {
-        assistantMessageId,
-      });
-      const ownership = createRunStreamOwnership(admission);
-      setThreadMessages(
-        queryClient,
-        apiUrl,
-        concreteThreadId,
-        rerunPlan.nextMessages,
-      );
-      void runVisibleStream({
-        admission,
+      const handle = tryStartThreadRun(runScope);
+      if (!handle) return;
+      const baselineTail = messageTailFingerprint(messages, assistantMessageId);
+      setScopedActionError(null);
+      void runAndSettleStream({
         context,
-        ownership,
+        handle,
+        projection: "canonical-after-completion",
+        recovery: {
+          isCompleted: (canonicalMessages) =>
+            baselineTail !== null &&
+            messageTailFingerprint(canonicalMessages, assistantMessageId) ===
+              null,
+          retryRequest: (nextContext, signal) =>
+            rerunChatMessage(
+              apiUrl,
+              concreteThreadId,
+              assistantMessageId,
+              nextContext,
+              signal,
+            ),
+        },
         request: (nextContext, signal) =>
           rerunChatMessage(
             apiUrl,
@@ -400,92 +572,130 @@ export function useChatActions({
             nextContext,
             signal,
           ),
-        rollbackMessages: rerunPlan.rollbackMessages,
       });
     },
     [
       apiUrl,
-      createRunStreamOwnership,
-      displayThreadId,
-      isLoading,
       messages,
       projectId,
-      queryClient,
-      runVisibleStream,
-      admitThreadRun,
+      runAndSettleStream,
+      threadId,
+      tryStartThreadRun,
     ],
   );
 
   const edit = useCallback(
-    (humanMessageId: string, message: string, context: ChatRunContext) => {
-      const concreteThreadId = displayThreadId;
-      if (!concreteThreadId || isLoading) return;
-      const editPlan = planEditMessages(messages, humanMessageId, message);
-      if (!editPlan) return;
+    (
+      humanMessageId: string,
+      message: string,
+      context: ChatRunContext,
+      options: { selectionMutation?: ChatEditSelectionMutation } = {},
+    ) => {
+      const concreteThreadId = threadId;
+      if (!concreteThreadId) return;
+      const selectionMutation =
+        options.selectionMutation ?? PRESERVE_CHAT_EDIT_SELECTION;
+      const trimmedMessage = message.trim();
+      if (!trimmedMessage) {
+        return;
+      }
+      const savedSelectionDocumentId =
+        messages.find(
+          (candidate) =>
+            candidate.id === humanMessageId && candidate.role === "user",
+        )?.metadata?.selection?.document_id ?? null;
       const runScope: ThreadChatRunScope = {
         apiUrl,
         projectId,
         threadId: concreteThreadId,
       };
-      const admission = admitThreadRun(runScope, {
-        humanMessageId,
-      });
-      const ownership = createRunStreamOwnership(admission);
-      setThreadMessages(
-        queryClient,
-        apiUrl,
-        concreteThreadId,
-        editPlan.nextMessages,
-      );
-      void runVisibleStream({
-        admission,
+      const handle = tryStartThreadRun(runScope);
+      if (!handle) return;
+      const baselineTail = messageTailFingerprint(messages, humanMessageId);
+      setScopedActionError(null);
+      void runAndSettleStream({
         context,
-        ownership,
+        handle,
+        projection: "canonical-after-completion",
+        recovery: {
+          isCompleted: (canonicalMessages) =>
+            baselineTail !== null &&
+            messageTailFingerprint(canonicalMessages, humanMessageId) !==
+              baselineTail &&
+            canonicalMessages.some(
+              (message) =>
+                message.id === humanMessageId &&
+                message.role === "user" &&
+                contentToString(message) === trimmedMessage,
+            ) &&
+            assistantFollowsHuman(canonicalMessages, humanMessageId),
+          retryRequest: (nextContext, signal) =>
+            editChatMessage(
+              apiUrl,
+              concreteThreadId,
+              humanMessageId,
+              trimmedMessage,
+              nextContext,
+              signal,
+              selectionMutation,
+            ),
+        },
         request: (nextContext, signal) =>
           editChatMessage(
             apiUrl,
             concreteThreadId,
             humanMessageId,
-            editPlan.trimmedMessage,
+            trimmedMessage,
             nextContext,
             signal,
+            selectionMutation,
           ),
-        rollbackMessages: editPlan.rollbackMessages,
+      }).finally(() => {
+        const replacementSelectionDocumentId =
+          selectionMutation.kind === "replace"
+            ? selectionMutation.selection.document_id
+            : null;
+        for (const documentId of new Set([
+          savedSelectionDocumentId,
+          replacementSelectionDocumentId,
+        ])) {
+          refreshSubmittedAnchor(queryClient, apiUrl, documentId);
+        }
       });
     },
     [
       apiUrl,
-      createRunStreamOwnership,
-      displayThreadId,
-      isLoading,
       messages,
       projectId,
       queryClient,
-      runVisibleStream,
-      admitThreadRun,
+      runAndSettleStream,
+      threadId,
+      tryStartThreadRun,
     ],
   );
 
   return useMemo(
     () => ({
+      canStop,
       edit,
       error,
+      isBusy,
       isLoading,
       messages,
       rerun,
-      resetNoThreadDraft,
-      startNewChat,
+      resetPendingNewThreadSubmission,
       stop,
       submit,
     }),
     [
+      canStop,
       edit,
       error,
+      isBusy,
       isLoading,
       messages,
       rerun,
-      resetNoThreadDraft,
-      startNewChat,
+      resetPendingNewThreadSubmission,
       stop,
       submit,
     ],

@@ -8,9 +8,10 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 
 interface ChatComposerProps {
+  canStop: boolean;
   hideToolCalls: boolean;
   input: string;
-  isLoading: boolean;
+  isBusy: boolean;
   showReasoning: boolean;
   textareaRef?: Ref<HTMLTextAreaElement>;
   onCancel: () => void;
@@ -58,10 +59,7 @@ export function ChatComposer(props: ChatComposerProps) {
               checked={props.hideToolCalls}
               onCheckedChange={props.onHideToolCallsChange}
             />
-            <Label
-              htmlFor={hideToolCallsId}
-              className="text-sm text-slate-600"
-            >
+            <Label htmlFor={hideToolCallsId} className="text-sm text-slate-600">
               Hide Steps
             </Label>
           </div>
@@ -71,15 +69,12 @@ export function ChatComposer(props: ChatComposerProps) {
               checked={props.showReasoning}
               onCheckedChange={props.onShowReasoningChange}
             />
-            <Label
-              htmlFor={showReasoningId}
-              className="text-sm text-slate-600"
-            >
+            <Label htmlFor={showReasoningId} className="text-sm text-slate-600">
               Show Reasoning
             </Label>
           </div>
 
-          {props.isLoading ? (
+          {props.canStop ? (
             <Button type="button" onClick={props.onCancel}>
               <LoaderCircle className="h-4 w-4 animate-spin" />
               Cancel
@@ -88,9 +83,12 @@ export function ChatComposer(props: ChatComposerProps) {
             <Button
               form={formId}
               type="submit"
-              disabled={props.isLoading || !props.input.trim()}
+              disabled={props.isBusy || !props.input.trim()}
             >
-              Send
+              {props.isBusy ? (
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+              ) : null}
+              {props.isBusy ? "Creating…" : "Send"}
             </Button>
           )}
         </div>

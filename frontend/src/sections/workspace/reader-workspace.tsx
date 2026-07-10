@@ -19,9 +19,9 @@ import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { cn } from "@/lib/utils";
 import { useOptionalPdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import {
-  createFirstThreadWorkspaceHandoff,
+  createNewThreadWorkspaceHandoff,
   createThreadWorkspacePayloadFromViewerState,
-  type FirstThreadWorkspaceHandoff,
+  type NewThreadWorkspaceHandoff,
 } from "@/lib/thread-workspace-state";
 import { useWorkspaceNavigationChatBoundary } from "@/sections/workspace/workspace-navigation-chat-boundary";
 
@@ -49,23 +49,20 @@ function PdfViewerCenterLoading() {
   );
 }
 
-type CaptureWorkspaceHandoff = () => FirstThreadWorkspaceHandoff | null;
+type CaptureWorkspaceHandoff = () => NewThreadWorkspaceHandoff | null;
 
 export function ReaderWorkspace() {
   return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
 }
 
-export function ReaderWorkspaceContent({
-  center,
-}: {
-  center: ReactNode;
-}) {
+export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const captureWorkspaceHandoffRef = useRef<CaptureWorkspaceHandoff | null>(
     null,
   );
-  const { noThreadDraftResetToken } = useWorkspaceNavigationChatBoundary();
+  const { pendingNewThreadSubmissionResetToken } =
+    useWorkspaceNavigationChatBoundary();
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -105,7 +102,9 @@ export function ReaderWorkspaceContent({
           chat={
             <ChatPanel
               captureWorkspaceHandoff={captureWorkspaceHandoff}
-              noThreadDraftResetToken={noThreadDraftResetToken}
+              pendingNewThreadSubmissionResetToken={
+                pendingNewThreadSubmissionResetToken
+              }
             />
           }
           leftPanelCollapsed={leftPanelCollapsed}
@@ -156,7 +155,7 @@ function WorkspaceChatCaptureBridge({
     }
 
     captureWorkspaceHandoffRef.current = () =>
-      createFirstThreadWorkspaceHandoff({
+      createNewThreadWorkspaceHandoff({
         scope: {
           apiUrl,
           projectId: activeProjectId,
