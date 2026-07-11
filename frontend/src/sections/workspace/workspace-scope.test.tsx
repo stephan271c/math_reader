@@ -749,6 +749,103 @@ test("cached selected-thread data waits for authoritative fetch before route nor
   });
 });
 
+test("switching selected-thread keys prevents a late prior result from becoming current", async (t) => {
+  const queryClient = createQueryClient(initialData());
+  const snapshots: ScopeSnapshot[] = [];
+  const selectProjectThread: {
+    current: ((projectId: string, threadId: string) => Promise<void>) | null;
+  } = { current: null };
+  let threadASignal: AbortSignal | null = null;
+  let resolveThreadA: (response: Response) => void = () => undefined;
+  const threadAFetch = new Promise<Response>((resolve) => {
+    resolveThreadA = resolve;
+  });
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-a"
+    ) {
+      threadASignal = request.signal;
+      return threadAFetch;
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-b"
+    ) {
+      return Response.json(threadFixture("thread-b", "project-1"));
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(restoreFetch);
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+          threadId: "thread-a",
+        }).toString(),
+        queryClient,
+      },
+      createElement(
+        Fragment,
+        null,
+        createElement(ScopeProbe, {
+          onSnapshot: (snapshot) => snapshots.push(snapshot),
+        }),
+        createElement(NavigationCommandProbe, {
+          onSelectProjectThread: (nextSelectProjectThread) => {
+            selectProjectThread.current = nextSelectProjectThread;
+          },
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => {
+    assert.ok(threadASignal);
+    assert.ok(selectProjectThread.current);
+    assert.equal(snapshots.at(-1)?.threadId, "thread-a");
+    assert.equal(snapshots.at(-1)?.selectedThreadAuthoritative, false);
+  });
+
+  const runSelectProjectThread = selectProjectThread.current;
+  assert.ok(runSelectProjectThread);
+  await act(async () => {
+    await runSelectProjectThread("project-1", "thread-b");
+  });
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.equal(snapshot?.threadId, "thread-b");
+    assert.equal(snapshot?.selectedThreadId, "thread-b");
+    assert.equal(snapshot?.selectedThreadAuthoritative, true);
+    assert.equal(snapshot?.selectedThreadWorkspaceLoaded, true);
+    assert.equal(threadASignal?.aborted, true);
+  });
+
+  const threadBSettledIndex = snapshots.length - 1;
+  resolveThreadA(Response.json(threadFixture("thread-a", "project-2")));
+
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const snapshotsAfterThreadB = snapshots.slice(threadBSettledIndex);
+  assert.equal(snapshots.at(-1)?.threadId, "thread-b");
+  assert.equal(snapshots.at(-1)?.selectedThreadId, "thread-b");
+  assert.equal(
+    snapshotsAfterThreadB.some(
+      (snapshot) => snapshot.selectedThreadId === "thread-a",
+    ),
+    false,
+  );
+});
+
 test("cached cross-project selected-thread data does not normalize route after server error", async (t) => {
   const cachedThread = threadFixture("thread-cross", "project-2");
   const queryClient = createQueryClient(initialData());

@@ -1,16 +1,13 @@
 "use client";
 
-import {
-  createContext,
-  use,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, use, useMemo, type ReactNode } from "react";
 
 import { useActiveProject } from "@/hooks/use-active-project";
-import { useChatThread, useProjectDocuments } from "@/hooks/use-server-state";
+import {
+  isSelectedThreadQueryAuthoritative,
+  useChatThread,
+  useProjectDocuments,
+} from "@/hooks/use-server-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
@@ -26,11 +23,6 @@ export type WorkspaceScopeThreadWorkspace =
       loaded: false;
       workspaceState: null;
     };
-
-type SelectedThreadResolution =
-  | { key: string; status: "idle" | "pending" }
-  | { key: string; status: "success"; thread: ChatThread | null }
-  | { error: unknown; key: string; status: "error" };
 
 export interface WorkspaceScope {
   activeProject: ProjectRead | null;
@@ -59,10 +51,6 @@ const WorkspaceScopeContext = createContext<WorkspaceScope | undefined>(
   undefined,
 );
 
-function selectedThreadResolutionKey(apiUrl: string, threadId: string | null) {
-  return `${apiUrl}\u0000${threadId ?? ""}`;
-}
-
 export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
   const routeState = useWorkspaceRouteState();
   const {
@@ -75,23 +63,11 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
     projectsQuery,
     requestedProjectId,
   } = useActiveProject();
-  const {
-    documentIds,
-    hasDocumentIdsQuery,
-    threadId,
-  } = routeState;
+  const { documentIds, hasDocumentIdsQuery, threadId } = routeState;
   const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
-    enabled: false,
     retry: false,
     staleTime: 0,
   });
-  const { refetch: refetchSelectedThread } = selectedThreadQuery;
-  const selectedThreadKey = selectedThreadResolutionKey(apiUrl, threadId);
-  const [selectedThreadResolution, setSelectedThreadResolution] =
-    useState<SelectedThreadResolution>({
-      key: selectedThreadKey,
-      status: threadId ? "pending" : "idle",
-    });
   const projectDocumentsQuery = useProjectDocuments(apiUrl, activeProjectId);
   const projectDocuments = useMemo(
     () => projectDocumentsQuery.data ?? [],
@@ -104,88 +80,33 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
   const projectDocumentsReadyForWorkspaceSync =
     !activeProjectId || projectDocumentsQuery.isSuccess;
   const selectedThreadAuthoritative =
-    !threadId ||
-    (selectedThreadResolution.key === selectedThreadKey &&
-      selectedThreadResolution.status !== "pending");
+    !threadId || isSelectedThreadQueryAuthoritative(selectedThreadQuery);
+  const selectedThreadQuerySucceeded =
+    Boolean(threadId) &&
+    selectedThreadAuthoritative &&
+    selectedThreadQuery.isSuccess;
   const selectedThreadError =
     Boolean(threadId) &&
     selectedThreadAuthoritative &&
-    selectedThreadResolution.status === "error"
-      ? selectedThreadResolution.error
+    selectedThreadQuery.isError
+      ? selectedThreadQuery.error
       : null;
-  const selectedThreadResolutionSucceeded =
-    selectedThreadResolution.key === selectedThreadKey &&
-    selectedThreadResolution.status === "success";
-  const authoritativeSelectedThread = selectedThreadResolutionSucceeded
-    ? selectedThreadResolution.thread
-    : null;
-  const selectedThread = selectedThreadResolutionSucceeded
-    ? authoritativeSelectedThread
+  const selectedThread = selectedThreadQuerySucceeded
+    ? (selectedThreadQuery.data ?? null)
     : null;
   const selectedThreadWorkspace = useMemo<WorkspaceScopeThreadWorkspace>(() => {
     if (!threadId) {
       return { loaded: true, workspaceState: null };
     }
-    if (
-      selectedThreadResolutionSucceeded &&
-      authoritativeSelectedThread &&
-      authoritativeSelectedThread.project_id === activeProjectId
-    ) {
+    if (selectedThread && selectedThread.project_id === activeProjectId) {
       return {
         loaded: true,
-        workspaceState: authoritativeSelectedThread.workspaceState,
+        workspaceState: selectedThread.workspaceState,
       };
     }
     return { loaded: false, workspaceState: null };
-  }, [
-    activeProjectId,
-    authoritativeSelectedThread,
-    selectedThreadResolutionSucceeded,
-    threadId,
-  ]);
+  }, [activeProjectId, selectedThread, threadId]);
   const selectedThreadLoaded = selectedThreadWorkspace.loaded;
-
-  useEffect(() => {
-    if (!threadId) {
-      return;
-    }
-
-    let cancelled = false;
-
-    void refetchSelectedThread({ cancelRefetch: true })
-      .then((result) => {
-        if (cancelled) {
-          return;
-        }
-        setSelectedThreadResolution(
-          result.isError
-            ? {
-                error: result.error,
-                key: selectedThreadKey,
-                status: "error",
-              }
-            : {
-                key: selectedThreadKey,
-                status: "success",
-                thread: result.data ?? null,
-              },
-        );
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setSelectedThreadResolution({
-          error,
-          key: selectedThreadKey,
-          status: "error",
-        });
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [refetchSelectedThread, selectedThreadKey, threadId]);
 
   const value = useMemo<WorkspaceScope>(
     () => ({

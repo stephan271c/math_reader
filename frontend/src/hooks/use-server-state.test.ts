@@ -15,6 +15,7 @@ import type {
 import { queryKeys } from "@/lib/query-keys";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
 import {
+  isSelectedThreadQueryAuthoritative,
   useChatThread,
   useProjectThreads,
   useProjectThreadsInfinite,
@@ -78,6 +79,34 @@ function ChatThreadProbe({
   return null;
 }
 
+type ChatThreadQuerySnapshot = Pick<
+  ReturnType<typeof useChatThread>,
+  | "data"
+  | "fetchStatus"
+  | "isFetchedAfterMount"
+  | "isPlaceholderData"
+  | "status"
+>;
+
+function ChatThreadQueryProbe({
+  apiUrl,
+  onSnapshot,
+  threadId,
+}: {
+  apiUrl: string;
+  onSnapshot: (snapshot: ChatThreadQuerySnapshot) => void;
+  threadId: string;
+}) {
+  const query = useChatThread(apiUrl, threadId, {
+    retry: false,
+    staleTime: 0,
+  });
+  useEffect(() => {
+    onSnapshot(query);
+  }, [onSnapshot, query]);
+  return null;
+}
+
 type ProjectThreadsInfiniteSnapshot = ReturnType<
   typeof useProjectThreadsInfinite
 >;
@@ -116,6 +145,151 @@ function threadFixture(index: number): ChatThread {
     },
   };
 }
+
+test("selected-thread query authority requires a non-placeholder update after mount", () => {
+  assert.equal(
+    isSelectedThreadQueryAuthoritative({
+      isFetchedAfterMount: false,
+      isPlaceholderData: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isSelectedThreadQueryAuthoritative({
+      isFetchedAfterMount: true,
+      isPlaceholderData: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isSelectedThreadQueryAuthoritative({
+      isFetchedAfterMount: false,
+      isPlaceholderData: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isSelectedThreadQueryAuthoritative({
+      isFetchedAfterMount: true,
+      isPlaceholderData: false,
+    }),
+    true,
+  );
+});
+
+test("useChatThread treats list data as preview until the detail request succeeds", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createTestQueryClient();
+  const previewThread = { ...threadFixture(1), title: "List preview" };
+  const canonicalThread = { ...previewThread, title: "Canonical detail" };
+  const snapshots: ChatThreadQuerySnapshot[] = [];
+  let resolveFetch: (response: Response) => void = () => undefined;
+  const fetchResult = new Promise<Response>((resolve) => {
+    resolveFetch = resolve;
+  });
+
+  queryClient.setQueryData(
+    queryKeys.projectThreads("http://api.test", "project-1"),
+    [previewThread],
+  );
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    assert.equal(request.url, "http://api.test/api/v1/chat/threads/thread-1");
+    return fetchResult;
+  };
+
+  render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(ChatThreadQueryProbe, {
+        apiUrl: "http://api.test",
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+        threadId: "thread-1",
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.equal(snapshot?.data?.title, "List preview");
+    assert.equal(snapshot?.isPlaceholderData, true);
+    assert.equal(snapshot?.isFetchedAfterMount, false);
+    assert.equal(
+      snapshot && isSelectedThreadQueryAuthoritative(snapshot),
+      false,
+    );
+  });
+
+  resolveFetch(Response.json(canonicalThread));
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.equal(snapshot?.data?.title, "Canonical detail");
+    assert.equal(snapshot?.isPlaceholderData, false);
+    assert.equal(snapshot?.isFetchedAfterMount, true);
+    assert.equal(
+      snapshot && isSelectedThreadQueryAuthoritative(snapshot),
+      true,
+    );
+  });
+});
+
+test("useChatThread waits for an after-mount update when detail data is already cached", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createTestQueryClient();
+  const cachedThread = { ...threadFixture(2), title: "Cached detail" };
+  const refreshedThread = { ...cachedThread, title: "Refreshed detail" };
+  const snapshots: ChatThreadQuerySnapshot[] = [];
+  let resolveFetch: (response: Response) => void = () => undefined;
+  const fetchResult = new Promise<Response>((resolve) => {
+    resolveFetch = resolve;
+  });
+
+  queryClient.setQueryData(
+    queryKeys.chatThread("http://api.test", "thread-2"),
+    cachedThread,
+  );
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => fetchResult;
+
+  render(
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(ChatThreadQueryProbe, {
+        apiUrl: "http://api.test",
+        onSnapshot: (snapshot) => snapshots.push(snapshot),
+        threadId: "thread-2",
+      }),
+    ),
+  );
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.equal(snapshot?.data?.title, "Cached detail");
+    assert.equal(snapshot?.fetchStatus, "fetching");
+    assert.equal(snapshot?.isPlaceholderData, false);
+    assert.equal(snapshot?.isFetchedAfterMount, false);
+  });
+
+  resolveFetch(Response.json(refreshedThread));
+
+  await waitFor(() => {
+    const snapshot = snapshots.at(-1);
+    assert.equal(snapshot?.data?.title, "Refreshed detail");
+    assert.equal(snapshot?.isFetchedAfterMount, true);
+    assert.equal(
+      snapshot && isSelectedThreadQueryAuthoritative(snapshot),
+      true,
+    );
+  });
+});
 
 test("useProjectThreads is disabled without apiUrl or projectId", async (t) => {
   const originalFetch = globalThis.fetch;
@@ -336,12 +510,17 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
           apiUrl: "http://api.test",
           threadId: "thread-1",
         }),
+        createElement(ChatThreadProbe, {
+          apiUrl: "http://api.test",
+          onThread: () => undefined,
+          threadId: "thread-1",
+        }),
       ),
     ),
   );
 
   await waitFor(() => {
-    assert.equal(requestSignals.length, 2);
+    assert.equal(requestSignals.length, 3);
     assert.equal(
       requestSignals.every((signal) => signal.aborted),
       false,
@@ -477,8 +656,7 @@ async function assertProjectThreadsInfiniteProfile(
     );
     assert.equal(latestSnapshot.current?.hasMore, true);
     assert.deepEqual(
-      queryClient.getQueryData<ProjectThreadInfiniteData>(queryKey)
-        ?.pageParams,
+      queryClient.getQueryData<ProjectThreadInfiniteData>(queryKey)?.pageParams,
       [{ limit: initialLimit, offset: 0 }],
     );
     assert.deepEqual(
@@ -506,8 +684,7 @@ async function assertProjectThreadsInfiniteProfile(
     );
     assert.equal(requestUrls[1].searchParams.get("limit"), String(appendLimit));
     assert.deepEqual(
-      queryClient.getQueryData<ProjectThreadInfiniteData>(queryKey)
-        ?.pageParams,
+      queryClient.getQueryData<ProjectThreadInfiniteData>(queryKey)?.pageParams,
       [
         { limit: initialLimit, offset: 0 },
         { limit: appendLimit, offset: expectedInitialThreadCount },

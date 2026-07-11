@@ -205,8 +205,17 @@ export function useChatThread(
     queryKey: queryKeys.chatThread(apiUrl, threadId),
     queryFn: ({ signal }) => getChatThreadForApi(apiUrl, threadId, { signal }),
     enabled: queryEnabled([apiUrl, threadId], options?.enabled),
-    initialData: () => findCachedChatThread(queryClient, apiUrl, threadId),
+    placeholderData: () => findCachedChatThread(queryClient, apiUrl, threadId),
   });
+}
+
+export function isSelectedThreadQueryAuthoritative(
+  result: Pick<
+    ReturnType<typeof useChatThread>,
+    "isFetchedAfterMount" | "isPlaceholderData"
+  >,
+): boolean {
+  return result.isFetchedAfterMount && !result.isPlaceholderData;
 }
 
 export function setChatThreadDetailCache(
