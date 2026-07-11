@@ -80,6 +80,7 @@ function renderTransientHighlights({
 test("expanded selection replacement commits exactly the requested transient set", () => {
   const documentId = "backend-doc";
   const createdAnnotations: CreatedAnnotation[] = [];
+  let purgeAttempts = 0;
   const controls = renderTransientHighlights({
     createAnnotation: (targetDocumentId, pageIndex, annotation) => {
       createdAnnotations.push({
@@ -91,7 +92,8 @@ test("expanded selection replacement commits exactly the requested transient set
     },
     documentId,
     purgeAnnotation: () => {
-      throw new Error("successful replacement should not purge");
+      purgeAttempts += 1;
+      return true;
     },
   });
 
@@ -115,6 +117,7 @@ test("expanded selection replacement commits exactly the requested transient set
     controls.getTransientHighlightRefs(documentId).map((ref) => ref.id),
     createdAnnotations.map((entry) => entry.annotation.id),
   );
+  assert.equal(purgeAttempts, 0);
 });
 
 test("expanded selection highlights roll back successful creates after a later create failure", () => {

@@ -8,21 +8,20 @@ import { toast, type ToastT } from "sonner";
 
 import {
   applyViewerActiveDocument,
-  createLocalUploadViewerDocumentSnapshot,
   createProjectViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
 import { PdfAdapterUserVisibleError } from "@/sections/pdf-viewer/adapter/pdf-adapter-errors";
-import type { CitationHighlightAdapterPort } from "@/sections/pdf-viewer/adapter/types";
-import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
-import { TRANSIENT_HIGHLIGHT_CONTENTS } from "./transient-highlights";
+import type {
+  CitationHighlightAdapterPort,
+  TransientAnnotationAdapterPort,
+} from "@/sections/pdf-viewer/adapter/types";
+import {
+  createDeferred,
+  createViewerIdentityTestResolver,
+} from "@/sections/pdf-viewer/test-utils";
+import { TransientHighlightController } from "./transient-highlight-controller";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
-
-interface ReplaceCall {
-  contents: string;
-  regionCount: number;
-  viewerDocumentId: string;
-}
 
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
@@ -31,430 +30,499 @@ function lastToast(): ToastT {
   return toastEntry;
 }
 
-test("citation highlighting stops after explicit backend open failure", async () => {
-  const toastCount = toast.getToasts().length;
-  const activatedDocumentIds: string[] = [];
-  const replaceCalls: ReplaceCall[] = [];
-  const scrolledDocumentIds: string[] = [];
-  const adapter: CitationHighlightAdapterPort = {
-    activateViewerDocument: (documentId) => {
-      activatedDocumentIds.push(documentId);
-      return true;
-    },
-    isViewerDocumentAvailable: () => true,
-    scrollToPage: (documentId) => {
-      scrolledDocumentIds.push(documentId);
-    },
+function openViewerState(...documentIds: string[]): ViewerState {
+  return {
+    activeDocumentId: documentIds[0] ?? null,
+    openDocumentIds: documentIds,
+    documents: Object.fromEntries(
+      documentIds.map((documentId) => [
+        documentId,
+        createProjectViewerDocumentSnapshot({
+          id: documentId,
+          name: `${documentId}.pdf`,
+          status: "loaded",
+          error: null,
+        }),
+      ]),
+    ),
   };
+}
+
+function renderActions({
+  adapter,
+  annotationPort,
+  ensureBackendDocumentOpen,
+  getViewerState,
+}: {
+  adapter: CitationHighlightAdapterPort;
+  annotationPort?: TransientAnnotationAdapterPort;
+  ensureBackendDocumentOpen: (backendDocumentId: string) => Promise<void>;
+  getViewerState: () => ViewerState;
+}) {
+  const viewerIdentity = createViewerIdentityTestResolver({ getViewerState });
+  const controller = new TransientHighlightController({
+    annotationPort: annotationPort ?? {
+      createAnnotation: () => true,
+      purgeAnnotation: () => true,
+    },
+    initialOpenDocumentIds: getViewerState().openDocumentIds,
+    viewerIdentity,
+  });
   let controls!: ReturnType<typeof useDocumentHighlightActions>;
 
   function Harness() {
     controls = useDocumentHighlightActions({
       adapter,
-      replaceDocumentHighlights: (viewerDocumentId, regions, options) => {
-        replaceCalls.push({
-          contents: options.contents,
-          regionCount: regions.length,
-          viewerDocumentId,
-        });
-        return true;
-      },
-      ensureBackendDocumentOpen: async () => {
-        throw new PdfAdapterUserVisibleError(
-          "Failed to open PDF",
-          "PDF unavailable",
-        );
-      },
-      viewerIdentity: createViewerIdentityTestResolver({
-        getViewerState: () => ({
-          activeDocumentId: null,
-          openDocumentIds: [],
-          documents: {},
-        }),
-      }),
+      controller,
+      ensureBackendDocumentOpen,
     });
     return null;
   }
 
   renderToString(createElement(Harness));
+  return { controller, controls };
+}
 
-  const highlighted = await controls.highlightBackendDocumentRegions(
-    "backend-doc",
-    [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+test("citation highlighting stops after explicit backend open failure", async () => {
+  const toastCount = toast.getToasts().length;
+  const events: string[] = [];
+  const viewerState = openViewerState();
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: () => {
+        events.push("activate");
+        return true;
+      },
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: () => events.push("scroll"),
+    },
+    annotationPort: {
+      createAnnotation: () => {
+        events.push("create");
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    ensureBackendDocumentOpen: async () => {
+      throw new PdfAdapterUserVisibleError("Failed to open PDF", "Unavailable");
+    },
+    getViewerState: () => viewerState,
+  });
+
+  assert.equal(
+    await controls.highlightBackendDocumentRegions("backend-doc", [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    false,
   );
-
-  assert.equal(highlighted, false);
-  assert.deepEqual(activatedDocumentIds, []);
-  assert.deepEqual(replaceCalls, []);
-  assert.deepEqual(scrolledDocumentIds, []);
+  assert.deepEqual(events, []);
   assert.equal(toast.getToasts().length, toastCount + 1);
-  const toastEntry = lastToast();
-  assert.equal(toastEntry.title, "Failed to open PDF");
-  assert.equal(toastEntry.description, "PDF unavailable");
+  assert.equal(lastToast().title, "Failed to open PDF");
+  assert.equal(lastToast().description, "Unavailable");
 });
 
 test("citation highlighting returns false when viewer activation is refused", async () => {
   const toastCount = toast.getToasts().length;
   const documentId = "backend-doc";
-  const activatedDocumentIds: string[] = [];
-  const replaceCalls: ReplaceCall[] = [];
-  const scrolledDocumentIds: string[] = [];
-  const adapter: CitationHighlightAdapterPort = {
-    activateViewerDocument: (viewerDocumentId) => {
-      activatedDocumentIds.push(viewerDocumentId);
-      return false;
-    },
-    isViewerDocumentAvailable: (viewerDocumentId) =>
-      viewerDocumentId === documentId,
-    scrollToPage: (viewerDocumentId) => {
-      scrolledDocumentIds.push(viewerDocumentId);
-    },
-  };
-  let controls!: ReturnType<typeof useDocumentHighlightActions>;
-
-  function Harness() {
-    controls = useDocumentHighlightActions({
-      adapter,
-      replaceDocumentHighlights: (viewerDocumentId, regions, options) => {
-        replaceCalls.push({
-          contents: options.contents,
-          regionCount: regions.length,
-          viewerDocumentId,
-        });
-        return true;
-      },
-      ensureBackendDocumentOpen: async () => undefined,
-      viewerIdentity: createViewerIdentityTestResolver({
-        getViewerState: () => ({
-          activeDocumentId: documentId,
-          openDocumentIds: [documentId],
-          documents: {
-            [documentId]: createProjectViewerDocumentSnapshot({
-              id: documentId,
-              name: "Backend.pdf",
-              status: "loaded",
-              error: null,
-            }),
-          },
-        }),
-      }),
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-
-  const highlighted = await controls.highlightBackendDocumentRegions(
-    documentId,
-    [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-  );
-
-  assert.equal(highlighted, false);
-  assert.deepEqual(activatedDocumentIds, [documentId]);
-  assert.deepEqual(replaceCalls, []);
-  assert.deepEqual(scrolledDocumentIds, []);
-  assert.equal(toast.getToasts().length, toastCount);
-});
-
-test("citation highlights use an open synced local viewer document for a backend id", async () => {
-  const activatedDocumentIds: string[] = [];
-  const replaceCalls: ReplaceCall[] = [];
-  const scrolledDocumentIds: string[] = [];
-  let viewerState: ViewerState = {
-    activeDocumentId: null,
-    openDocumentIds: ["viewer-temp"],
-    documents: {
-      "viewer-temp": createLocalUploadViewerDocumentSnapshot({
-        viewerId: "viewer-temp",
-        name: "Local.pdf",
-        status: "loaded",
-        error: null,
-      }),
-    },
-  };
-  const adapter: CitationHighlightAdapterPort = {
-    activateViewerDocument: (documentId) => {
-      activatedDocumentIds.push(documentId);
-      viewerState = applyViewerActiveDocument(viewerState, documentId);
-      return true;
-    },
-    isViewerDocumentAvailable: (documentId) => documentId === "viewer-temp",
-    scrollToPage: (documentId) => {
-      scrolledDocumentIds.push(documentId);
-    },
-  };
-  let controls!: ReturnType<typeof useDocumentHighlightActions>;
-
-  function Harness() {
-    controls = useDocumentHighlightActions({
-      adapter,
-      replaceDocumentHighlights: (viewerDocumentId, regions, options) => {
-        replaceCalls.push({
-          contents: options.contents,
-          regionCount: regions.length,
-          viewerDocumentId,
-        });
-        return true;
-      },
-      ensureBackendDocumentOpen: async () => undefined,
-      viewerIdentity: createViewerIdentityTestResolver({
-        getLocalUploadBackendDocumentIds: () => ({
-          "viewer-temp": "backend-doc",
-        }),
-        getViewerState: () => viewerState,
-      }),
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-
-  const highlighted = await controls.highlightBackendDocumentRegions(
-    "backend-doc",
-    [],
-    {
-      pageIndices: [2],
-    },
-  );
-
-  assert.equal(highlighted, true);
-  assert.deepEqual(activatedDocumentIds, ["viewer-temp"]);
-  assert.deepEqual(replaceCalls, [
-    {
-      contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
-      regionCount: 0,
-      viewerDocumentId: "viewer-temp",
-    },
-  ]);
-  assert.equal(viewerState.activeDocumentId, "viewer-temp");
-  assert.deepEqual(scrolledDocumentIds, ["viewer-temp"]);
-});
-
-test("citation highlights open closed backend documents before applying visible highlight state", async () => {
-  const activatedDocumentIds: string[] = [];
-  const replaceCalls: ReplaceCall[] = [];
-  const scrolledDocumentIds: string[] = [];
-  let viewerState: ViewerState = {
-    activeDocumentId: null,
-    openDocumentIds: [],
-    documents: {},
-  };
-  const adapter: CitationHighlightAdapterPort = {
-    activateViewerDocument: (documentId) => {
-      activatedDocumentIds.push(documentId);
-      viewerState = applyViewerActiveDocument(viewerState, documentId);
-      return true;
-    },
-    isViewerDocumentAvailable: (documentId) =>
-      viewerState.openDocumentIds.includes(documentId),
-    scrollToPage: (documentId) => {
-      scrolledDocumentIds.push(documentId);
-    },
-  };
-  let openCalls = 0;
-  let controls!: ReturnType<typeof useDocumentHighlightActions>;
-
-  function Harness() {
-    controls = useDocumentHighlightActions({
-      adapter,
-      replaceDocumentHighlights: (viewerDocumentId, regions, options) => {
-        replaceCalls.push({
-          contents: options.contents,
-          regionCount: regions.length,
-          viewerDocumentId,
-        });
-        return true;
-      },
-      ensureBackendDocumentOpen: async (backendDocumentId) => {
-        openCalls += 1;
-        viewerState = {
-          activeDocumentId: null,
-          openDocumentIds: [backendDocumentId],
-          documents: {
-            [backendDocumentId]: createProjectViewerDocumentSnapshot({
-              id: backendDocumentId,
-              name: "Backend.pdf",
-              status: "loaded",
-              error: null,
-            }),
-          },
-        };
-      },
-      viewerIdentity: createViewerIdentityTestResolver({
-        getViewerState: () => viewerState,
-      }),
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-
-  const highlighted = await controls.highlightBackendDocumentRegions(
-    "backend-doc",
-    [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-    {
-      pageIndices: [1],
-    },
-  );
-
-  assert.equal(highlighted, true);
-  assert.equal(openCalls, 1);
-  assert.deepEqual(activatedDocumentIds, ["backend-doc"]);
-  assert.deepEqual(replaceCalls, [
-    {
-      contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
-      regionCount: 1,
-      viewerDocumentId: "backend-doc",
-    },
-  ]);
-  assert.equal(viewerState.activeDocumentId, "backend-doc");
-  assert.deepEqual(scrolledDocumentIds, ["backend-doc"]);
-});
-
-test("citation highlights report owner replace failure without caller-side creates", async () => {
-  const toastCount = toast.getToasts().length;
-  const documentId = "backend-doc";
-  const activatedDocumentIds: string[] = [];
-  const replaceCalls: ReplaceCall[] = [];
-  const scrolledDocumentIds: string[] = [];
-  const adapter: CitationHighlightAdapterPort = {
-    activateViewerDocument: (viewerDocumentId) => {
-      activatedDocumentIds.push(viewerDocumentId);
-      return true;
-    },
-    isViewerDocumentAvailable: (viewerDocumentId) =>
-      viewerDocumentId === documentId,
-    scrollToPage: (viewerDocumentId) => {
-      scrolledDocumentIds.push(viewerDocumentId);
-    },
-  };
-  let controls!: ReturnType<typeof useDocumentHighlightActions>;
-
-  function Harness() {
-    controls = useDocumentHighlightActions({
-      adapter,
-      replaceDocumentHighlights: (viewerDocumentId, regions, options) => {
-        replaceCalls.push({
-          contents: options.contents,
-          regionCount: regions.length,
-          viewerDocumentId,
-        });
+  const viewerState = openViewerState(documentId);
+  const events: string[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: () => {
+        events.push("activate");
         return false;
       },
-      ensureBackendDocumentOpen: async () => undefined,
-      viewerIdentity: createViewerIdentityTestResolver({
-        getViewerState: () => ({
-          activeDocumentId: documentId,
-          openDocumentIds: [documentId],
-          documents: {
-            [documentId]: createProjectViewerDocumentSnapshot({
-              id: documentId,
-              name: "Backend.pdf",
-              status: "loaded",
-              error: null,
-            }),
-          },
-        }),
-      }),
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-
-  const highlighted = await controls.highlightBackendDocumentRegions(
-    documentId,
-    [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
-  );
-
-  assert.equal(highlighted, false);
-  assert.deepEqual(activatedDocumentIds, [documentId]);
-  assert.deepEqual(replaceCalls, [
-    {
-      contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
-      regionCount: 1,
-      viewerDocumentId: documentId,
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: () => events.push("scroll"),
     },
+    annotationPort: {
+      createAnnotation: () => {
+        events.push("create");
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    getViewerState: () => viewerState,
+  });
+
+  assert.equal(
+    await controls.highlightBackendDocumentRegions(documentId, [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    false,
+  );
+  assert.deepEqual(events, ["activate"]);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(
+    lastToast().title,
+    "Document is not available in the PDF viewer.",
+  );
+});
+
+test("citation highlighting reports a missing viewer document resolution", async () => {
+  const toastCount = toast.getToasts().length;
+  const events: string[] = [];
+  const viewerState = openViewerState();
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: () => {
+        events.push("activate");
+        return true;
+      },
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: () => events.push("scroll"),
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    getViewerState: () => viewerState,
+  });
+
+  assert.equal(
+    await controls.highlightBackendDocumentRegions("missing-document", [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    false,
+  );
+  assert.deepEqual(events, []);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(
+    lastToast().title,
+    "Document is not available in the PDF viewer.",
+  );
+});
+
+test("citation highlighting opens, activates, creates, and scrolls in order", async () => {
+  const documentId = "backend-doc";
+  let viewerState = openViewerState();
+  const events: string[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: (viewerDocumentId) => {
+        events.push(`activate:${viewerDocumentId}`);
+        viewerState = applyViewerActiveDocument(viewerState, viewerDocumentId);
+        return true;
+      },
+      isViewerDocumentAvailable: (viewerDocumentId) =>
+        viewerState.openDocumentIds.includes(viewerDocumentId),
+      scrollToPage: (viewerDocumentId) =>
+        events.push(`scroll:${viewerDocumentId}`),
+    },
+    annotationPort: {
+      createAnnotation: (viewerDocumentId) => {
+        events.push(`create:${viewerDocumentId}`);
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    ensureBackendDocumentOpen: async (backendDocumentId) => {
+      events.push(`open:${backendDocumentId}`);
+      viewerState = openViewerState(backendDocumentId);
+    },
+    getViewerState: () => viewerState,
+  });
+
+  assert.equal(
+    await controls.highlightBackendDocumentRegions(documentId, [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    true,
+  );
+  assert.deepEqual(events, [
+    `open:${documentId}`,
+    `activate:${documentId}`,
+    `create:${documentId}`,
+    `scroll:${documentId}`,
   ]);
-  assert.deepEqual(scrolledDocumentIds, [documentId]);
+});
+
+test("citation highlighting reports a refused annotation create and still scrolls", async () => {
+  const toastCount = toast.getToasts().length;
+  const documentId = "backend-doc";
+  const viewerState = openViewerState(documentId);
+  const events: string[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: () => true,
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: () => events.push("scroll"),
+    },
+    annotationPort: {
+      createAnnotation: () => false,
+      purgeAnnotation: () => true,
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    getViewerState: () => viewerState,
+  });
+
+  assert.equal(
+    await controls.highlightBackendDocumentRegions(documentId, [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]),
+    false,
+  );
+  assert.deepEqual(events, ["scroll"]);
   assert.equal(toast.getToasts().length, toastCount + 1);
   assert.equal(lastToast().title, "PDF annotations are still initializing.");
 });
 
-test("citation highlights surface owner-thrown highlight failure", async () => {
-  const toastCount = toast.getToasts().length;
-  const documentId = "backend-doc";
-  const ownerError = new Error("incoherent highlight state");
-  const activatedDocumentIds: string[] = [];
-  const replaceCalls: ReplaceCall[] = [];
-  const scrolledDocumentIds: string[] = [];
-  const adapter: CitationHighlightAdapterPort = {
-    activateViewerDocument: (viewerDocumentId) => {
-      activatedDocumentIds.push(viewerDocumentId);
+test("a deferred citation cannot mutate the viewer after a newer command", async () => {
+  let releaseFirstOpen!: () => void;
+  const firstOpen = new Promise<void>((resolve) => {
+    releaseFirstOpen = resolve;
+  });
+  const viewerState = openViewerState("citation-a", "citation-b");
+  const viewerIdentity = createViewerIdentityTestResolver({
+    getViewerState: () => viewerState,
+  });
+  const events: string[] = [];
+  const controller = new TransientHighlightController({
+    annotationPort: {
+      createAnnotation: (viewerDocumentId) => {
+        events.push(`create:${viewerDocumentId}`);
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity,
+  });
+  const focusPorts = {
+    adapter: {
+      activateViewerDocument: (viewerDocumentId: string) => {
+        events.push(`activate:${viewerDocumentId}`);
+        return true;
+      },
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (viewerDocumentId: string) =>
+        events.push(`scroll:${viewerDocumentId}`),
+    },
+    ensureBackendDocumentOpen: async (backendDocumentId: string) => {
+      if (backendDocumentId === "citation-a") await firstOpen;
+    },
+    reportFailure: (failure: unknown) => events.push(`failure:${failure}`),
+  };
+
+  const first = controller.highlightBackendDocumentRegions({
+    backendDocumentId: "citation-a",
+    focusPorts,
+    regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+  });
+  const second = await controller.highlightBackendDocumentRegions({
+    backendDocumentId: "citation-b",
+    focusPorts,
+    regions: [{ page_index: 1, bbox_2d: [5, 6, 7, 8] }],
+  });
+  releaseFirstOpen();
+
+  assert.deepEqual(second, { status: "applied" });
+  assert.deepEqual(await first, { status: "stale" });
+  assert.deepEqual(events, [
+    "activate:citation-b",
+    "create:citation-b",
+    "scroll:citation-b",
+  ]);
+});
+
+test("a focus reservation is stale when a newer citation finishes before invocation", async () => {
+  const viewerState = openViewerState("citation-a", "citation-b");
+  const events: string[] = [];
+  const controller = new TransientHighlightController({
+    annotationPort: {
+      createAnnotation: (viewerDocumentId) => {
+        events.push(`create:${viewerDocumentId}`);
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+  });
+  const focusPorts = {
+    adapter: {
+      activateViewerDocument: (viewerDocumentId: string) => {
+        events.push(`activate:${viewerDocumentId}`);
+        return true;
+      },
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (viewerDocumentId: string) =>
+        events.push(`scroll:${viewerDocumentId}`),
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    reportFailure: () => events.push("failure"),
+  };
+  const firstReservation = controller.reserveDocumentHighlightFocus();
+  const secondReservation = controller.reserveDocumentHighlightFocus();
+
+  const second = await controller.highlightBackendDocumentRegions({
+    backendDocumentId: "citation-b",
+    focusPorts,
+    focusReservation: secondReservation,
+    regions: [{ page_index: 1, bbox_2d: [5, 6, 7, 8] }],
+  });
+  const first = await controller.highlightBackendDocumentRegions({
+    backendDocumentId: "citation-a",
+    focusPorts,
+    focusReservation: firstReservation,
+    regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+  });
+
+  assert.deepEqual(second, { status: "applied" });
+  assert.deepEqual(first, { status: "stale" });
+  assert.deepEqual(events, [
+    "activate:citation-b",
+    "create:citation-b",
+    "scroll:citation-b",
+  ]);
+});
+
+for (const newerCommand of ["clear", "selection"] as const) {
+  test(`a newer ${newerCommand} command invalidates deferred citation focus`, async () => {
+    const viewerState = openViewerState("citation-a", "selection-document");
+    const viewerIdentity = createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    });
+    const releaseOpen = (() => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((promiseResolve) => {
+        resolve = promiseResolve;
+      });
+      return { promise, resolve };
+    })();
+    const focusEvents: string[] = [];
+    const controller = new TransientHighlightController({
+      annotationPort: {
+        createAnnotation: () => true,
+        purgeAnnotation: () => true,
+      },
+      initialOpenDocumentIds: viewerState.openDocumentIds,
+      viewerIdentity,
+    });
+    const pendingFocus = controller.highlightBackendDocumentRegions({
+      backendDocumentId: "citation-a",
+      focusPorts: {
+        adapter: {
+          activateViewerDocument: () => {
+            focusEvents.push("activate");
+            return true;
+          },
+          isViewerDocumentAvailable: () => true,
+          scrollToPage: () => focusEvents.push("scroll"),
+        },
+        ensureBackendDocumentOpen: async () => await releaseOpen.promise,
+        reportFailure: () => focusEvents.push("failure"),
+      },
+      regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+    });
+
+    if (newerCommand === "clear") {
+      controller.clearDocumentHighlights({ type: "all" });
+    } else {
+      controller.highlightOpenDocumentRegions("selection-document", [
+        { page_index: 1, bbox_2d: [5, 6, 7, 8] },
+      ]);
+    }
+    releaseOpen.resolve();
+
+    assert.deepEqual(await pendingFocus, { status: "stale" });
+    assert.deepEqual(focusEvents, []);
+  });
+}
+
+test("closing an inventory-free document invalidates deferred citation focus", async () => {
+  const documentId = "citation-a";
+  const viewerState = openViewerState(documentId);
+  const releaseOpen = createDeferred<void>();
+  const events: string[] = [];
+  const controller = new TransientHighlightController({
+    annotationPort: {
+      createAnnotation: () => {
+        events.push("create");
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+  });
+  const pendingFocus = controller.highlightBackendDocumentRegions({
+    backendDocumentId: documentId,
+    focusPorts: {
+      adapter: {
+        activateViewerDocument: () => {
+          events.push("activate");
+          return true;
+        },
+        isViewerDocumentAvailable: () => true,
+        scrollToPage: () => events.push("scroll"),
+      },
+      ensureBackendDocumentOpen: async () => await releaseOpen.promise,
+      reportFailure: () => events.push("failure"),
+    },
+    regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+  });
+
+  controller.reconcileOpenDocuments([]);
+  releaseOpen.resolve();
+
+  assert.deepEqual(await pendingFocus, { status: "stale" });
+  assert.deepEqual(events, []);
+});
+
+test("focus command becomes stale when controller ports change during open", async () => {
+  const documentId = "citation-a";
+  const viewerState = openViewerState(documentId);
+  const releaseOpen = createDeferred<void>();
+  const events: string[] = [];
+  const oldAnnotationPort: TransientAnnotationAdapterPort = {
+    createAnnotation: () => {
+      events.push("old:create");
       return true;
     },
-    isViewerDocumentAvailable: (viewerDocumentId) =>
-      viewerDocumentId === documentId,
-    scrollToPage: (viewerDocumentId) => {
-      scrolledDocumentIds.push(viewerDocumentId);
-    },
+    purgeAnnotation: () => true,
   };
-  let controls!: ReturnType<typeof useDocumentHighlightActions>;
-
-  function Harness() {
-    controls = useDocumentHighlightActions({
-      adapter,
-      replaceDocumentHighlights: (viewerDocumentId, regions, options) => {
-        replaceCalls.push({
-          contents: options.contents,
-          regionCount: regions.length,
-          viewerDocumentId,
-        });
-        throw ownerError;
+  const oldViewerIdentity = createViewerIdentityTestResolver({
+    getViewerState: () => viewerState,
+  });
+  const controller = new TransientHighlightController({
+    annotationPort: oldAnnotationPort,
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity: oldViewerIdentity,
+  });
+  const pendingFocus = controller.highlightBackendDocumentRegions({
+    backendDocumentId: documentId,
+    focusPorts: {
+      adapter: {
+        activateViewerDocument: () => {
+          events.push("old:activate");
+          return true;
+        },
+        isViewerDocumentAvailable: () => true,
+        scrollToPage: () => events.push("old:scroll"),
       },
-      ensureBackendDocumentOpen: async () => undefined,
-      viewerIdentity: createViewerIdentityTestResolver({
-        getViewerState: () => ({
-          activeDocumentId: documentId,
-          openDocumentIds: [documentId],
-          documents: {
-            [documentId]: createProjectViewerDocumentSnapshot({
-              id: documentId,
-              name: "Backend.pdf",
-              status: "loaded",
-              error: null,
-            }),
-          },
-        }),
-      }),
-    });
-    return null;
-  }
-
-  renderToString(createElement(Harness));
-
-  const highlighted = await controls.highlightBackendDocumentRegions(
-    documentId,
-    [
-      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
-      { page_index: 1, bbox_2d: [5, 6, 7, 8] },
-    ],
-  );
-
-  assert.equal(highlighted, false);
-  assert.deepEqual(activatedDocumentIds, [documentId]);
-  assert.deepEqual(replaceCalls, [
-    {
-      contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation,
-      regionCount: 2,
-      viewerDocumentId: documentId,
+      ensureBackendDocumentOpen: async () => await releaseOpen.promise,
+      reportFailure: () => events.push("old:failure"),
     },
-  ]);
-  assert.deepEqual(scrolledDocumentIds, [documentId]);
-  assert.equal(toast.getToasts().length, toastCount + 1);
-  assert.equal(lastToast().title, "PDF annotations are still initializing.");
-  assert.equal(
-    lastToast().description,
-    "Please try again after the PDF viewer finishes updating.",
-  );
+    regions: [{ page_index: 0, bbox_2d: [1, 2, 3, 4] }],
+  });
+
+  controller.updatePorts({
+    annotationPort: {
+      createAnnotation: () => {
+        events.push("new:create");
+        return true;
+      },
+      purgeAnnotation: () => true,
+    },
+    viewerIdentity: createViewerIdentityTestResolver({
+      getViewerState: () => viewerState,
+    }),
+  });
+  releaseOpen.resolve();
+
+  assert.deepEqual(await pendingFocus, { status: "stale" });
+  assert.deepEqual(events, []);
 });

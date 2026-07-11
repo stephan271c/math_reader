@@ -15,7 +15,7 @@ import type {
   ExportCapability,
 } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
 import { taskToPromise } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
-import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
+import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 

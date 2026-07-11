@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { act } from "@testing-library/react";
 import { toast } from "sonner";
 
-import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
+import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import {
   createAutosaveHarness,
   createDeferred,

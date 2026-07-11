@@ -11,7 +11,7 @@ import type {
   PdfAnnotationEvent,
 } from "@/sections/pdf-viewer/adapter/types";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
-import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/use-transient-highlights";
+import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import {
   annotationAutosaveAttempt,
   annotationAutosaveAttemptIsCurrent,
@@ -131,10 +131,7 @@ export function useAnnotationAutosave({
   );
 
   const commitDocumentAutosaveState = useCallback(
-    (
-      viewerDocumentId: string,
-      state: AnnotationAutosaveDocumentState,
-    ) => {
+    (viewerDocumentId: string, state: AnnotationAutosaveDocumentState) => {
       if (!annotationAutosaveDocumentIsTracked(state)) {
         autosaveStateByDocumentRef.current.delete(viewerDocumentId);
         return;
@@ -159,11 +156,14 @@ export function useAnnotationAutosave({
     [commitDocumentAutosaveState, documentAutosaveState],
   );
 
-  const abortInFlightSave = useCallback((viewerDocumentId: string) => {
-    annotationAutosaveAttempt(
-      documentAutosaveState(viewerDocumentId),
-    )?.controller.abort();
-  }, [documentAutosaveState]);
+  const abortInFlightSave = useCallback(
+    (viewerDocumentId: string) => {
+      annotationAutosaveAttempt(
+        documentAutosaveState(viewerDocumentId),
+      )?.controller.abort();
+    },
+    [documentAutosaveState],
+  );
 
   const scheduleAutosave = useCallback(
     (viewerDocumentId: string) => {

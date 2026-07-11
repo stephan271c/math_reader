@@ -3,6 +3,7 @@
 import { createContext, use, type ReactNode } from "react";
 
 import type { DrawableHighlightRegion } from "@/lib/pdf-highlights";
+import type { DocumentHighlightFocusReservation } from "./highlights/transient-highlight-controller";
 import type { ClearDocumentHighlightsTarget } from "./pdf-viewer-facade-types";
 
 export interface PdfViewerHighlightContextValue {
@@ -10,8 +11,12 @@ export interface PdfViewerHighlightContextValue {
   highlightBackendDocumentRegions: (
     backendDocumentId: string,
     regions: DrawableHighlightRegion[],
-    options?: { pageIndices?: number[] },
+    options?: {
+      focusReservation?: DocumentHighlightFocusReservation;
+      pageIndices?: number[];
+    },
   ) => Promise<boolean>;
+  reserveDocumentHighlightFocus: () => DocumentHighlightFocusReservation;
 }
 
 export const PdfViewerHighlightContext = createContext<

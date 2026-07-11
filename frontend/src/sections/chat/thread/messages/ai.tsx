@@ -42,8 +42,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   hydrateCitationTarget,
 }: AssistantMessageProps) {
   const contentString = contentToString(message);
-  const { clearDocumentHighlights, highlightBackendDocumentRegions } =
-    usePdfViewerHighlights();
+  const {
+    clearDocumentHighlights,
+    highlightBackendDocumentRegions,
+    reserveDocumentHighlightFocus,
+  } = usePdfViewerHighlights();
   const [selectedCitationId, setSelectedCitationId] = useState<string | null>(
     null,
   );
@@ -58,19 +61,23 @@ export const AssistantMessage = memo(function AssistantMessage({
     (target: CitationTarget) => {
       setSelectedCitationId(target.id);
       clearDocumentHighlights({ type: "all" });
+      const focusReservation = reserveDocumentHighlightFocus();
       void (async () => {
         try {
           const hydratedTarget = hydrateCitationTarget
             ? await hydrateCitationTarget(target)
             : target;
+          if (!focusReservation.isCurrent()) return;
           await highlightBackendDocumentRegions(
             hydratedTarget.documentId,
             hydratedTarget.regions,
             {
+              focusReservation,
               pageIndices: hydratedTarget.pageIndices,
             },
           );
         } catch (error) {
+          if (!focusReservation.isCurrent()) return;
           toast.error("Unable to load citation highlight.", {
             description:
               error instanceof Error ? error.message : "Please try again.",
@@ -82,6 +89,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       clearDocumentHighlights,
       highlightBackendDocumentRegions,
       hydrateCitationTarget,
+      reserveDocumentHighlightFocus,
     ],
   );
 

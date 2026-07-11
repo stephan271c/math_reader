@@ -391,9 +391,7 @@ for (const purgeFailure of [
       [refB.id],
     );
     assert.deepEqual(
-      visibleAnnotationAdapter
-        .visibleRefsFor(documentId)
-        .map((ref) => ref.id),
+      visibleAnnotationAdapter.visibleRefsFor(documentId).map((ref) => ref.id),
       [refB.id],
     );
     assert.equal(consoleErrors.length, 1);
@@ -510,7 +508,7 @@ test("transient highlight suspension surfaces restore failure and tracks restore
   assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
 });
 
-test("transient highlight suspension skips restore when save is stale", async () => {
+test("stale transient highlight suspension does not mutate or run", async () => {
   const documentId = "backend-doc";
   let callbackObservedEmptyInventory = false;
   let callbackObservedEmptyVisibleAnnotations = false;
@@ -550,11 +548,11 @@ test("transient highlight suspension skips restore when save is stale", async ()
     viewerDocumentId: documentId,
   });
 
-  assert.equal(callbackObservedEmptyInventory, true);
-  assert.equal(callbackObservedEmptyVisibleAnnotations, true);
+  assert.equal(callbackObservedEmptyInventory, false);
+  assert.equal(callbackObservedEmptyVisibleAnnotations, false);
   assert.equal(restoreCreateAttempts, 0);
-  assert.deepEqual(controls.getTransientHighlightRefs(documentId), []);
-  assert.deepEqual(visibleAnnotationAdapter.visibleRefsFor(documentId), []);
+  assert.equal(controls.getTransientHighlightRefs(documentId).length, 1);
+  assert.equal(visibleAnnotationAdapter.visibleRefsFor(documentId).length, 1);
 });
 
 test("transient highlight suspension does not purge or restore without refs", async () => {

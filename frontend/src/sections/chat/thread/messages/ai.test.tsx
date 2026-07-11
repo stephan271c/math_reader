@@ -1,0 +1,185 @@
+import "@/test/dom-test-setup";
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+import { createElement } from "react";
+import { act, render, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import {
+  chunkCitationTarget,
+  messageWithRagSources,
+} from "@/lib/chat-citation-test-fixtures";
+import type { CitationTarget } from "@/lib/chat-citation-targets";
+import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { AssistantMessage } from "./ai";
+
+const cssLoaderSource = `
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".css")) {
+    return {
+      format: "module",
+      shortCircuit: true,
+      source: "export default {};"
+    };
+  }
+  return nextLoad(url, context);
+}
+`;
+
+register(
+  `data:text/javascript,${encodeURIComponent(cssLoaderSource)}`,
+  import.meta.url,
+);
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((promiseResolve) => {
+    resolve = promiseResolve;
+  });
+  return { promise, resolve };
+}
+
+test("older citation hydration cannot focus after a newer click", async () => {
+  const citationA = chunkCitationTarget({
+    documentId: "document-a",
+    documentTitle: "Document A",
+    chunkId: "chunk-a",
+    pageIndices: [0],
+    snippet: "Citation A",
+  });
+  const citationB = chunkCitationTarget({
+    documentId: "document-b",
+    documentTitle: "Document B",
+    chunkId: "chunk-b",
+    pageIndices: [1],
+    snippet: "Citation B",
+  });
+  const message = messageWithRagSources(
+    "Compare [source:chunk-a] with [source:chunk-b].",
+    [citationA, citationB],
+  );
+  const hydratedA = deferred<CitationTarget>();
+  const highlightCalls: string[] = [];
+  const clearCalls: unknown[] = [];
+  let focusRevision = 0;
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      PdfViewerHighlightContext.Provider,
+      {
+        value: {
+          clearDocumentHighlights: (target) => {
+            clearCalls.push(target);
+            return true;
+          },
+          highlightBackendDocumentRegions: async (documentId) => {
+            highlightCalls.push(documentId);
+            return true;
+          },
+          reserveDocumentHighlightFocus: () => {
+            const reservationRevision = ++focusRevision;
+            return {
+              isCurrent: () => reservationRevision === focusRevision,
+            };
+          },
+        },
+      },
+      createElement(AssistantMessage, {
+        message,
+        isLoading: false,
+        hydrateCitationTarget: async (target) =>
+          target.id === citationA.id ? await hydratedA.promise : target,
+      }),
+    ),
+  );
+  const buttonA = await view.findByTitle("Citation A");
+
+  await user.click(buttonA);
+  const buttonB = await view.findByTitle("Citation B");
+  await user.click(buttonB);
+  await waitFor(() => {
+    assert.deepEqual(highlightCalls, ["document-b"]);
+  });
+
+  await act(async () => {
+    hydratedA.resolve(citationA);
+    await hydratedA.promise;
+  });
+
+  assert.deepEqual(highlightCalls, ["document-b"]);
+  assert.deepEqual(clearCalls, [{ type: "all" }, { type: "all" }]);
+  assert.equal(
+    (await view.findByTitle("Citation A")).className.includes("bg-amber-500"),
+    false,
+  );
+  assert.equal(
+    (await view.findByTitle("Citation B")).className.includes("bg-amber-500"),
+    true,
+  );
+});
+
+test("citation intent is shared across distinct assistant messages", async () => {
+  const citationA = chunkCitationTarget({
+    documentId: "document-a",
+    documentTitle: "Document A",
+    chunkId: "chunk-a",
+    pageIndices: [0],
+    snippet: "Citation A",
+  });
+  const citationB = chunkCitationTarget({
+    documentId: "document-b",
+    documentTitle: "Document B",
+    chunkId: "chunk-b",
+    pageIndices: [1],
+    snippet: "Citation B",
+  });
+  const hydratedA = deferred<CitationTarget>();
+  const highlightCalls: string[] = [];
+  let focusRevision = 0;
+  const user = userEvent.setup();
+  const contextValue = {
+    clearDocumentHighlights: () => true,
+    highlightBackendDocumentRegions: async (
+      documentId: string,
+      _regions: CitationTarget["regions"],
+      options?: { focusReservation?: { isCurrent: () => boolean } },
+    ) => {
+      if (!options?.focusReservation?.isCurrent()) return false;
+      highlightCalls.push(documentId);
+      return true;
+    },
+    reserveDocumentHighlightFocus: () => {
+      const reservationRevision = ++focusRevision;
+      return { isCurrent: () => reservationRevision === focusRevision };
+    },
+  };
+  const view = render(
+    createElement(
+      PdfViewerHighlightContext.Provider,
+      { value: contextValue },
+      createElement(AssistantMessage, {
+        message: messageWithRagSources("First [source:chunk-a].", [citationA]),
+        isLoading: false,
+        hydrateCitationTarget: async () => await hydratedA.promise,
+      }),
+      createElement(AssistantMessage, {
+        message: messageWithRagSources("Second [source:chunk-b].", [citationB]),
+        isLoading: false,
+        hydrateCitationTarget: async (target) => target,
+      }),
+    ),
+  );
+
+  await user.click(await view.findByTitle("Citation A"));
+  await user.click(await view.findByTitle("Citation B"));
+  await waitFor(() => assert.deepEqual(highlightCalls, ["document-b"]));
+
+  await act(async () => {
+    hydratedA.resolve(citationA);
+    await hydratedA.promise;
+  });
+
+  assert.deepEqual(highlightCalls, ["document-b"]);
+});
