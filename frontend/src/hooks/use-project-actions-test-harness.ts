@@ -20,8 +20,8 @@ import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import {
   ChatRunRegistryProvider,
-  useChatRunRegistry,
-  type ChatRunRegistry,
+  useChatRunRegistryCommands,
+  type ChatRunRegistryCommands,
 } from "@/sections/chat/run/active-chat-run";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useProjectActions, type ProjectActions } from "./use-project-actions";
@@ -88,11 +88,11 @@ function ProjectActionsProbe({
   onRouteState,
 }: {
   onControls: (controls: ProjectActions) => void;
-  onRunRegistry: (registry: ChatRunRegistry) => void;
+  onRunRegistry: (registry: ChatRunRegistryCommands) => void;
   onRouteState: (routeState: ReturnType<typeof useWorkspaceRouteState>) => void;
 }) {
   const actions = useProjectActions();
-  const runRegistry = useChatRunRegistry();
+  const runRegistry = useChatRunRegistryCommands();
   const routeState = useWorkspaceRouteState();
 
   useEffect(() => {
@@ -133,13 +133,13 @@ export function renderProjectActionsHarness(
     initialWorkspaceData(initialProps),
   );
   let controls: ProjectActions | null = null;
-  let runRegistry: ChatRunRegistry | null = null;
+  let runRegistry: ChatRunRegistryCommands | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
   const observeControls = (nextControls: ProjectActions) => {
     controls = nextControls;
   };
-  const observeRunRegistry = (nextRegistry: ChatRunRegistry) => {
+  const observeRunRegistry = (nextRegistry: ChatRunRegistryCommands) => {
     runRegistry = nextRegistry;
   };
   const observeRouteState = (

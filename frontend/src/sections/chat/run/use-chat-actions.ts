@@ -40,7 +40,10 @@ import {
   type ChatRunScope,
   type ThreadChatRunScope,
 } from "@/sections/chat/run/chat-run-transport";
-import { useChatRunRegistry } from "@/sections/chat/run/active-chat-run";
+import {
+  useChatRunRegistryCommands,
+  useIsThreadRunActive,
+} from "@/sections/chat/run/active-chat-run";
 import {
   patchThreadMessages,
   setThreadMessages,
@@ -211,12 +214,9 @@ export function useChatActions({
   );
   const routeScopeRef = useLatestRef(routeScope);
   const queryClient = useQueryClient();
-  const {
-    isThreadRunActive,
-    settleThreadRun,
-    stopThreadRun,
-    tryStartThreadRun,
-  } = useChatRunRegistry();
+  const { settleThreadRun, stopThreadRun, tryStartThreadRun } =
+    useChatRunRegistryCommands();
+  const isLoading = useIsThreadRunActive(threadId);
   const pendingNewThreadSubmissionRef =
     useRef<PendingNewThreadSubmission | null>(null);
   const [pendingNewThreadSubmission, setPendingNewThreadSubmission] =
@@ -306,7 +306,6 @@ export function useChatActions({
   const error =
     visibleActionError ??
     (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
-  const isLoading = Boolean(threadId && isThreadRunActive(threadId));
   const isBusy =
     isLoading ||
     pendingNewThreadSubmission !== null ||

@@ -367,16 +367,10 @@ test("deleteProject removes visible project state and persists fallback workspac
       useWorkspaceStateStore.getState().activeProjectId,
       "project-b",
     );
-    assert.equal(
-      harness.runRegistry.isThreadRunActive(projectAScope.threadId),
-      false,
-    );
-    assert.equal(
-      harness.runRegistry.isThreadRunActive(projectBScope.threadId),
-      true,
-    );
     assert.equal(projectAHandle.signal.aborted, true);
     assert.equal(projectBHandle.signal.aborted, false);
+    assert.equal(projectAHandle.canApplyResult(), false);
+    assert.equal(projectBHandle.canApplyResult(), true);
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();

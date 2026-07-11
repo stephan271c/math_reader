@@ -42,8 +42,8 @@ import {
 import {
   ChatRunBackendTransitionBoundary,
   ChatRunRegistryProvider,
-  useChatRunRegistry,
-  type ChatRunRegistry,
+  useChatRunRegistryCommands,
+  type ChatRunRegistryCommands,
 } from "@/sections/chat/run/active-chat-run";
 import {
   WorkspaceScopeProvider,
@@ -92,12 +92,12 @@ export type RuntimeControls = {
 };
 
 export type RunRetirementControls = Pick<
-  ChatRunRegistry,
+  ChatRunRegistryCommands,
   "retireRunsForProject" | "retireRunsForThread"
 >;
 
 export type RunRegistryTestControls = RunRetirementControls &
-  Pick<ChatRunRegistry, "settleThreadRun" | "tryStartThreadRun">;
+  Pick<ChatRunRegistryCommands, "settleThreadRun" | "tryStartThreadRun">;
 
 export type RuntimeSnapshot = {
   canStop: boolean;
@@ -573,7 +573,7 @@ function ChatRunRegistryProbe({
     retireRunsForThread,
     settleThreadRun,
     tryStartThreadRun,
-  } = useChatRunRegistry();
+  } = useChatRunRegistryCommands();
 
   useEffect(() => {
     onControls({

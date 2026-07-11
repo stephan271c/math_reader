@@ -7,7 +7,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProjectMutations } from "@/hooks/use-project-mutations";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
-import { useChatRunRegistry } from "@/sections/chat/run/active-chat-run";
+import { useChatRunRegistryCommands } from "@/sections/chat/run/active-chat-run";
 
 interface ProjectActionOptions {
   apiUrl?: string;
@@ -45,7 +45,7 @@ export interface ProjectActions {
 export function useProjectActions(): ProjectActions {
   const { activeProjectId, apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
-  const { retireRunsForProject } = useChatRunRegistry();
+  const { retireRunsForProject } = useChatRunRegistryCommands();
   const mutations = useProjectMutations({
     activeProjectId,
     apiUrl,
