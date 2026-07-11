@@ -23,12 +23,12 @@ import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
   useWorkspaceNavigation,
-  type SelectedProjectDetailState,
+  type NavigationPresentation,
   type SelectedProjectHighlightedTab,
 } from "@/sections/workspace/workspace-navigation";
 
 interface SelectedProjectNavigationPaneProps {
-  detailState: SelectedProjectDetailState | null;
+  presentation: Extract<NavigationPresentation, { view: "project" }>;
   onBack: () => void;
 }
 
@@ -59,15 +59,10 @@ function DetailTabButton({
 }
 
 export function SelectedProjectNavigationPane({
-  detailState,
+  presentation,
   onBack,
 }: SelectedProjectNavigationPaneProps) {
-  const {
-    apiUrl,
-    loading,
-    projects,
-    threadId,
-  } = useWorkspaceScope();
+  const { apiUrl, loading, projects, threadId } = useWorkspaceScope();
   const {
     openProjectDocuments,
     selectProjectThread,
@@ -75,7 +70,7 @@ export function SelectedProjectNavigationPane({
     startNewThreadInProject,
   } = useWorkspaceNavigation();
   const projectActions = useProjectActions();
-  const selectedProjectId = detailState?.projectId ?? null;
+  const selectedProjectId = presentation.projectId;
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
@@ -83,25 +78,20 @@ export function SelectedProjectNavigationPane({
   const handleDeleteSuccess = useCallback(() => {
     onBack();
   }, [onBack]);
-  const {
-    beginProjectAction,
-    deleteDialog,
-    renameAction,
-    requestDelete,
-  } = useProjectManagementActions({
-    apiUrl,
-    onDeleteSuccess: handleDeleteSuccess,
-    projectActions,
-    projects,
-    resetKey: selectedProjectId,
-  });
+  const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
+    useProjectManagementActions({
+      apiUrl,
+      onDeleteSuccess: handleDeleteSuccess,
+      projectActions,
+      projects,
+      resetKey: selectedProjectId,
+    });
   const projectTitle = selectedProject?.name ?? "Project";
   const renamingSelectedProject =
-    !!selectedProject &&
-    renameAction.renamingProjectId === selectedProject.id;
+    !!selectedProject && renameAction.renamingProjectId === selectedProject.id;
   const selectedTab: SelectedProjectHighlightedTab =
-    detailState?.highlightedTab ?? null;
-  const showingDocuments = detailState?.content === "documents";
+    presentation.highlightedTab;
+  const showingDocuments = presentation.content === "documents";
 
   const selectDetailTab = useCallback(
     (tab: Exclude<SelectedProjectHighlightedTab, null>) => {

@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { useActiveProject } from "@/hooks/use-active-project";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfAdapterHighlight } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
@@ -18,6 +17,7 @@ import {
   PdfViewerHighlightProvider,
   type PdfViewerHighlightContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { ensureBackendDocumentOpen as ensureBackendDocumentOpenById } from "./ensure-backend-document-open";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
 import { useTransientHighlights } from "./use-transient-highlights";
@@ -40,7 +40,7 @@ export function PdfViewerHighlightRuntime({
 }: {
   children: ReactNode;
 }) {
-  const { apiUrl, activeProjectId: projectId } = useActiveProject();
+  const { apiUrl, activeProjectId: projectId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterHighlight();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();

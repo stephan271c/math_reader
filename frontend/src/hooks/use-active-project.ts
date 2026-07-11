@@ -6,7 +6,7 @@ import type { ProjectRead } from "@/lib/backend-api";
 import { resolveActiveProjectId } from "@/lib/projects";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useProjects } from "@/hooks/use-server-state";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import type { WorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 
 export interface ActiveProjectIdentity {
   activeProjectId: string;
@@ -22,12 +22,17 @@ export interface ActiveProjectState extends ActiveProjectIdentity {
   requestedProjectId: string;
 }
 
-export function useActiveProject(): ActiveProjectState {
+export function useActiveProject(
+  routeState: Pick<
+    WorkspaceRouteState,
+    "apiUrl" | "hasProjectIdQuery" | "projectId"
+  >,
+): ActiveProjectState {
   const {
     apiUrl,
     hasProjectIdQuery,
     projectId: requestedProjectId,
-  } = useWorkspaceRouteState();
+  } = routeState;
   const persistedProjectId = useWorkspaceStateStore(
     (state) => state.activeProjectId,
   );

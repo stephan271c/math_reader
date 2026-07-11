@@ -446,7 +446,7 @@ function RouteProbe({
   onControls: (controls: RouteControls) => void;
 }) {
   const [, setApiUrl] = useQueryState("apiUrl");
-  const { setThreadId } = useWorkspaceRouteState();
+  const { setProjectScopedRouteState } = useWorkspaceRouteState();
 
   useEffect(() => {
     onControls({
@@ -454,10 +454,10 @@ function RouteProbe({
         void setApiUrl(nextApiUrl);
       },
       setThreadId: (nextThreadId) => {
-        void setThreadId(nextThreadId);
+        void setProjectScopedRouteState({ threadId: nextThreadId });
       },
     });
-  }, [onControls, setApiUrl, setThreadId]);
+  }, [onControls, setApiUrl, setProjectScopedRouteState]);
 
   return null;
 }

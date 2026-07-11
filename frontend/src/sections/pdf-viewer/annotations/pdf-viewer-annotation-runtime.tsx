@@ -1,6 +1,6 @@
 "use client";
 
-import { useActiveProject } from "@/hooks/use-active-project";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfAdapterAnnotation } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfAdapterEventBridge } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import { usePdfAdapterAnnotationHandlerRegistration } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-handler-registration";
@@ -10,7 +10,7 @@ import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/p
 import { useAnnotationAutosave } from "./use-annotation-autosave";
 
 export function PdfViewerAnnotationRuntime() {
-  const { apiUrl } = useActiveProject();
+  const { apiUrl } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterAnnotation();
   const eventBridge = usePdfAdapterEventBridge();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();

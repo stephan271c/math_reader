@@ -8,7 +8,10 @@ import {
   useChatThread,
   useProjectDocuments,
 } from "@/hooks/use-server-state";
-import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
+import {
+  WorkspaceRouteStateProvider,
+  useWorkspaceRouteState,
+} from "@/hooks/use-workspace-route-state";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatThreadWorkspaceStateForApi } from "@/lib/chat-api";
 import type { ChatThread } from "@/lib/chat-types";
@@ -52,6 +55,14 @@ const WorkspaceScopeContext = createContext<WorkspaceScope | undefined>(
 );
 
 export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
+  return (
+    <WorkspaceRouteStateProvider>
+      <WorkspaceScopeStateProvider>{children}</WorkspaceScopeStateProvider>
+    </WorkspaceRouteStateProvider>
+  );
+}
+
+function WorkspaceScopeStateProvider({ children }: { children: ReactNode }) {
   const routeState = useWorkspaceRouteState();
   const {
     activeProject,
@@ -62,7 +73,7 @@ export function WorkspaceScopeProvider({ children }: { children: ReactNode }) {
     projects,
     projectsQuery,
     requestedProjectId,
-  } = useActiveProject();
+  } = useActiveProject(routeState);
   const { documentIds, hasDocumentIdsQuery, threadId } = routeState;
   const selectedThreadQuery = useChatThread(apiUrl, threadId ?? "", {
     retry: false,

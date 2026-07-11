@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import {
+  createContext,
+  createElement,
+  use,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import {
   createParser,
@@ -43,33 +50,26 @@ export type ProjectScopedRouteStateUpdate =
   | ProjectScopedRouteState
   | ProjectScopedRouteStateUpdater;
 
-export function useWorkspaceRouteState() {
+export interface WorkspaceRouteState extends WorkspaceRouteValues {
+  hasDocumentIdsQuery: boolean;
+  hasProjectIdQuery: boolean;
+  setProjectScopedRouteState: (
+    next: ProjectScopedRouteStateUpdate,
+    options?: QueryStateOptions,
+  ) => Promise<URLSearchParams>;
+}
+
+const WorkspaceRouteStateContext = createContext<
+  WorkspaceRouteState | undefined
+>(undefined);
+
+export function WorkspaceRouteStateProvider({
+  children,
+}: {
+  children: ReactNode;
+}) {
   const [routeState, setRouteState] = useQueryStates(workspaceRouteParsers);
   const searchParams = useSearchParams();
-
-  const setProjectIdParam = useCallback(
-    (nextProjectId: string, options?: QueryStateOptions) =>
-      setRouteState({ projectId: nextProjectId }, options),
-    [setRouteState],
-  );
-
-  const setThreadId = useCallback(
-    (nextThreadId: string | null, options?: QueryStateOptions) =>
-      setRouteState({ threadId: nextThreadId }, options),
-    [setRouteState],
-  );
-
-  const setDocumentIds = useCallback(
-    (nextDocumentIds: string[] | null, options?: QueryStateOptions) =>
-      setRouteState({ documentIds: nextDocumentIds }, options),
-    [setRouteState],
-  );
-
-  const clearProjectScopedRouteState = useCallback(
-    (options?: QueryStateOptions) =>
-      setRouteState({ documentIds: null, threadId: null }, options),
-    [setRouteState],
-  );
 
   const setProjectScopedRouteState = useCallback(
     (next: ProjectScopedRouteStateUpdate, options?: QueryStateOptions) =>
@@ -77,7 +77,7 @@ export function useWorkspaceRouteState() {
     [setRouteState],
   );
 
-  return useMemo(
+  const value = useMemo<WorkspaceRouteState>(
     () => ({
       apiUrl: routeState.apiUrl,
       assistantId: routeState.assistantId,
@@ -86,25 +86,32 @@ export function useWorkspaceRouteState() {
       documentIds: routeState.documentIds,
       hasProjectIdQuery: searchParams.has("projectId"),
       hasDocumentIdsQuery: searchParams.has("documentIds"),
-      hasThreadIdQuery: searchParams.has("threadId"),
-      setProjectIdParam,
-      setThreadId,
-      setDocumentIds,
-      clearProjectScopedRouteState,
       setProjectScopedRouteState,
     }),
     [
-      clearProjectScopedRouteState,
       routeState.apiUrl,
       routeState.assistantId,
       routeState.documentIds,
       routeState.projectId,
       routeState.threadId,
       searchParams,
-      setDocumentIds,
-      setProjectIdParam,
       setProjectScopedRouteState,
-      setThreadId,
     ],
   );
+
+  return createElement(
+    WorkspaceRouteStateContext.Provider,
+    { value },
+    children,
+  );
+}
+
+export function useWorkspaceRouteState() {
+  const context = use(WorkspaceRouteStateContext);
+  if (!context) {
+    throw new Error(
+      "useWorkspaceRouteState must be used within a WorkspaceRouteStateProvider",
+    );
+  }
+  return context;
 }

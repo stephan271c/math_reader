@@ -37,6 +37,10 @@ const PROJECT_ACTIONS_SOURCE_PATH = join(
   process.cwd(),
   "src/hooks/use-project-actions.ts",
 );
+const WORKSPACE_NAVIGATION_SOURCE_PATH = join(
+  process.cwd(),
+  "src/sections/workspace/workspace-navigation.tsx",
+);
 const FORBIDDEN_PROJECT_ACTION_DOM_MARKERS = ["data-project-action-menu"];
 const FORBIDDEN_NAVIGATION_BOUNDARY_MODE_FLAGS = ["provideNavigationBoundary"];
 
@@ -167,6 +171,20 @@ test("workspace navigation composition has no provider ownership mode flag", () 
   });
 
   assert.deepEqual(violations, []);
+});
+
+test("workspace navigation exposes commands and presentation through separate contexts", () => {
+  const source = readFileSync(WORKSPACE_NAVIGATION_SOURCE_PATH, "utf8");
+
+  assert.equal(source.includes("WorkspaceNavigationCommandContext"), true);
+  assert.equal(source.includes("WorkspaceNavigationPresentationContext"), true);
+  assert.equal(source.includes("transactionIdRef"), false);
+  assert.equal(source.includes("routeActionSequenceRef"), false);
+  assert.equal(source.includes("prepareProjectSelectionIntent"), false);
+  assert.equal(
+    source.includes("prepareProjectDeleteFallbackForCurrentWorkspace"),
+    false,
+  );
 });
 
 test("rename form and project action menu do not share DOM marker policy", () => {

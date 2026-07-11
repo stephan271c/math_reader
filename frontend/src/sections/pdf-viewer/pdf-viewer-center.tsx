@@ -8,10 +8,10 @@ import { ChatAnchorOverlay } from "@/sections/pdf-viewer/pdf-chat-anchor-overlay
 import { EmbedPdfViewerHost } from "@/sections/pdf-viewer/adapter/EmbedPdfViewerHost";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerUpload } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
-import { useActiveProject } from "@/hooks/use-active-project";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 
 export function PdfViewerCenter() {
-  const { activeProjectId: projectId } = useActiveProject();
+  const { activeProjectId: projectId } = useWorkspaceScope();
   const { currentPageByDocument, viewerState } = usePdfViewerDocument();
   const { openLocalDocument } = usePdfViewerUpload();
 

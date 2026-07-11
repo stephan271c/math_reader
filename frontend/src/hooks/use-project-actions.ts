@@ -61,7 +61,7 @@ export function useProjectActions(): ProjectActions {
       options?: CreateProjectOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectionIntent = navigation.prepareProjectSelectionIntent(
+      const selectionCapture = navigation.captureProjectSelection(
         options?.select && !options.preservePendingNewThreadSubmission
           ? {
               requestApiUrl,
@@ -72,7 +72,7 @@ export function useProjectActions(): ProjectActions {
       const project = await mutations.createProject(name, {
         apiUrl: requestApiUrl,
       });
-      await navigation.afterProjectSelected(project, selectionIntent);
+      await navigation.afterProjectSelected(project, selectionCapture);
       return project;
     },
     [apiUrl, mutations, navigation],
@@ -84,7 +84,7 @@ export function useProjectActions(): ProjectActions {
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectionIntent = navigation.prepareProjectSelectionIntent(
+      const selectionCapture = navigation.captureProjectSelection(
         options?.select
           ? {
               requestApiUrl,
@@ -95,7 +95,7 @@ export function useProjectActions(): ProjectActions {
       const project = await mutations.ensureProjectByName(name, {
         apiUrl: requestApiUrl,
       });
-      await navigation.afterProjectSelected(project, selectionIntent);
+      await navigation.afterProjectSelected(project, selectionCapture);
       return project;
     },
     [apiUrl, mutations, navigation],
@@ -103,14 +103,14 @@ export function useProjectActions(): ProjectActions {
 
   const deleteProject = useCallback(
     async (targetProjectId: string): Promise<void> => {
-      const applyDeleteFallback =
-        navigation.prepareProjectDeleteFallbackForCurrentWorkspace({
-          deletedProjectId: targetProjectId,
-        });
+      const deleteCapture = navigation.captureProjectDelete({
+        deletedProjectId: targetProjectId,
+      });
       const remainingProjects = await mutations.deleteProject(targetProjectId);
       removeProjectWorkspace(targetProjectId);
 
-      await applyDeleteFallback({
+      await navigation.completeProjectDelete({
+        capture: deleteCapture,
         fallbackProjectId: remainingProjects?.[0]?.id ?? null,
       });
     },
