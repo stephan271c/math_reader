@@ -14,7 +14,9 @@ import type {
   PdfAdapterUploadSlice,
 } from "./types";
 
-export type PdfViewerAdapterRuntimeValue = ReturnType<typeof useEmbedPdfAdapter>;
+export type PdfViewerAdapterRuntimeValue = ReturnType<
+  typeof useEmbedPdfAdapter
+>;
 
 const PdfAdapterDocumentContext = createContext<
   PdfAdapterDocumentSlice | undefined
@@ -64,10 +66,7 @@ export function PdfViewerAdapterProvider({
       getCurrentPageByDocument: value.selectors.getCurrentPageByDocument,
       getViewerState: value.selectors.getViewerState,
     }),
-    [
-      value.selectors.getCurrentPageByDocument,
-      value.selectors.getViewerState,
-    ],
+    [value.selectors.getCurrentPageByDocument, value.selectors.getViewerState],
   );
   const identityValue = useMemo<PdfAdapterIdentitySlice>(
     () => ({
@@ -95,9 +94,9 @@ export function PdfViewerAdapterProvider({
   );
   const selectionValue = useMemo<PdfAdapterSelectionSlice>(
     () => ({
-      getViewerDocuments: value.selectors.getViewerDocuments,
+      getViewerState: value.selectors.getViewerState,
     }),
-    [value.selectors.getViewerDocuments],
+    [value.selectors.getViewerState],
   );
   const uploadValue = useMemo<PdfAdapterUploadSlice>(
     () => ({
@@ -133,7 +132,9 @@ function useRequiredAdapterSlice<T>(
   hookName: string,
 ): T {
   if (!context) {
-    throw new Error(`${hookName} must be used within a PdfViewerAdapterRuntime`);
+    throw new Error(
+      `${hookName} must be used within a PdfViewerAdapterRuntime`,
+    );
   }
   return context;
 }

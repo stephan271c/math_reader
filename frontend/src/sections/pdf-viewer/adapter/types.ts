@@ -178,7 +178,7 @@ export interface PdfAdapterHighlightSlice {
 
 export type PdfAdapterSelectionSlice = Pick<
   PdfAdapterSelectors,
-  "getViewerDocuments"
+  "getViewerState"
 >;
 
 export interface PdfAdapterUploadSlice {

@@ -1,15 +1,123 @@
 "use client";
 
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
+import { toast } from "sonner";
+
+import { resolveDocumentSelection } from "@/lib/backend-api";
+import { logApiError } from "@/lib/frontend-logger";
+import type { ViewerState } from "@/lib/pdf-viewer-state";
 import { useSelection } from "@/providers/selection";
 import { usePdfAdapterSelection } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
-import { usePdfAdapterEventBridge } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
+import {
+  usePdfAdapterEventBridge,
+  type PdfAdapterEventBridge,
+} from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import { usePdfAdapterSelectionHandlerRegistration } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-handler-registration";
 import { usePdfViewerDocumentFacadeRuntime } from "@/sections/pdf-viewer/pdf-viewer-document-runtime";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import {
+  createSelectionResolutionController,
+  type SelectionResolutionBackendPort,
+  type SelectionResolutionContext,
+  type SelectionResolutionController,
+  type SelectionResolutionReport,
+} from "./selection-resolution-controller";
 import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
-import { useSelectionResolution } from "./use-selection-resolution";
+
+const FALLBACK_TOAST_DESCRIPTION =
+  "Using raw PDF text because OCR or alignment is unavailable.";
+
+const resolveSelection: SelectionResolutionBackendPort = ({
+  apiUrl,
+  backendDocumentId,
+  rawSelection,
+  signal,
+}) =>
+  resolveDocumentSelection(
+    apiUrl,
+    backendDocumentId,
+    { pages: rawSelection.pages, text: rawSelection.text },
+    { signal },
+  );
+
+function reportSelectionResolution(event: SelectionResolutionReport): void {
+  if (event.type === "annotations-unavailable") {
+    toast.error("PDF annotations are still initializing.");
+    return;
+  }
+
+  logApiError("Selection resolution failed", event.error);
+  toast.error("Selection resolution failed", {
+    description: FALLBACK_TOAST_DESCRIPTION,
+  });
+}
+
+export function PdfViewerSelectionControllerRuntime({
+  registerSelectionHandler,
+  selectionContext,
+  viewerState,
+}: {
+  registerSelectionHandler: PdfAdapterEventBridge["registerSelectionHandler"];
+  selectionContext: SelectionResolutionContext;
+  viewerState: ViewerState;
+}) {
+  const selectionControllerRef = useRef<SelectionResolutionController | null>(
+    null,
+  );
+  const createController = useEffectEvent(() =>
+    createSelectionResolutionController({
+      context: selectionContext,
+      report: reportSelectionResolution,
+      resolveSelection,
+    }),
+  );
+  const handleSelectionChange = useCallback(
+    async (
+      change: Parameters<
+        SelectionResolutionController["handleSelectionChange"]
+      >[0],
+    ) => {
+      await selectionControllerRef.current?.handleSelectionChange(change);
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    const selectionController = createController();
+    selectionControllerRef.current = selectionController;
+
+    return () => {
+      if (selectionControllerRef.current === selectionController) {
+        selectionControllerRef.current = null;
+      }
+      selectionController.dispose();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    selectionControllerRef.current?.reconcileContext(selectionContext);
+  }, [selectionContext]);
+
+  useEffect(() => {
+    selectionControllerRef.current?.reconcileOpenDocuments();
+  }, [viewerState]);
+
+  usePdfAdapterSelectionHandlerRegistration(
+    registerSelectionHandler,
+    handleSelectionChange,
+  );
+
+  return null;
+}
 
 export function PdfViewerSelectionRuntime() {
   const { apiUrl } = useWorkspaceScope();
@@ -18,6 +126,8 @@ export function PdfViewerSelectionRuntime() {
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const highlightController = usePdfViewerHighlightRuntime();
+  const { clearDocumentHighlights, highlightOpenDocumentRegions } =
+    highlightController;
 
   const {
     clearPendingSelection,
@@ -33,21 +143,35 @@ export function PdfViewerSelectionRuntime() {
     viewerState: documentFacade.viewerState,
   });
 
-  const { syncPendingSelection } = useSelectionResolution({
-    apiUrl,
-    clearDocumentHighlights: highlightController.clearDocumentHighlights,
-    clearPendingSelectionForDocument,
-    getViewerDocuments: pdfAdapter.getViewerDocuments,
-    highlightOpenDocumentRegions:
-      highlightController.highlightOpenDocumentRegions,
-    setPendingSelection,
-    viewerIdentity,
-    viewerState: documentFacade.viewerState,
-  });
-  usePdfAdapterSelectionHandlerRegistration(
-    eventBridge.registerSelectionHandler,
-    syncPendingSelection,
+  const selectionContext = useMemo(
+    () => ({
+      apiUrl,
+      clearDocumentHighlights: (viewerDocumentId: string) =>
+        clearDocumentHighlights({
+          type: "viewer",
+          viewerDocumentId,
+        }),
+      clearPendingSelectionForDocument,
+      getViewerState: pdfAdapter.getViewerState,
+      highlightOpenDocumentRegions,
+      publishPendingSelection: setPendingSelection,
+      viewerIdentity,
+    }),
+    [
+      apiUrl,
+      clearDocumentHighlights,
+      clearPendingSelectionForDocument,
+      highlightOpenDocumentRegions,
+      pdfAdapter.getViewerState,
+      setPendingSelection,
+      viewerIdentity,
+    ],
   );
-
-  return null;
+  return (
+    <PdfViewerSelectionControllerRuntime
+      registerSelectionHandler={eventBridge.registerSelectionHandler}
+      selectionContext={selectionContext}
+      viewerState={documentFacade.viewerState}
+    />
+  );
 }
