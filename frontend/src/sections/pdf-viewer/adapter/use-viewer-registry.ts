@@ -10,11 +10,6 @@ import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 import { toast } from "sonner";
 
 import {
-  createViewerDocumentFromLoadSnapshot,
-  createViewerState,
-  applyViewerActiveDocument,
-  applyViewerDocumentOrder,
-  upsertViewerDocument,
   type ViewerDocumentLoadSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
@@ -31,6 +26,7 @@ import {
   type PluginRegistry,
 } from "./embedpdf-capabilities";
 import { syncFromManagerSafely } from "./pdf-open-helpers";
+import type { PdfViewerManagerSnapshot } from "./pdf-viewer-runtime-store";
 import type { PdfSelectionChange } from "./types";
 
 interface UseViewerRegistryOptions {
@@ -40,7 +36,7 @@ interface UseViewerRegistryOptions {
   exportRef: RefObject<ExportCapability | null>;
   handleDocumentPageChange: (documentId: string, pageNumber: number) => void;
   removeClosedViewerDocument: (documentId: string) => void;
-  commitAdapterViewerState: (next: ViewerState) => void;
+  getViewerState: () => ViewerState;
   handleAnnotationEvent: (
     event: AnnotationEvent,
     fallbackDocumentId?: string | null,
@@ -50,8 +46,8 @@ interface UseViewerRegistryOptions {
   seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
   setIsReady: Dispatch<SetStateAction<boolean>>;
   syncPendingSelection: (change: PdfSelectionChange) => Promise<void>;
+  syncAdapterManagerSnapshot: (snapshot: PdfViewerManagerSnapshot) => void;
   upsertAdapterLoadSnapshot: (document: ViewerDocumentLoadSnapshot) => void;
-  viewerDocumentsRef: RefObject<ViewerState["documents"]>;
   viewportRef: RefObject<ViewportCapability | null>;
 }
 
@@ -66,33 +62,6 @@ function toViewerDocument(
   };
 }
 
-function viewerStateFromManagerSnapshot({
-  activeDocumentId,
-  currentDocuments,
-  documentOrder,
-  openDocuments,
-}: {
-  activeDocumentId: string | null;
-  currentDocuments: ViewerState["documents"];
-  documentOrder: string[];
-  openDocuments: EmbedPdfDocumentState[];
-}): ViewerState {
-  let nextState = applyViewerDocumentOrder(createViewerState(), documentOrder);
-  nextState = applyViewerActiveDocument(nextState, activeDocumentId);
-
-  for (const document of openDocuments) {
-    nextState = upsertViewerDocument(
-      nextState,
-      createViewerDocumentFromLoadSnapshot(
-        toViewerDocument(document),
-        currentDocuments[document.id],
-      ),
-    );
-  }
-
-  return nextState;
-}
-
 export function useViewerRegistry({
   annotationAutosaveRef,
   annotationRef,
@@ -101,14 +70,14 @@ export function useViewerRegistry({
   handleDocumentPageChange,
   handleAnnotationEvent,
   removeClosedViewerDocument,
-  commitAdapterViewerState,
+  getViewerState,
   restorePendingDocumentPage,
   scrollRef,
   seedDocumentCurrentPage,
   setIsReady,
+  syncAdapterManagerSnapshot,
   syncPendingSelection,
   upsertAdapterLoadSnapshot,
-  viewerDocumentsRef,
   viewportRef,
 }: UseViewerRegistryOptions) {
   const unsubscribeRef = useRef<(() => void)[]>([]);
@@ -122,21 +91,18 @@ export function useViewerRegistry({
     const docManager = docManagerRef.current;
     if (!docManager) return;
 
-    const openDocuments = docManager.getOpenDocuments();
-    const nextState = viewerStateFromManagerSnapshot({
+    syncAdapterManagerSnapshot({
       activeDocumentId: docManager.getActiveDocumentId(),
-      currentDocuments: viewerDocumentsRef.current,
       documentOrder: docManager.getDocumentOrder(),
-      openDocuments,
+      openDocuments: docManager.getOpenDocuments().map(toViewerDocument),
     });
-    commitAdapterViewerState(nextState);
-  }, [docManagerRef, commitAdapterViewerState, viewerDocumentsRef]);
+  }, [docManagerRef, syncAdapterManagerSnapshot]);
 
   const registerDocumentError = useCallback(
     (event: EmbedPdfDocumentErrorEvent) => {
       upsertAdapterLoadSnapshot({
         id: event.documentId,
-        name: viewerDocumentsRef.current[event.documentId]?.name,
+        name: getViewerState().documents[event.documentId]?.name,
         status: "error",
         error: event.message,
       });
@@ -144,13 +110,13 @@ export function useViewerRegistry({
         description: event.message,
       });
     },
-    [upsertAdapterLoadSnapshot, viewerDocumentsRef],
+    [getViewerState, upsertAdapterLoadSnapshot],
   );
 
   const handleAdapterClosedDocument = useCallback(
     (documentId: string): boolean => {
       if (
-        !viewerDocumentsRef.current[documentId] ||
+        !getViewerState().documents[documentId] ||
         (docManagerRef.current?.isDocumentOpen(documentId) ?? false)
       ) {
         return false;
@@ -159,7 +125,7 @@ export function useViewerRegistry({
       removeClosedViewerDocument(documentId);
       return true;
     },
-    [docManagerRef, removeClosedViewerDocument, viewerDocumentsRef],
+    [docManagerRef, getViewerState, removeClosedViewerDocument],
   );
 
   const closeViewerDocument = useCallback(
@@ -170,7 +136,7 @@ export function useViewerRegistry({
       }
 
       await taskToPromise(docManager.closeDocument(documentId));
-      if (viewerDocumentsRef.current[documentId]) {
+      if (getViewerState().documents[documentId]) {
         removeClosedViewerDocument(documentId);
         syncFromManagerSafely(syncFromManager);
       }
@@ -179,9 +145,9 @@ export function useViewerRegistry({
     },
     [
       docManagerRef,
+      getViewerState,
       removeClosedViewerDocument,
       syncFromManager,
-      viewerDocumentsRef,
     ],
   );
 
@@ -297,7 +263,6 @@ export function useViewerRegistry({
       setIsReady,
       syncFromManager,
       syncPendingSelection,
-      upsertAdapterLoadSnapshot,
       viewportRef,
     ],
   );

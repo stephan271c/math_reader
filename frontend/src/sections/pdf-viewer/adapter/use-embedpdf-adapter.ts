@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
 import type { ScrollCapability } from "@embedpdf/plugin-scroll";
@@ -23,6 +24,10 @@ import {
   toastablePdfAdapterError,
 } from "./pdf-adapter-errors";
 import { pdfOpenErrorMessage, syncFromManagerSafely } from "./pdf-open-helpers";
+import {
+  createPdfViewerRuntimeStore,
+  getPdfViewerRuntimeServerSnapshot,
+} from "./pdf-viewer-runtime-store";
 import {
   taskToPromise,
   type AnnotationAutosaveCapabilities,
@@ -230,14 +235,12 @@ function useBackendDocumentOpen({
   return { openBackendDocument, openDocument };
 }
 
-export function useEmbedPdfAdapter(
-  {
-    apiUrl,
-    handleAnnotationEvent,
-    projectId,
-    syncPendingSelection,
-  }: UseEmbedPdfAdapterOptions,
-) {
+export function useEmbedPdfAdapter({
+  apiUrl,
+  handleAnnotationEvent,
+  projectId,
+  syncPendingSelection,
+}: UseEmbedPdfAdapterOptions) {
   const viewerRef = useRef<PDFViewerRef | null>(null);
   const docManagerRef = useRef<DocumentManagerCapability | null>(null);
   const annotationRef = useRef<AnnotationCapability | null>(null);
@@ -250,11 +253,15 @@ export function useEmbedPdfAdapter(
   const runTokenRef = useRef(0);
   const bufferCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const [isReady, setIsReady] = useState(false);
+  const [viewerStore] = useState(createPdfViewerRuntimeStore);
+  const viewerSnapshot = useSyncExternalStore(
+    viewerStore.subscribe,
+    viewerStore.getSnapshot,
+    getPdfViewerRuntimeServerSnapshot,
+  );
 
   const {
     adapterHasDocument,
-    commitAdapterViewerState,
-    currentPageByDocument,
     handleDocumentPageChange,
     openLocalPreviewDocument,
     removeClosedViewerDocument,
@@ -263,12 +270,22 @@ export function useEmbedPdfAdapter(
     restorePendingDocumentPage,
     seedDocumentCurrentPage,
     setAdapterActiveDocument,
+    syncAdapterManagerSnapshot,
     upsertAdapterLoadSnapshot,
-    currentPageByDocumentRef,
-    viewerDocumentsRef,
-    viewerState,
-    viewerStateRef,
-  } = useViewerDocuments({ scrollRef });
+  } = useViewerDocuments({ scrollRef, store: viewerStore });
+
+  const getViewerState = useCallback(
+    () => viewerStore.getSnapshot().viewerState,
+    [viewerStore],
+  );
+  const getViewerDocuments = useCallback(
+    () => viewerStore.getSnapshot().viewerState.documents,
+    [viewerStore],
+  );
+  const getCurrentPageByDocument = useCallback(
+    () => viewerStore.getSnapshot().currentPageByDocument,
+    [viewerStore],
+  );
 
   const runState = useMemo<AdapterRunState>(
     () => ({
@@ -299,9 +316,9 @@ export function useEmbedPdfAdapter(
     setIsReady,
     syncPendingSelection,
     removeClosedViewerDocument,
-    commitAdapterViewerState,
+    getViewerState,
+    syncAdapterManagerSnapshot,
     upsertAdapterLoadSnapshot,
-    viewerDocumentsRef,
     viewportRef,
   });
 
@@ -390,9 +407,9 @@ export function useEmbedPdfAdapter(
       bufferCacheRef,
       closeViewerDocument,
       docManagerRef,
+      getViewerState,
       refreshViewerStateFromManager,
       setAdapterActiveDocument,
-      viewerStateRef,
     });
 
   const resetAdapterState = useCallback(() => {
@@ -433,13 +450,13 @@ export function useEmbedPdfAdapter(
 
   const adapterState = useMemo<PdfAdapterState>(
     () => ({
-      activeViewerDocumentId: viewerState.activeDocumentId,
+      activeViewerDocumentId: viewerSnapshot.viewerState.activeDocumentId,
       isReady,
-      openDocuments: viewerState.documents,
-      openViewerDocumentIds: viewerState.openDocumentIds,
-      pageByViewerDocumentId: currentPageByDocument,
+      openDocuments: viewerSnapshot.viewerState.documents,
+      openViewerDocumentIds: viewerSnapshot.viewerState.openDocumentIds,
+      pageByViewerDocumentId: viewerSnapshot.currentPageByDocument,
     }),
-    [currentPageByDocument, isReady, viewerState],
+    [isReady, viewerSnapshot],
   );
 
   const adapterActions = useMemo<PdfAdapterActions>(
@@ -461,18 +478,6 @@ export function useEmbedPdfAdapter(
     ],
   );
 
-  const getViewerState = useCallback(
-    () => viewerStateRef.current,
-    [viewerStateRef],
-  );
-  const getViewerDocuments = useCallback(
-    () => viewerDocumentsRef.current,
-    [viewerDocumentsRef],
-  );
-  const getCurrentPageByDocument = useCallback(
-    () => currentPageByDocumentRef.current,
-    [currentPageByDocumentRef],
-  );
   const geometry = useViewerDocumentGeometry({
     scrollRef,
     viewerRef,

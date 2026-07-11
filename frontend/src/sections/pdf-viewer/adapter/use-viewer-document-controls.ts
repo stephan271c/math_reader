@@ -8,18 +8,18 @@ interface UseViewerDocumentControlsOptions {
   bufferCacheRef: RefObject<Map<string, ArrayBuffer>>;
   closeViewerDocument: (documentId: string) => Promise<boolean>;
   docManagerRef: RefObject<DocumentManagerCapability | null>;
+  getViewerState: () => ViewerState;
   refreshViewerStateFromManager: () => void;
   setAdapterActiveDocument: (documentId: string | null) => void;
-  viewerStateRef: RefObject<ViewerState>;
 }
 
 export function useViewerDocumentControls({
   bufferCacheRef,
   closeViewerDocument,
   docManagerRef,
+  getViewerState,
   refreshViewerStateFromManager,
   setAdapterActiveDocument,
-  viewerStateRef,
 }: UseViewerDocumentControlsOptions) {
   const activateDocument = useCallback(
     (documentId: string) => {
@@ -46,8 +46,8 @@ export function useViewerDocumentControls({
 
   const isDocumentOpen = useCallback(
     (documentId: string) =>
-      viewerStateRef.current.openDocumentIds.includes(documentId),
-    [viewerStateRef],
+      getViewerState().openDocumentIds.includes(documentId),
+    [getViewerState],
   );
 
   return {
