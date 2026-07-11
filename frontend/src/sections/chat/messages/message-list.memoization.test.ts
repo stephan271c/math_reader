@@ -95,6 +95,7 @@ test("message list keeps unchanged row props stable during streaming updates", a
   const statementCitationTargetsByDocument: Record<string, CitationTarget[]> =
     {};
   const hydrateCitationTarget = async (target: CitationTarget) => target;
+  const onFork = (_messageId: string) => {};
   const onRegenerate = () => {};
   const onSubmitEdit = (_messageId: string, _content: string) => {};
   const human: Message = userMessage;
@@ -117,6 +118,7 @@ test("message list keeps unchanged row props stable during streaming updates", a
     latestAssistantMessageId: "a2",
     latestHumanMessageId: "h1",
     messages: [human, previousAssistant, streamingAssistant],
+    onFork,
     onRegenerate,
     onSubmitEdit,
     projectDocuments,

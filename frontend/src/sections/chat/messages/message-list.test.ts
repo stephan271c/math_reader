@@ -68,6 +68,9 @@ function propsFixture(events: string[] = []) {
     onRegenerate: () => {
       events.push("regenerate");
     },
+    onFork: (messageId: string) => {
+      events.push(`fork:${messageId}`);
+    },
     onRetryHuman: (messageId: string, content: string) => {
       events.push(`retry:${messageId}:${content}`);
     },
@@ -106,6 +109,29 @@ test("message list exposes Retry, not Regenerate, for a trailing human", async (
   await user.click(view.getByRole("button", { name: "Retry response" }));
 
   assert.deepEqual(events, ["retry:h1:Question"]);
+  assert.equal(view.queryAllByRole("button", { name: "Refresh" }).length, 0);
+});
+
+test("message list exposes a fork action on a past assistant response", async () => {
+  const MessageList = await loadMessageList();
+  const events: string[] = [];
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      PdfViewerHighlightContext.Provider,
+      { value: pdfHighlights },
+      createElement(MessageList, {
+        ...propsFixture(events),
+        latestAssistantMessageId: undefined,
+        messages: [userMessage, assistantMessage],
+      }),
+    ),
+  );
+  await view.findByText("Answer", { selector: "p" });
+
+  await user.click(view.getByRole("button", { name: "Fork conversation" }));
+
+  assert.deepEqual(events, ["fork:a1"]);
   assert.equal(view.queryAllByRole("button", { name: "Refresh" }).length, 0);
 });
 

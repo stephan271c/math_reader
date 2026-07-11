@@ -1,9 +1,11 @@
 import {
   createProjectChatThread,
   deleteProjectChatThread,
+  forkChatThreadAtMessage,
   getChatThread,
   listChatThreadMessages,
   listProjectChatThreads,
+  updateChatThread,
   updateChatThreadWorkspaceState,
 } from "./api-client/sdk.gen";
 import { createClient } from "./api-client/client";
@@ -18,7 +20,9 @@ import type {
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
   GetChatThreadData,
+  ForkChatThreadAtMessageData,
   ListProjectChatThreadsData,
+  UpdateChatThreadData,
   UpdateChatThreadWorkspaceStateData,
 } from "./api-client/types.gen";
 import {
@@ -232,6 +236,26 @@ export async function updateChatThreadWorkspaceStateForApi(
   }
 }
 
+export async function updateChatThreadTitleForApi(
+  apiUrl: string,
+  threadId: string,
+  title: string,
+  signal?: AbortSignal,
+): Promise<ChatThread> {
+  try {
+    const thread = await updateChatThread({
+      baseUrl: apiUrl,
+      body: { title },
+      path: { thread_id: threadId } satisfies UpdateChatThreadData["path"],
+      signal,
+      throwOnError: true,
+    });
+    return normalizeChatThread(thread);
+  } catch (error) {
+    throw toApiError(error, "Failed to rename thread");
+  }
+}
+
 export async function deleteProjectChatThreadForApi(
   apiUrl: string,
   projectId: string,
@@ -245,6 +269,28 @@ export async function deleteProjectChatThreadForApi(
     });
   } catch (error) {
     throw toApiError(error, "Failed to delete thread");
+  }
+}
+
+export async function forkChatThreadAtMessageForApi(
+  apiUrl: string,
+  threadId: string,
+  assistantMessageId: string,
+  signal?: AbortSignal,
+): Promise<ChatThread> {
+  try {
+    const thread = await forkChatThreadAtMessage({
+      baseUrl: apiUrl,
+      path: {
+        thread_id: threadId,
+        assistant_message_id: assistantMessageId,
+      } satisfies ForkChatThreadAtMessageData["path"],
+      signal,
+      throwOnError: true,
+    });
+    return normalizeChatThread(thread);
+  } catch (error) {
+    throw toApiError(error, "Failed to fork conversation");
   }
 }
 

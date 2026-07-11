@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
+from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,11 +52,16 @@ from app.chat.thread_workspace_state import (
     workspace_state_from_metadata,
     workspace_state_to_metadata,
 )
-from app.documents.models import Document
+from app.documents.models import Document, DocumentChatAnchor
 from app.projects.models import ProjectDocument
 from app.projects.repository import ProjectsRepository
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
+FORK_BASE_TITLE_METADATA_KEY = "chat_fork_base_title"
+FORK_INDEX_METADATA_KEY = "chat_fork_index"
+FORK_NAMING_BASE_TITLE_METADATA_KEY = "chat_fork_naming_base_title"
+FORK_SOURCE_MESSAGE_ID_METADATA_KEY = "chat_fork_source_message_id"
+FORK_SOURCE_THREAD_ID_METADATA_KEY = "chat_fork_source_thread_id"
 # Chat ordering is intentionally timestamp-based for this local single-user app.
 # Random UUIDs are not causal tie-breakers; a per-thread message_index would be
 # the stricter model if multi-writer ordering matters.
@@ -114,6 +120,158 @@ class ChatRepository:
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
+
+    async def fork_thread_at_message(
+        self,
+        *,
+        source_thread: ChatThread,
+        assistant_message: ChatMessage,
+    ) -> ChatThread:
+        """Clone persisted conversation state through one assistant message."""
+
+        source_thread_id = UUID(str(source_thread.id))
+        source_messages = await self.list_messages(source_thread_id)
+        visible_prefix: list[ChatMessage] = []
+        for message in source_messages:
+            if message.role not in VISIBLE_CHAT_ROLES:
+                continue
+            visible_prefix.append(message)
+            if UUID(str(message.id)) == UUID(str(assistant_message.id)):
+                break
+        else:
+            raise ValueError("Assistant fork target is not in the source thread.")
+
+        copied_human_ids = {
+            UUID(str(message.id))
+            for message in visible_prefix
+            if message.role == ChatMessageRole.human
+        }
+        visible_ids = {UUID(str(message.id)) for message in visible_prefix}
+        messages_to_copy = [
+            message
+            for message in source_messages
+            if UUID(str(message.id)) in visible_ids
+            or (
+                message.role == ChatMessageRole.context
+                and message.context_human_message_id is not None
+                and UUID(str(message.context_human_message_id)) in copied_human_ids
+            )
+        ]
+
+        fork_base_title, fork_index = await self._next_fork_identity(source_thread)
+        fork_title = _fork_title(fork_base_title, fork_index)
+        metadata = thread_metadata_dict(source_thread.metadata_json)
+        metadata.update(
+            {
+                FORK_BASE_TITLE_METADATA_KEY: fork_base_title,
+                FORK_INDEX_METADATA_KEY: fork_index,
+                FORK_NAMING_BASE_TITLE_METADATA_KEY: fork_base_title,
+                FORK_SOURCE_THREAD_ID_METADATA_KEY: str(source_thread_id),
+                FORK_SOURCE_MESSAGE_ID_METADATA_KEY: str(assistant_message.id),
+            }
+        )
+        forked_thread = ChatThread(
+            project_id=source_thread.project_id,
+            title=fork_title,
+            metadata_json=deepcopy(metadata),
+        )
+        self.session.add(forked_thread)
+        await self.session.flush()
+
+        message_id_map = {
+            UUID(str(message.id)): uuid4() for message in messages_to_copy
+        }
+        for message in messages_to_copy:
+            source_message_id = UUID(str(message.id))
+            context_human_message_id = message.context_human_message_id
+            self.session.add(
+                ChatMessage(
+                    id=message_id_map[source_message_id],
+                    thread_id=forked_thread.id,
+                    role=message.role,
+                    content=message.content,
+                    metadata_json=deepcopy(message.metadata_json),
+                    turn_id=message.turn_id,
+                    is_generated_context=message.is_generated_context,
+                    context_event=message.context_event,
+                    context_human_message_id=(
+                        message_id_map[UUID(str(context_human_message_id))]
+                        if context_human_message_id is not None
+                        else None
+                    ),
+                    created_at=message.created_at,
+                    updated_at=message.updated_at,
+                )
+            )
+
+        await self.session.flush()
+        await self._copy_message_anchors(
+            source_thread_id=source_thread_id,
+            target_thread_id=UUID(str(forked_thread.id)),
+            message_id_map=message_id_map,
+        )
+        await self.session.refresh(forked_thread)
+        return forked_thread
+
+    async def _next_fork_identity(
+        self,
+        source_thread: ChatThread,
+    ) -> tuple[str, int]:
+        source_metadata = thread_metadata_dict(source_thread.metadata_json)
+        stored_base = source_metadata.get(FORK_NAMING_BASE_TITLE_METADATA_KEY)
+        if not isinstance(stored_base, str) or not stored_base.strip():
+            stored_base = source_metadata.get(FORK_BASE_TITLE_METADATA_KEY)
+        base_title = (
+            stored_base.strip()
+            if isinstance(stored_base, str) and stored_base.strip()
+            else source_thread.title
+        )
+        result = await self.session.execute(
+            select(ChatThread.metadata_json).where(
+                ChatThread.project_id == source_thread.project_id
+            )
+        )
+        highest_index = 1
+        for (metadata_json,) in result.all():
+            metadata = thread_metadata_dict(metadata_json)
+            if metadata.get(FORK_BASE_TITLE_METADATA_KEY) != base_title:
+                continue
+            index = metadata.get(FORK_INDEX_METADATA_KEY)
+            if isinstance(index, int) and not isinstance(index, bool):
+                highest_index = max(highest_index, index)
+        return base_title, highest_index + 1
+
+    async def _copy_message_anchors(
+        self,
+        *,
+        source_thread_id: UUID,
+        target_thread_id: UUID,
+        message_id_map: Mapping[UUID, UUID],
+    ) -> None:
+        if not message_id_map:
+            return
+        result = await self.session.scalars(
+            select(DocumentChatAnchor)
+            .where(DocumentChatAnchor.thread_id == source_thread_id)
+            .where(DocumentChatAnchor.message_id.in_(tuple(message_id_map)))
+        )
+        for anchor in result.all():
+            source_message_id = UUID(str(anchor.message_id))
+            self.session.add(
+                DocumentChatAnchor(
+                    document_id=anchor.document_id,
+                    thread_id=target_thread_id,
+                    message_id=message_id_map[source_message_id],
+                    source=anchor.source,
+                    selected_text=anchor.selected_text,
+                    pages_json=deepcopy(anchor.pages_json),
+                    source_offsets_json=deepcopy(anchor.source_offsets_json),
+                    sentence_indices_json=deepcopy(anchor.sentence_indices_json),
+                    created_at=anchor.created_at,
+                    updated_at=anchor.updated_at,
+                )
+            )
+        await self.session.flush()
 
     async def list_project_thread_previews(
         self,
@@ -198,7 +356,13 @@ class ChatRepository:
         *,
         title: str,
     ) -> ChatThread:
-        thread.title = _normalize_thread_title(title)
+        normalized_title = _normalize_thread_title(title)
+        if normalized_title != thread.title:
+            thread.title = normalized_title
+            self._merge_thread_metadata(
+                thread,
+                values={FORK_NAMING_BASE_TITLE_METADATA_KEY: normalized_title},
+            )
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
@@ -740,6 +904,11 @@ def _visible_messages_select(thread_id: UUID):
         _sql_bool(ChatMessage.thread_id == thread_id),
         _sql_bool(ChatMessage.role.in_(VISIBLE_CHAT_ROLES)),
     )
+
+
+def _fork_title(base_title: str, fork_index: int) -> str:
+    suffix = f" ({fork_index})"
+    return f"{base_title[: 255 - len(suffix)].rstrip()}{suffix}"
 
 
 def _generated_context_message_filters(

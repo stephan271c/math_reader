@@ -2322,6 +2322,64 @@ export type ListChatThreadMessagesResponses = {
 
 export type ListChatThreadMessagesResponse = ListChatThreadMessagesResponses[keyof ListChatThreadMessagesResponses];
 
+export type ForkChatThreadAtMessageData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+        /**
+         * Assistant Message Id
+         */
+        assistant_message_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork';
+};
+
+export type ForkChatThreadAtMessageErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ForkChatThreadAtMessageError = ForkChatThreadAtMessageErrors[keyof ForkChatThreadAtMessageErrors];
+
+export type ForkChatThreadAtMessageResponses = {
+    /**
+     * Successful Response
+     */
+    201: ChatThreadRead;
+};
+
+export type ForkChatThreadAtMessageResponse = ForkChatThreadAtMessageResponses[keyof ForkChatThreadAtMessageResponses];
+
 export type RerunChatMessageStreamData = {
     body: ChatRerunRequest;
     path: {

@@ -11,6 +11,7 @@ import {
   readChatSse,
   rerunChatMessage,
   streamChatRun,
+  updateChatThreadTitleForApi,
   updateChatThreadWorkspaceStateForApi,
   type ChatUiMessageStream,
 } from "./chat-api";
@@ -669,6 +670,44 @@ test("updateChatThreadWorkspaceStateForApi patches workspace and preserves error
         openDocumentIds: ["doc-1"],
         pageByDocumentId: { "doc-1": 3 },
       });
+    },
+  );
+});
+
+test("updateChatThreadTitleForApi patches the thread title", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  await withMockFetch(
+    async (input, init) => {
+      calls.push(await captureFetchRequest(input, init));
+      return Response.json({
+        created_at: "2026-01-01T00:00:00.000Z",
+        id: "thread-1",
+        preview: "My fork",
+        project_id: "project-1",
+        title: "My fork",
+        updated_at: "2026-01-01T00:00:00.000Z",
+        workspaceState: {
+          activeDocumentId: null,
+          openDocumentIds: [],
+          pageByDocumentId: {},
+          schemaVersion: 1,
+        },
+      });
+    },
+    async () => {
+      const thread = await updateChatThreadTitleForApi(
+        "http://api.test",
+        "thread-1",
+        "My fork",
+      );
+
+      assert.equal(thread.title, "My fork");
+      assert.equal(calls[0].method, "PATCH");
+      assert.equal(
+        calls[0].url,
+        "http://api.test/api/v1/chat/threads/thread-1",
+      );
+      assert.deepEqual(calls[0].jsonBody, { title: "My fork" });
     },
   );
 });

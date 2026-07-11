@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
+import { useThreadRename } from "@/sections/navigation/hooks/use-thread-rename";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { threadPreview } from "@/sections/navigation/thread-preview";
 import { ThreadDeleteDialog } from "@/sections/navigation/thread-delete-dialog";
@@ -40,22 +41,19 @@ export function ProjectThreadHistory({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const loadMoreMarkerRef = useRef<HTMLDivElement>(null);
   const { clearThreadForDeletedThread } = useWorkspaceNavigation();
-  const {
-    hasMore,
-    isLoadingInitial,
-    loadMore,
-    threads,
-  } = useProjectThreadsInfinite(
-    apiUrl,
-    projectId,
-    SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
-  );
+  const { hasMore, isLoadingInitial, loadMore, threads } =
+    useProjectThreadsInfinite(
+      apiUrl,
+      projectId,
+      SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+    );
   const { deleteThread, deletingThreadId } = useThreadDelete({
     apiUrl,
     clearActiveThreadId: clearThreadForDeletedThread,
     projectId,
     threadId: activeThreadId,
   });
+  const rename = useThreadRename({ apiUrl, projectId });
 
   const visibleThreadPendingDelete =
     threadPendingDelete?.scope.apiUrl === apiUrl &&
@@ -68,6 +66,7 @@ export function ProjectThreadHistory({
       threads.map((thread) => ({
         id: thread.id,
         preview: threadPreview(thread),
+        title: thread.title,
       })),
     [threads],
   );
@@ -117,6 +116,9 @@ export function ProjectThreadHistory({
           activeThreadId={activeThreadId}
           deletingThreadId={deletingThreadId}
           loading={isLoadingInitial}
+          renameName={rename.renameName}
+          renamePending={rename.renamePending}
+          renamingThreadId={rename.renamingThreadId}
           threads={threadItems}
           onDeleteThread={(thread) =>
             setThreadPendingDelete({
@@ -128,9 +130,13 @@ export function ProjectThreadHistory({
               thread,
             })
           }
+          onRenameCancel={rename.cancelRename}
+          onRenameNameChange={rename.setRenameName}
+          onRenameSubmit={rename.submitRename}
           onSelectThread={(nextThreadId) => {
             void onSelectThread(nextThreadId);
           }}
+          onStartRename={rename.startRename}
         />
         <div ref={loadMoreMarkerRef} aria-hidden="true" className="h-1" />
       </div>

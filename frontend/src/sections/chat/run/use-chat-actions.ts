@@ -9,6 +9,7 @@ import {
   createProjectChatThreadForApi,
   type ChatEditSelectionMutation,
   editChatMessage,
+  forkChatThreadAtMessageForApi,
   PRESERVE_CHAT_EDIT_SELECTION,
   rerunChatMessage,
   streamChatRun,
@@ -59,6 +60,7 @@ export type ChatActions = {
     options?: { selectionMutation?: ChatEditSelectionMutation },
   ) => void;
   error: Error | null;
+  fork: (assistantMessageId: string) => void;
   canStop: boolean;
   isBusy: boolean;
   isLoading: boolean;
@@ -84,6 +86,11 @@ type NoThreadChatRunScope = ChatRunScope & { threadId: null };
 
 type PendingNewThreadSubmission = Readonly<{
   scope: NoThreadChatRunScope;
+}>;
+
+type PendingChatFork = Readonly<{
+  assistantMessageId: string;
+  scope: ThreadChatRunScope;
 }>;
 
 type ScopedChatActionError = Readonly<{
@@ -214,6 +221,9 @@ export function useChatActions({
     useRef<PendingNewThreadSubmission | null>(null);
   const [pendingNewThreadSubmission, setPendingNewThreadSubmission] =
     useState<PendingNewThreadSubmission | null>(null);
+  const pendingChatForkRef = useRef<PendingChatFork | null>(null);
+  const [pendingChatFork, setPendingChatFork] =
+    useState<PendingChatFork | null>(null);
   const [scopedActionError, setScopedActionError] =
     useState<ScopedChatActionError | null>(null);
 
@@ -297,7 +307,12 @@ export function useChatActions({
     visibleActionError ??
     (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
   const isLoading = Boolean(threadId && isThreadRunActive(threadId));
-  const isBusy = isLoading || pendingNewThreadSubmission !== null;
+  const isBusy =
+    isLoading ||
+    pendingNewThreadSubmission !== null ||
+    Boolean(
+      pendingChatFork && sameChatRunScope(pendingChatFork.scope, routeScope),
+    );
   const canStop = isLoading;
 
   useEffect(() => {
@@ -584,6 +599,67 @@ export function useChatActions({
     ],
   );
 
+  const fork = useCallback(
+    (assistantMessageId: string) => {
+      const sourceThreadId = threadId;
+      if (!sourceThreadId || pendingChatForkRef.current) {
+        return;
+      }
+      const sourceScope: ThreadChatRunScope = {
+        apiUrl,
+        projectId,
+        threadId: sourceThreadId,
+      };
+      const pending: PendingChatFork = {
+        assistantMessageId,
+        scope: sourceScope,
+      };
+      pendingChatForkRef.current = pending;
+      setPendingChatFork(pending);
+      setScopedActionError(null);
+
+      void forkChatThreadAtMessageForApi(
+        apiUrl,
+        sourceThreadId,
+        assistantMessageId,
+      )
+        .then((forkedThread) => {
+          queryClient.setQueryData<ChatThread>(
+            queryKeys.chatThread(apiUrl, forkedThread.id),
+            forkedThread,
+          );
+          upsertProjectThread(queryClient, { apiUrl, projectId }, forkedThread);
+          refreshCreatedThreadList({ apiUrl, projectId, queryClient });
+          if (sameChatRunScope(sourceScope, routeScopeRef.current)) {
+            requestThreadNavigation(forkedThread.id);
+          }
+        })
+        .catch((forkError) => {
+          const nextError = toError(forkError);
+          logApiError("Failed to fork conversation", nextError);
+          if (sameChatRunScope(sourceScope, routeScopeRef.current)) {
+            setScopedActionError({ error: nextError, scope: sourceScope });
+          }
+        })
+        .finally(() => {
+          if (pendingChatForkRef.current === pending) {
+            pendingChatForkRef.current = null;
+            setPendingChatFork((current) =>
+              current === pending ? null : current,
+            );
+          }
+        });
+    },
+    [
+      apiUrl,
+      projectId,
+      queryClient,
+      requestThreadNavigation,
+      routeScopeRef,
+      threadId,
+    ],
+  );
+
   const edit = useCallback(
     (
       humanMessageId: string,
@@ -679,6 +755,7 @@ export function useChatActions({
       canStop,
       edit,
       error,
+      fork,
       isBusy,
       isLoading,
       messages,
@@ -691,6 +768,7 @@ export function useChatActions({
       canStop,
       edit,
       error,
+      fork,
       isBusy,
       isLoading,
       messages,

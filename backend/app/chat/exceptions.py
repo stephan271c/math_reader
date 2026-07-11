@@ -24,6 +24,13 @@ class InvalidChatEditError(ConflictError):
     message = "Invalid chat edit target."
 
 
+class InvalidChatForkError(ConflictError):
+    """Raised when a message cannot be used as a conversation fork point."""
+
+    code = "chat_invalid_fork_target"
+    message = "Invalid chat fork target."
+
+
 class ChatCheckpointUnavailableError(ConflictError):
     """Raised when stored checkpoint history cannot support the requested replay."""
 

@@ -20,6 +20,8 @@ interface AssistantMessageProps {
   message: AssistantChatMessage;
   isLoading: boolean;
   canRegenerate?: boolean;
+  canFork?: boolean;
+  handleFork?: () => void;
   handleRegenerate?: () => void;
   showReasoning?: boolean;
   hideToolCalls?: boolean;
@@ -31,6 +33,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   message,
   isLoading,
   canRegenerate,
+  canFork,
+  handleFork,
   handleRegenerate,
   showReasoning = false,
   hideToolCalls = false,
@@ -48,10 +52,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     citationTargets,
     sourceRow,
     statementSearchHighlightTargetsByToolCallId,
-  } = useAssistantCitations(
-    message,
-    statementCitationTargetsByDocument,
-  );
+  } = useAssistantCitations(message, statementCitationTargetsByDocument);
 
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
@@ -141,15 +142,18 @@ export const AssistantMessage = memo(function AssistantMessage({
             })}
           </div>
         )}
-        {contentString.length > 0 && canRegenerate && !isLoading && (
-          <div className="opacity-0 transition-opacity group-hover:opacity-100">
-            <AssistantActionRow
-              content={contentString}
-              isLoading={isLoading}
-              handleRegenerate={handleRegenerate}
-            />
-          </div>
-        )}
+        {(contentString.length > 0 || canFork) &&
+          (canRegenerate || canFork) &&
+          !isLoading && (
+            <div className="opacity-0 transition-opacity group-hover:opacity-100">
+              <AssistantActionRow
+                content={contentString}
+                isLoading={isLoading}
+                handleFork={handleFork}
+                handleRegenerate={handleRegenerate}
+              />
+            </div>
+          )}
       </div>
     </div>
   );

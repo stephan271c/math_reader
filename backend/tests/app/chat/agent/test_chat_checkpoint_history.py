@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from app.chat.agent.chat_model import EchoChatModel
@@ -158,6 +158,98 @@ async def test_checkpoint_before_turn_returns_previous_turn_checkpoint_for_secon
     assert [message.content for message in messages] == [
         "First question",
         "Echo: First question",
+    ]
+
+
+async def test_fork_thread_copies_checkpoint_ancestry_and_continues_independently() -> (
+    None
+):
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    source_thread_id = uuid4()
+    target_thread_id = uuid4()
+    first_turn_id = uuid4()
+    second_turn_id = uuid4()
+
+    await _run_turn(
+        checkpointer,
+        thread_id=str(source_thread_id),
+        turn_id=str(first_turn_id),
+        content="First question",
+    )
+    await _run_turn(
+        checkpointer,
+        thread_id=str(source_thread_id),
+        turn_id=str(second_turn_id),
+        content="Second question",
+    )
+
+    checkpoint_id = await history.fork_thread_at_assistant_turn(
+        source_thread_id=source_thread_id,
+        target_thread_id=target_thread_id,
+        turn_id=second_turn_id,
+    )
+
+    assert checkpoint_id is not None
+    messages = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(target_thread_id),
+        checkpoint_id=checkpoint_id,
+    )
+    assert [message.content for message in messages] == [
+        "First question",
+        "Echo: First question",
+        "Second question",
+        "Echo: Second question",
+    ]
+    assert isinstance(messages[-1], AIMessage)
+
+    before_second = await history.checkpoint_before_turn(
+        thread_id=target_thread_id,
+        turn_id=second_turn_id,
+    )
+    assert before_second is not None
+    before_second_messages = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(target_thread_id),
+        checkpoint_id=before_second,
+    )
+    assert [message.content for message in before_second_messages] == [
+        "First question",
+        "Echo: First question",
+    ]
+
+    third_turn_id = uuid4()
+    await _run_turn(
+        checkpointer,
+        thread_id=str(target_thread_id),
+        turn_id=str(third_turn_id),
+        content="Fork-only question",
+    )
+    fork_latest = await checkpointer.aget_tuple(
+        pdf_chat_agent_config(str(target_thread_id))
+    )
+    assert fork_latest is not None
+    fork_messages = fork_latest.checkpoint["channel_values"]["messages"]
+    assert [message.content for message in fork_messages] == [
+        "First question",
+        "Echo: First question",
+        "Second question",
+        "Echo: Second question",
+        "Fork-only question",
+        "Echo: Fork-only question",
+    ]
+
+    source_latest = await checkpointer.aget_tuple(
+        pdf_chat_agent_config(str(source_thread_id))
+    )
+    assert source_latest is not None
+    source_messages = source_latest.checkpoint["channel_values"]["messages"]
+    assert [message.content for message in source_messages] == [
+        "First question",
+        "Echo: First question",
+        "Second question",
+        "Echo: Second question",
     ]
 
 

@@ -101,6 +101,7 @@ export function ChatPanel({
     threadId: threadId ?? null,
   });
   const messages = chatActions.messages;
+  const forkChat = chatActions.fork;
   const isBusy = chatActions.isBusy;
   const isLoading = chatActions.isLoading;
   const resetPendingNewThreadSubmissionRef = useLatestRef(
@@ -256,6 +257,14 @@ export function ChatPanel({
     threadId,
   ]);
 
+  const handleFork = useCallback(
+    (assistantMessageId: string) => {
+      if (!threadId || isBusy) return;
+      forkChat(assistantMessageId);
+    },
+    [forkChat, isBusy, threadId],
+  );
+
   const handleSubmitEdit = useCallback(
     (messageId: string, content: string) => {
       if (!threadId || isBusy) return;
@@ -349,6 +358,7 @@ export function ChatPanel({
         showReasoning={showReasoning ?? false}
         statementCitationTargetsByDocument={statementCitationTargetsByDocument}
         onRegenerate={handleRegenerate}
+        onFork={handleFork}
         onRetryHuman={handleRetryHuman}
         onSubmitEdit={handleSubmitEdit}
       />

@@ -1,23 +1,32 @@
 "use client";
 
-import { Loader2, MessageSquareText, Trash2 } from "lucide-react";
+import { Loader2, MessageSquareText, Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { RenameProjectInlineForm } from "@/sections/navigation/project-management-controls";
 
 export interface ThreadListItem {
   id: string;
   preview: string;
+  title: string;
 }
 
 interface ThreadListProps {
   activeThreadId: string | null;
   deletingThreadId: string | null;
   loading: boolean;
+  renameName: string;
+  renamePending: boolean;
+  renamingThreadId: string | null;
   threads: ThreadListItem[];
   onDeleteThread: (thread: ThreadListItem) => void;
+  onRenameCancel: () => void;
+  onRenameNameChange: (name: string) => void;
+  onRenameSubmit: (thread: ThreadListItem) => void;
   onSelectThread: (threadId: string) => void;
+  onStartRename: (thread: ThreadListItem) => void;
 }
 
 export function ThreadList(props: ThreadListProps) {
@@ -44,42 +53,71 @@ export function ThreadList(props: ThreadListProps) {
               : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50",
           )}
         >
-          <button
-            type="button"
-            aria-current={
-              thread.id === props.activeThreadId ? "page" : undefined
-            }
-            onClick={() => props.onSelectThread(thread.id)}
-            className="flex min-w-0 flex-1 items-start gap-3 text-left"
-          >
-            <div className="mt-0.5 rounded-xl bg-slate-100 p-2 text-slate-600">
-              <MessageSquareText className="size-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="line-clamp-2 text-sm font-medium text-slate-900">
-                {thread.preview}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Thread {thread.id.slice(0, 8)}
-              </p>
-            </div>
-          </button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-red-50 hover:text-red-600"
-            title="Delete thread"
-            aria-label={`Delete thread ${thread.preview}`}
-            disabled={props.deletingThreadId === thread.id}
-            onClick={() => props.onDeleteThread(thread)}
-          >
-            {props.deletingThreadId === thread.id ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <Trash2 className="size-4" />
-            )}
-          </Button>
+          {props.renamingThreadId === thread.id ? (
+            <RenameProjectInlineForm
+              ariaLabel={`Rename thread ${thread.title}`}
+              disabled={props.renamePending}
+              inputClassName="h-9 rounded-lg bg-white pr-9 text-sm"
+              name={props.renameName}
+              saving={props.renamePending}
+              onCancel={props.onRenameCancel}
+              onNameChange={props.onRenameNameChange}
+              onSubmit={() => props.onRenameSubmit(thread)}
+            />
+          ) : (
+            <>
+              <button
+                type="button"
+                aria-current={
+                  thread.id === props.activeThreadId ? "page" : undefined
+                }
+                onClick={() => props.onSelectThread(thread.id)}
+                className="flex min-w-0 flex-1 items-start gap-3 text-left"
+              >
+                <div className="mt-0.5 rounded-xl bg-slate-100 p-2 text-slate-600">
+                  <MessageSquareText className="size-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="line-clamp-2 text-sm font-medium text-slate-900">
+                    {thread.preview}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Thread {thread.id.slice(0, 8)}
+                  </p>
+                </div>
+              </button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                title="Rename thread"
+                aria-label={`Rename thread ${thread.preview}`}
+                disabled={props.renamePending}
+                onClick={() => props.onStartRename(thread)}
+              >
+                <Pencil className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="mt-0.5 size-8 shrink-0 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                title="Delete thread"
+                aria-label={`Delete thread ${thread.preview}`}
+                disabled={
+                  props.renamePending || props.deletingThreadId === thread.id
+                }
+                onClick={() => props.onDeleteThread(thread)}
+              >
+                {props.deletingThreadId === thread.id ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Trash2 className="size-4" />
+                )}
+              </Button>
+            </>
+          )}
         </div>
       ))}
     </div>

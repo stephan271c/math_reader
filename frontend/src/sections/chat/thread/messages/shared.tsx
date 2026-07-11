@@ -1,4 +1,4 @@
-import { RefreshCcw, Copy, CopyCheck } from "lucide-react";
+import { RefreshCcw, Copy, CopyCheck, GitFork } from "lucide-react";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { useState } from "react";
 
@@ -36,16 +36,30 @@ function ContentCopyable({
 
 export function AssistantActionRow({
   content,
+  handleFork,
   handleRegenerate,
   isLoading,
 }: {
   content: string;
+  handleFork?: () => void;
   handleRegenerate?: () => void;
   isLoading: boolean;
 }) {
   return (
     <div className="flex items-center gap-2">
-      <ContentCopyable content={content} disabled={isLoading} />
+      {content.length > 0 && (
+        <ContentCopyable content={content} disabled={isLoading} />
+      )}
+      {!!handleFork && (
+        <TooltipIconButton
+          disabled={isLoading}
+          tooltip="Fork conversation"
+          variant="ghost"
+          onClick={handleFork}
+        >
+          <GitFork />
+        </TooltipIconButton>
+      )}
       {!!handleRegenerate && (
         <TooltipIconButton
           disabled={isLoading}

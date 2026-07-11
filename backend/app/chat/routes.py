@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ThreadNotFoundError
+from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
@@ -284,6 +285,35 @@ async def rerun_chat_message(
             payload=payload,
         ),
     )
+
+
+@router.post(
+    "/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
+    response_model=ChatThreadRead,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="forkChatThreadAtMessage",
+)
+async def fork_chat_thread_at_message(
+    thread_id: UUID,
+    assistant_message_id: UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> ChatThreadRead:
+    turn_lock = await get_thread_turn_lock_manager(request).acquire_when_available(
+        thread_id
+    )
+    try:
+        forked = await ChatForkService(session, request).fork_at_assistant_message(
+            source_thread_id=thread_id,
+            assistant_message_id=assistant_message_id,
+        )
+        return _serialize_thread(
+            forked.thread,
+            preview=forked.thread.title,
+            workspace_state=forked.workspace_state,
+        )
+    finally:
+        await asyncio.shield(turn_lock.release())
 
 
 @router.post(

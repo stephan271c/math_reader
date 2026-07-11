@@ -69,6 +69,7 @@ interface MessageListProps {
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   onRegenerate: () => void;
+  onFork: (assistantMessageId: string) => void;
   onRetryHuman?: (messageId: string, content: string) => void;
   onSubmitEdit: (messageId: string, content: string) => void;
 }
@@ -109,22 +110,28 @@ const HumanMessageRow = memo(function HumanMessageRow({
 });
 
 interface AssistantMessageRowProps {
+  canFork: boolean;
   canRegenerate: boolean;
   hideToolCalls: boolean;
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   isLoading: boolean;
   message: Extract<Message, { role: "assistant" }>;
+  messageId: string;
+  onFork: (assistantMessageId: string) => void;
   onRegenerate: () => void;
   showReasoning: boolean;
   statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
 }
 
 const AssistantMessageRow = memo(function AssistantMessageRow({
+  canFork,
   canRegenerate,
   hideToolCalls,
   hydrateCitationTarget,
   isLoading,
   message,
+  messageId,
+  onFork,
   onRegenerate,
   showReasoning,
   statementCitationTargetsByDocument,
@@ -134,6 +141,8 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       message={message}
       isLoading={isLoading}
       canRegenerate={canRegenerate}
+      canFork={canFork}
+      handleFork={canFork ? () => onFork(messageId) : undefined}
       handleRegenerate={canRegenerate ? onRegenerate : undefined}
       hideToolCalls={hideToolCalls}
       showReasoning={showReasoning}
@@ -182,12 +191,15 @@ export function MessageList(props: MessageListProps) {
                   return (
                     <AssistantMessageRow
                       key={messageId}
+                      messageId={messageId}
                       message={message}
                       isLoading={props.isLoading}
+                      canFork={!props.isLoading}
                       canRegenerate={
                         messageId === props.latestAssistantMessageId
                       }
                       onRegenerate={props.onRegenerate}
+                      onFork={props.onFork}
                       hideToolCalls={props.hideToolCalls}
                       showReasoning={props.showReasoning}
                       statementCitationTargetsByDocument={

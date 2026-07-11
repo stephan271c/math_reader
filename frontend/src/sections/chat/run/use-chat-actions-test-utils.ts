@@ -84,6 +84,7 @@ export type ThreadNavigationHandler = (
 
 export type RuntimeControls = {
   edit: ChatActions["edit"];
+  fork: ChatActions["fork"];
   rerun: ChatActions["rerun"];
   resetPendingNewThreadSubmission: ChatActions["resetPendingNewThreadSubmission"];
   stop: ChatActions["stop"];
@@ -525,6 +526,7 @@ function ChatActionsProbe({
   useEffect(() => {
     onControls({
       edit: chatActions.edit,
+      fork: chatActions.fork,
       rerun: chatActions.rerun,
       resetPendingNewThreadSubmission:
         chatActions.resetPendingNewThreadSubmission,
@@ -533,6 +535,7 @@ function ChatActionsProbe({
     });
   }, [
     chatActions.edit,
+    chatActions.fork,
     chatActions.rerun,
     chatActions.resetPendingNewThreadSubmission,
     chatActions.stop,
