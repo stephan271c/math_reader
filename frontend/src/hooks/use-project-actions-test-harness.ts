@@ -36,8 +36,6 @@ type NuqsAdapterProps = Omit<
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
 
-const NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET = () => undefined;
-
 export interface ProjectActionHarnessProps {
   activeProjectId: string;
   apiUrl: string;
@@ -187,10 +185,7 @@ export function renderProjectActionsHarness(
               null,
               createElement(
                 WorkspaceNavigationProvider,
-                {
-                  resetPendingNewThreadSubmission:
-                    NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET,
-                },
+                null,
                 createElement(ProjectActionsProbe, {
                   onControls: observeControls,
                   onRunRegistry: observeRunRegistry,

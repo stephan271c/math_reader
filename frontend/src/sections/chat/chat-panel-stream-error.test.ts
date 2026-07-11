@@ -62,7 +62,7 @@ test("ChatPanel shows one stream failure toast at the UI boundary", async (t) =>
     createElement(
       ChatPanelHarness,
       { initialSearchParams, queryClient },
-      createElement(ChatPanel, { pendingNewThreadSubmissionResetToken: 0 }),
+      createElement(ChatPanel),
     ),
   );
   const user = userEvent.setup();

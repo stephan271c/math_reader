@@ -10,6 +10,7 @@ import {
   createElement,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -29,6 +30,10 @@ import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
+import {
+  useChatActionController,
+  useChatActionControllerSnapshot,
+} from "@/sections/chat/run/chat-action-controller-context";
 import type { ChatThread } from "@/lib/chat-types";
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 
@@ -109,6 +114,29 @@ function initialData(options: InitialDataOptions = {}): InitialWorkspaceData {
   };
 }
 
+function NewChatResetProbe({ onReset }: { onReset?: () => void }) {
+  const controller = useChatActionController();
+  const snapshot = useChatActionControllerSnapshot();
+  const observedDraftRef = useRef(false);
+
+  useEffect(() => {
+    if (onReset) {
+      controller.updateDraft("pending draft");
+    }
+  }, [controller, onReset]);
+
+  useEffect(() => {
+    if (snapshot.draft) {
+      observedDraftRef.current = true;
+    } else if (observedDraftRef.current) {
+      observedDraftRef.current = false;
+      onReset?.();
+    }
+  }, [onReset, snapshot.draft]);
+
+  return null;
+}
+
 function SidebarHarness({
   initialData,
   initialSearchParams,
@@ -157,9 +185,6 @@ function SidebarHarness({
     },
     [onUrlUpdate],
   );
-  const resetPendingNewThreadSubmission = useCallback(() => {
-    onNewChatCommand?.();
-  }, [onNewChatCommand]);
   const navigationContent = createElement(
     SelectionProvider,
     null,
@@ -171,10 +196,11 @@ function SidebarHarness({
         null,
         createElement(
           WorkspaceNavigationProvider,
-          { resetPendingNewThreadSubmission },
+          null,
           createElement(
             PdfViewerProvider,
             null,
+            createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
             createElement(NavigationSidebar),
           ),
         ),

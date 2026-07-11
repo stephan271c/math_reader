@@ -6,7 +6,6 @@ import {
   type RefObject,
   useCallback,
   useLayoutEffect,
-  useRef,
   useState,
 } from "react";
 
@@ -23,7 +22,7 @@ import {
   createThreadWorkspacePayloadFromViewerState,
   type NewThreadWorkspaceHandoff,
 } from "@/lib/thread-workspace-state";
-import { useWorkspaceNavigationChatBoundary } from "@/sections/workspace/workspace-navigation-chat-boundary";
+import { useWorkspaceHandoffCaptureRef } from "@/sections/chat/run/chat-action-controller-context";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -58,11 +57,7 @@ export function ReaderWorkspace() {
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
-  const captureWorkspaceHandoffRef = useRef<CaptureWorkspaceHandoff | null>(
-    null,
-  );
-  const { pendingNewThreadSubmissionResetToken } =
-    useWorkspaceNavigationChatBoundary();
+  const captureWorkspaceHandoffRef = useWorkspaceHandoffCaptureRef();
   const {
     adjustLeftPanelWidth,
     adjustRightPanelWidth,
@@ -77,11 +72,6 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
   const setOverlayPortalRef = useCallback((element: HTMLDivElement | null) => {
     setOverlayPortalContainer(element);
   }, []);
-
-  const captureWorkspaceHandoff = useCallback(
-    () => captureWorkspaceHandoffRef.current?.() ?? null,
-    [],
-  );
 
   const content = (
     <>
@@ -99,14 +89,7 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
       >
         <ReaderWorkspaceShell
           center={center}
-          chat={
-            <ChatPanel
-              captureWorkspaceHandoff={captureWorkspaceHandoff}
-              pendingNewThreadSubmissionResetToken={
-                pendingNewThreadSubmissionResetToken
-              }
-            />
-          }
+          chat={<ChatPanel />}
           leftPanelCollapsed={leftPanelCollapsed}
           navigation={<NavigationSidebar />}
           resizingTarget={resizingTarget}

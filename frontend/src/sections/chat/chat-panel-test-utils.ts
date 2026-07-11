@@ -157,9 +157,7 @@ function LazyChatPanel() {
     let mounted = true;
     void import("@/sections/chat/chat-panel").then(({ ChatPanel }) => {
       if (mounted) {
-        setComponent(
-          createElement(ChatPanel, { pendingNewThreadSubmissionResetToken: 0 }),
-        );
+        setComponent(createElement(ChatPanel));
       }
     });
     return () => {

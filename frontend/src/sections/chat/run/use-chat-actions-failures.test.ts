@@ -201,7 +201,7 @@ test("retired new-thread create failure cannot restore or clear a newer submissi
   await waitFor(() => assert.equal(snapshots.at(-1)?.isBusy, true));
 
   await act(async () => {
-    runtimeControls?.resetPendingNewThreadSubmission();
+    runtimeControls?.resetForNewChat();
   });
   await waitFor(() => {
     assert.equal(snapshots.at(-1)?.isBusy, false);

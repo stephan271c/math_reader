@@ -2,11 +2,14 @@ import "@/test/dom-test-setup";
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { act, waitFor } from "@testing-library/react";
+import { createElement } from "react";
+import { act, render, waitFor } from "@testing-library/react";
 
 import { queryKeys } from "@/lib/query-keys";
 import {
   apiUrl,
+  ChatActionsProbe,
+  ChatRuntimeTestHarness,
   createDeferred,
   createPublicRuntimeCapture,
   createQueryClient,
@@ -16,12 +19,97 @@ import {
   initialWorkspaceData,
   installFetchMock,
   renderCapturedRuntime,
+  RuntimeTestFragment,
   runContext,
   submitNewThreadMessageAndWaitForPending,
   switchToThreadAndWaitForMessages,
   threadFixture,
   waitForRuntimeControls,
 } from "./use-chat-actions-test-utils";
+
+test("pending create completion uses the latest thread navigation interceptor", async (t) => {
+  const initialData = initialWorkspaceData("project-1");
+  const queryClient = createQueryClient(initialData);
+  const createThread = createDeferred<Response>();
+  const capture = createPublicRuntimeCapture();
+  const navigationInterceptors: string[] = [];
+
+  installFetchMock(t, (request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "POST" &&
+      url.pathname === "/api/v1/projects/project-1/chat/threads"
+    ) {
+      return createThread.promise;
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs/stream")) {
+      return finishedUiStream("assistant-created");
+    }
+    return (
+      defaultFetchResponse(request) ??
+      new Response("Unexpected request", { status: 500 })
+    );
+  });
+
+  const runtimeElement = (
+    onChatThreadNavigation: (
+      nextThreadId: string,
+      commit: (nextThreadId: string) => Promise<unknown>,
+    ) => Promise<unknown>,
+  ) =>
+    createElement(
+      ChatRuntimeTestHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl,
+          assistantId: "assistant-1",
+          projectId: "project-1",
+        }).toString(),
+        onChatThreadNavigation,
+        queryClient,
+      },
+      createElement(
+        RuntimeTestFragment,
+        null,
+        createElement(ChatActionsProbe, {
+          onControls: (controls) => {
+            capture.runtimeControls = controls;
+          },
+          onSnapshot: (snapshot) => {
+            capture.snapshots.push(snapshot);
+          },
+        }),
+      ),
+    );
+  const view = render(
+    runtimeElement(async () => {
+      navigationInterceptors.push("initial");
+    }),
+  );
+  await waitForRuntimeControls(capture);
+  await submitNewThreadMessageAndWaitForPending(
+    capture,
+    humanMessage("human-first", "first prompt"),
+    runContext("project-1"),
+  );
+
+  view.rerender(
+    runtimeElement(async () => {
+      navigationInterceptors.push("latest");
+    }),
+  );
+
+  await act(async () => {
+    createThread.resolve(
+      Response.json(threadFixture("thread-created", "project-1")),
+    );
+    await createThread.promise;
+  });
+
+  await waitFor(() => {
+    assert.deepEqual(navigationInterceptors, ["latest"]);
+  });
+});
 
 test("project switch retains a late created thread without navigating or streaming", async (t) => {
   const initialData = initialWorkspaceData("project-1");
@@ -219,7 +307,7 @@ test("explicit reset retires same-scope ownership and retains the late created t
   );
 
   await act(async () => {
-    capture.runtimeControls?.resetPendingNewThreadSubmission();
+    capture.runtimeControls?.resetForNewChat();
   });
   await waitFor(() => {
     assert.equal(capture.snapshots.at(-1)?.isLoading, false);

@@ -22,6 +22,11 @@ const FORBIDDEN_CHAT_NAVIGATION_REGISTRARS = [
   "useWorkspaceChatBridge",
   "workspace-chat-bridge",
 ];
+const FORBIDDEN_CHAT_RESET_RELAYS = [
+  "pendingNewThreadSubmissionResetToken",
+  "handledPendingNewThreadSubmissionResetTokenRef",
+  "resetPendingNewThreadSubmission",
+];
 const COMMAND_CHANGE_REGISTRAR_PATTERN =
   /\bon[A-Z][A-Za-z0-9]*CommandsChange\b/g;
 const CHAT_PANEL_SOURCE_PATH = join(
@@ -114,6 +119,23 @@ test("chat panel does not publish draft reset commands into navigation", () => {
 
   assert.deepEqual(source.match(COMMAND_CHANGE_REGISTRAR_PATTERN) ?? [], []);
   assert.equal(source.includes("useWorkspaceNavigationChatBoundary"), false);
+});
+
+test("New Chat is not relayed through numeric reset props or callback refs", () => {
+  const srcRoot = join(process.cwd(), "src");
+  const violations = sourceFiles(srcRoot).flatMap((file) => {
+    const source = readFileSync(file, "utf8");
+    const forbiddenNames = FORBIDDEN_CHAT_RESET_RELAYS.filter((name) =>
+      source.includes(name),
+    );
+    return forbiddenNames.length === 0
+      ? []
+      : [
+          `${relative(srcRoot, file).split(sep).join("/")}: ${forbiddenNames.join(", ")}`,
+        ];
+  });
+
+  assert.deepEqual(violations, []);
 });
 
 test("project actions do not own route api currentness", () => {

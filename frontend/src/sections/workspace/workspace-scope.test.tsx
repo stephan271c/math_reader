@@ -35,6 +35,7 @@ import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
+import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
 import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
 import {
   WorkspaceNavigationProvider,
@@ -51,8 +52,6 @@ type NuqsAdapterProps = Omit<
 
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
-
-const NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET = () => undefined;
 
 const API_URL = "http://api.test";
 const now = "2026-07-04T12:00:00.000Z";
@@ -191,12 +190,9 @@ function WorkspaceScopeHarness({
           WorkspaceScopeProvider,
           null,
           createElement(
-            WorkspaceNavigationProvider,
-            {
-              resetPendingNewThreadSubmission:
-                NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET,
-            },
-            children,
+            ChatRunRegistryProvider,
+            null,
+            createElement(WorkspaceNavigationProvider, null, children),
           ),
         ),
       ),

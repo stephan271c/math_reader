@@ -756,7 +756,7 @@ test("explicit new chat reset retires pending ownership and retains the late emp
   });
 
   await act(async () => {
-    runtimeControls?.resetPendingNewThreadSubmission();
+    runtimeControls?.resetForNewChat();
   });
 
   await waitFor(() => {
@@ -859,7 +859,7 @@ test("pending-submission reset does not affect a visible ordinary stream", async
   });
 
   await act(async () => {
-    runtimeControls?.resetPendingNewThreadSubmission();
+    runtimeControls?.resetForNewChat();
   });
 
   await waitFor(() => {

@@ -49,18 +49,14 @@ import {
   WorkspaceScopeProvider,
   useWorkspaceScope,
 } from "@/sections/workspace/workspace-scope";
-import {
-  WorkspaceNavigationProvider,
-  useWorkspaceNavigation,
-} from "@/sections/workspace/workspace-navigation";
+import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
+import { useWorkspaceHandoffCaptureRef } from "@/sections/chat/run/chat-action-controller-context";
 import { queryKeys } from "@/lib/query-keys";
 import { projectThreadsFromCachedQueryData } from "@/lib/thread-list-cache";
 import { createNewThreadWorkspaceHandoff } from "@/lib/thread-workspace-state";
 
 export const apiUrl = "http://api.test";
 export const now = "2026-06-27T12:00:00.000Z";
-
-const NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET = () => undefined;
 
 export type Deferred<T> = {
   promise: Promise<T>;
@@ -86,7 +82,7 @@ export type RuntimeControls = {
   edit: ChatActions["edit"];
   fork: ChatActions["fork"];
   rerun: ChatActions["rerun"];
-  resetPendingNewThreadSubmission: ChatActions["resetPendingNewThreadSubmission"];
+  resetForNewChat: ChatActions["resetForNewChat"];
   stop: ChatActions["stop"];
   submit: ChatActions["submit"];
 };
@@ -466,37 +462,21 @@ function RouteProbe({
   return null;
 }
 
-function ChatActionsProbe({
+export function ChatActionsProbe({
   captureWorkspaceState,
   onControls,
   onLayout,
-  onThreadNavigation,
   onRestoreSubmittedText,
   onSnapshot = () => {},
 }: {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   onControls: (controls: RuntimeControls) => void;
   onLayout?: (threadId: string | null) => void;
-  onThreadNavigation?: ThreadNavigationHandler;
   onRestoreSubmittedText?: (text: string) => void;
   onSnapshot?: (snapshot: RuntimeSnapshot) => void;
 }) {
   const { activeProjectId, apiUrl, threadId } = useWorkspaceScope();
-  const { selectProjectThread } = useWorkspaceNavigation();
-  const commitThreadNavigation = useCallback(
-    async (nextThreadId: string) => {
-      await selectProjectThread(activeProjectId, nextThreadId);
-    },
-    [activeProjectId, selectProjectThread],
-  );
-  const requestThreadNavigation = useCallback(
-    (nextThreadId: string) => {
-      void (onThreadNavigation
-        ? onThreadNavigation(nextThreadId, commitThreadNavigation)
-        : commitThreadNavigation(nextThreadId));
-    },
-    [commitThreadNavigation, onThreadNavigation],
-  );
+  const captureWorkspaceHandoffRef = useWorkspaceHandoffCaptureRef();
   const captureWorkspaceHandoff = useCallback(() => {
     if (threadId) {
       return null;
@@ -512,12 +492,22 @@ function ChatActionsProbe({
   }, [activeProjectId, apiUrl, captureWorkspaceState, threadId]);
   const chatActions = useChatActions({
     apiUrl,
-    captureWorkspaceHandoff,
-    onRestoreSubmittedText,
     projectId: activeProjectId,
-    requestThreadNavigation,
     threadId,
   });
+
+  useLayoutEffect(() => {
+    captureWorkspaceHandoffRef.current = captureWorkspaceHandoff;
+    return () => {
+      captureWorkspaceHandoffRef.current = null;
+    };
+  }, [captureWorkspaceHandoff, captureWorkspaceHandoffRef]);
+
+  useEffect(() => {
+    if (chatActions.draft) {
+      onRestoreSubmittedText?.(chatActions.draft);
+    }
+  }, [chatActions.draft, onRestoreSubmittedText]);
 
   useLayoutEffect(() => {
     onLayout?.(threadId);
@@ -528,8 +518,7 @@ function ChatActionsProbe({
       edit: chatActions.edit,
       fork: chatActions.fork,
       rerun: chatActions.rerun,
-      resetPendingNewThreadSubmission:
-        chatActions.resetPendingNewThreadSubmission,
+      resetForNewChat: chatActions.resetForNewChat,
       stop: chatActions.stop,
       submit: chatActions.submit,
     });
@@ -537,7 +526,7 @@ function ChatActionsProbe({
     chatActions.edit,
     chatActions.fork,
     chatActions.rerun,
-    chatActions.resetPendingNewThreadSubmission,
+    chatActions.resetForNewChat,
     chatActions.stop,
     chatActions.submit,
     onControls,
@@ -611,6 +600,7 @@ export function ChatRuntimeTestHarness({
   children,
   currentPdfContext = currentPdfContextValue,
   initialSearchParams,
+  onChatThreadNavigation,
   onUrlUpdate = () => {},
   pdfHighlights = pdfHighlightContextValue,
   queryClient,
@@ -619,6 +609,7 @@ export function ChatRuntimeTestHarness({
   children?: ReactNode;
   currentPdfContext?: PdfCurrentContextValue;
   initialSearchParams: string;
+  onChatThreadNavigation?: ThreadNavigationHandler;
   onUrlUpdate?: (event: UrlUpdateEvent) => void;
   pdfHighlights?: PdfViewerHighlightContextValue;
   queryClient: QueryClient;
@@ -652,8 +643,10 @@ export function ChatRuntimeTestHarness({
     ? createElement(
         WorkspaceNavigationProvider,
         {
-          resetPendingNewThreadSubmission:
-            NOOP_PENDING_NEW_THREAD_SUBMISSION_RESET,
+          onChatThreadNavigation: onChatThreadNavigation
+            ? (nextThreadId: string, commit: () => Promise<void>) =>
+                onChatThreadNavigation(nextThreadId, () => commit())
+            : undefined,
         },
         runtimeChildren,
       )
@@ -964,6 +957,7 @@ export function renderRuntime({
       {
         currentPdfContext,
         initialSearchParams,
+        onChatThreadNavigation,
         onUrlUpdate,
         pdfHighlights,
         queryClient,
@@ -978,7 +972,6 @@ export function renderRuntime({
           captureWorkspaceState,
           onControls: onRuntimeControls,
           onLayout: onRuntimeLayout,
-          onThreadNavigation: onChatThreadNavigation,
           onRestoreSubmittedText,
           onSnapshot: onRuntimeSnapshot,
         }),

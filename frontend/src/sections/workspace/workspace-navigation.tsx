@@ -25,6 +25,11 @@ import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/thread-list-cache";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
+import {
+  ChatActionControllerProvider,
+  useCreateWorkspaceChatActionController,
+} from "@/sections/chat/run/chat-action-controller-context";
+import type { ChatRunScope } from "@/sections/chat/run/chat-run-transport";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 
 export type SelectedProjectDetailContent = "thread-history" | "documents";
@@ -82,6 +87,10 @@ type VisibleProjectScope = {
 export type VisibleWorkspaceScope = VisibleProjectScope & {
   threadId: string | null;
 };
+export type ChatThreadNavigationPort = (
+  nextThreadId: string,
+  commit: () => Promise<void>,
+) => unknown;
 type ProjectSelectionRequestScope = VisibleProjectScope;
 export type ProjectSelectionIntent =
   | { type: "none" }
@@ -105,10 +114,10 @@ const NO_ROUTE_CHANGE: ProjectScopedRouteState = {};
 
 export function WorkspaceNavigationProvider({
   children,
-  resetPendingNewThreadSubmission,
+  onChatThreadNavigation,
 }: {
   children?: ReactNode;
-  resetPendingNewThreadSubmission: () => void;
+  onChatThreadNavigation?: ChatThreadNavigationPort;
 }) {
   const queryClient = useQueryClient();
   const {
@@ -520,12 +529,34 @@ export function WorkspaceNavigationProvider({
     },
     [beginTransaction, isCurrentTransaction, writeProjectThreadRoute],
   );
+  const selectProjectThreadRef = useLatestRef(selectProjectThread);
+  const onChatThreadNavigationRef = useLatestRef(onChatThreadNavigation);
+  const requestThreadNavigation = useCallback(
+    (sourceScope: ChatRunScope & { threadId: null }, nextThreadId: string) => {
+      const commit = () =>
+        selectProjectThreadRef.current(sourceScope.projectId, nextThreadId);
+      const interceptNavigation = onChatThreadNavigationRef.current;
+      void (interceptNavigation
+        ? interceptNavigation(nextThreadId, commit)
+        : commit());
+    },
+    [onChatThreadNavigationRef, selectProjectThreadRef],
+  );
+  const chatActionControllerContext = useCreateWorkspaceChatActionController({
+    initialScope: {
+      apiUrl,
+      projectId: activeProjectId || requestedProjectId,
+      threadId: threadId ?? null,
+    },
+    requestThreadNavigation,
+  });
+  const { controller: chatActionController } = chatActionControllerContext;
 
   const startNewThreadInProject = useCallback(
     async (projectId: string) => {
       const transactionId = beginTransaction();
       const actionSequence = routeActionSequenceRef.current;
-      resetPendingNewThreadSubmission();
+      chatActionController.resetForNewChat();
       setDetailState({
         projectId,
         content: "thread-history",
@@ -542,8 +573,8 @@ export function WorkspaceNavigationProvider({
     },
     [
       beginTransaction,
+      chatActionController,
       isCurrentTransaction,
-      resetPendingNewThreadSubmission,
       writeProjectForNewThreadRoute,
     ],
   );
@@ -577,7 +608,7 @@ export function WorkspaceNavigationProvider({
     const transactionId = beginTransaction();
     const actionSequence = routeActionSequenceRef.current;
     const projectId = activeProjectId || requestedProjectId;
-    resetPendingNewThreadSubmission();
+    chatActionController.resetForNewChat();
     if (!projectId) {
       void clearThreadRoute(actionSequence).catch((error) => {
         if (isCurrentTransaction(transactionId)) {
@@ -605,9 +636,9 @@ export function WorkspaceNavigationProvider({
   }, [
     activeProjectId,
     beginTransaction,
+    chatActionController,
     clearThreadRoute,
     isCurrentTransaction,
-    resetPendingNewThreadSubmission,
     requestedProjectId,
     writeProjectForNewThreadRoute,
   ]);
@@ -807,9 +838,11 @@ export function WorkspaceNavigationProvider({
   );
 
   return (
-    <WorkspaceNavigationContext.Provider value={value}>
-      {children}
-    </WorkspaceNavigationContext.Provider>
+    <ChatActionControllerProvider value={chatActionControllerContext}>
+      <WorkspaceNavigationContext.Provider value={value}>
+        {children}
+      </WorkspaceNavigationContext.Provider>
+    </ChatActionControllerProvider>
   );
 }
 
