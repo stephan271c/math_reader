@@ -102,7 +102,7 @@ test("upload target resolver returns the active project without lookup", async (
   }
 });
 
-test("upload target resolver derives a project name and selects ensured project", async () => {
+test("upload target resolver derives a project name without selecting it", async () => {
   const ensureCalls: Array<{
     name: string;
     options?: { apiUrl?: string; select?: boolean };
@@ -134,7 +134,7 @@ test("upload target resolver derives a project name and selects ensured project"
     assert.deepEqual(ensureCalls, [
       {
         name: "Derived Upload",
-        options: { apiUrl: "http://api.upload.test", select: true },
+        options: { apiUrl: "http://api.upload.test", select: false },
       },
     ]);
   } finally {

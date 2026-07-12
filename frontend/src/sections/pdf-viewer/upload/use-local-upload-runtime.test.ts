@@ -116,6 +116,8 @@ function renderLocalUploadRuntimeFlowHarness({
     name: string;
     options?: { apiUrl?: string; select?: boolean };
   }> = [];
+  const selectProjectSettlement = createDeferred<void>();
+  const selectProjectCalls: string[] = [];
   let apiUrl = initialApiUrl;
   let projectId = initialProjectId;
   let previewId: string | null = null;
@@ -139,6 +141,11 @@ function renderLocalUploadRuntimeFlowHarness({
   ): Promise<ProjectRead> => {
     ensureProjectCalls.push({ name, options });
     return ensureProject.promise;
+  };
+
+  const selectProject = async (targetProjectId: string): Promise<void> => {
+    selectProjectCalls.push(targetProjectId);
+    await selectProjectSettlement.promise;
   };
 
   const openLocalBuffer = async ({
@@ -178,6 +185,7 @@ function renderLocalUploadRuntimeFlowHarness({
       getViewerState,
       openLocalBuffer,
       projectId,
+      selectProject,
       uploadDrafts,
     });
     useLayoutEffect(() => {
@@ -236,6 +244,10 @@ function renderLocalUploadRuntimeFlowHarness({
     resolveEnsureProject: (project: ProjectRead) => {
       ensureProject.resolve(project);
     },
+    resolveProjectSelection: () => {
+      selectProjectSettlement.resolve();
+    },
+    selectProjectCalls,
     seedProjectDocuments: (
       nextApiUrl: string,
       nextProjectId: string,
@@ -297,19 +309,29 @@ test("local upload runtime keeps ensured project identity through public upload 
         throw new Error(`Unexpected request: ${request.method} ${request.url}`);
       },
       async () => {
+        let openPromise!: Promise<void>;
         await act(async () => {
-          const openPromise = harness.openLocalDocument(file);
+          openPromise = harness.openLocalDocument(file);
           await Promise.resolve();
           assert.equal(harness.ensureProjectCalls.length, 1);
           harness.resolveEnsureProject({
             id: "project-created",
             name: "Created Upload",
           });
-          await openPromise;
         });
         assert.deepEqual(harness.ensureProjectCalls[0], {
           name: "Created Upload",
-          options: { apiUrl, select: true },
+          options: { apiUrl, select: false },
+        });
+        await waitFor(() => {
+          assert.deepEqual(harness.selectProjectCalls, ["project-created"]);
+        });
+        assert.equal(harness.getPreviewId(), null);
+
+        harness.rerender({ projectId: "project-created" });
+        await act(async () => {
+          harness.resolveProjectSelection();
+          await openPromise;
         });
 
         await waitFor(() => {
@@ -390,7 +412,7 @@ test("local upload runtime keeps ensured project identity through public upload 
   }
 });
 
-test("local upload runtime accepts selection commit before the project resolver returns", async () => {
+test("local upload runtime accepts the exact target route before selection settles", async () => {
   const apiUrl = "http://api.test";
   const file = new File(["pdf"], "Route First.pdf", {
     type: "application/pdf",
@@ -425,15 +447,22 @@ test("local upload runtime accepts selection commit before the project resolver 
         });
         assert.equal(harness.ensureProjectCalls.length, 1);
 
-        harness.rerender({ projectId: "project-created" });
-        assert.equal(harness.getPreviewId(), null);
-        assert.equal(uploadRequests.length, 0);
-
         await act(async () => {
           harness.resolveEnsureProject({
             id: "project-created",
             name: "Route First",
           });
+        });
+        await waitFor(() => {
+          assert.deepEqual(harness.selectProjectCalls, ["project-created"]);
+        });
+
+        harness.rerender({ projectId: "project-created" });
+        assert.equal(harness.getPreviewId(), null);
+        assert.equal(uploadRequests.length, 0);
+
+        await act(async () => {
+          harness.resolveProjectSelection();
           await openPromise;
         });
 
@@ -570,9 +599,14 @@ test("scope replacement fences a resolver settled during the replacement layout"
               },
               hasPreview: () => false,
               openPreview: async () => {},
+              readCurrentScope: () => ({
+                apiUrl: "http://api-new.test",
+                projectId: "",
+              }),
               remember: () => {},
               reportPreviewError: () => {},
               reportProjectResolutionError: () => {},
+              selectProject: async () => {},
               startUpload: () => {},
             },
           );

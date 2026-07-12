@@ -281,7 +281,7 @@ test("openLocalDocument does not retain a file after its owner is disposed", asy
   assert.deepEqual(harness.getLocalUploadListState(), {});
 });
 
-test("overlapping opens survive their shared empty-to-created project handoff", async () => {
+test("overlapping empty-project opens independently select the same target", async () => {
   const firstProject = createDeferred<string | null>();
   const secondProject = createDeferred<string | null>();
   const projectResolutions = [firstProject, secondProject];
@@ -321,12 +321,8 @@ test("overlapping opens survive their shared empty-to-created project handoff", 
       assert.equal(projectResolutionCalls, 2);
 
       firstProject.resolve("project-created");
-      await firstOpen;
-      await waitFor(() => assert.equal(uploadResponses.length, 1));
-
-      harness.reconcileProjectScope("project-created");
       secondProject.resolve("project-created");
-      await secondOpen;
+      await Promise.all([firstOpen, secondOpen]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
       uploadResponses[0].resolve(

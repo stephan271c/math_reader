@@ -819,7 +819,7 @@ test("API override is tracked and settled by mutation variables", async () => {
   }
 });
 
-test("upload auto-project ensure shares provider pending and selection settlement", async () => {
+test("upload auto-project provisioning returns before explicit selection", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.upload.test";
   const ensuredProject = projectFixture("project-upload", "Upload Project");
@@ -853,6 +853,7 @@ test("upload auto-project ensure shares provider pending and selection settlemen
     await act(async () => {
       request.resolve(ensuredProject);
       assert.equal(await uploadProjectId, ensuredProject.id);
+      await harness.controls.selectProject(ensuredProject.id);
     });
     await waitFor(() => {
       assert.equal(harness.controls.isCreatingProject, false);

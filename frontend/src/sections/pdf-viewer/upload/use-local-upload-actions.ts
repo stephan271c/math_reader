@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import type { ExtractionPipelineSettings } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys } from "@/lib/query-keys";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { LocalUploadDraftStore } from "./local-upload-draft-store";
 import type { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-owner";
 import { isUploadDocumentMutationVariables } from "./local-upload-types";
@@ -28,6 +29,7 @@ interface UseLocalUploadActionsOptions {
   localUploadOpenOperationOwner: LocalUploadOpenOperationOwner;
   getUploadProjectId: (file: File) => Promise<string | null>;
   projectId: string;
+  selectProject: (projectId: string) => Promise<void>;
 }
 
 interface UploadLocalDocumentOptions {
@@ -72,8 +74,10 @@ export function useLocalUploadActions({
   localUploadDraftStore,
   localUploadOpenOperationOwner,
   projectId,
+  selectProject,
 }: UseLocalUploadActionsOptions) {
   const queryClient = useQueryClient();
+  const currentScopeRef = useLatestRef({ apiUrl, projectId });
 
   const uploadDocumentMutation = useUploadDocument({
     apiUrl,
@@ -154,6 +158,7 @@ export function useLocalUploadActions({
           getUploadProjectId,
           hasPreview: adapter.hasPreview,
           openPreview: adapter.openPreview,
+          readCurrentScope: () => currentScopeRef.current,
           remember: (draft) => localUploadDraftStore.remember(draft),
           reportPreviewError: (error) => {
             toast.error("Failed to open PDF", {
@@ -169,6 +174,7 @@ export function useLocalUploadActions({
               description: uploadErrorMessage(error),
             });
           },
+          selectProject,
           startUpload: ({
             file: uploadFile,
             projectId: targetProjectId,
@@ -187,10 +193,12 @@ export function useLocalUploadActions({
     [
       adapter,
       apiUrl,
+      currentScopeRef,
       getUploadProjectId,
       localUploadDraftStore,
       localUploadOpenOperationOwner,
       projectId,
+      selectProject,
       uploadLocalDocument,
     ],
   );

@@ -25,7 +25,7 @@ export function useUploadTargetProject({
       const desiredName = projectNameFromFileName(file.name);
       const project = await ensureProjectByName(desiredName, {
         apiUrl,
-        select: true,
+        select: false,
       });
       return project.id;
     },

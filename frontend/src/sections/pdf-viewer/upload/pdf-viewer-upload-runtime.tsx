@@ -23,18 +23,11 @@ const PdfViewerUploadRuntimeContext = createContext<
   PdfViewerUploadRuntimeValue | undefined
 >(undefined);
 
-export function PdfViewerUploadRuntime({
-  children,
-}: {
-  children: ReactNode;
-}) {
-  const {
-    apiUrl,
-    activeProjectId: projectId,
-  } = useWorkspaceScope();
+export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
+  const { apiUrl, activeProjectId: projectId } = useWorkspaceScope();
   const pdfAdapter = usePdfAdapterUpload();
   const documentFacade = usePdfViewerDocumentFacadeRuntime();
-  const { ensureProjectByName } = useProjectActions();
+  const { ensureProjectByName, selectProject } = useProjectActions();
   const uploadDrafts = useLocalUploadDraftRuntime({
     apiUrl,
     projectId,
@@ -46,12 +39,12 @@ export function PdfViewerUploadRuntime({
     getViewerState: pdfAdapter.getViewerState,
     openLocalBuffer: pdfAdapter.openLocalBuffer,
     projectId,
+    selectProject,
     uploadDrafts,
   });
   const uploadFacade = useMemo<PdfViewerUploadContextValue>(
     () => ({
-      localUploadRowStateByViewerId:
-        uploadDrafts.localUploadListStateByTempId,
+      localUploadRowStateByViewerId: uploadDrafts.localUploadListStateByTempId,
       openLocalDocument: uploadActions.openLocalDocument,
       retryUpload: uploadActions.retryUpload,
     }),

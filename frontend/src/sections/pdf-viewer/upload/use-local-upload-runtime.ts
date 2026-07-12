@@ -33,6 +33,7 @@ interface UseLocalUploadActionsRuntimeOptions {
     tempId: string;
   }) => Promise<string>;
   projectId: string;
+  selectProject: (projectId: string) => Promise<void>;
   uploadDrafts: ReturnType<typeof useLocalUploadDraftRuntime>;
   getViewerState: () => ViewerState;
 }
@@ -54,9 +55,6 @@ export function useLocalUploadDraftRuntime({
     localUploadOpenOperationOwner.activate();
     return () => localUploadOpenOperationOwner.dispose();
   }, [localUploadOpenOperationOwner]);
-  useLayoutEffect(() => {
-    localUploadOpenOperationOwner.reconcileScope(apiUrl, projectId);
-  }, [apiUrl, localUploadOpenOperationOwner, projectId]);
   const localUploadListStateByTempId = useLocalUploadListState({
     apiUrl,
     localUploadDraftsByTempId,
@@ -85,6 +83,7 @@ export function useLocalUploadActionsRuntime({
   getViewerState,
   openLocalBuffer,
   projectId,
+  selectProject,
   uploadDrafts,
 }: UseLocalUploadActionsRuntimeOptions) {
   const extractionSettings = useExtractionSettings();
@@ -114,6 +113,7 @@ export function useLocalUploadActionsRuntime({
     localUploadDraftStore: uploadDrafts.localUploadDraftStore,
     localUploadOpenOperationOwner: uploadDrafts.localUploadOpenOperationOwner,
     projectId,
+    selectProject,
   });
 
   return {

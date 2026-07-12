@@ -158,7 +158,7 @@ export function renderLocalUploadActionsHarness(options: {
   localPreviewVisible?: boolean;
 }) {
   const currentApiUrl = options.initialApiUrl ?? "http://api.test";
-  const currentProjectId = options.initialProjectId;
+  let currentProjectId = options.initialProjectId;
   const queryClient = createUploadTestQueryClient();
   const seedProjectDocuments = (projectId: string) => {
     seedProjectDocumentsQuery(queryClient, currentApiUrl, projectId);
@@ -181,7 +181,6 @@ export function renderLocalUploadActionsHarness(options: {
   const localUploadDraftStore = new LocalUploadDraftStore();
   const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
   localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
-  localUploadOpenOperationOwner.reconcileScope(currentApiUrl, currentProjectId);
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId: localUploadDraftStore.getSnapshot(),
@@ -222,11 +221,25 @@ export function renderLocalUploadActionsHarness(options: {
       localUploadDraftStore,
       localUploadOpenOperationOwner,
       projectId: currentProjectId,
+      selectProject: async (targetProjectId) => {
+        // Model navigation publication as a separate async boundary so every
+        // same-turn resolver continuation can record its own target first.
+        await Promise.resolve();
+        currentProjectId = targetProjectId;
+        localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
+        view.rerender(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(Harness),
+          ),
+        );
+      },
     });
     return null;
   }
 
-  renderWithQueryClient(queryClient, createElement(Harness));
+  const view = renderWithQueryClient(queryClient, createElement(Harness));
 
   return {
     closePreview: (previewId: string) => {
@@ -253,8 +266,15 @@ export function renderLocalUploadActionsHarness(options: {
     getLocalUploadListState,
     getPreviewState: () => previewState,
     reconcileProjectScope: (projectId: string) => {
-      localUploadOpenOperationOwner.reconcileScope(currentApiUrl, projectId);
-      localUploadDraftStore.reconcileScope(currentApiUrl, projectId);
+      currentProjectId = projectId;
+      localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
+      view.rerender(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Harness),
+        ),
+      );
     },
     projectDocumentIds: (projectId: string) =>
       projectDocumentIds(queryClient, currentApiUrl, projectId),
@@ -297,7 +317,6 @@ export function renderRetryUploadHarness(options: {
   const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
   const draftProjectId = options.draftProjectId ?? "project-1";
   localUploadDraftStore.reconcileScope(apiUrl, draftProjectId);
-  localUploadOpenOperationOwner.reconcileScope(apiUrl, draftProjectId);
   if (retryDraftFile !== null) {
     localUploadDraftStore.remember({
       tempId: previewId,
@@ -354,6 +373,7 @@ export function renderRetryUploadHarness(options: {
       localUploadDraftStore,
       localUploadOpenOperationOwner,
       projectId: draftProjectId,
+      selectProject: async () => {},
     });
     return null;
   }
