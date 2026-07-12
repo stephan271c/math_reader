@@ -247,9 +247,7 @@ test("annotation autosave waits for a local upload to gain a backend id", async 
   });
 
   emitDirtyAnnotationEvent();
-  assert.equal(timers.flushNextAutosaveTimer(), true);
-
-  await Promise.resolve();
+  assert.equal(timers.hasAutosaveTimer(), false);
   assert.equal(calls.length, 0);
 
   await act(async () => {

@@ -154,3 +154,13 @@ export function completeAnnotationAutosaveAttempt(
   }
   return cleanAnnotationAutosaveDocumentState();
 }
+
+export function retireAnnotationAutosaveAttempt(
+  state: AnnotationAutosaveDocumentState,
+  attempt: AnnotationAutosaveAttempt,
+): AnnotationAutosaveDocumentState {
+  if (!annotationAutosaveAttemptIsCurrent(state, attempt)) {
+    return state;
+  }
+  return { phase: "retryable-dirty" };
+}

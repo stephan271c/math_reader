@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { createElement, type RefObject } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import type { RefObject } from "react";
 import { toast } from "sonner";
 import type { ToastT } from "sonner";
 
+import { saveAnnotatedDocumentPdf } from "@/lib/backend-api";
+import { logApiError } from "@/lib/frontend-logger";
 import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
@@ -15,8 +15,11 @@ import type {
   ExportCapability,
 } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
 import { taskToPromise } from "@/sections/pdf-viewer/adapter/embedpdf-capabilities";
+import {
+  AnnotationAutosaveCoordinator,
+  type AnnotationAutosaveContext,
+} from "@/sections/pdf-viewer/annotations/annotation-autosave-coordinator";
 import type { WithTransientHighlightsSuspended } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
-import { useAnnotationAutosave } from "@/sections/pdf-viewer/annotations/use-annotation-autosave";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 
 export const exportCapability: ExportCapability = {
@@ -72,7 +75,9 @@ export function createDeferred<T = void>(): {
   return { promise, resolve, reject };
 }
 
-type AutosaveControls = ReturnType<typeof useAnnotationAutosave>;
+type AutosaveControls = Readonly<{
+  handleAnnotationEvent: AnnotationAutosaveCoordinator["handleAnnotationEvent"];
+}>;
 type AutosaveUploadStatus = "uploading" | "error" | "synced";
 
 function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
@@ -87,15 +92,6 @@ function createAutosaveHarnessDocument(uploadState: AutosaveUploadStatus) {
 
 function createRef<T>(current: T): RefObject<T> {
   return { current };
-}
-
-function createAutosaveQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      mutations: { gcTime: Infinity, retry: false },
-      queries: { gcTime: Infinity, retry: false },
-    },
-  });
 }
 
 export function createAutosaveHarness({
@@ -138,65 +134,57 @@ export function createAutosaveHarness({
     createRef<AnnotationAutosaveCapabilities | null>(
       annotation && exportApi ? { annotation, exportApi } : null,
     );
-  const queryClient = createAutosaveQueryClient();
-  let controls: AutosaveControls | null = null;
-  let renderedHarness: ReturnType<typeof render> | null = null;
-
-  function harnessElement() {
-    return createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(Harness),
-    );
-  }
-
-  function rerender(nextState: ViewerState) {
-    viewerState = nextState;
-    renderedHarness?.rerender(harnessElement());
-  }
-
-  function Harness() {
-    const viewerIdentity = createViewerIdentityTestResolver({
-      getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
-      getViewerState: () => viewerState,
-    });
-    controls = useAnnotationAutosave({
-      annotationAutosavePort: {
-        getAutosaveHandle: () => {
-          const capabilities = annotationAutosaveRef.current;
-          if (!capabilities) return null;
-          return {
-            commitAnnotations: async (viewerDocumentId) => {
-              const scope =
-                capabilities.annotation.forDocument(viewerDocumentId);
-              if (scope.commit) {
-                await taskToPromise(scope.commit());
-              }
-            },
-            exportAnnotatedPdf: (viewerDocumentId) =>
-              taskToPromise(
-                (
-                  capabilities.exportApi.forDocument?.(viewerDocumentId) ??
-                  capabilities.exportApi
-                ).saveAsCopy(),
-              ),
-          };
+  const viewerIdentity = createViewerIdentityTestResolver({
+    getLocalUploadBackendDocumentIds: () => localUploadBackendDocumentIds,
+    getViewerState: () => viewerState,
+  });
+  const annotationAutosavePort = {
+    getAutosaveHandle: () => {
+      const capabilities = annotationAutosaveRef.current;
+      if (!capabilities) return null;
+      return {
+        commitAnnotations: async (viewerDocumentId: string) => {
+          const scope = capabilities.annotation.forDocument(viewerDocumentId);
+          if (scope.commit) await taskToPromise(scope.commit());
         },
-      },
-      apiUrl: currentApiUrl,
-      viewerIdentity,
-      viewerState,
-      withTransientHighlightsSuspended,
-    });
-    return null;
-  }
-
-  renderedHarness = render(harnessElement());
-  assert.ok(controls);
-
-  const currentControls = () => {
-    assert.ok(controls);
-    return controls;
+        exportAnnotatedPdf: (viewerDocumentId: string) =>
+          taskToPromise(
+            (
+              capabilities.exportApi.forDocument?.(viewerDocumentId) ??
+              capabilities.exportApi
+            ).saveAsCopy(),
+          ),
+      };
+    },
+  };
+  const makeContext = (): AnnotationAutosaveContext => ({
+    annotationAutosavePort,
+    apiUrl: currentApiUrl,
+    viewerIdentity,
+    withTransientHighlightsSuspended,
+  });
+  const coordinator = new AnnotationAutosaveCoordinator({
+    context: makeContext(),
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    reportFailure: ({ error }) => {
+      const message =
+        error instanceof Error ? error.message : "Annotation save failed.";
+      logApiError("Failed to save document annotations", error);
+      toast.error("Annotation save failed", { description: message });
+    },
+    uploadAnnotatedPdf: ({
+      apiUrl: requestApiUrl,
+      backendDocumentId,
+      file,
+      signal,
+    }) =>
+      saveAnnotatedDocumentPdf(requestApiUrl, backendDocumentId, file, {
+        signal,
+      }),
+  });
+  const reconcile = () => coordinator.reconcileContext(makeContext());
+  const controls: AutosaveControls = {
+    handleAnnotationEvent: coordinator.handleAnnotationEvent,
   };
 
   return {
@@ -209,7 +197,7 @@ export function createAutosaveHarness({
       };
       delete nextLocalUploadBackendDocumentIds[viewerDocumentId];
       localUploadBackendDocumentIds = nextLocalUploadBackendDocumentIds;
-      rerender({
+      viewerState = {
         ...viewerState,
         activeDocumentId:
           viewerState.activeDocumentId === viewerDocumentId
@@ -219,11 +207,13 @@ export function createAutosaveHarness({
           (documentId) => documentId !== viewerDocumentId,
         ),
         documents: nextDocuments,
-      });
+      };
+      coordinator.reconcileOpenDocuments(viewerState.openDocumentIds);
+      reconcile();
     },
     controls,
     emitDirtyAnnotationEvent: (viewerDocumentId = "doc-1") => {
-      currentControls().handleAnnotationEvent({}, viewerDocumentId);
+      controls.handleAnnotationEvent({}, viewerDocumentId);
     },
     getViewerState: () => viewerState,
     replaceCurrentDocumentWithoutRefreshingDocumentsRef: (
@@ -245,7 +235,7 @@ export function createAutosaveHarness({
     },
     replaceCurrentDocument: (backendDocumentId) => {
       localUploadBackendDocumentIds = { "doc-1": backendDocumentId };
-      rerender({
+      viewerState = {
         ...viewerState,
         documents: {
           ...viewerState.documents,
@@ -256,26 +246,23 @@ export function createAutosaveHarness({
             error: null,
           }),
         },
-      });
+      };
+      reconcile();
     },
     setApiUrl: (nextApiUrl) => {
       currentApiUrl = nextApiUrl;
-      renderedHarness?.rerender(harnessElement());
+      reconcile();
     },
     setUploadStatus: (status) => {
-      if (status === "synced") {
-        localUploadBackendDocumentIds = { "doc-1": "backend-doc-1" };
-      } else {
-        localUploadBackendDocumentIds = {};
-      }
-      rerender({
+      localUploadBackendDocumentIds =
+        status === "synced" ? { "doc-1": "backend-doc-1" } : {};
+      viewerState = {
         ...viewerState,
         documents: { ...viewerState.documents },
-      });
+      };
+      reconcile();
     },
-    unmount: () => {
-      renderedHarness?.unmount();
-    },
+    unmount: () => coordinator.dispose(),
   };
 }
 
@@ -303,9 +290,7 @@ export function installWindowTimers(t: { after: (fn: () => void) => void }): {
   });
   const flushNextAutosaveTimer = () => {
     const activeTimer = Array.from(timers).at(-1);
-    if (!activeTimer) {
-      return false;
-    }
+    if (!activeTimer) return false;
     const [timerId, handler] = activeTimer;
     timers.delete(timerId);
     handler();
@@ -349,9 +334,7 @@ async function captureCall(
 }
 
 export function installAnnotationSaveFetch(
-  t: {
-    after: (fn: () => void) => void;
-  },
+  t: { after: (fn: () => void) => void },
   responseForCall: (callCount: number) => Promise<Response> | Response = (
     callCount,
   ) =>

@@ -11,6 +11,7 @@ import {
   clearAnnotationAutosaveDebounce,
   markAnnotationAutosaveDebouncing,
   markAnnotationAutosaveDirty,
+  retireAnnotationAutosaveAttempt,
   startAnnotationAutosaveAttempt,
   type AnnotationAutosaveAttempt,
 } from "./annotation-autosave-lifecycle";
@@ -107,4 +108,18 @@ test("autosave lifecycle ignores invalid starts and stale completions", () => {
   assert.equal(state, savingState);
   assert.equal(annotationAutosaveIsSaving(state), true);
   assert.equal(annotationAutosaveAttemptIsCurrent(state, firstAttempt), true);
+});
+
+test("autosave lifecycle retires exact attempt ownership into retryable work", () => {
+  const attempt = autosaveAttempt();
+  let state = startAnnotationAutosaveAttempt(
+    markAnnotationAutosaveDirty(cleanAnnotationAutosaveDocumentState()),
+    attempt,
+  );
+
+  state = retireAnnotationAutosaveAttempt(state, attempt);
+
+  assert.equal(state.phase, "retryable-dirty");
+  assert.equal(annotationAutosaveAttemptIsCurrent(state, attempt), false);
+  assert.equal(annotationAutosaveShouldSchedule(state), true);
 });

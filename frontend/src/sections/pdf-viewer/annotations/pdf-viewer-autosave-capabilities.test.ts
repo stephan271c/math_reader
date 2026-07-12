@@ -15,7 +15,7 @@ import {
   waitFor,
 } from "./autosave-test-utils";
 
-test("annotation autosave hook only exposes annotation event handling", () => {
+test("annotation autosave runtime controls only expose event handling", () => {
   const { controls } = createAutosaveHarness();
 
   assert.deepEqual(Object.keys(controls), ["handleAnnotationEvent"]);
