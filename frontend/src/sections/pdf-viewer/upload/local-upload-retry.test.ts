@@ -133,11 +133,76 @@ test("local upload retry ignores later clicks while an upload is active", async 
   await act(async () => {
     uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
   });
-  await waitFor(() =>
-    assertSyncedRetryUpload(harness),
-  );
+  await waitFor(() => assertSyncedRetryUpload(harness));
 
   assert.equal(harness.projectDocumentsInvalidated(), true);
+});
+
+test("same-turn retry clicks start only one canonical pending upload", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const uploadResponses: ReturnType<typeof createDeferred<Response>>[] = [];
+  globalThis.fetch = async () => {
+    const response = createDeferred<Response>();
+    uploadResponses.push(response);
+    return response.promise;
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const harness = renderRetryUploadHarness({ draftFile: file });
+
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+    harness.controls.retryUpload("viewer-temp");
+  });
+  await waitFor(() => assert.equal(uploadResponses.length, 1));
+
+  await act(async () => {
+    uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
+  });
+  await waitFor(() => assertSyncedRetryUpload(harness));
+});
+
+test("a stale retry response cannot overwrite replaced same-generation request ownership", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const uploadResponses: ReturnType<typeof createDeferred<Response>>[] = [];
+  globalThis.fetch = async () => {
+    const response = createDeferred<Response>();
+    uploadResponses.push(response);
+    return response.promise;
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
+  const harness = renderRetryUploadHarness({
+    draftFile: file,
+  });
+  const storeGeneration = harness.getStoreGeneration();
+
+  await act(async () => {
+    harness.controls.retryUpload("viewer-temp");
+  });
+  await waitFor(() => assert.equal(uploadResponses.length, 1));
+  const staleRequestId = harness.getUploadRequestId();
+  assert.ok(staleRequestId);
+
+  harness.replaceDraftRequestOwnership("newer-request");
+  assert.equal(harness.getStoreGeneration(), storeGeneration);
+  assert.notEqual(harness.getUploadRequestId(), staleRequestId);
+  assert.equal(harness.getUploadRequestId(), "newer-request");
+  assert.equal(harness.getBackendDocumentId(), undefined);
+
+  await act(async () => {
+    uploadResponses[0].resolve(jsonResponse(documentFixture("backend-older")));
+  });
+  await waitFor(() =>
+    assert.deepEqual(harness.projectDocumentIds(), ["backend-older"]),
+  );
+  assert.equal(harness.getBackendDocumentId(), undefined);
 });
 
 test("local upload retry failure leaves the draft retryable", async (t) => {

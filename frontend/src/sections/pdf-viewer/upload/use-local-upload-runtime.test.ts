@@ -194,10 +194,7 @@ function renderLocalUploadRuntimeFlowHarness({
     openLocalDocument: (file: File) => uploadActions.openLocalDocument(file),
     projectDocumentIds: (nextApiUrl: string, nextProjectId: string) =>
       projectDocumentIds(queryClient, nextApiUrl, nextProjectId),
-    projectDocumentsInvalidated: (
-      nextApiUrl: string,
-      nextProjectId: string,
-    ) =>
+    projectDocumentsInvalidated: (nextApiUrl: string, nextProjectId: string) =>
       isProjectDocumentsQueryInvalidated(
         queryClient,
         nextApiUrl,
@@ -233,11 +230,7 @@ function renderLocalUploadRuntimeFlowHarness({
       );
     },
     seedInvalidationGuardQueries: (nextApiUrl: string, nextProjectId: string) =>
-      seedExactInvalidationGuardQueries(
-        queryClient,
-        nextApiUrl,
-        nextProjectId,
-      ),
+      seedExactInvalidationGuardQueries(queryClient, nextApiUrl, nextProjectId),
     unmount: () => {
       rendered.unmount();
       queryClient.clear();
@@ -373,6 +366,91 @@ test("local upload runtime keeps ensured project identity through public upload 
     );
     assert.equal(uploadRequests[0].formData?.get("title"), file.name);
     assertQueriesNotInvalidated(harness.queryClient, invalidationGuardKeys);
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("API replacement invalidates a deferred local open before it can retain or upload", async () => {
+  const file = new File(["pdf"], "Deferred API.pdf", {
+    type: "application/pdf",
+  });
+  const harness = renderLocalUploadRuntimeFlowHarness({
+    initialApiUrl: "http://api-old.test",
+    initialProjectId: "",
+  });
+  let fetchCalls = 0;
+
+  try {
+    await withMockFetch(
+      async () => {
+        fetchCalls += 1;
+        throw new Error("fetch should not run");
+      },
+      async () => {
+        let openPromise!: Promise<void>;
+        await act(async () => {
+          openPromise = harness.openLocalDocument(file);
+          await Promise.resolve();
+        });
+        assert.equal(harness.ensureProjectCalls.length, 1);
+
+        harness.rerender({ apiUrl: "http://api-new.test" });
+        await act(async () => {
+          harness.resolveEnsureProject({
+            id: "project-created",
+            name: "Deferred API",
+          });
+          await openPromise;
+        });
+      },
+    );
+
+    assert.equal(fetchCalls, 0);
+    assert.equal(harness.getPreviewId(), null);
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("project replacement invalidates a deferred local open instead of re-remembering it", async () => {
+  const apiUrl = "http://api.test";
+  const file = new File(["pdf"], "Deferred Project.pdf", {
+    type: "application/pdf",
+  });
+  const harness = renderLocalUploadRuntimeFlowHarness({
+    initialApiUrl: apiUrl,
+    initialProjectId: "",
+  });
+  let fetchCalls = 0;
+
+  try {
+    await withMockFetch(
+      async () => {
+        fetchCalls += 1;
+        throw new Error("fetch should not run");
+      },
+      async () => {
+        let openPromise!: Promise<void>;
+        await act(async () => {
+          openPromise = harness.openLocalDocument(file);
+          await Promise.resolve();
+        });
+        assert.equal(harness.ensureProjectCalls.length, 1);
+
+        harness.rerender({ projectId: "project-selected" });
+        await act(async () => {
+          harness.resolveEnsureProject({
+            id: "project-created",
+            name: "Deferred Project",
+          });
+          await openPromise;
+        });
+      },
+    );
+
+    assert.equal(fetchCalls, 0);
+    assert.equal(harness.getPreviewId(), null);
   } finally {
     harness.unmount();
   }

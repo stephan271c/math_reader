@@ -12,12 +12,9 @@ import {
   createLocalUploadViewerDocumentSnapshot,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
-import { createRef } from "@/sections/pdf-viewer/test-utils";
-import type {
-  LocalUploadDraft,
-  LocalUploadListStateByTempId,
-} from "@/sections/pdf-viewer/upload/local-upload-types";
+import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
 import type { LocalUploadAdapterPort } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
+import { LocalUploadDraftStore } from "@/sections/pdf-viewer/upload/local-upload-draft-store";
 import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import {
   deriveLocalUploadListStateByTempId,
@@ -100,39 +97,6 @@ export function renderWithQueryClient(
   return view;
 }
 
-export function createLocalUploadDraftStore(
-  initialDrafts: Record<string, LocalUploadDraft> = {},
-) {
-  let drafts = initialDrafts;
-  const ref = createRef(drafts);
-  const commit = (next: Record<string, LocalUploadDraft>) => {
-    drafts = next;
-    ref.current = next;
-  };
-
-  return {
-    forgetLocalUploadDraft: (tempId: string) => {
-      const next = { ...drafts };
-      delete next[tempId];
-      commit(next);
-    },
-    localUploadDraftsRef: ref,
-    rememberLocalUploadDraft: (draft: LocalUploadDraft) => {
-      commit({ ...drafts, [draft.tempId]: draft });
-    },
-    updateLocalUploadDraft: (
-      tempId: string,
-      patch: Partial<
-        Pick<LocalUploadDraft, "backendDocumentId" | "fileName" | "projectId">
-      >,
-    ) => {
-      const draft = drafts[tempId];
-      if (!draft) return;
-      commit({ ...drafts, [tempId]: { ...draft, ...patch } });
-    },
-  };
-}
-
 function createEmptyPreviewState(): LocalUploadPreviewState {
   return {
     activePreviewId: null,
@@ -161,7 +125,10 @@ function previewStateToViewerState(
   };
 }
 
-const uploadMutationDisplayInputs = (queryClient: QueryClient, apiUrl: string) =>
+const uploadMutationDisplayInputs = (
+  queryClient: QueryClient,
+  apiUrl: string,
+) =>
   localUploadMutationDisplayInputsFromMutationStates(
     queryClient
       .getMutationCache()
@@ -210,11 +177,11 @@ export function renderLocalUploadActionsHarness(options: {
     openLocalDocument: (file) => controls.openLocalDocument(file),
     retryUpload: (viewerDocumentId) => controls.retryUpload(viewerDocumentId),
   };
-  const localUploadDraftStore = createLocalUploadDraftStore();
+  const localUploadDraftStore = new LocalUploadDraftStore();
+  localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
-      localUploadDraftsByTempId:
-        localUploadDraftStore.localUploadDraftsRef.current,
+      localUploadDraftsByTempId: localUploadDraftStore.getSnapshot(),
       ...uploadMutationDisplayInputs(queryClient, currentApiUrl),
       viewerState: previewStateToViewerState(previewState),
     });
@@ -246,13 +213,10 @@ export function renderLocalUploadActionsHarness(options: {
       adapter: localUploadAdapter,
       apiUrl: currentApiUrl,
       extractionSettings,
-      forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
       getUploadProjectId:
         options.getUploadProjectId ??
         (async () => currentProjectId || "project-1"),
-      localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
-      rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
-      updateLocalUploadDraft: localUploadDraftStore.updateLocalUploadDraft,
+      localUploadDraftStore,
     });
     return null;
   }
@@ -276,9 +240,13 @@ export function renderLocalUploadActionsHarness(options: {
       };
     },
     controls: controlsFacade,
-    forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
+    disposeDraftStore: () => localUploadDraftStore.dispose(),
+    forgetLocalUploadDraft: localUploadDraftStore.forget,
     getLocalUploadListState,
     getPreviewState: () => previewState,
+    reconcileProjectScope: (projectId: string) => {
+      localUploadDraftStore.reconcileScope(currentApiUrl, projectId);
+    },
     projectDocumentIds: (projectId: string) =>
       projectDocumentIds(queryClient, currentApiUrl, projectId),
     projectDocumentsInvalidated,
@@ -295,6 +263,7 @@ export function renderRetryUploadHarness(options: {
   draftProjectId?: string | null;
   previewId?: string;
 }) {
+  const apiUrl = "http://api.test";
   const previewId = options.previewId ?? "viewer-temp";
   const retryDraftFile =
     options.draftFile === undefined
@@ -305,37 +274,27 @@ export function renderRetryUploadHarness(options: {
     projectId = "project-1",
     documents: DocumentRead[] = [],
   ) => {
-    seedProjectDocumentsQuery(
-      queryClient,
-      "http://api.test",
-      projectId,
-      documents,
-    );
+    seedProjectDocumentsQuery(queryClient, apiUrl, projectId, documents);
   };
   const projectDocumentsInvalidated = (projectId = "project-1") =>
-    isProjectDocumentsQueryInvalidated(
-      queryClient,
-      "http://api.test",
-      projectId,
-    );
+    isProjectDocumentsQueryInvalidated(queryClient, apiUrl, projectId);
   const extractionSettings: ExtractionPipelineSettings = {
     apiKey: "",
     baseUrl: "",
     model: "",
     provider: "",
   };
-  const localUploadDraftStore = createLocalUploadDraftStore(
-    retryDraftFile === null
-      ? {}
-      : {
-          [previewId]: {
-            tempId: previewId,
-            fileName: retryDraftFile.name,
-            file: retryDraftFile,
-            projectId: options.draftProjectId ?? "project-1",
-          },
-        },
-  );
+  const localUploadDraftStore = new LocalUploadDraftStore();
+  const draftProjectId = options.draftProjectId ?? "project-1";
+  localUploadDraftStore.reconcileScope(apiUrl, draftProjectId);
+  if (retryDraftFile !== null) {
+    localUploadDraftStore.remember({
+      tempId: previewId,
+      fileName: retryDraftFile.name,
+      file: retryDraftFile,
+      projectId: draftProjectId,
+    });
+  }
   let previewState: LocalUploadPreviewState =
     retryDraftFile === null
       ? createEmptyPreviewState()
@@ -370,22 +329,18 @@ export function renderRetryUploadHarness(options: {
   seedProjectDocuments();
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
-      localUploadDraftsByTempId:
-        localUploadDraftStore.localUploadDraftsRef.current,
-      ...uploadMutationDisplayInputs(queryClient, "http://api.test"),
+      localUploadDraftsByTempId: localUploadDraftStore.getSnapshot(),
+      ...uploadMutationDisplayInputs(queryClient, apiUrl),
       viewerState: previewStateToViewerState(previewState),
     });
 
   function Harness() {
     controls = useLocalUploadActions({
       adapter: localUploadAdapter,
-      apiUrl: "http://api.test",
+      apiUrl,
       extractionSettings,
-      forgetLocalUploadDraft: localUploadDraftStore.forgetLocalUploadDraft,
-      getUploadProjectId: async () => "project-1",
-      localUploadDraftsRef: localUploadDraftStore.localUploadDraftsRef,
-      rememberLocalUploadDraft: localUploadDraftStore.rememberLocalUploadDraft,
-      updateLocalUploadDraft: localUploadDraftStore.updateLocalUploadDraft,
+      getUploadProjectId: async () => draftProjectId,
+      localUploadDraftStore,
     });
     return null;
   }
@@ -405,15 +360,22 @@ export function renderRetryUploadHarness(options: {
       };
     },
     controls: controlsFacade,
+    getBackendDocumentId: (viewerDocumentId = previewId) =>
+      localUploadDraftStore.getDraft(viewerDocumentId)?.backendDocumentId,
+    getStoreGeneration: () => localUploadDraftStore.getGeneration(),
+    getUploadRequestId: (viewerDocumentId = previewId) =>
+      localUploadDraftStore.getDraft(viewerDocumentId)?.uploadRequestId,
     getLocalUploadListState,
     getPreviewState: () => previewState,
     getRetainedRetryFile: (viewerDocumentId = previewId) =>
-      localUploadDraftStore.localUploadDraftsRef.current[viewerDocumentId]
-        ?.file,
+      localUploadDraftStore.getDraft(viewerDocumentId)?.file,
     projectDocumentIds: (projectId = "project-1") =>
-      projectDocumentIds(queryClient, "http://api.test", projectId),
+      projectDocumentIds(queryClient, apiUrl, projectId),
     projectDocumentsInvalidated,
     queryClient,
+    replaceDraftRequestOwnership: (uploadRequestId: string) => {
+      localUploadDraftStore.update(previewId, { uploadRequestId });
+    },
     seedProjectDocuments,
   };
 }

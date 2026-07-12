@@ -4,10 +4,14 @@ export interface LocalUploadDraft {
   fileName: string;
   file: File;
   backendDocumentId?: string;
+  uploadRequestId?: string;
 }
 
 export type LocalUploadDraftPatch = Partial<
-  Pick<LocalUploadDraft, "projectId" | "fileName" | "backendDocumentId">
+  Pick<
+    LocalUploadDraft,
+    "projectId" | "fileName" | "backendDocumentId" | "uploadRequestId"
+  >
 >;
 
 export interface UploadDocumentMutationVariables {
@@ -16,6 +20,8 @@ export interface UploadDocumentMutationVariables {
   file: File;
   fileName: string;
   failureDescriptionPrefix?: string;
+  requestId: string;
+  storeGeneration: number;
 }
 
 export interface LocalUploadListState {
@@ -46,6 +52,8 @@ export function isUploadDocumentMutationVariables(
     typeof value.tempId === "string" &&
     typeof value.projectId === "string" &&
     typeof value.fileName === "string" &&
+    typeof value.requestId === "string" &&
+    typeof value.storeGeneration === "number" &&
     (value.failureDescriptionPrefix === undefined ||
       typeof value.failureDescriptionPrefix === "string") &&
     isBrowserFile(value.file)

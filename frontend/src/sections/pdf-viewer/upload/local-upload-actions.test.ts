@@ -218,6 +218,105 @@ test("openLocalDocument stops before preview when no upload project is available
   assert.equal(harness.projectDocumentsInvalidated("project-unused"), false);
 });
 
+test("openLocalDocument does not retain a file after its store generation is disposed", async () => {
+  const targetProject = createDeferred<string | null>();
+  let fetchCalls = 0;
+  const harness = renderLocalUploadActionsHarness({
+    getUploadProjectId: async () => targetProject.promise,
+    initialProjectId: "",
+  });
+  const file = new File(["pdf"], "Stale Upload.pdf", {
+    type: "application/pdf",
+  });
+
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("fetch should not run");
+    },
+    async () => {
+      const openPromise = harness.controls.openLocalDocument(file);
+      harness.disposeDraftStore();
+      targetProject.resolve("project-created");
+      await openPromise;
+    },
+  );
+
+  assert.equal(fetchCalls, 0);
+  assertNoLocalUploadPreview(harness);
+  assert.deepEqual(harness.getLocalUploadListState(), {});
+});
+
+test("overlapping opens survive their shared empty-to-created project handoff", async () => {
+  const firstProject = createDeferred<string | null>();
+  const secondProject = createDeferred<string | null>();
+  const projectResolutions = [firstProject, secondProject];
+  let projectResolutionCalls = 0;
+  const uploadResponses: Array<ReturnType<typeof createDeferred<Response>>> =
+    [];
+  const harness = renderLocalUploadActionsHarness({
+    getUploadProjectId: async () =>
+      projectResolutions[projectResolutionCalls++]?.promise ?? null,
+    initialProjectId: "",
+  });
+  harness.seedProjectDocuments("project-created");
+  const firstFile = new File(["first-pdf"], "First Created.pdf", {
+    type: "application/pdf",
+  });
+  const secondFile = new File(["second-pdf"], "Second Created.pdf", {
+    type: "application/pdf",
+  });
+
+  await withMockFetch(
+    async (input, init) => {
+      const request = await captureFetchRequest(input, init);
+      const path = new URL(request.url).pathname;
+      if (
+        request.method === "POST" &&
+        path === "/api/v1/projects/project-created/documents/upload"
+      ) {
+        const response = createDeferred<Response>();
+        uploadResponses.push(response);
+        return response.promise;
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    },
+    async () => {
+      const firstOpen = harness.controls.openLocalDocument(firstFile);
+      const secondOpen = harness.controls.openLocalDocument(secondFile);
+      assert.equal(projectResolutionCalls, 2);
+
+      firstProject.resolve("project-created");
+      await firstOpen;
+      await waitFor(() => assert.equal(uploadResponses.length, 1));
+
+      harness.reconcileProjectScope("project-created");
+      secondProject.resolve("project-created");
+      await secondOpen;
+      await waitFor(() => assert.equal(uploadResponses.length, 2));
+
+      uploadResponses[0].resolve(
+        jsonResponse(documentFixture("backend-first-created")),
+      );
+      uploadResponses[1].resolve(
+        jsonResponse(documentFixture("backend-second-created")),
+      );
+
+      const firstPreviewId = requirePreviewId(harness, "First Created.pdf");
+      const secondPreviewId = requirePreviewId(harness, "Second Created.pdf");
+      await waitFor(() => {
+        assertSyncedLocalUpload(harness, firstPreviewId);
+        assertSyncedLocalUpload(harness, secondPreviewId);
+      });
+    },
+  );
+
+  assert.deepEqual(harness.projectDocumentIds("project-created")?.sort(), [
+    "backend-first-created",
+    "backend-second-created",
+  ]);
+});
+
 test("overlapping local uploads from one hook resolve out of order independently", async () => {
   const uploadResponses: Array<{
     request: RecordedFetchRequest;

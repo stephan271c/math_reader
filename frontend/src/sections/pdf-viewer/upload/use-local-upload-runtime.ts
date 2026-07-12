@@ -42,14 +42,9 @@ export function useLocalUploadDraftRuntime({
   viewerState,
 }: UseLocalUploadRuntimeOptions) {
   const {
-    clearAllLocalUploadDrafts,
-    forgetLocalUploadDraft,
     localUploadBackendDocumentIds,
+    localUploadDraftStore,
     localUploadDraftsByTempId,
-    localUploadDraftsRef,
-    rememberLocalUploadDraft,
-    retainLocalUploadDraftsForProject,
-    updateLocalUploadDraft,
   } = useLocalUploadDrafts();
   const localUploadListStateByTempId = useLocalUploadListState({
     apiUrl,
@@ -59,21 +54,16 @@ export function useLocalUploadDraftRuntime({
 
   useLocalUploadDraftCleanup({
     apiUrl,
-    clearAllLocalUploadDrafts,
-    forgetLocalUploadDraft,
+    localUploadDraftStore,
     localUploadDraftsByTempId,
     openViewerDocumentIds: viewerState.openDocumentIds,
     projectId,
-    retainLocalUploadDraftsForProject,
   });
 
   return {
-    forgetLocalUploadDraft,
     localUploadBackendDocumentIds,
-    localUploadDraftsRef,
+    localUploadDraftStore,
     localUploadListStateByTempId,
-    rememberLocalUploadDraft,
-    updateLocalUploadDraft,
   };
 }
 
@@ -108,11 +98,8 @@ export function useLocalUploadActionsRuntime({
     adapter: localUploadAdapter,
     apiUrl,
     extractionSettings,
-    forgetLocalUploadDraft: uploadDrafts.forgetLocalUploadDraft,
     getUploadProjectId,
-    localUploadDraftsRef: uploadDrafts.localUploadDraftsRef,
-    rememberLocalUploadDraft: uploadDrafts.rememberLocalUploadDraft,
-    updateLocalUploadDraft: uploadDrafts.updateLocalUploadDraft,
+    localUploadDraftStore: uploadDrafts.localUploadDraftStore,
   });
 
   return {

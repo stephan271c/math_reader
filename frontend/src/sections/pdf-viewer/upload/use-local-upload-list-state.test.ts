@@ -185,6 +185,8 @@ test("usePendingLocalUploadTempIds exposes pending upload mutation temp IDs", as
         file,
         fileName: file.name,
         projectId: "project-1",
+        requestId: `request-${tempId}`,
+        storeGeneration: 0,
         tempId,
       });
     };
@@ -256,6 +258,8 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
         file,
         fileName: file.name,
         projectId: "project-1",
+        requestId: crypto.randomUUID(),
+        storeGeneration: 0,
         tempId: "viewer-temp",
       });
     };

@@ -1,8 +1,11 @@
-import { useCallback, type RefObject } from "react";
+import { useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import type { ExtractionPipelineSettings } from "@/lib/backend-api";
-import type { LocalUploadDraft } from "./local-upload-types";
+import { mutationKeys } from "@/lib/query-keys";
+import type { LocalUploadDraftStore } from "./local-upload-draft-store";
+import { isUploadDocumentMutationVariables } from "./local-upload-types";
 import { usePendingLocalUploadTempIds } from "./use-local-upload-list-state";
 import { useUploadDocument } from "./use-upload-document";
 import { uploadErrorMessage } from "./upload-document-messages";
@@ -20,16 +23,8 @@ interface UseLocalUploadActionsOptions {
   adapter: LocalUploadAdapterPort;
   apiUrl: string;
   extractionSettings: ExtractionPipelineSettings;
-  forgetLocalUploadDraft: (tempId: string) => void;
+  localUploadDraftStore: LocalUploadDraftStore;
   getUploadProjectId: (file: File) => Promise<string | null>;
-  localUploadDraftsRef: RefObject<Record<string, LocalUploadDraft>>;
-  rememberLocalUploadDraft: (draft: LocalUploadDraft) => void;
-  updateLocalUploadDraft: (
-    tempId: string,
-    patch: Partial<
-      Pick<LocalUploadDraft, "backendDocumentId" | "fileName" | "projectId">
-    >,
-  ) => void;
 }
 
 interface UploadLocalDocumentOptions {
@@ -49,12 +44,10 @@ export function useLocalUploadActions({
   adapter,
   apiUrl,
   extractionSettings,
-  forgetLocalUploadDraft,
   getUploadProjectId,
-  localUploadDraftsRef,
-  rememberLocalUploadDraft,
-  updateLocalUploadDraft,
+  localUploadDraftStore,
 }: UseLocalUploadActionsOptions) {
+  const queryClient = useQueryClient();
   const pendingUploadTempIds = usePendingLocalUploadTempIds(apiUrl);
 
   const uploadDocumentMutation = useUploadDocument({
@@ -66,11 +59,18 @@ export function useLocalUploadActions({
       return prefix ? `${prefix} ${message}` : message;
     },
     onSuccess: (doc, variables) => {
-      const draft = localUploadDraftsRef.current[variables.tempId];
-      if (!draft || !adapter.hasPreview(variables.tempId)) {
+      const draft = localUploadDraftStore.getDraft(variables.tempId);
+      if (
+        !draft ||
+        !localUploadDraftStore.isActiveGeneration(variables.storeGeneration) ||
+        draft.uploadRequestId !== variables.requestId ||
+        draft.file !== variables.file ||
+        draft.projectId !== variables.projectId ||
+        !adapter.hasPreview(variables.tempId)
+      ) {
         return;
       }
-      updateLocalUploadDraft(variables.tempId, {
+      localUploadDraftStore.update(variables.tempId, {
         backendDocumentId: doc.id,
         fileName: variables.fileName,
         projectId: variables.projectId,
@@ -80,18 +80,58 @@ export function useLocalUploadActions({
 
   const uploadLocalDocument = useCallback(
     (options: UploadLocalDocumentOptions) => {
-      if (pendingUploadTempIds.has(options.viewerDocumentId)) {
+      const hasCanonicalPendingUpload = queryClient
+        .getMutationCache()
+        .findAll({
+          exact: true,
+          mutationKey: mutationKeys.uploadDocument(apiUrl),
+          status: "pending",
+        })
+        .some((mutation) => {
+          const variables = mutation.state.variables;
+          return (
+            isUploadDocumentMutationVariables(variables) &&
+            variables.tempId === options.viewerDocumentId
+          );
+        });
+      if (
+        pendingUploadTempIds.has(options.viewerDocumentId) ||
+        hasCanonicalPendingUpload
+      ) {
         return;
       }
+
+      const draft = localUploadDraftStore.getDraft(options.viewerDocumentId);
+      const storeGeneration = localUploadDraftStore.getGeneration();
+      if (
+        !draft ||
+        draft.file !== options.file ||
+        draft.projectId !== options.projectId ||
+        !localUploadDraftStore.isActiveGeneration(storeGeneration)
+      ) {
+        return;
+      }
+      const requestId = crypto.randomUUID();
+      localUploadDraftStore.update(options.viewerDocumentId, {
+        uploadRequestId: requestId,
+      });
       uploadDocumentMutation.mutate({
         failureDescriptionPrefix: options.failureDescriptionPrefix,
         file: options.file,
         fileName: options.file.name,
         projectId: options.projectId,
+        requestId,
+        storeGeneration,
         tempId: options.viewerDocumentId,
       });
     },
-    [pendingUploadTempIds, uploadDocumentMutation],
+    [
+      apiUrl,
+      localUploadDraftStore,
+      pendingUploadTempIds,
+      queryClient,
+      uploadDocumentMutation,
+    ],
   );
 
   const openLocalDocument = useCallback(
@@ -101,10 +141,15 @@ export function useLocalUploadActions({
         return;
       }
 
+      const scopeToken = localUploadDraftStore.createOpenScopeToken(apiUrl);
+      if (!scopeToken) return;
       const targetProjectId = await getUploadProjectId(file);
-      if (!targetProjectId) {
-        return;
-      }
+      if (!targetProjectId) return;
+      const storeGeneration = localUploadDraftStore.claimOpenScope(
+        scopeToken,
+        targetProjectId,
+      );
+      if (storeGeneration === null) return;
 
       const tempId = crypto.randomUUID();
       try {
@@ -113,11 +158,14 @@ export function useLocalUploadActions({
           fileName: file.name,
           tempId,
         });
-        if (!adapter.hasPreview(tempId)) {
+        if (
+          !localUploadDraftStore.isActiveGeneration(storeGeneration) ||
+          !adapter.hasPreview(tempId)
+        ) {
           return;
         }
 
-        rememberLocalUploadDraft({
+        localUploadDraftStore.remember({
           tempId,
           projectId: targetProjectId,
           fileName: file.name,
@@ -132,7 +180,10 @@ export function useLocalUploadActions({
           viewerDocumentId: tempId,
         });
       } catch (error) {
-        forgetLocalUploadDraft(tempId);
+        if (!localUploadDraftStore.isActiveGeneration(storeGeneration)) {
+          return;
+        }
+        localUploadDraftStore.forget(tempId);
         toast.error("Failed to open PDF", {
           description:
             error instanceof Error ? error.message : "Unable to open the PDF.",
@@ -141,16 +192,16 @@ export function useLocalUploadActions({
     },
     [
       adapter,
-      forgetLocalUploadDraft,
+      apiUrl,
       getUploadProjectId,
-      rememberLocalUploadDraft,
+      localUploadDraftStore,
       uploadLocalDocument,
     ],
   );
 
   const retryUpload = useCallback(
     (viewerDocumentId: string) => {
-      const draft = localUploadDraftsRef.current[viewerDocumentId];
+      const draft = localUploadDraftStore.getDraft(viewerDocumentId);
       if (!draft) {
         return;
       }
@@ -163,7 +214,7 @@ export function useLocalUploadActions({
         viewerDocumentId,
       });
     },
-    [localUploadDraftsRef, pendingUploadTempIds, uploadLocalDocument],
+    [localUploadDraftStore, pendingUploadTempIds, uploadLocalDocument],
   );
 
   return { openLocalDocument, retryUpload };

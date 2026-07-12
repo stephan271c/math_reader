@@ -44,19 +44,16 @@ function renderLocalUploadDraftCleanupHarness({
       if (seeded) return;
       seeded = true;
       for (const draft of initialDrafts) {
-        drafts.rememberLocalUploadDraft(draft);
+        drafts.localUploadDraftStore.remember(draft);
       }
-    }, [drafts.rememberLocalUploadDraft]);
+    }, [drafts.localUploadDraftStore]);
 
     useLocalUploadDraftCleanup({
       apiUrl: nextApiUrl,
-      clearAllLocalUploadDrafts: drafts.clearAllLocalUploadDrafts,
-      forgetLocalUploadDraft: drafts.forgetLocalUploadDraft,
+      localUploadDraftStore: drafts.localUploadDraftStore,
       localUploadDraftsByTempId: drafts.localUploadDraftsByTempId,
       openViewerDocumentIds: nextOpenViewerDocumentIds,
       projectId: nextProjectId,
-      retainLocalUploadDraftsForProject:
-        drafts.retainLocalUploadDraftsForProject,
     });
     return null;
   }

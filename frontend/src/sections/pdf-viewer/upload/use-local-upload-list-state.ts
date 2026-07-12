@@ -93,7 +93,7 @@ export function localUploadMutationDisplayInputsFromMutationStates(
 }
 
 export function deriveLocalUploadListStateByTempId(options: {
-  localUploadDraftsByTempId: Record<string, LocalUploadDraft>;
+  localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
   pendingUploadTempIds: ReadonlySet<string>;
   uploadErrorByTempId: ReadonlyMap<string, Error | null | undefined>;
   viewerState: ViewerState;
@@ -197,7 +197,7 @@ export function usePendingLocalUploadTempIds(apiUrl: string): Set<string> {
 
 export function useLocalUploadListState(options: {
   apiUrl: string;
-  localUploadDraftsByTempId: Record<string, LocalUploadDraft>;
+  localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
   viewerState: ViewerState;
 }): LocalUploadListStateByTempId {
   const { pendingUploadTempIds, uploadErrorByTempId } =
