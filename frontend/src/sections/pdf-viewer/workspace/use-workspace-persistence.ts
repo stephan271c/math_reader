@@ -30,7 +30,7 @@ function reportThreadWorkspaceOrdinaryFailure({
 
 interface UseWorkspacePersistenceOptions {
   apiUrl: string;
-  currentPageByDocument: Record<string, number>;
+  currentPageByDocument: Readonly<Record<string, number>>;
   hydrationScopeKey: string;
   isWorkspaceHydrated: boolean;
   onThreadWorkspacePatchError?: (input: {

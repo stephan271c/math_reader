@@ -53,8 +53,48 @@ test("runtime store installs immutable snapshots and notifies once per effective
   assert.deepEqual(observedSnapshots, [installedSnapshot]);
   assert.equal(Object.isFrozen(installedSnapshot), true);
   assert.equal(Object.isFrozen(installedSnapshot.viewerState), true);
+  assert.equal(
+    Object.isFrozen(installedSnapshot.viewerState.openDocumentIds),
+    true,
+  );
   assert.equal(Object.isFrozen(installedSnapshot.viewerState.documents), true);
+  assert.equal(
+    Object.isFrozen(installedSnapshot.viewerState.documents["viewer-temp"]),
+    true,
+  );
   assert.equal(Object.isFrozen(installedSnapshot.currentPageByDocument), true);
+});
+
+test("runtime store leaves previous nested snapshots unchanged after later commands", () => {
+  const store = createPdfViewerRuntimeStore();
+  store.openDocumentSnapshot(projectDocument(), []);
+  const previousSnapshot = store.getSnapshot();
+  const previousDocument =
+    previousSnapshot.viewerState.documents["backend-doc"];
+
+  store.upsertLoadSnapshot({
+    id: "backend-doc",
+    name: "Renamed.pdf",
+    status: "error",
+    error: "Render failed.",
+  });
+
+  const nextSnapshot = store.getSnapshot();
+  assert.notEqual(nextSnapshot, previousSnapshot);
+  assert.notEqual(
+    nextSnapshot.viewerState.documents["backend-doc"],
+    previousDocument,
+  );
+  assert.equal(previousDocument.name, "Paper.pdf");
+  assert.equal(previousDocument.status, "loaded");
+  assert.equal(previousDocument.error, null);
+  assert.deepEqual(previousSnapshot.viewerState.openDocumentIds, [
+    "backend-doc",
+  ]);
+  assert.equal(
+    nextSnapshot.viewerState.documents["backend-doc"].name,
+    "Renamed.pdf",
+  );
 });
 
 test("runtime store suppresses notifications for semantic no-op transitions", () => {
@@ -216,6 +256,25 @@ test("runtime store server snapshot is stable and initial hydration agrees", asy
     "viewerState",
     "currentPageByDocument",
   ]);
+  assert.equal(Object.isFrozen(EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT), true);
+  assert.equal(
+    Object.isFrozen(EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT.viewerState),
+    true,
+  );
+  assert.equal(
+    Object.isFrozen(
+      EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT.viewerState.openDocumentIds,
+    ),
+    true,
+  );
+  assert.equal(
+    Object.isFrozen(EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT.viewerState.documents),
+    true,
+  );
+  assert.equal(
+    Object.isFrozen(EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT.currentPageByDocument),
+    true,
+  );
 
   const element = createElement(Probe);
   const html = renderToString(element);

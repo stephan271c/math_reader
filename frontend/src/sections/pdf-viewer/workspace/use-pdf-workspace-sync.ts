@@ -34,7 +34,7 @@ interface UsePdfWorkspaceSyncOptions {
   activateDocument: (documentId: string) => void;
   apiUrl: string;
   closeDocument: (documentId: string) => Promise<void>;
-  currentPageByDocument: Record<string, number>;
+  currentPageByDocument: Readonly<Record<string, number>>;
   getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   hasDocumentIdsQuery: boolean;
   hydrationScopeKey: string;

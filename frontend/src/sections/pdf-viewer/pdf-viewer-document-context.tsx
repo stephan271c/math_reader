@@ -15,7 +15,7 @@ export type PdfViewerPublicIdentity = Pick<
 
 export interface PdfViewerDocumentFacadeValue {
   viewerState: ViewerState;
-  currentPageByDocument: Record<string, number>;
+  currentPageByDocument: Readonly<Record<string, number>>;
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   isReady: boolean;
   openDocument: (

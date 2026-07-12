@@ -100,11 +100,11 @@ export interface LocalBufferOpenInput {
 }
 
 export interface PdfAdapterState {
-  isReady: boolean;
-  openDocuments: ViewerState["documents"];
-  activeViewerDocumentId: string | null;
-  openViewerDocumentIds: string[];
-  pageByViewerDocumentId: Record<string, number>;
+  readonly isReady: boolean;
+  readonly openDocuments: ViewerState["documents"];
+  readonly activeViewerDocumentId: string | null;
+  readonly openViewerDocumentIds: ViewerState["openDocumentIds"];
+  readonly pageByViewerDocumentId: Readonly<Record<string, number>>;
 }
 
 export interface PdfAdapterActions {
@@ -123,7 +123,7 @@ export interface PdfAdapterActions {
 }
 
 export interface PdfAdapterSelectors {
-  getCurrentPageByDocument: () => Record<string, number>;
+  getCurrentPageByDocument: () => Readonly<Record<string, number>>;
   getViewerDocuments: () => ViewerState["documents"];
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   getViewerState: () => ViewerState;

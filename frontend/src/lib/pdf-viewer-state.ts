@@ -22,7 +22,11 @@ export type ViewerDocumentSession =
 
 export type PersistableViewerDocumentSession = ProjectViewerDocumentSession;
 
-export type ViewerDocumentSnapshot = ViewerDocumentSession;
+type ReadonlyViewerDocumentSession<T extends ViewerDocumentSession> =
+  T extends ViewerDocumentSession ? Readonly<T> : never;
+
+export type ViewerDocumentSnapshot =
+  ReadonlyViewerDocumentSession<ViewerDocumentSession>;
 
 export interface ViewerDocumentLoadSnapshot {
   id: string;
@@ -31,11 +35,13 @@ export interface ViewerDocumentLoadSnapshot {
   error: string | null;
 }
 
-export interface ViewerState {
-  openDocumentIds: string[];
+export type ViewerStateSnapshot = Readonly<{
+  openDocumentIds: readonly string[];
   activeDocumentId: string | null;
-  documents: Record<string, ViewerDocumentSession>;
-}
+  documents: Readonly<Record<string, ViewerDocumentSnapshot>>;
+}>;
+
+export type ViewerState = ViewerStateSnapshot;
 
 export function createViewerState(): ViewerState {
   return {
@@ -46,7 +52,7 @@ export function createViewerState(): ViewerState {
 }
 
 function withLoadSnapshot(
-  document: ViewerDocumentSession,
+  document: ViewerDocumentSnapshot,
   load: ViewerDocumentLoadSnapshot,
 ): ViewerDocumentSession {
   return {
@@ -59,7 +65,7 @@ function withLoadSnapshot(
 
 export function upsertViewerDocument(
   state: ViewerState,
-  document: ViewerDocumentSession,
+  document: ViewerDocumentSnapshot,
 ): ViewerState {
   return {
     ...state,
@@ -72,7 +78,7 @@ export function upsertViewerDocument(
 
 export function applyViewerDocumentOrder(
   state: ViewerState,
-  openDocumentIds: string[],
+  openDocumentIds: readonly string[],
 ): ViewerState {
   return {
     ...state,
@@ -149,7 +155,7 @@ export function createLocalUploadViewerDocumentSnapshot(
 
 export function createViewerDocumentFromLoadSnapshot(
   document: ViewerDocumentLoadSnapshot,
-  existingDocument: ViewerDocumentSession | null | undefined,
+  existingDocument: ViewerDocumentSnapshot | null | undefined,
 ): ViewerDocumentSession {
   if (existingDocument) {
     return withLoadSnapshot(existingDocument, document);
@@ -178,7 +184,7 @@ export interface ViewerDocumentBackendLookup {
 }
 
 export function backendDocumentIdForViewerDocument(
-  document: ViewerDocumentSession | null | undefined,
+  document: ViewerDocumentSnapshot | null | undefined,
   lookup: ViewerDocumentBackendLookup = {},
 ): string | null {
   if (!document) return null;
@@ -195,7 +201,7 @@ export function backendDocumentIdForViewerId(
 }
 
 export function isPersistableViewerDocument(
-  document: ViewerDocumentSession | null | undefined,
+  document: ViewerDocumentSnapshot | null | undefined,
   lookup: ViewerDocumentBackendLookup = {},
 ): boolean {
   return backendDocumentIdForViewerDocument(document, lookup) !== null;

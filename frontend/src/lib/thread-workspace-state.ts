@@ -31,7 +31,7 @@ export const EMPTY_THREAD_WORKSPACE_STATE: ThreadWorkspaceReadState = {
 };
 
 export interface ViewerThreadWorkspacePayloadOptions {
-  currentPageByDocument: Record<string, number>;
+  currentPageByDocument: Readonly<Record<string, number>>;
   projectDocuments: Pick<DocumentRead, "id">[];
   viewerIdentity: {
     backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;

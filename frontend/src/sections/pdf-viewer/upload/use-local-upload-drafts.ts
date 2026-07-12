@@ -51,7 +51,7 @@ export function useLocalUploadDraftCleanup({
   apiUrl: string;
   localUploadDraftStore: LocalUploadDraftStore;
   localUploadDraftsByTempId: Readonly<Record<string, LocalUploadDraft>>;
-  openViewerDocumentIds: string[];
+  openViewerDocumentIds: readonly string[];
   projectId: string;
 }) {
   useEffect(() => {

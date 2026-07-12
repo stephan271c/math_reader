@@ -7,6 +7,7 @@ import {
   createViewerState,
   upsertViewerDocument,
   type ViewerDocumentLoadSnapshot,
+  type ViewerDocumentSnapshot,
   type ViewerDocumentSession,
   type ViewerState,
 } from "@/lib/pdf-viewer-state";
@@ -84,8 +85,8 @@ function sameTextValues(left: readonly string[], right: readonly string[]) {
 }
 
 function sameViewerDocument(
-  left: ViewerDocumentSession | undefined,
-  right: ViewerDocumentSession | undefined,
+  left: ViewerDocumentSnapshot | undefined,
+  right: ViewerDocumentSnapshot | undefined,
 ): boolean {
   if (left === right) return true;
   if (!left || !right || left.source !== right.source) return false;
@@ -141,17 +142,15 @@ function sameCurrentPages(
 }
 
 function freezeViewerState(state: ViewerState): ViewerState {
-  const documents = Object.fromEntries(
-    Object.entries(state.documents).map(([documentId, document]) => [
-      documentId,
-      Object.freeze({ ...document }),
-    ]),
-  ) as ViewerState["documents"];
+  const documents: Record<string, ViewerDocumentSnapshot> = {};
+  for (const [documentId, document] of Object.entries(state.documents)) {
+    documents[documentId] = Object.freeze({ ...document });
+  }
 
   return Object.freeze({
     activeDocumentId: state.activeDocumentId,
     documents: Object.freeze(documents),
-    openDocumentIds: Object.freeze([...state.openDocumentIds]) as string[],
+    openDocumentIds: Object.freeze([...state.openDocumentIds]),
   });
 }
 
