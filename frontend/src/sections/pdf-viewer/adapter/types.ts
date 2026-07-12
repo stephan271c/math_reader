@@ -9,6 +9,7 @@ import type {
   PdfViewerLayoutElements,
   PdfViewportRect,
 } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
+import type { PdfViewerRuntimeSnapshot } from "./pdf-viewer-runtime-store";
 
 export interface PdfAnnotationEvent {
   type?: string;
@@ -124,6 +125,7 @@ export interface PdfAdapterActions {
 export interface PdfAdapterSelectors {
   getCurrentPageByDocument: () => Record<string, number>;
   getViewerDocuments: () => ViewerState["documents"];
+  getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   getViewerState: () => ViewerState;
 }
 
@@ -158,7 +160,7 @@ export interface PdfAdapterGeometrySlice {
 
 export type PdfAdapterCurrentSlice = Pick<
   PdfAdapterSelectors,
-  "getCurrentPageByDocument" | "getViewerState"
+  "getCurrentPageByDocument" | "getViewerSnapshot" | "getViewerState"
 >;
 
 export type PdfAdapterIdentitySlice = Pick<

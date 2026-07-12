@@ -2,7 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { createElement, StrictMode, useEffect, useRef, useState } from "react";
 import { render, waitFor } from "@testing-library/react";
 
 import {
@@ -16,7 +16,10 @@ import {
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import { useProjectDocumentHydration } from "./use-project-document-hydration";
+import {
+  derivePdfWorkspaceHydrationDesiredState,
+  useProjectDocumentHydration,
+} from "./use-project-document-hydration";
 
 function HydrationHarness({
   closeDocument = async () => undefined,
@@ -49,28 +52,88 @@ function HydrationHarness({
   selectedDocumentIds?: string[];
   viewerState: ViewerState;
 }) {
+  const viewerStateRef = useRef(viewerState);
+  const currentPagesRef = useRef<Record<string, number>>({});
+  const [, forceRender] = useState(0);
   const viewerIdentity = createViewerIdentityTestResolver({
     getLocalUploadBackendDocumentIds: () => ({}),
-    getViewerState: () => viewerState,
+    getViewerState: () => viewerStateRef.current,
   });
-  useProjectDocumentHydration({
-    activateDocument: onActivateDocument,
-    closeDocument,
+  const desiredState = derivePdfWorkspaceHydrationDesiredState({
+    apiUrl: "http://api.test",
     hasDocumentIdsQuery,
-    hydratedScopeKey: null,
     hydrationScopeKey: "scope",
     isReady: true,
-    markHydrated: onMarkHydrated,
-    openDocument: onOpenDocument,
     persistedWorkspace,
     projectDocuments,
     projectDocumentsLoaded: true,
     projectId: "project-1",
-    reconcileOpenDocuments,
     selectedDocumentIds,
-    viewerIdentity,
-    viewerState,
+    threadId: reconcileOpenDocuments ? "thread-1" : null,
   });
+  const status = useProjectDocumentHydration({
+    activateDocument: (documentId) => {
+      onActivateDocument(documentId);
+      viewerStateRef.current = {
+        ...viewerStateRef.current,
+        activeDocumentId: documentId,
+      };
+      forceRender((current) => current + 1);
+    },
+    closeDocument: async (documentId) => {
+      await closeDocument(documentId);
+      const current = viewerStateRef.current;
+      const { [documentId]: _closed, ...documents } = current.documents;
+      const openDocumentIds = current.openDocumentIds.filter(
+        (openDocumentId) => openDocumentId !== documentId,
+      );
+      viewerStateRef.current = {
+        activeDocumentId:
+          current.activeDocumentId === documentId
+            ? (openDocumentIds[0] ?? null)
+            : current.activeDocumentId,
+        documents,
+        openDocumentIds,
+      };
+      forceRender((value) => value + 1);
+    },
+    desiredState,
+    getViewerSnapshot: () => ({
+      viewerState: viewerStateRef.current,
+      currentPageByDocument: currentPagesRef.current,
+    }),
+    openDocument: async (document, options) => {
+      await onOpenDocument(document, options);
+      const current = viewerStateRef.current;
+      viewerStateRef.current = {
+        ...current,
+        documents: {
+          ...current.documents,
+          [document.id]: createProjectViewerDocumentSnapshot({
+            id: document.id,
+            name: document.title,
+            status: "loaded",
+            error: null,
+          }),
+        },
+        openDocumentIds: current.openDocumentIds.includes(document.id)
+          ? current.openDocumentIds
+          : [...current.openDocumentIds, document.id],
+      };
+      if (options?.initialPageNumber !== undefined) {
+        currentPagesRef.current = {
+          ...currentPagesRef.current,
+          [document.id]: options.initialPageNumber as number,
+        };
+      }
+      forceRender((value) => value + 1);
+    },
+    reportFailure: () => undefined,
+    viewerIdentity,
+  });
+  useEffect(() => {
+    if (status.status === "hydrated") onMarkHydrated("scope");
+  }, [onMarkHydrated, status.status]);
   return null;
 }
 
@@ -88,26 +151,30 @@ test("thread hydration uses persisted workspace instead of stale selected docume
   };
 
   render(
-    createElement(HydrationHarness, {
-      hasDocumentIdsQuery: false,
-      onActivateDocument: (documentId) => activatedDocuments.push(documentId),
-      onMarkHydrated: (scopeKey) => hydratedScopes.push(scopeKey),
-      onOpenDocument: async (document, options) => {
-        openedDocuments.push({ documentId: document.id, options });
-      },
-      persistedWorkspace: {
-        activeDocumentId: "thread-doc",
-        openDocumentIds: ["thread-doc"],
-        pageByDocumentId: { "thread-doc": 6 },
-        updatedAt: "",
-      },
-      projectDocuments: [
-        documentFixture("thread-doc"),
-        documentFixture("stale-url-doc"),
-      ],
-      selectedDocumentIds: ["stale-url-doc"],
-      viewerState,
-    }),
+    createElement(
+      StrictMode,
+      null,
+      createElement(HydrationHarness, {
+        hasDocumentIdsQuery: false,
+        onActivateDocument: (documentId) => activatedDocuments.push(documentId),
+        onMarkHydrated: (scopeKey) => hydratedScopes.push(scopeKey),
+        onOpenDocument: async (document, options) => {
+          openedDocuments.push({ documentId: document.id, options });
+        },
+        persistedWorkspace: {
+          activeDocumentId: "thread-doc",
+          openDocumentIds: ["thread-doc"],
+          pageByDocumentId: { "thread-doc": 6 },
+          updatedAt: "",
+        },
+        projectDocuments: [
+          documentFixture("thread-doc"),
+          documentFixture("stale-url-doc"),
+        ],
+        selectedDocumentIds: ["stale-url-doc"],
+        viewerState,
+      }),
+    ),
   );
 
   await waitFor(() => {

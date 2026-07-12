@@ -64,9 +64,14 @@ export function PdfViewerAdapterProvider({
   const currentValue = useMemo<PdfAdapterCurrentSlice>(
     () => ({
       getCurrentPageByDocument: value.selectors.getCurrentPageByDocument,
+      getViewerSnapshot: value.selectors.getViewerSnapshot,
       getViewerState: value.selectors.getViewerState,
     }),
-    [value.selectors.getCurrentPageByDocument, value.selectors.getViewerState],
+    [
+      value.selectors.getCurrentPageByDocument,
+      value.selectors.getViewerSnapshot,
+      value.selectors.getViewerState,
+    ],
   );
   const identityValue = useMemo<PdfAdapterIdentitySlice>(
     () => ({

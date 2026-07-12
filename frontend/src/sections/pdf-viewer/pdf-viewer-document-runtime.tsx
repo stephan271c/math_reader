@@ -3,7 +3,10 @@
 import { createContext, use, useMemo, type ReactNode } from "react";
 
 import type { PdfViewerDocumentFacadeValue } from "./pdf-viewer-document-context";
-import { usePdfAdapterDocument } from "./adapter/pdf-viewer-adapter-context";
+import {
+  usePdfAdapterCurrent,
+  usePdfAdapterDocument,
+} from "./adapter/pdf-viewer-adapter-context";
 
 const PdfViewerDocumentFacadeContext = createContext<
   PdfViewerDocumentFacadeValue | undefined
@@ -15,6 +18,7 @@ export function PdfViewerDocumentFacadeRuntime({
   children: ReactNode;
 }) {
   const pdfAdapter = usePdfAdapterDocument();
+  const pdfAdapterCurrent = usePdfAdapterCurrent();
   const viewerState = useMemo(
     () => ({
       activeDocumentId: pdfAdapter.state.activeViewerDocumentId,
@@ -28,9 +32,11 @@ export function PdfViewerDocumentFacadeRuntime({
       activateDocument: pdfAdapter.actions.activateDocument,
       closeDocument: pdfAdapter.actions.closeDocument,
       currentPageByDocument: pdfAdapter.state.pageByViewerDocumentId,
+      getViewerSnapshot: pdfAdapterCurrent.getViewerSnapshot,
       isDocumentOpen: pdfAdapter.actions.isDocumentOpen,
       isReady: pdfAdapter.state.isReady,
       openDocument: pdfAdapter.actions.openDocument,
+      openDocumentForHydration: pdfAdapter.actions.openBackendDocument,
       viewerState,
     }),
     [
@@ -38,6 +44,8 @@ export function PdfViewerDocumentFacadeRuntime({
       pdfAdapter.actions.closeDocument,
       pdfAdapter.actions.isDocumentOpen,
       pdfAdapter.actions.openDocument,
+      pdfAdapter.actions.openBackendDocument,
+      pdfAdapterCurrent.getViewerSnapshot,
       pdfAdapter.state.isReady,
       pdfAdapter.state.pageByViewerDocumentId,
       viewerState,

@@ -4,6 +4,7 @@ import { createContext, use, type ReactNode } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ViewerState } from "@/lib/pdf-viewer-state";
+import type { PdfViewerRuntimeSnapshot } from "./adapter/pdf-viewer-runtime-store";
 import type { OpenDocumentOptions } from "./pdf-viewer-facade-types";
 import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
 
@@ -15,8 +16,13 @@ export type PdfViewerPublicIdentity = Pick<
 export interface PdfViewerDocumentFacadeValue {
   viewerState: ViewerState;
   currentPageByDocument: Record<string, number>;
+  getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
   isReady: boolean;
   openDocument: (
+    document: DocumentRead,
+    options?: OpenDocumentOptions,
+  ) => Promise<void>;
+  openDocumentForHydration: (
     document: DocumentRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
@@ -25,8 +31,7 @@ export interface PdfViewerDocumentFacadeValue {
   isDocumentOpen: (documentId: string) => boolean;
 }
 
-export interface PdfViewerDocumentContextValue
-  extends PdfViewerDocumentFacadeValue {
+export interface PdfViewerDocumentContextValue extends PdfViewerDocumentFacadeValue {
   viewerIdentity: PdfViewerPublicIdentity;
 }
 

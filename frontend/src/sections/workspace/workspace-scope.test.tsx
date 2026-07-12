@@ -315,6 +315,13 @@ function PdfWorkspaceScopeProbe({
       "backend-doc": 2,
       "local-viewer-doc": 10,
     },
+    getViewerSnapshot: () => ({
+      viewerState,
+      currentPageByDocument: {
+        "backend-doc": 2,
+        "local-viewer-doc": 10,
+      },
+    }),
     hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
     hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
       scope.threadId ?? ""
@@ -390,6 +397,10 @@ function DeferredPdfDocumentRouteSyncProbe({
     apiUrl: scope.apiUrl,
     closeDocument: async () => undefined,
     currentPageByDocument: {},
+    getViewerSnapshot: () => ({
+      viewerState,
+      currentPageByDocument: {},
+    }),
     hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
     hydrationScopeKey: `${scope.apiUrl}:${scope.activeProjectId}:${
       scope.threadId ?? ""

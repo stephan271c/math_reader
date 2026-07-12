@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
@@ -19,7 +19,14 @@ import {
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
-import { useProjectDocumentHydration } from "./use-project-document-hydration";
+import type {
+  PdfWorkspaceHydrationFailure,
+  PdfWorkspaceHydrationViewerSnapshot,
+} from "./pdf-workspace-hydration-coordinator";
+import {
+  derivePdfWorkspaceHydrationDesiredState,
+  useProjectDocumentHydration,
+} from "./use-project-document-hydration";
 import { useSelectedDocumentIdsSync } from "./use-selected-document-ids-sync";
 import { useWorkspacePersistence } from "./use-workspace-persistence";
 
@@ -28,6 +35,7 @@ interface UsePdfWorkspaceSyncOptions {
   apiUrl: string;
   closeDocument: (documentId: string) => Promise<void>;
   currentPageByDocument: Record<string, number>;
+  getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
   hasDocumentIdsQuery: boolean;
   hydrationScopeKey: string;
   isReady: boolean;
@@ -100,6 +108,7 @@ export function usePdfWorkspaceSync({
   apiUrl,
   closeDocument,
   currentPageByDocument,
+  getViewerSnapshot,
   hasDocumentIdsQuery,
   hydrationScopeKey,
   isReady,
@@ -115,7 +124,6 @@ export function usePdfWorkspaceSync({
   viewerIdentity,
   viewerState,
 }: UsePdfWorkspaceSyncOptions) {
-  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
   const threadWorkspacePayload = useMemo(
     () =>
       threadWorkspace ? threadWorkspaceUpdateFromRead(threadWorkspace) : null,
@@ -150,10 +158,6 @@ export function usePdfWorkspaceSync({
       viewerThreadWorkspacePayload,
     ),
   );
-  const effectiveHydratedScopeKey = canSkipThreadHydration
-    ? hydrationScopeKey
-    : hydratedScopeKey;
-  const isWorkspaceHydrated = effectiveHydratedScopeKey === hydrationScopeKey;
   const persistedWorkspace = useWorkspaceStateStore((state) =>
     projectId ? state.projects[projectId] : undefined,
   );
@@ -163,11 +167,40 @@ export function usePdfWorkspaceSync({
       : undefined
     : persistedWorkspace;
   const useRouteDocumentIds = !threadId && hasDocumentIdsQuery;
+  const hydrationDesiredState = useMemo(
+    () =>
+      derivePdfWorkspaceHydrationDesiredState({
+        apiUrl,
+        hasDocumentIdsQuery: useRouteDocumentIds,
+        hydrationScopeKey,
+        isReady,
+        persistedWorkspace: workspaceForHydration,
+        projectDocuments,
+        projectDocumentsLoaded:
+          projectDocumentsReadyForWorkspaceSync && threadWorkspaceLoaded,
+        projectId,
+        reconcileOpenDocuments: Boolean(threadId) && !canSkipThreadHydration,
+        selectedDocumentIds,
+        threadId,
+      }),
+    [
+      apiUrl,
+      hydrationScopeKey,
+      isReady,
+      projectDocuments,
+      projectDocumentsReadyForWorkspaceSync,
+      projectId,
+      canSkipThreadHydration,
+      selectedDocumentIds,
+      threadId,
+      threadWorkspaceLoaded,
+      useRouteDocumentIds,
+      workspaceForHydration,
+    ],
+  );
   const seededThreadWorkspacePayload = useMemo(
     () =>
-      canSkipThreadHydration &&
-      threadWorkspacePayload &&
-      threadId
+      canSkipThreadHydration && threadWorkspacePayload && threadId
         ? {
             payload: threadWorkspacePayload,
             scopeKey: hydrationScopeKey,
@@ -241,25 +274,26 @@ export function usePdfWorkspaceSync({
     [closeDocument, viewerIdentity, viewerState.openDocumentIds],
   );
 
-  useProjectDocumentHydration({
+  const reportHydrationFailure = useCallback(
+    (failure: PdfWorkspaceHydrationFailure) => {
+      logApiError("Failed to hydrate PDF workspace", failure.error);
+    },
+    [],
+  );
+  const hydrationStatus = useProjectDocumentHydration({
     activateDocument,
     closeDocument,
-    hasDocumentIdsQuery: useRouteDocumentIds,
-    hydratedScopeKey: effectiveHydratedScopeKey,
-    hydrationScopeKey,
-    isReady,
-    markHydrated: setHydratedScopeKey,
+    desiredState: hydrationDesiredState,
+    getViewerSnapshot,
     openDocument,
-    persistedWorkspace: workspaceForHydration,
-    projectDocuments,
-    projectDocumentsLoaded:
-      projectDocumentsReadyForWorkspaceSync && threadWorkspaceLoaded,
-    projectId,
-    reconcileOpenDocuments: Boolean(threadId),
-    selectedDocumentIds,
+    reportFailure: reportHydrationFailure,
     viewerIdentity,
-    viewerState,
   });
+  const isWorkspaceHydrated = Boolean(
+    hydrationDesiredState.kind === "target" &&
+    hydrationStatus.status === "hydrated" &&
+    hydrationStatus.targetKey === hydrationDesiredState.targetKey,
+  );
 
   useWorkspacePersistence({
     apiUrl,
@@ -275,14 +309,6 @@ export function usePdfWorkspaceSync({
     viewerIdentity,
     viewerState,
   });
-
-  useEffect(() => {
-    if (!canSkipThreadHydration) {
-      return;
-    }
-
-    setHydratedScopeKey(hydrationScopeKey);
-  }, [canSkipThreadHydration, hydrationScopeKey]);
 
   useSelectedDocumentIdsSync({
     isWorkspaceHydrated: isWorkspaceHydrated && !threadId,

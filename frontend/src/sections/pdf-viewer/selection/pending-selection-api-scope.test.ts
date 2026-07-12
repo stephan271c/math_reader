@@ -116,9 +116,14 @@ function RouteBackedPdfViewerStateProvider({
       activateDocument: () => {},
       closeDocument: async () => {},
       currentPageByDocument: {},
+      getViewerSnapshot: () => ({
+        viewerState,
+        currentPageByDocument: {},
+      }),
       isReady: true,
       isDocumentOpen: () => false,
       openDocument: async () => {},
+      openDocumentForHydration: async () => {},
       viewerIdentity: createViewerIdentityTestResolver({
         getViewerState: () => viewerState,
       }),

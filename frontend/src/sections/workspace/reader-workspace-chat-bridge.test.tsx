@@ -17,7 +17,10 @@ import { render, waitFor, type RenderResult } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import type { CreateProjectChatThreadInput } from "@/lib/chat-api";
-import { createProjectViewerDocumentSnapshot } from "@/lib/pdf-viewer-state";
+import {
+  createProjectViewerDocumentSnapshot,
+  type ViewerState,
+} from "@/lib/pdf-viewer-state";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -594,41 +597,48 @@ function createPdfViewerDocumentContext(
       ],
     ),
   );
+  const currentPageByDocument = {
+    "viewer-active": 4,
+    "viewer-other-project": 9,
+  };
+  const viewerState: ViewerState = {
+    activeDocumentId: "viewer-active",
+    documents: {
+      "viewer-active": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "doc-active",
+        name: "Active.pdf",
+        status: "loaded",
+      }),
+      "viewer-other-project": createProjectViewerDocumentSnapshot({
+        error: null,
+        id: "doc-other-project",
+        name: "Other.pdf",
+        status: "loaded",
+      }),
+    },
+    openDocumentIds: ["viewer-active", "viewer-other-project"],
+  };
   return {
     activateDocument: () => undefined,
     closeDocument: async () => undefined,
-    currentPageByDocument: {
-      "viewer-active": 4,
-      "viewer-other-project": 9,
-    },
+    currentPageByDocument,
+    getViewerSnapshot: () => ({
+      viewerState,
+      currentPageByDocument,
+    }),
     isDocumentOpen: (documentId) =>
       Object.hasOwn(backendDocumentByViewerId, documentId) ||
       Object.hasOwn(viewerDocumentByBackendId, documentId),
     isReady: true,
     openDocument: async () => undefined,
+    openDocumentForHydration: async () => undefined,
     viewerIdentity: {
       backendDocumentIdForViewerId: (viewerDocumentId) =>
         backendDocumentByViewerId[viewerDocumentId] ?? null,
       openViewerDocumentIdForBackendId: (backendDocumentId) =>
         viewerDocumentByBackendId[backendDocumentId] ?? null,
     },
-    viewerState: {
-      activeDocumentId: "viewer-active",
-      documents: {
-        "viewer-active": createProjectViewerDocumentSnapshot({
-          error: null,
-          id: "doc-active",
-          name: "Active.pdf",
-          status: "loaded",
-        }),
-        "viewer-other-project": createProjectViewerDocumentSnapshot({
-          error: null,
-          id: "doc-other-project",
-          name: "Other.pdf",
-          status: "loaded",
-        }),
-      },
-      openDocumentIds: ["viewer-active", "viewer-other-project"],
-    },
+    viewerState,
   };
 }

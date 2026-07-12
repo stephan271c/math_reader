@@ -2,7 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, useState } from "react";
+import { createElement, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -85,38 +85,53 @@ function SyncHarness({
   const [pageByViewerDocument, setPageByViewerDocument] = useState(
     currentPageByDocument,
   );
+  const viewerStateRef = useRef(initialViewerState);
+  const pageByViewerDocumentRef = useRef(currentPageByDocument);
   const viewerIdentity = createViewerIdentityTestResolver({
     getLocalUploadBackendDocumentIds: () => ({}),
-    getViewerState: () => viewerState,
+    getViewerState: () => viewerStateRef.current,
   });
 
   usePdfWorkspaceSync({
-    activateDocument: () => undefined,
+    activateDocument: (documentId) => {
+      const nextState = {
+        ...viewerStateRef.current,
+        activeDocumentId: documentId,
+      };
+      viewerStateRef.current = nextState;
+      setViewerState(nextState);
+    },
     apiUrl: API_URL,
     closeDocument: async (documentId) => {
       onCloseDocument(documentId);
-      setViewerState((current) => {
-        const { [documentId]: _removed, ...documents } = current.documents;
-        const openDocumentIds = current.openDocumentIds.filter(
-          (openDocumentId) => openDocumentId !== documentId,
-        );
-        return {
-          activeDocumentId:
-            current.activeDocumentId === documentId
-              ? (openDocumentIds[0] ?? null)
-              : current.activeDocumentId,
-          documents,
-          openDocumentIds,
-        };
-      });
+      const current = viewerStateRef.current;
+      const { [documentId]: _removed, ...documents } = current.documents;
+      const openDocumentIds = current.openDocumentIds.filter(
+        (openDocumentId) => openDocumentId !== documentId,
+      );
+      const nextState = {
+        activeDocumentId:
+          current.activeDocumentId === documentId
+            ? (openDocumentIds[0] ?? null)
+            : current.activeDocumentId,
+        documents,
+        openDocumentIds,
+      };
+      viewerStateRef.current = nextState;
+      setViewerState(nextState);
     },
     currentPageByDocument: pageByViewerDocument,
+    getViewerSnapshot: () => ({
+      viewerState: viewerStateRef.current,
+      currentPageByDocument: pageByViewerDocumentRef.current,
+    }),
     hasDocumentIdsQuery: false,
     hydrationScopeKey: HYDRATION_SCOPE_KEY,
     isReady: true,
     openDocument: async (document, options) => {
       onOpenDocument(document.id, options);
-      setViewerState((current) => ({
+      const current = viewerStateRef.current;
+      const nextState = {
         activeDocumentId:
           options?.autoActivate === false
             ? current.activeDocumentId
@@ -133,13 +148,17 @@ function SyncHarness({
         openDocumentIds: current.openDocumentIds.includes(document.id)
           ? current.openDocumentIds
           : [...current.openDocumentIds, document.id],
-      }));
+      };
+      viewerStateRef.current = nextState;
+      setViewerState(nextState);
       const initialPageNumber = options?.initialPageNumber;
       if (initialPageNumber !== undefined) {
-        setPageByViewerDocument((current) => ({
-          ...current,
+        const nextPages = {
+          ...pageByViewerDocumentRef.current,
           [document.id]: initialPageNumber,
-        }));
+        };
+        pageByViewerDocumentRef.current = nextPages;
+        setPageByViewerDocument(nextPages);
       }
     },
     projectDocuments,

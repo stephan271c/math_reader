@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import {
@@ -6,165 +6,179 @@ import {
   type PersistedProjectWorkspaceState,
 } from "@/lib/workspace-state-store";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import {
+  getPdfWorkspaceHydrationServerSnapshot,
+  PdfWorkspaceHydrationCoordinator,
+  type PdfWorkspaceHydrationDesiredState,
+  type PdfWorkspaceHydrationFailure,
+  type PdfWorkspaceHydrationPorts,
+  type PdfWorkspaceHydrationStatus,
+  type PdfWorkspaceHydrationViewerSnapshot,
+} from "./pdf-workspace-hydration-coordinator";
 
-interface UseProjectDocumentHydrationOptions {
-  activateDocument: (documentId: string) => void;
-  closeDocument: (documentId: string) => Promise<void>;
-  hasDocumentIdsQuery: boolean;
-  hydratedScopeKey: string | null;
-  hydrationScopeKey: string;
-  isReady: boolean;
-  markHydrated: (scopeKey: string) => void;
-  openDocument: (
-    document: DocumentRead,
-    options?: OpenDocumentOptions,
-  ) => Promise<void>;
-  persistedWorkspace: PersistedProjectWorkspaceState | undefined;
-  projectDocuments: DocumentRead[];
-  projectDocumentsLoaded: boolean;
-  projectId: string;
-  reconcileOpenDocuments: boolean;
-  selectedDocumentIds: string[];
-  viewerIdentity: {
-    backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
-    openViewerDocumentIdForBackendId: (backendDocumentId: string) => string | null;
-  };
-  viewerState: {
-    openDocumentIds: string[];
-  };
-}
-
-export function useProjectDocumentHydration({
-  activateDocument,
-  closeDocument,
+export function derivePdfWorkspaceHydrationDesiredState({
+  apiUrl,
   hasDocumentIdsQuery,
-  hydratedScopeKey,
   hydrationScopeKey,
   isReady,
-  markHydrated,
-  openDocument,
   persistedWorkspace,
   projectDocuments,
   projectDocumentsLoaded,
   projectId,
   reconcileOpenDocuments,
   selectedDocumentIds,
+  threadId,
+}: {
+  apiUrl: string;
+  hasDocumentIdsQuery: boolean;
+  hydrationScopeKey: string;
+  isReady: boolean;
+  persistedWorkspace: PersistedProjectWorkspaceState | undefined;
+  projectDocuments: DocumentRead[];
+  projectDocumentsLoaded: boolean;
+  projectId: string;
+  reconcileOpenDocuments?: boolean;
+  selectedDocumentIds: string[];
+  threadId: string | null;
+}): PdfWorkspaceHydrationDesiredState {
+  if (!isReady || !projectDocumentsLoaded) {
+    return { kind: "pending", hydrationScopeKey };
+  }
+
+  const useRouteDocumentIds = threadId === null && hasDocumentIdsQuery;
+  const workspace = filterProjectWorkspaceDocuments(
+    useRouteDocumentIds
+      ? {
+          activeDocumentId: selectedDocumentIds.at(-1) ?? null,
+          openDocumentIds: selectedDocumentIds,
+          pageByDocumentId: {},
+          updatedAt: "",
+        }
+      : persistedWorkspace,
+    projectDocuments.map((document) => document.id),
+  );
+  const documentsById = new Map(
+    projectDocuments.map((document) => [document.id, document]),
+  );
+  const documents = workspace.openDocumentIds.flatMap((documentId) => {
+    const document = documentsById.get(documentId);
+    if (!document) return [];
+    const initialPageNumber = useRouteDocumentIds
+      ? undefined
+      : workspace.pageByDocumentId[documentId];
+    const options: OpenDocumentOptions = {
+      autoActivate: false,
+      ...(initialPageNumber === undefined ? {} : { initialPageNumber }),
+    };
+    return [{ document, options }];
+  });
+  const source = useRouteDocumentIds
+    ? "route"
+    : threadId
+      ? "thread-workspace"
+      : "project-workspace";
+  const desiredActiveDocumentId = useRouteDocumentIds
+    ? (workspace.openDocumentIds.at(-1) ?? null)
+    : workspace.activeDocumentId;
+  const closeExtraViewerDocuments = reconcileOpenDocuments ?? threadId !== null;
+  const targetKey = JSON.stringify({
+    apiUrl,
+    projectId,
+    threadId,
+    hydrationScopeKey,
+    source,
+    desiredDocumentIds: workspace.openDocumentIds,
+    desiredActiveDocumentId,
+    documents: documents.map(({ document, options }) => ({
+      documentId: document.id,
+      options,
+    })),
+    closeExtraViewerDocuments,
+  });
+
+  return {
+    kind: "target",
+    targetKey,
+    apiUrl,
+    projectId,
+    threadId,
+    hydrationScopeKey,
+    source,
+    documents,
+    desiredDocumentIds: workspace.openDocumentIds,
+    desiredActiveDocumentId,
+    closeExtraViewerDocuments,
+  };
+}
+
+interface UseProjectDocumentHydrationOptions {
+  activateDocument: (documentId: string) => void;
+  closeDocument: (documentId: string) => Promise<void>;
+  desiredState: PdfWorkspaceHydrationDesiredState;
+  getViewerSnapshot: () => PdfWorkspaceHydrationViewerSnapshot;
+  openDocument: (
+    document: DocumentRead,
+    options?: OpenDocumentOptions,
+  ) => Promise<void>;
+  reportFailure: (failure: PdfWorkspaceHydrationFailure) => void;
+  viewerIdentity: {
+    backendDocumentIdForViewerId: (viewerDocumentId: string) => string | null;
+    openViewerDocumentIdForBackendId: (
+      backendDocumentId: string,
+    ) => string | null;
+  };
+}
+
+export function useProjectDocumentHydration({
+  activateDocument,
+  closeDocument,
+  desiredState,
+  getViewerSnapshot,
+  openDocument,
+  reportFailure,
   viewerIdentity,
-  viewerState,
-}: UseProjectDocumentHydrationOptions) {
-  const hydratingProjectRef = useRef<string | null>(null);
+}: UseProjectDocumentHydrationOptions): PdfWorkspaceHydrationStatus {
+  const ports = useMemo<PdfWorkspaceHydrationPorts>(
+    () => ({
+      activateDocument,
+      backendDocumentIdForViewerId: viewerIdentity.backendDocumentIdForViewerId,
+      closeDocument,
+      getViewerSnapshot,
+      openDocument,
+      openViewerDocumentIdForBackendId:
+        viewerIdentity.openViewerDocumentIdForBackendId,
+      reportFailure,
+    }),
+    [
+      activateDocument,
+      closeDocument,
+      getViewerSnapshot,
+      openDocument,
+      reportFailure,
+      viewerIdentity.backendDocumentIdForViewerId,
+      viewerIdentity.openViewerDocumentIdForBackendId,
+    ],
+  );
+  const [coordinator] = useState(
+    () => new PdfWorkspaceHydrationCoordinator(ports),
+  );
+  const snapshot = useSyncExternalStore(
+    coordinator.subscribe,
+    coordinator.getSnapshot,
+    getPdfWorkspaceHydrationServerSnapshot,
+  );
+  useEffect(() => {
+    coordinator.reactivate();
+    return coordinator.dispose;
+  }, [coordinator]);
 
   useEffect(() => {
-    if (
-      !isReady ||
-      !projectDocumentsLoaded ||
-      hydratedScopeKey === hydrationScopeKey ||
-      hydratingProjectRef.current === hydrationScopeKey
-    ) {
-      return;
-    }
+    coordinator.updatePorts(ports);
+  }, [coordinator, ports]);
 
-    let cancelled = false;
-    const validWorkspace = filterProjectWorkspaceDocuments(
-      persistedWorkspace,
-      projectDocuments.map((document) => document.id),
-    );
-    const documentIdsToOpen = hasDocumentIdsQuery
-      ? selectedDocumentIds
-      : validWorkspace.openDocumentIds;
+  useEffect(() => {
+    coordinator.offerDesiredState(desiredState);
+  }, [coordinator, desiredState]);
 
-    const documentsById = new Map(
-      projectDocuments.map((document) => [document.id, document]),
-    );
-    const bootstrapDocuments = documentIdsToOpen
-      .map((documentId) => documentsById.get(documentId))
-      .filter((document): document is DocumentRead => Boolean(document));
-    if (
-      !reconcileOpenDocuments &&
-      (documentIdsToOpen.length === 0 || bootstrapDocuments.length === 0)
-    ) {
-      markHydrated(hydrationScopeKey);
-      return;
-    }
-
-    hydratingProjectRef.current = hydrationScopeKey;
-    void (async () => {
-      try {
-        const targetDocumentIdSet = new Set(documentIdsToOpen);
-        if (reconcileOpenDocuments) {
-          for (const viewerDocumentId of viewerState.openDocumentIds) {
-            if (cancelled) {
-              return;
-            }
-            const backendDocumentId =
-              viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
-            if (
-              !backendDocumentId ||
-              !targetDocumentIdSet.has(backendDocumentId)
-            ) {
-              await closeDocument(viewerDocumentId);
-            }
-          }
-        }
-
-        for (const document of bootstrapDocuments) {
-          if (cancelled) {
-            return;
-          }
-          const pageNumber = hasDocumentIdsQuery
-            ? undefined
-            : validWorkspace.pageByDocumentId[document.id];
-          const openOptions = hasDocumentIdsQuery
-            ? undefined
-            : ({
-                autoActivate: false,
-                ...(pageNumber ? { initialPageNumber: pageNumber } : {}),
-              } satisfies OpenDocumentOptions);
-          // Hydrate selected documents back into viewer tabs on initial load.
-          await openDocument(document, openOptions);
-        }
-
-        if (
-          !cancelled &&
-          !hasDocumentIdsQuery &&
-          validWorkspace.activeDocumentId
-        ) {
-          activateDocument(
-            viewerIdentity.openViewerDocumentIdForBackendId(
-              validWorkspace.activeDocumentId,
-            ) ?? validWorkspace.activeDocumentId,
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          markHydrated(hydrationScopeKey);
-          hydratingProjectRef.current = null;
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      if (hydratingProjectRef.current === hydrationScopeKey) {
-        hydratingProjectRef.current = null;
-      }
-    };
-  }, [
-    activateDocument,
-    closeDocument,
-    hasDocumentIdsQuery,
-    hydratedScopeKey,
-    hydrationScopeKey,
-    isReady,
-    markHydrated,
-    openDocument,
-    persistedWorkspace,
-    projectDocuments,
-    projectDocumentsLoaded,
-    projectId,
-    reconcileOpenDocuments,
-    selectedDocumentIds,
-    viewerIdentity,
-    viewerState.openDocumentIds,
-  ]);
+  return snapshot;
 }

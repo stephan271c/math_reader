@@ -19,6 +19,7 @@ import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-uti
 const stableHighlightActions = {
   clearDocumentHighlights: () => true,
   highlightBackendDocumentRegions: async () => true,
+  reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
 };
 
 function documentContextValueFixture(
@@ -32,15 +33,21 @@ function documentContextValueFixture(
           openDocumentIds: [`viewer-doc-${stateVersion}`],
           documents: {},
         };
+  const currentPageByDocument: Record<string, number> =
+    stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion };
 
   return {
     activateDocument: () => {},
     closeDocument: async () => {},
-    currentPageByDocument:
-      stateVersion === 0 ? {} : { "viewer-doc-1": stateVersion },
+    currentPageByDocument,
+    getViewerSnapshot: () => ({
+      viewerState,
+      currentPageByDocument,
+    }),
     isReady: stateVersion > 0,
     isDocumentOpen: () => false,
     openDocument: async () => {},
+    openDocumentForHydration: async () => {},
     viewerIdentity: createViewerIdentityTestResolver({
       getViewerState: () => viewerState,
     }),
