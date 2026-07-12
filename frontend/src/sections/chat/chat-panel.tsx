@@ -19,7 +19,6 @@ import {
   ScrollToBottom,
 } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
-import { latestRenderableMessageId } from "@/sections/chat/messages/renderable-message-id";
 import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
 import { useStatementCitationTargets } from "@/sections/chat/citations/statement-citation-targets";
 import {
@@ -28,7 +27,10 @@ import {
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
-import { hasAssistantTextOutput } from "@/sections/chat/messages/chat-message-transforms";
+import {
+  chatMessageTail,
+  contentToString,
+} from "@/sections/chat/messages/chat-message-transforms";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useSelection } from "@/providers/selection";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
@@ -72,6 +74,7 @@ export function ChatPanel() {
   const isBusy = chatActions.isBusy;
   const isLoading = chatActions.isLoading;
   const rerunChat = chatActions.rerun;
+  const retryResponse = chatActions.retryResponse;
   const submitChat = chatActions.submit;
   const focusComposer = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -118,29 +121,13 @@ export function ChatPanel() {
   }, [isLoading, messages]);
 
   const chatStarted = !!threadId || !!messages.length;
-  const latestRenderableMessage = threadId
-    ? [...messages]
-        .reverse()
-        .find(
-          (message) => message.role === "assistant" || message.role === "user",
-        )
-    : undefined;
+  const messageTail = chatMessageTail(messages);
   const latestAssistantMessageId =
-    latestRenderableMessage?.role === "assistant"
-      ? latestRenderableMessageId(messages, "assistant")
-      : undefined;
-  const latestHumanMessageId = threadId
-    ? latestRenderableMessageId(messages, "user")
-    : undefined;
-  const retryableHumanMessageId =
-    latestRenderableMessage?.role === "user" ? latestHumanMessageId : undefined;
-  const latestHumanIndex = latestHumanMessageId
-    ? messages.findIndex((message) => message.id === latestHumanMessageId)
-    : -1;
-  const assistantTextAfterLatestHuman =
-    latestHumanIndex >= 0
-      ? hasAssistantTextOutput(messages.slice(latestHumanIndex + 1))
-      : false;
+    threadId && messageTail.assistant ? messageTail.assistant.id : undefined;
+  const latestHumanMessageId = threadId ? messageTail.human?.id : undefined;
+  const assistantTextAfterLatestHuman = Boolean(
+    messageTail.assistant && contentToString(messageTail.assistant),
+  );
   const showLoadingAssistantMessage =
     isLoading && (!assistantTextAfterLatestHuman || showStalledStreamIndicator);
 
@@ -218,13 +205,11 @@ export function ChatPanel() {
   );
 
   const handleRetryHuman = useCallback(
-    (messageId: string, content: string) => {
+    (messageId: string) => {
       if (!threadId || isBusy) return;
-      editChat(messageId, content, buildCurrentRunContext(), {
-        selectionMutation: { kind: "preserve" },
-      });
+      retryResponse(messageId, buildCurrentRunContext());
     },
-    [buildCurrentRunContext, editChat, isBusy, threadId],
+    [buildCurrentRunContext, isBusy, retryResponse, threadId],
   );
 
   const handleHideToolCallsChange = useCallback(
@@ -291,9 +276,9 @@ export function ChatPanel() {
         hideToolCalls={hideToolCalls ?? false}
         hydrateCitationTarget={hydrateStatementCitationTarget}
         isLoading={isLoading}
+        interruptedResponse={chatActions.interruptedResponse}
         latestAssistantMessageId={latestAssistantMessageId}
         latestHumanMessageId={latestHumanMessageId}
-        retryableHumanMessageId={retryableHumanMessageId}
         messages={messages}
         projectDocuments={projectDocuments}
         showLoadingAssistantMessage={showLoadingAssistantMessage}
@@ -301,7 +286,9 @@ export function ChatPanel() {
         statementCitationTargetsByDocument={statementCitationTargetsByDocument}
         onRegenerate={handleRegenerate}
         onFork={handleFork}
-        onRetryHuman={handleRetryHuman}
+        onRetryHuman={
+          chatActions.canRetryResponse ? handleRetryHuman : undefined
+        }
         onSubmitEdit={handleSubmitEdit}
       />
     </div>

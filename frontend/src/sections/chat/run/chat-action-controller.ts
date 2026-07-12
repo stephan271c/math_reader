@@ -1,5 +1,3 @@
-import type { QueryClient } from "@tanstack/react-query";
-
 import type {
   ChatEditSelectionMutation,
   ChatUiMessageStream,
@@ -13,22 +11,24 @@ import {
   type ThreadWorkspacePayload,
 } from "@/lib/thread-workspace-state";
 import {
+  applyStreamingAssistantSnapshot,
   appendSubmittedHumanMessage,
+  chatMessageTail,
   contentToString,
   prepareSubmittedHumanMessage,
   type SubmittedHumanMessage,
 } from "@/sections/chat/messages/chat-message-transforms";
 import {
-  runChatStream,
+  settleChatStreamAttempt,
   toError,
-  type ChatStreamProjection,
-  type ChatStreamRecovery,
+  type ChatStreamOperation,
   type ChatStreamRequest,
 } from "@/sections/chat/run/chat-stream-runner";
 import {
   sameChatRunScope,
   type ChatRunHandle,
   type ChatRunScope,
+  type StartChatRunOptions,
   type ThreadChatRunScope,
 } from "@/sections/chat/run/chat-run-transport";
 import type { ChatRunRegistryCommands } from "@/sections/chat/run/chat-run-registry-store";
@@ -44,15 +44,30 @@ export type ChatActionAdmission =
         | "empty-message"
         | "missing-project"
         | "no-thread"
-        | "pending-operation";
+        | "pending-operation"
+        | "ineligible-retry";
     }>;
 
 export type ChatActionFocusRequest = Readonly<Record<string, never>>;
 
-export type ScopedChatActionError = Readonly<{
-  error: Error;
-  scope: ChatRunScope;
-}>;
+export type ScopedChatActionError =
+  | Readonly<{
+      error: Error;
+      kind: "error";
+      scope: ChatRunScope;
+    }>
+  | Readonly<{
+      error: Error;
+      humanMessageId: string;
+      kind: "interrupted";
+      provisionalAssistantMessageId: string;
+      scope: ThreadChatRunScope;
+    }>;
+
+export type InterruptedChatResponse = Extract<
+  ScopedChatActionError,
+  { kind: "interrupted" }
+>;
 
 export type ChatActionControllerSnapshot = Readonly<{
   draft: string;
@@ -88,6 +103,10 @@ export type ChatActionApiPort = Readonly<{
     scope: ThreadChatRunScope,
     assistantMessageId: string,
   ) => Promise<ChatThread>;
+  listMessages: (
+    scope: ThreadChatRunScope,
+    signal: AbortSignal,
+  ) => Promise<Message[]>;
   rerunMessage: (
     scope: ThreadChatRunScope,
     messageId: string,
@@ -108,7 +127,8 @@ export type ChatActionCachePort = Readonly<{
     scope: Pick<ChatRunScope, "apiUrl" | "projectId">,
     thread: ChatThread,
   ) => void;
-  getThreadMessages: (scope: ThreadChatRunScope) => Message[];
+  cancelThreadMessages: (scope: ThreadChatRunScope) => void;
+  getThreadMessages: (scope: ThreadChatRunScope) => Message[] | undefined;
   invalidateAnchors: (apiUrl: string, documentId: string) => void;
   invalidateThreadMessages: (scope: ThreadChatRunScope) => void;
   patchThreadMessages: (
@@ -126,7 +146,6 @@ export type ChatActionControllerPorts = Readonly<{
   cache: ChatActionCachePort;
   captureWorkspaceHandoff: () => NewThreadWorkspaceHandoff | null;
   logError: (message: string, error: unknown) => void;
-  queryClient: QueryClient;
   registry: ChatRunRegistryCommands;
   requestThreadNavigation: (
     sourceScope: NoThreadChatRunScope,
@@ -134,32 +153,14 @@ export type ChatActionControllerPorts = Readonly<{
   ) => void;
 }>;
 
-export type ChatActionController = Readonly<{
-  dispose: () => void;
-  getSnapshot: () => ChatActionControllerSnapshot;
-  resetForNewChat: () => void;
-  stopVisibleThread: () => boolean;
-  subscribe: (listener: () => void) => () => void;
-  tryEdit: (
-    messageId: string,
-    text: string,
-    context: ChatRunContext,
-    options?: { selectionMutation?: ChatEditSelectionMutation },
-  ) => ChatActionAdmission;
-  tryFork: (assistantMessageId: string) => ChatActionAdmission;
-  tryRerun: (messageId: string, context: ChatRunContext) => ChatActionAdmission;
-  trySubmit: (message: Message, context: ChatRunContext) => ChatActionAdmission;
-  updateDraft: (text: string) => void;
-  updateRouteScope: (scope: ChatRunScope) => void;
-}>;
-
-type PendingNewThreadSubmission = Readonly<{
+type PendingNewThreadSubmission = {
   context: ChatRunContext;
+  createdThreadId: string | null;
   restorable: RestorableSubmission;
   scope: NoThreadChatRunScope;
   submitPlan: SubmittedHumanMessage;
   workspaceState: ThreadWorkspacePayload | null;
-}>;
+};
 
 type PendingChatFork = Readonly<{
   assistantMessageId: string;
@@ -167,6 +168,7 @@ type PendingChatFork = Readonly<{
 }>;
 
 type RestorableSubmission = Readonly<{
+  humanMessageId: string;
   revision: number;
   text: string;
 }>;
@@ -177,41 +179,6 @@ function rejected(
   reason: Extract<ChatActionAdmission, { accepted: false }>["reason"],
 ): ChatActionAdmission {
   return { accepted: false, reason };
-}
-
-function copyScope(scope: ChatRunScope): ChatRunScope {
-  return {
-    apiUrl: scope.apiUrl,
-    projectId: scope.projectId,
-    threadId: scope.threadId,
-  };
-}
-
-function assistantFollowsHuman(
-  messages: Message[],
-  humanMessageId: string,
-): boolean {
-  const humanIndex = messages.findIndex(
-    (message) => message.id === humanMessageId && message.role === "user",
-  );
-  return humanIndex >= 0 && messages[humanIndex + 1]?.role === "assistant";
-}
-
-function messageTailFingerprint(
-  messages: Message[],
-  messageId: string,
-): string | null {
-  const index = messages.findIndex((message) => message.id === messageId);
-  if (index < 0) {
-    return null;
-  }
-  return JSON.stringify(
-    messages.slice(index).map((message) => ({
-      id: message.id,
-      role: message.role,
-      text: contentToString(message),
-    })),
-  );
 }
 
 function workspaceStateForCreate(
@@ -235,9 +202,9 @@ export function createChatActionController({
 }: {
   initialScope: ChatRunScope;
   ports: ChatActionControllerPorts;
-}): ChatActionController {
+}) {
   let disposed = false;
-  let routeScope = copyScope(initialScope);
+  let routeScope = { ...initialScope };
   let draftRevision = 0;
   let restorableSubmission: RestorableSubmission | null = null;
   let pendingNewThread: PendingNewThreadSubmission | null = null;
@@ -247,40 +214,81 @@ export function createChatActionController({
   const listeners = new Set<() => void>();
   const ownedHandles = new Set<ChatRunHandle>();
 
-  const publish = (
-    next: Omit<ChatActionControllerSnapshot, "draft"> & { draft?: string },
-  ): void => {
-    if (disposed) {
-      return;
-    }
-    snapshot = Object.freeze({
-      draft: next.draft ?? snapshot.draft,
-      focusRequest: next.focusRequest,
-      pendingForkScope: next.pendingForkScope,
-      pendingNewThreadScope: next.pendingNewThreadScope,
-      scopedError: next.scopedError,
-    });
-    [...listeners].forEach((listener) => listener());
-  };
-
   const publishOwnedState = (
     overrides: Partial<ChatActionControllerSnapshot> = {},
   ): void => {
-    publish({
-      draft: overrides.draft ?? snapshot.draft,
-      focusRequest:
-        overrides.focusRequest === undefined
-          ? snapshot.focusRequest
-          : overrides.focusRequest,
+    if (disposed) return;
+    snapshot = Object.freeze({
+      ...snapshot,
+      ...overrides,
       pendingForkScope: pendingFork?.scope ?? null,
       pendingNewThreadScope: pendingNewThread?.scope ?? null,
       scopedError,
     });
+    listeners.forEach((listener) => listener());
+  };
+
+  const removeMessagesAfterHuman = (
+    scope: ThreadChatRunScope,
+    humanMessageId: string,
+    removeHuman: boolean,
+  ): void => {
+    if (ports.cache.getThreadMessages(scope) === undefined) return;
+    ports.cache.patchThreadMessages(scope, (messages) => {
+      const humanIndex = messages.findIndex(
+        (message) => message.id === humanMessageId && message.role === "user",
+      );
+      return humanIndex < 0
+        ? messages
+        : messages.slice(0, humanIndex + (removeHuman ? 0 : 1));
+    });
+    ports.cache.invalidateThreadMessages(scope);
+  };
+
+  const startThreadRun = (
+    scope: ThreadChatRunScope,
+    options?: StartChatRunOptions,
+    state?: Partial<ChatActionControllerSnapshot>,
+  ): ChatRunHandle | null => {
+    const handle = ports.registry.tryStartThreadRun(scope, options);
+    if (!handle) return null;
+    ports.cache.cancelThreadMessages(scope);
+    ownedHandles.add(handle);
+    scopedError = null;
+    publishOwnedState(state);
+    return handle;
+  };
+
+  const patchExistingThreadMessages = (
+    scope: ThreadChatRunScope,
+    update: (messages: Message[]) => Message[],
+  ): void => {
+    if (ports.cache.getThreadMessages(scope) !== undefined)
+      ports.cache.patchThreadMessages(scope, update);
+  };
+
+  const removeProvisionalAssistant = (
+    scope: ThreadChatRunScope,
+    provisionalAssistantMessageId: string,
+  ): void => {
+    patchExistingThreadMessages(scope, (messages) =>
+      messages.filter(
+        (message) => message.id !== provisionalAssistantMessageId,
+      ),
+    );
+  };
+
+  const retireInterruption = (): void => {
+    if (scopedError?.kind !== "interrupted") return;
+    removeProvisionalAssistant(
+      scopedError.scope,
+      scopedError.provisionalAssistantMessageId,
+    );
+    scopedError = null;
   };
 
   const restoreDraft = (restorable: RestorableSubmission): void => {
     if (
-      disposed ||
       restorableSubmission !== restorable ||
       draftRevision !== restorable.revision
     ) {
@@ -290,46 +298,115 @@ export function createChatActionController({
     publishOwnedState({ draft: restorable.text });
   };
 
-  const clearAcceptedDraft = (text: string): RestorableSubmission => {
-    const restorable = Object.freeze({ revision: draftRevision, text });
-    restorableSubmission = restorable;
-    publishOwnedState({ draft: "" });
-    return restorable;
-  };
-
-  const runAndSettleStream = async (options: {
-    context: ChatRunContext;
-    handle: ChatRunHandle;
-    projection: ChatStreamProjection;
-    recovery?: ChatStreamRecovery;
-    request: ChatStreamRequest;
-  }): Promise<void> => {
-    const { context, handle, projection, recovery, request } = options;
-    let streamError: Error | null = null;
-    try {
-      await runChatStream({
-        context,
-        handle,
-        projection,
-        queryClient: ports.queryClient,
-        recovery,
-        request,
-      });
-    } catch (error) {
-      streamError = toError(error);
-    }
-
-    ownedHandles.delete(handle);
-    const settled = ports.registry.settleThreadRun(handle);
-    if (disposed || !settled || !streamError) {
+  const resolveRestorableSubmission = (
+    restorable: RestorableSubmission | undefined,
+    canonical: Message[],
+    routeIsCurrent: boolean,
+  ): string | undefined => {
+    if (!restorable || restorableSubmission !== restorable) return;
+    restorableSubmission = null;
+    if (
+      !routeIsCurrent ||
+      draftRevision !== restorable.revision ||
+      canonical.some(
+        (message) =>
+          message.role === "user" && message.id === restorable.humanMessageId,
+      )
+    ) {
       return;
     }
-    ports.logError("Chat request failed", streamError);
-    ports.cache.invalidateThreadMessages(handle.scope);
-    if (sameChatRunScope(handle.scope, routeScope)) {
-      scopedError = { error: streamError, scope: handle.scope };
-      publishOwnedState();
+    return restorable.text;
+  };
+
+  const runAndSettleStream = async (
+    context: ChatRunContext,
+    handle: ChatRunHandle,
+    operation: ChatStreamOperation,
+    request: ChatStreamRequest,
+    restorable?: RestorableSubmission,
+  ): Promise<void> => {
+    const settlement = await settleChatStreamAttempt({
+      context,
+      handle,
+      listMessages: (signal) => ports.api.listMessages(handle.scope, signal),
+      operation,
+      projectAssistant: (assistant) =>
+        patchExistingThreadMessages(handle.scope, (messages) =>
+          applyStreamingAssistantSnapshot(messages, assistant),
+        ),
+      request,
+    });
+    const releaseHandle = (): void => {
+      ownedHandles.delete(handle);
+      ports.registry.settleThreadRun(handle);
+    };
+    if (settlement.kind === "retired") {
+      releaseHandle();
+      if (restorableSubmission === restorable) restorableSubmission = null;
+      return;
     }
+
+    const routeIsCurrent = sameChatRunScope(handle.scope, routeScope);
+    const canonical = "canonical" in settlement ? settlement.canonical : null;
+    if (canonical && settlement.kind !== "interrupted") {
+      patchExistingThreadMessages(handle.scope, () => canonical);
+    }
+    if (settlement.kind === "completed") {
+      if (restorableSubmission === restorable) restorableSubmission = null;
+      if (!canonical) ports.cache.invalidateThreadMessages(handle.scope);
+      ports.cache.refreshProjectThreads(handle.scope);
+      releaseHandle();
+      return;
+    }
+
+    let restoredDraft: string | undefined;
+    if (settlement.kind === "interrupted") {
+      if (restorableSubmission === restorable) restorableSubmission = null;
+      if (!routeIsCurrent) {
+        if (canonical) {
+          patchExistingThreadMessages(handle.scope, () => canonical);
+        } else {
+          removeProvisionalAssistant(
+            handle.scope,
+            settlement.provisionalAssistantMessageId,
+          );
+          ports.cache.invalidateThreadMessages(handle.scope);
+        }
+      }
+    } else if (canonical) {
+      restoredDraft = resolveRestorableSubmission(
+        restorable,
+        canonical,
+        routeIsCurrent,
+      );
+    } else {
+      ports.cache.invalidateThreadMessages(handle.scope);
+      if (!routeIsCurrent && restorableSubmission === restorable)
+        restorableSubmission = null;
+    }
+    ports.logError("Chat request failed", settlement.error);
+    ports.cache.refreshProjectThreads(handle.scope);
+    releaseHandle();
+    if (!routeIsCurrent) return;
+    if (settlement.kind === "interrupted") {
+      ports.cache.invalidateThreadMessages(handle.scope);
+    }
+    scopedError =
+      settlement.kind === "interrupted"
+        ? {
+            error: settlement.error,
+            humanMessageId: settlement.humanMessageId,
+            kind: "interrupted",
+            provisionalAssistantMessageId:
+              settlement.provisionalAssistantMessageId,
+            scope: handle.scope,
+          }
+        : {
+            error: settlement.error,
+            kind: "error",
+            scope: handle.scope,
+          };
+    publishOwnedState(restoredDraft ? { draft: restoredDraft } : undefined);
   };
 
   const startThreadSubmit = (
@@ -339,55 +416,30 @@ export function createChatActionController({
     restorable: RestorableSubmission,
     clearDraftOnAdmission = false,
   ): boolean => {
-    if (disposed) {
-      return false;
-    }
-    const handle = ports.registry.tryStartThreadRun(scope, {
-      onUserStop: () => restoreDraft(restorable),
-    });
-    if (!handle) {
-      return false;
-    }
-    ownedHandles.add(handle);
-    if (clearDraftOnAdmission) {
-      restorableSubmission = restorable;
-    }
-    scopedError = null;
-    publishOwnedState(clearDraftOnAdmission ? { draft: "" } : undefined);
+    if (disposed) return false;
+    const handle = startThreadRun(
+      scope,
+      {
+        onUserStop: () => {
+          removeMessagesAfterHuman(scope, restorable.humanMessageId, true);
+          restoreDraft(restorable);
+        },
+      },
+      clearDraftOnAdmission ? { draft: "" } : undefined,
+    );
+    if (!handle) return false;
+    if (clearDraftOnAdmission) restorableSubmission = restorable;
     ports.cache.patchThreadMessages(scope, (messages) =>
       appendSubmittedHumanMessage(messages, submitPlan.humanMessage),
     );
-    void runAndSettleStream({
+    void runAndSettleStream(
       context,
       handle,
-      projection: "live",
-      recovery: {
-        isCompleted: (canonicalMessages) =>
-          assistantFollowsHuman(canonicalMessages, submitPlan.humanMessage.id),
-        retryRequest: (nextContext, signal, canonicalMessages) => {
-          const humanWasPersisted = canonicalMessages.some(
-            (message) =>
-              message.id === submitPlan.humanMessage.id &&
-              message.role === "user",
-          );
-          return humanWasPersisted
-            ? ports.api.editMessage(
-                scope,
-                submitPlan.humanMessage.id,
-                submitPlan.trimmedMessage,
-                nextContext,
-                signal,
-              )
-            : ports.api.submitMessage(
-                scope,
-                submitPlan.trimmedMessage,
-                nextContext,
-                submitPlan.humanMessage.id,
-                signal,
-              );
-        },
+      {
+        expectedHumanMessageId: restorable.humanMessageId,
+        kind: "submit",
       },
-      request: async (nextContext, signal) => {
+      async (nextContext, signal) => {
         try {
           return await ports.api.submitMessage(
             scope,
@@ -403,15 +455,17 @@ export function createChatActionController({
           }
         }
       },
-    });
+      restorable,
+    );
     return true;
   };
 
-  const controller: ChatActionController = {
+  const controller = {
     dispose: () => {
       if (disposed) {
         return;
       }
+      retireInterruption();
       disposed = true;
       pendingNewThread = null;
       pendingFork = null;
@@ -425,14 +479,30 @@ export function createChatActionController({
       snapshot = EMPTY_CHAT_ACTION_CONTROLLER_SNAPSHOT;
     },
     getSnapshot: () => snapshot,
+    observeCanonicalMessages: (
+      scope: ThreadChatRunScope,
+      messages: Message[],
+    ) => {
+      if (disposed || !sameChatRunScope(routeScope, scope)) return;
+      if (scopedError?.kind === "interrupted") {
+        scopedError = null;
+      }
+      const restoredDraft = resolveRestorableSubmission(
+        restorableSubmission ?? undefined,
+        messages,
+        true,
+      );
+      if (restoredDraft !== undefined || snapshot.scopedError !== scopedError) {
+        publishOwnedState(restoredDraft ? { draft: restoredDraft } : undefined);
+      }
+    },
     resetForNewChat: () => {
       if (disposed) {
         return;
       }
       pendingNewThread = null;
-      if (scopedError && scopedError.scope.threadId === null) {
-        scopedError = null;
-      }
+      retireInterruption();
+      scopedError = null;
       restorableSubmission = null;
       draftRevision += 1;
       publishOwnedState({
@@ -444,65 +514,45 @@ export function createChatActionController({
       !disposed && routeScope.threadId !== null
         ? ports.registry.stopThreadRun(routeScope.threadId)
         : false,
-    subscribe: (listener) => {
+    subscribe: (listener: () => void) => {
       if (disposed) {
         return () => undefined;
       }
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    tryEdit: (messageId, text, context, options = {}) => {
+    tryEdit: (
+      messageId: string,
+      text: string,
+      context: ChatRunContext,
+      options: { selectionMutation?: ChatEditSelectionMutation } = {},
+    ) => {
       if (disposed || routeScope.threadId === null) {
         return rejected("no-thread");
       }
       const trimmedText = text.trim();
-      if (!trimmedText) {
-        return rejected("empty-message");
-      }
+      if (!trimmedText) return rejected("empty-message");
       const scope = routeScope as ThreadChatRunScope;
-      const messages = ports.cache.getThreadMessages(scope);
+      const messages = ports.cache.getThreadMessages(scope) ?? [];
+      const tail = chatMessageTail(messages);
+      const savedHuman = tail.human?.id === messageId ? tail.human : null;
+      const replacedAssistantMessageId = savedHuman ? tail.assistant?.id : null;
       const selectionMutation =
         options.selectionMutation ?? PRESERVE_CHAT_EDIT_SELECTION;
       const savedSelectionDocumentId =
-        messages.find(
-          (message) => message.id === messageId && message.role === "user",
-        )?.metadata?.selection?.document_id ?? null;
-      const baselineTail = messageTailFingerprint(messages, messageId);
-      const handle = ports.registry.tryStartThreadRun(scope);
-      if (!handle) {
-        return rejected("active-run");
-      }
-      ownedHandles.add(handle);
-      scopedError = null;
-      publishOwnedState();
+        savedHuman?.metadata?.selection?.document_id ?? null;
+      const handle = startThreadRun(scope);
+      if (!handle) return rejected("active-run");
       void (async () => {
-        await runAndSettleStream({
+        await runAndSettleStream(
           context,
           handle,
-          projection: "canonical-after-completion",
-          recovery: {
-            isCompleted: (canonicalMessages) =>
-              baselineTail !== null &&
-              messageTailFingerprint(canonicalMessages, messageId) !==
-                baselineTail &&
-              canonicalMessages.some(
-                (message) =>
-                  message.id === messageId &&
-                  message.role === "user" &&
-                  contentToString(message) === trimmedText,
-              ) &&
-              assistantFollowsHuman(canonicalMessages, messageId),
-            retryRequest: (nextContext, signal) =>
-              ports.api.editMessage(
-                scope,
-                messageId,
-                trimmedText,
-                nextContext,
-                signal,
-                selectionMutation,
-              ),
+          {
+            expectedHumanMessageId: savedHuman?.id ?? null,
+            kind: "edit",
+            replacedAssistantMessageId,
           },
-          request: (nextContext, signal) =>
+          (nextContext, signal) =>
             ports.api.editMessage(
               scope,
               messageId,
@@ -511,7 +561,7 @@ export function createChatActionController({
               signal,
               selectionMutation,
             ),
-        });
+        );
         if (disposed) {
           return;
         }
@@ -530,13 +580,10 @@ export function createChatActionController({
       })();
       return ACCEPTED;
     },
-    tryFork: (assistantMessageId) => {
-      if (disposed || routeScope.threadId === null) {
+    tryFork: (assistantMessageId: string) => {
+      if (disposed || routeScope.threadId === null)
         return rejected("no-thread");
-      }
-      if (pendingFork) {
-        return rejected("pending-operation");
-      }
+      if (pendingFork) return rejected("pending-operation");
       const scope = routeScope as ThreadChatRunScope;
       const pending: PendingChatFork = { assistantMessageId, scope };
       pendingFork = pending;
@@ -553,7 +600,7 @@ export function createChatActionController({
           const nextError = toError(error);
           ports.logError("Failed to fork conversation", nextError);
           if (pendingFork === pending && sameChatRunScope(scope, routeScope)) {
-            scopedError = { error: nextError, scope };
+            scopedError = { error: nextError, kind: "error", scope };
             publishOwnedState();
           }
           if (!disposed && pendingFork === pending) {
@@ -585,39 +632,91 @@ export function createChatActionController({
       })();
       return ACCEPTED;
     },
-    tryRerun: (messageId, context) => {
+    tryRerun: (messageId: string, context: ChatRunContext) => {
+      if (disposed || routeScope.threadId === null)
+        return rejected("no-thread");
+      const scope = routeScope as ThreadChatRunScope;
+      const tail = chatMessageTail(ports.cache.getThreadMessages(scope) ?? []);
+      const expectedHumanMessageId =
+        tail.assistant?.id === messageId ? (tail.human?.id ?? null) : null;
+      const handle = startThreadRun(scope);
+      if (!handle) {
+        return rejected("active-run");
+      }
+      void runAndSettleStream(
+        context,
+        handle,
+        {
+          expectedHumanMessageId,
+          kind: "rerun",
+          replacedAssistantMessageId: messageId,
+        },
+        (nextContext, signal) =>
+          ports.api.rerunMessage(scope, messageId, nextContext, signal),
+      );
+      return ACCEPTED;
+    },
+    tryRetryResponse: (
+      humanMessageId: string,
+      context: ChatRunContext,
+      visibleTailIsRetryable: boolean,
+    ) => {
       if (disposed || routeScope.threadId === null) {
         return rejected("no-thread");
       }
       const scope = routeScope as ThreadChatRunScope;
-      const baselineTail = messageTailFingerprint(
-        ports.cache.getThreadMessages(scope),
-        messageId,
-      );
-      const handle = ports.registry.tryStartThreadRun(scope);
+      const messages = ports.cache.getThreadMessages(scope) ?? [];
+      const interruption =
+        scopedError?.kind === "interrupted" &&
+        scopedError.humanMessageId === humanMessageId &&
+        sameChatRunScope(scopedError.scope, scope)
+          ? scopedError
+          : null;
+      const tail = chatMessageTail(messages);
+      const human =
+        visibleTailIsRetryable &&
+        tail.human?.id === humanMessageId &&
+        (!tail.assistant ||
+          tail.assistant.id === interruption?.provisionalAssistantMessageId)
+          ? tail.human
+          : null;
+      const text = human ? contentToString(human).trim() : "";
+      if (!text) return rejected("ineligible-retry");
+      const handle = startThreadRun(scope, {
+        onUserStop: () =>
+          removeMessagesAfterHuman(scope, humanMessageId, false),
+      });
       if (!handle) {
         return rejected("active-run");
       }
-      ownedHandles.add(handle);
-      scopedError = null;
-      publishOwnedState();
-      void runAndSettleStream({
+      if (interruption) {
+        removeProvisionalAssistant(
+          scope,
+          interruption.provisionalAssistantMessageId,
+        );
+      }
+      // A deliberate Retry accepts an ambiguous duplicate-generation risk. The
+      // backend's thread lock and latest-human validation remain authoritative.
+      void runAndSettleStream(
         context,
         handle,
-        projection: "canonical-after-completion",
-        recovery: {
-          isCompleted: (canonicalMessages) =>
-            baselineTail !== null &&
-            messageTailFingerprint(canonicalMessages, messageId) === null,
-          retryRequest: (nextContext, signal) =>
-            ports.api.rerunMessage(scope, messageId, nextContext, signal),
+        {
+          expectedHumanMessageId: humanMessageId,
+          kind: "retry-response",
         },
-        request: (nextContext, signal) =>
-          ports.api.rerunMessage(scope, messageId, nextContext, signal),
-      });
+        (nextContext, signal) =>
+          ports.api.editMessage(
+            scope,
+            humanMessageId,
+            text,
+            nextContext,
+            signal,
+            PRESERVE_CHAT_EDIT_SELECTION,
+          ),
+      );
       return ACCEPTED;
     },
-    trySubmit: (message, context) => {
+    trySubmit: (message: Message, context: ChatRunContext) => {
       const submitPlan = prepareSubmittedHumanMessage(message);
       if (!submitPlan) {
         return rejected("empty-message");
@@ -628,6 +727,7 @@ export function createChatActionController({
       if (routeScope.threadId !== null) {
         const scope = routeScope as ThreadChatRunScope;
         const restorable = Object.freeze({
+          humanMessageId: submitPlan.humanMessage.id,
           revision: draftRevision,
           text: submitPlan.trimmedMessage,
         });
@@ -640,9 +740,16 @@ export function createChatActionController({
         return rejected("pending-operation");
       }
       const scope = routeScope as NoThreadChatRunScope;
-      const restorable = clearAcceptedDraft(submitPlan.trimmedMessage);
+      const restorable: RestorableSubmission = {
+        humanMessageId: submitPlan.humanMessage.id,
+        revision: draftRevision,
+        text: submitPlan.trimmedMessage,
+      };
+      restorableSubmission = restorable;
+      publishOwnedState({ draft: "" });
       const pending: PendingNewThreadSubmission = {
         context,
+        createdThreadId: null,
         restorable,
         scope,
         submitPlan,
@@ -674,7 +781,7 @@ export function createChatActionController({
           pendingNewThread = null;
           const nextError = toError(error);
           ports.logError("Chat request failed", nextError);
-          scopedError = { error: nextError, scope };
+          scopedError = { error: nextError, kind: "error", scope };
           publishOwnedState();
           restoreDraft(restorable);
           return;
@@ -691,6 +798,7 @@ export function createChatActionController({
         }
         ports.cache.seedCreatedThread(scope, createdThread);
         ports.cache.refreshProjectThreads(scope);
+        pending.createdThreadId = createdThread.id;
         ports.requestThreadNavigation(scope, createdThread.id);
         const threadScope: ThreadChatRunScope = {
           apiUrl: scope.apiUrl,
@@ -715,36 +823,42 @@ export function createChatActionController({
       })();
       return ACCEPTED;
     },
-    updateDraft: (text) => {
+    updateDraft: (text: string) => {
       if (disposed || text === snapshot.draft) {
         return;
       }
       draftRevision += 1;
       publishOwnedState({ draft: text });
     },
-    updateRouteScope: (nextScope) => {
+    updateRouteScope: (nextScope: ChatRunScope) => {
       if (disposed || sameChatRunScope(routeScope, nextScope)) {
         return;
       }
-      routeScope = copyScope(nextScope);
-      let changed = false;
-      if (scopedError && !sameChatRunScope(scopedError.scope, routeScope)) {
+      if (scopedError && !sameChatRunScope(scopedError.scope, nextScope)) {
+        retireInterruption();
         scopedError = null;
-        changed = true;
       }
+      const submissionPromotedToNextScope =
+        pendingNewThread?.createdThreadId === nextScope.threadId &&
+        pendingNewThread.scope.apiUrl === nextScope.apiUrl &&
+        pendingNewThread.scope.projectId === nextScope.projectId;
+      if (!submissionPromotedToNextScope) {
+        restorableSubmission = null;
+      }
+      routeScope = { ...nextScope };
       if (pendingNewThread) {
         pendingNewThread = null;
-        changed = true;
       }
       if (pendingFork && !sameChatRunScope(pendingFork.scope, routeScope)) {
         pendingFork = null;
-        changed = true;
       }
-      if (changed) {
-        publishOwnedState();
-      }
+      publishOwnedState();
     },
   };
 
   return controller;
 }
+
+export type ChatActionController = ReturnType<
+  typeof createChatActionController
+>;

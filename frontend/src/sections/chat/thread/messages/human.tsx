@@ -20,7 +20,7 @@ interface HumanMessageProps {
   isLoading: boolean;
   canEdit?: boolean;
   canRetry?: boolean;
-  onRetry?: (messageId: string, content: string) => void;
+  onRetry?: (messageId: string) => void;
   onSubmitEdit?: (messageId: string, content: string) => void;
   projectDocuments?: SelectionDocumentTitleSource[];
 }
@@ -147,7 +147,7 @@ export const HumanMessage = memo(function HumanMessage({
                 className="size-8"
                 disabled={isLoading}
                 tooltip="Retry response"
-                onClick={() => onRetry?.(messageId, contentString)}
+                onClick={() => onRetry?.(messageId)}
               >
                 <RotateCcw className="size-4" />
               </TooltipIconButton>

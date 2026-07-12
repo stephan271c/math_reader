@@ -683,8 +683,7 @@ test("ChatPanel cancel during the new-thread stream restores the submitted draft
     queryClient.getQueryData<Message[]>(
       queryKeys.threadMessages(apiUrl, "thread-first"),
     ) ?? [];
-  assert.equal(messages.length, 1);
-  assert.equal(messages[0]?.role, "user");
+  assert.equal(messages.length, 0);
 });
 
 test("ChatPanel submits pending selection context and clears local selection state", async (t) => {
@@ -897,11 +896,15 @@ test("ChatPanel retry preserves the saved human selection by omitting selection"
           metadataJson: { selection: savedSelection },
           role: "human",
         }),
-        chatMessageReadFixture({
-          content: "Hello stream",
-          id: "assistant-retry",
-          role: "ai",
-        }),
+        ...(retryBody
+          ? [
+              chatMessageReadFixture({
+                content: "Hello stream",
+                id: "assistant-retry",
+                role: "ai",
+              }),
+            ]
+          : []),
       ]);
     }
     return (

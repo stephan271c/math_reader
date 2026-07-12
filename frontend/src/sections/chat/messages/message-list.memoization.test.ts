@@ -1,7 +1,7 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { createElement } from "react";
+import { createElement, memo } from "react";
 import { register } from "node:module";
 import test from "node:test";
 
@@ -13,31 +13,35 @@ import type { Message } from "@/lib/chat-types";
 import type { MessageList as MessageListComponent } from "./message-list";
 
 declare global {
-  // eslint-disable-next-line no-var
   var __messageListRowRenderCounts: Map<string, number> | undefined;
+  var __messageListMemo: typeof memo;
 }
 
 const rowMockSource = `
+const memo = globalThis.__messageListMemo;
+
 function record(messageId) {
   const counts = globalThis.__messageListRowRenderCounts;
   if (!counts) return;
   counts.set(messageId, (counts.get(messageId) ?? 0) + 1);
 }
 
-export function AssistantMessage({ message }) {
+export const AssistantMessage = memo(function AssistantMessage({ message }) {
   record(message.id);
   return null;
-}
+});
 
 export function AssistantMessageLoading() {
   return null;
 }
 
-export function HumanMessage({ messageId }) {
+export const HumanMessage = memo(function HumanMessage({ messageId }) {
   record(messageId);
   return null;
-}
+});
 `;
+
+globalThis.__messageListMemo = memo;
 
 const loaderSource = `
 const rowMockUrl = "data:text/javascript,${encodeURIComponent(rowMockSource)}";

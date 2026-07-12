@@ -405,7 +405,7 @@ test("stale new-thread create failure cannot restore text or surface on the new 
   assert.equal(capture.currentSearchParams.get("projectId"), "project-2");
 });
 
-test("route lag stays non-cancellably busy and a background run failure only stales canonical messages", async (t) => {
+test("route lag stays non-cancellably busy and a background failure reconciles canonical messages", async (t) => {
   const initialData = initialWorkspaceData("project-1");
   const queryClient = createQueryClient(initialData);
   const navigationRelease = createDeferred<void>();
@@ -479,7 +479,7 @@ test("route lag stays non-cancellably busy and a background run failure only sta
       queryClient.getQueryState(
         queryKeys.threadMessages(apiUrl, "thread-created"),
       )?.isInvalidated,
-      true,
+      false,
     );
   });
 

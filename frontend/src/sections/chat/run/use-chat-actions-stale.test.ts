@@ -174,7 +174,7 @@ test("api url switch retires and aborts the previous backend stream", async (t) 
   );
 });
 
-test("background failure stays hidden, marks messages stale, and does not resurrect", async (t) => {
+test("background failure stays hidden, reconciles once, and does not resurrect", async (t) => {
   const initialData = initialWorkspaceData("project-1", [
     threadFixture("thread-1", "project-1"),
     threadFixture("thread-2", "project-1"),
@@ -223,7 +223,13 @@ test("background failure stays hidden, marks messages stale, and does not resurr
       url.pathname === "/api/v1/chat/threads/thread-1/messages"
     ) {
       canonicalMessagesFetches += 1;
-      return Response.json([humanMessage("human-old", "old prompt")]);
+      return Response.json([
+        chatMessageReadFixture({
+          content: "old prompt",
+          id: "human-old",
+          role: "human",
+        }),
+      ]);
     }
     const defaultResponse = defaultFetchResponse(request);
     if (defaultResponse) {
@@ -301,10 +307,11 @@ test("background failure stays hidden, marks messages stale, and does not resurr
     consoleErrors.some((args) => args[0] === "Chat request failed"),
     true,
   );
+  assert.equal(canonicalMessagesFetches, 1);
   assert.equal(
     queryClient.getQueryState(queryKeys.threadMessages(apiUrl, "thread-1"))
       ?.isInvalidated,
-    true,
+    false,
   );
 
   await act(async () => {
@@ -723,7 +730,7 @@ test("concurrent thread runs keep their captured PDF snapshots and stop independ
     queryClient
       .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-2"))
       ?.map((message) => message.id),
-    ["human-b-old", "human-b-new"],
+    ["human-b-old"],
   );
 
   await act(async () => {

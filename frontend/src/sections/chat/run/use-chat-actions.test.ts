@@ -987,7 +987,7 @@ test("newly created thread remains loading after navigation commit and stop abor
           Message[]
         >(queryKeys.threadMessages(apiUrl, "thread-first"))
         ?.map((message) => message.id),
-      ["human-first"],
+      [],
     ),
   );
 });
@@ -1280,7 +1280,7 @@ test("stop aborts the active stream and clears loading without patching assistan
     queryClient
       .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, "thread-1"))
       ?.map((message) => message.id),
-    ["human-old", "human-new"],
+    ["human-old"],
   );
 });
 

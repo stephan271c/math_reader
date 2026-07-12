@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import type { ChatUiMessageStream } from "@/lib/chat-api";
+import {
+  listChatThreadMessagesForApi,
+  type ChatUiMessageStream,
+} from "@/lib/chat-api";
+import type { ActiveSelectionRequest } from "@/lib/api-client/types.gen";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
@@ -50,6 +54,69 @@ function humanMessage(id: string, text: string): Message {
   return { id, parts: [{ type: "text", text }], role: "user" };
 }
 
+function assistantMessage(id: string, text: string): Message {
+  return {
+    id,
+    parts: [{ state: "done", text, type: "text" }],
+    role: "assistant",
+  };
+}
+
+function selectionWithTransientFields(): ActiveSelectionRequest {
+  return {
+    debug_metrics: { raw_text_length: 13 },
+    document_id: "document-1",
+    document_title: null,
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 1, x1: 3, y0: 2, y1: 4 }],
+      },
+    ],
+    raw_pdf_text: null,
+    selection_expansion: {
+      expanded_offsets: { end: 12, start: 1 },
+      expanded_statement_indices: [2],
+      original_offsets: { end: 8, start: 1 },
+      threshold: 0.5,
+    },
+    sentence_indices: null,
+    source_offsets: null,
+    statements: null,
+    text: "selected text",
+  };
+}
+
+function selectedHumanMessage(
+  id: string,
+  text: string,
+  selection: ActiveSelectionRequest,
+): Message {
+  return {
+    ...humanMessage(id, text),
+    metadata: { selection },
+  };
+}
+
+function persistedSelection(): ActiveSelectionRequest {
+  return {
+    document_id: "document-1",
+    pages: [
+      {
+        page_index: 0,
+        rects: [{ x0: 1, x1: 3, y0: 2, y1: 4 }],
+      },
+    ],
+    selection_expansion: {
+      expanded_offsets: { end: 12, start: 1 },
+      expanded_statement_indices: [2],
+      original_offsets: { end: 8, start: 1 },
+      threshold: 0.5,
+    },
+    text: "selected text",
+  };
+}
+
 function thread(id: string, projectId = "project-1"): ChatThread {
   return {
     created_at: "2026-07-11T00:00:00.000Z",
@@ -91,6 +158,7 @@ function createHarness({
   initialScope?: ChatRunScope;
 } = {}) {
   const events: string[] = [];
+  const cancelledScopes: string[] = [];
   const registry = createChatRunRegistryStore();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -99,6 +167,11 @@ function createHarness({
     createThread: async () => thread("created-thread"),
     editMessage: async () => emptyStream(),
     forkThread: async () => thread("forked-thread"),
+    listMessages: (scope, signal) =>
+      listChatThreadMessagesForApi(scope.apiUrl, scope.threadId, {
+        cache: "no-store",
+        signal,
+      }),
     rerunMessage: async () => emptyStream(),
     submitMessage: async () => emptyStream(),
   };
@@ -109,10 +182,11 @@ function createHarness({
     api: { ...defaultApi, ...api },
     cache: {
       cacheThread: (_scope, value) => events.push(`cache:${value.id}`),
+      cancelThreadMessages: (scope) => cancelledScopes.push(scope.threadId),
       getThreadMessages: (scope) =>
         queryClient.getQueryData<Message[]>(
           queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-        ) ?? [],
+        ),
       invalidateAnchors: (_apiUrl, documentId) =>
         events.push(`anchors:${documentId}`),
       invalidateThreadMessages: (scope) =>
@@ -129,7 +203,6 @@ function createHarness({
     },
     captureWorkspaceHandoff: () => null,
     logError: (message) => events.push(`log:${message}`),
-    queryClient,
     registry,
     requestThreadNavigation: (scope, threadId) => {
       events.push(`navigate:${threadId}`);
@@ -138,7 +211,7 @@ function createHarness({
   };
   const controller = createChatActionController({ initialScope, ports });
   controllerRef.current = controller;
-  return { controller, events, queryClient, registry };
+  return { cancelledScopes, controller, events, queryClient, registry };
 }
 
 test("no-thread admission is synchronous and same-scope reset makes late success stale", async () => {
@@ -236,10 +309,18 @@ test("a current create failure restores only an unchanged draft revision", async
   assert.equal(stale.controller.getSnapshot().scopedError, null);
 });
 
-test("Stop restores an unchanged submitted draft but never overwrites a newer edit", () => {
+test("Stop restores the draft and Retry requires the canonical human tail", async () => {
   const stream = deferred<ChatUiMessageStream>();
+  let retryGenerations = 0;
   const first = createHarness({
-    api: { submitMessage: () => stream.promise },
+    api: {
+      editMessage: async () => {
+        retryGenerations += 1;
+        return emptyStream();
+      },
+      listMessages: async () => [],
+      submitMessage: () => stream.promise,
+    },
     initialScope: {
       apiUrl: "http://api.test",
       projectId: "project-1",
@@ -250,6 +331,29 @@ test("Stop restores an unchanged submitted draft but never overwrites a newer ed
   first.controller.trySubmit(humanMessage("human-1", "submitted"), context());
   assert.equal(first.controller.stopVisibleThread(), true);
   assert.equal(first.controller.getSnapshot().draft, "submitted");
+  assert.deepEqual(
+    first.queryClient.getQueryData(
+      queryKeys.threadMessages("http://api.test", "thread-1"),
+    ),
+    [],
+  );
+  assert.equal(
+    first.controller.tryRetryResponse("human-1", context(), false).accepted,
+    false,
+  );
+  await flush();
+  assert.equal(retryGenerations, 0);
+
+  first.queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [humanMessage("human-1", "submitted")],
+  );
+  assert.equal(
+    first.controller.tryRetryResponse("human-1", context(), true).accepted,
+    true,
+  );
+  await flush();
+  assert.equal(retryGenerations, 1);
 
   const secondStream = deferred<ChatUiMessageStream>();
   const second = createHarness({
@@ -265,6 +369,40 @@ test("Stop restores an unchanged submitted draft but never overwrites a newer ed
   second.controller.updateDraft("newer text");
   assert.equal(second.controller.stopVisibleThread(), true);
   assert.equal(second.controller.getSnapshot().draft, "newer text");
+});
+
+test("a late cache update cannot bypass UUID Retry validation or restore a draft", async () => {
+  const stream = deferred<ChatUiMessageStream>();
+  const { cancelledScopes, controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => [humanMessage("human-1", "submitted")],
+      submitMessage: () => stream.promise,
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  controller.updateDraft("submitted");
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  assert.deepEqual(cancelledScopes, ["thread-1"]);
+
+  queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [humanMessage("human-1", "stale content")],
+  );
+  stream.reject(new Error("stream failed"));
+  await flush();
+
+  assert.equal(controller.getSnapshot().draft, "");
+  assert.equal(controller.getSnapshot().scopedError?.kind, "error");
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(
+      queryKeys.threadMessages("http://api.test", "thread-1"),
+    ),
+    [humanMessage("human-1", "submitted")],
+  );
 });
 
 test("route-stale fork success seeds cache and list without navigating", async () => {
@@ -286,6 +424,26 @@ test("route-stale fork success seeds cache and list without navigating", async (
   fork.resolve(thread("forked-thread"));
   await flush();
   assert.deepEqual(events, ["cache:forked-thread", "refresh:project-1"]);
+});
+
+test("a plain route transition always publishes scope retirement", () => {
+  const { controller } = createHarness({
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  let publications = 0;
+  controller.subscribe(() => {
+    publications += 1;
+  });
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-2",
+  });
+  assert.equal(publications, 1);
 });
 
 test("fork failure is visible only while its source route remains current", async () => {
@@ -401,9 +559,96 @@ test("edit and rerun retain old history until canonical settlement", async (t) =
   );
 });
 
-test("current stream failure stales canonical messages and exposes one scoped error", async () => {
+test("rerun failure is not completed by an unrelated trailing assistant", async () => {
+  const originalError = new Error("rerun post failed");
+  const { controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => [
+        humanMessage("human-unrelated", "other question"),
+        assistantMessage("assistant-unrelated", "other answer"),
+      ],
+      rerunMessage: async () => Promise.reject(originalError),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [assistantMessage("assistant-target", "target without adjacent human")],
+  );
+
+  assert.equal(
+    controller.tryRerun("assistant-target", context()).accepted,
+    true,
+  );
+  await flush();
+
+  assert.equal(controller.getSnapshot().scopedError?.error, originalError);
+  assert.deepEqual(
+    queryClient
+      .getQueryData<
+        Message[]
+      >(queryKeys.threadMessages("http://api.test", "thread-1"))
+      ?.map((message) => message.id),
+    ["human-unrelated", "assistant-unrelated"],
+  );
+});
+
+for (const editCase of [
+  { name: "unchanged-text", options: undefined },
+  {
+    name: "selection-only",
+    options: { selectionMutation: { kind: "clear" as const } },
+  },
+]) {
+  test(`${editCase.name} edit failure keeps the old transcript and original error`, async () => {
+    const originalError = new Error("edit failed");
+    const unchangedTranscript = [
+      humanMessage("human-1", "same question"),
+      assistantMessage("assistant-old", "old answer"),
+    ];
+    const { controller, queryClient } = createHarness({
+      api: {
+        editMessage: async () => Promise.reject(originalError),
+        listMessages: async () => unchangedTranscript,
+      },
+      initialScope: {
+        apiUrl: "http://api.test",
+        projectId: "project-1",
+        threadId: "thread-1",
+      },
+    });
+    const messageKey = queryKeys.threadMessages("http://api.test", "thread-1");
+    queryClient.setQueryData<Message[]>(messageKey, unchangedTranscript);
+
+    assert.equal(
+      controller.tryEdit(
+        "human-1",
+        "same question",
+        context(),
+        editCase.options,
+      ).accepted,
+      true,
+    );
+    await flush();
+
+    assert.equal(controller.getSnapshot().scopedError?.error, originalError);
+    assert.deepEqual(
+      queryClient
+        .getQueryData<Message[]>(messageKey)
+        ?.map((message) => message.id),
+      ["human-1", "assistant-old"],
+    );
+  });
+}
+
+test("current stream failure reconciles canonical messages and exposes one scoped error", async () => {
   const { controller, events } = createHarness({
     api: {
+      listMessages: async () => [humanMessage("human-1", "submitted")],
       submitMessage: async () => Promise.reject(new Error("stream failed")),
     },
     initialScope: {
@@ -418,7 +663,558 @@ test("current stream failure stales canonical messages and exposes one scoped er
     controller.getSnapshot().scopedError?.error.message,
     "stream failed",
   );
-  assert.deepEqual(events, ["log:Chat request failed", "stale:thread-1"]);
+  assert.deepEqual(events, ["log:Chat request failed", "refresh:project-1"]);
+});
+
+test("submit reconciliation uses the human UUID despite canonical payload normalization", async () => {
+  const canonical = [
+    selectedHumanMessage(
+      "human-1",
+      "server-normalized submitted text",
+      persistedSelection(),
+    ),
+    assistantMessage("assistant-1", "answer"),
+  ];
+  const { controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => canonical,
+      submitMessage: async () => Promise.reject(new Error("stream failed")),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+
+  controller.trySubmit(
+    selectedHumanMessage(
+      "human-1",
+      "submitted",
+      selectionWithTransientFields(),
+    ),
+    context(),
+  );
+  await flush();
+
+  assert.equal(controller.getSnapshot().scopedError, null);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(
+      queryKeys.threadMessages("http://api.test", "thread-1"),
+    ),
+    canonical,
+  );
+});
+
+test("edit settlement uses replacement identity despite canonical payload normalization", async () => {
+  const canonical = [
+    selectedHumanMessage(
+      "human-1",
+      "server-normalized edited text",
+      persistedSelection(),
+    ),
+    assistantMessage("assistant-new", "new answer"),
+  ];
+  const { controller, queryClient } = createHarness({
+    api: { listMessages: async () => canonical },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [
+      humanMessage("human-1", "old question"),
+      assistantMessage("assistant-old", "old answer"),
+    ],
+  );
+
+  controller.tryEdit("human-1", "edited", context(), {
+    selectionMutation: {
+      kind: "replace",
+      selection: selectionWithTransientFields(),
+    },
+  });
+  await flush();
+
+  assert.equal(controller.getSnapshot().scopedError, null);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(
+      queryKeys.threadMessages("http://api.test", "thread-1"),
+    ),
+    canonical,
+  );
+});
+
+test("missing canonical human restores only its unchanged submitted draft", async () => {
+  const { controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => [],
+      submitMessage: async () => Promise.reject(new Error("stream failed")),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  controller.updateDraft("submitted");
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+
+  assert.equal(controller.getSnapshot().draft, "submitted");
+  assert.deepEqual(
+    queryClient.getQueryData(
+      queryKeys.threadMessages("http://api.test", "thread-1"),
+    ),
+    [],
+  );
+});
+
+test("reconciliation failure preserves the stream error and invalidates once", async () => {
+  const { controller, events } = createHarness({
+    api: {
+      listMessages: async () => Promise.reject(new Error("reconcile failed")),
+      submitMessage: async () => Promise.reject(new Error("stream failed")),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+
+  assert.equal(
+    controller.getSnapshot().scopedError?.error.message,
+    "stream failed",
+  );
+  assert.deepEqual(events, [
+    "stale:thread-1",
+    "log:Chat request failed",
+    "refresh:project-1",
+  ]);
+});
+
+test("later canonical absence cannot restore over a changed draft revision", async () => {
+  const scope = {
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-1",
+  } as const;
+  const { controller } = createHarness({
+    api: {
+      listMessages: async () => Promise.reject(new Error("reconcile failed")),
+      submitMessage: async () => Promise.reject(new Error("stream failed")),
+    },
+    initialScope: scope,
+  });
+  controller.updateDraft("submitted");
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+
+  controller.updateDraft("newer draft");
+  controller.observeCanonicalMessages(scope, []);
+  assert.equal(controller.getSnapshot().draft, "newer draft");
+
+  controller.updateDraft("newest draft");
+  controller.observeCanonicalMessages(scope, []);
+  assert.equal(controller.getSnapshot().draft, "newest draft");
+});
+
+test("a visible partial is retired exactly on navigation and invalidated for return", async () => {
+  const { controller, events, queryClient } = createHarness({
+    api: {
+      listMessages: async () => [humanMessage("human-1", "submitted")],
+      submitMessage: async () => ({
+        messages: (async function* () {
+          yield assistantMessage("assistant-partial", "partial");
+          throw new Error("stream failed");
+        })(),
+      }),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+
+  assert.deepEqual(
+    queryClient
+      .getQueryData<
+        Message[]
+      >(queryKeys.threadMessages("http://api.test", "thread-1"))
+      ?.map((message) => message.id),
+    ["human-1", "assistant-partial"],
+  );
+  assert.deepEqual(controller.getSnapshot().scopedError, {
+    error: new Error("stream failed"),
+    humanMessageId: "human-1",
+    kind: "interrupted",
+    provisionalAssistantMessageId: "assistant-partial",
+    scope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-2",
+  });
+  assert.deepEqual(
+    queryClient
+      .getQueryData<
+        Message[]
+      >(queryKeys.threadMessages("http://api.test", "thread-1"))
+      ?.map((message) => message.id),
+    ["human-1"],
+  );
+  assert.equal(events.includes("stale:thread-1"), true);
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-1",
+  });
+  assert.equal(controller.getSnapshot().scopedError, null);
+});
+
+test("a route-stale partial is removed when reconciliation also fails", async () => {
+  const failStream = deferred<void>();
+  const { controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => Promise.reject(new Error("reconcile failed")),
+      submitMessage: async () => ({
+        messages: (async function* () {
+          yield assistantMessage("assistant-partial", "partial");
+          await failStream.promise;
+          throw new Error("stream failed");
+        })(),
+      }),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  const messageKey = queryKeys.threadMessages("http://api.test", "thread-1");
+
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(messageKey)?.map(({ id }) => id),
+    ["human-1", "assistant-partial"],
+  );
+
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-2",
+  });
+  failStream.resolve();
+  await flush();
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(messageKey)?.map(({ id }) => id),
+    ["human-1"],
+  );
+
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-1",
+  });
+  assert.equal(controller.getSnapshot().scopedError, null);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(messageKey)?.map(({ id }) => id),
+    ["human-1"],
+  );
+});
+
+test("retiring a settled interruption does not recreate an absent message query", async () => {
+  const { controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => [humanMessage("human-1", "submitted")],
+      submitMessage: async () => ({
+        messages: (async function* () {
+          yield assistantMessage("assistant-partial", "partial");
+          throw new Error("stream failed");
+        })(),
+      }),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  const messageKey = queryKeys.threadMessages("http://api.test", "thread-1");
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+  assert.equal(controller.getSnapshot().scopedError?.kind, "interrupted");
+
+  queryClient.removeQueries({ exact: true, queryKey: messageKey });
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-2",
+  });
+
+  assert.equal(queryClient.getQueryData(messageKey), undefined);
+});
+
+test("ordinary canonical hydration clears an obsolete interrupted response", async () => {
+  const scope = {
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-1",
+  } as const;
+  const { controller } = createHarness({
+    api: {
+      listMessages: async () => [humanMessage("human-1", "submitted")],
+      submitMessage: async () => ({
+        messages: (async function* () {
+          yield assistantMessage("assistant-partial", "partial");
+          throw new Error("stream failed");
+        })(),
+      }),
+    },
+    initialScope: scope,
+  });
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  await flush();
+  assert.equal(controller.getSnapshot().scopedError?.kind, "interrupted");
+
+  controller.observeCanonicalMessages(scope, [
+    humanMessage("human-1", "submitted"),
+    assistantMessage("assistant-canonical", "answer"),
+  ]);
+
+  assert.equal(controller.getSnapshot().scopedError, null);
+});
+
+test("Retry preserves the durable human text and saved selection mutation", async () => {
+  let editCall:
+    | Readonly<{
+        humanMessageId: string;
+        selectionMutation: unknown;
+        text: string;
+      }>
+    | undefined;
+  const canonicalHuman = {
+    ...humanMessage("human-1", "saved prompt"),
+    metadata: {
+      selection: {
+        document_id: "document-1",
+        pages: [],
+        sentence_indices: [3],
+        source_offsets: null,
+        text: "saved selection",
+      },
+    },
+  } satisfies Message;
+  const { controller, events, queryClient } = createHarness({
+    api: {
+      editMessage: async (
+        _scope,
+        humanMessageId,
+        text,
+        _context,
+        _signal,
+        selectionMutation,
+      ) => {
+        editCall = { humanMessageId, selectionMutation, text };
+        return emptyStream();
+      },
+      listMessages: async () => [
+        canonicalHuman,
+        assistantMessage("assistant-retry", "answer"),
+      ],
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [canonicalHuman],
+  );
+  assert.equal(
+    controller.tryRetryResponse("human-1", context(), true).accepted,
+    true,
+  );
+  await flush();
+
+  assert.deepEqual(editCall, {
+    humanMessageId: "human-1",
+    selectionMutation: { kind: "preserve" },
+    text: "saved prompt",
+  });
+  assert.equal(
+    events.some((event) => event.startsWith("anchors:")),
+    false,
+  );
+});
+
+test("Retry failure after navigation cannot publish a stale error", async () => {
+  const canonical = deferred<Message[]>();
+  const { controller, queryClient } = createHarness({
+    api: {
+      editMessage: async () => Promise.reject(new Error("retry failed")),
+      listMessages: () => canonical.promise,
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [humanMessage("human-1", "saved prompt")],
+  );
+  controller.tryRetryResponse("human-1", context(), true);
+  controller.updateRouteScope({
+    apiUrl: "http://api.test",
+    projectId: "project-1",
+    threadId: "thread-2",
+  });
+  canonical.resolve([humanMessage("human-1", "saved prompt")]);
+  await flush();
+
+  assert.equal(controller.getSnapshot().scopedError, null);
+});
+
+test("Retry admission uses only the supplied UUID and current visible tail", async () => {
+  let retryGenerations = 0;
+  const { controller, queryClient } = createHarness({
+    api: {
+      editMessage: async () => {
+        retryGenerations += 1;
+        return emptyStream();
+      },
+      listMessages: async () => [
+        humanMessage("human-latest", "latest prompt"),
+        assistantMessage("assistant-retry", "answer"),
+      ],
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  queryClient.setQueryData<Message[]>(
+    queryKeys.threadMessages("http://api.test", "thread-1"),
+    [
+      humanMessage("human-old", "old prompt"),
+      assistantMessage("assistant-old", "old answer"),
+      humanMessage("human-latest", "latest prompt"),
+    ],
+  );
+
+  assert.deepEqual(controller.tryRetryResponse("human-old", context(), true), {
+    accepted: false,
+    reason: "ineligible-retry",
+  });
+  assert.deepEqual(
+    controller.tryRetryResponse("human-latest", context(), false),
+    { accepted: false, reason: "ineligible-retry" },
+  );
+  assert.equal(retryGenerations, 0);
+  assert.equal(
+    controller.tryRetryResponse("human-latest", context(), true).accepted,
+    true,
+  );
+  await flush();
+  assert.equal(retryGenerations, 1);
+});
+
+test("Retry from an exact interruption removes that partial only after admission", async () => {
+  const retryStream = deferred<ChatUiMessageStream>();
+  let retryGenerations = 0;
+  const { controller, queryClient } = createHarness({
+    api: {
+      editMessage: async () => {
+        retryGenerations += 1;
+        return retryStream.promise;
+      },
+      listMessages: async () => [humanMessage("human-1", "saved prompt")],
+      submitMessage: async () => ({
+        messages: (async function* () {
+          yield assistantMessage("assistant-partial", "partial");
+          throw new Error("stream failed");
+        })(),
+      }),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+
+  controller.trySubmit(humanMessage("human-1", "saved prompt"), context());
+  await flush();
+  assert.equal(controller.getSnapshot().scopedError?.kind, "interrupted");
+  assert.equal(
+    controller.tryRetryResponse("human-1", context(), true).accepted,
+    true,
+  );
+  assert.deepEqual(controller.tryRetryResponse("human-1", context(), false), {
+    accepted: false,
+    reason: "ineligible-retry",
+  });
+  await flush();
+
+  assert.equal(retryGenerations, 1);
+  assert.equal(controller.getSnapshot().scopedError, null);
+  assert.equal(
+    queryClient
+      .getQueryData<
+        Message[]
+      >(queryKeys.threadMessages("http://api.test", "thread-1"))
+      ?.some((message) => message.id === "assistant-partial"),
+    false,
+  );
+  retryStream.reject(new Error("retry failed"));
+  await flush();
+});
+
+test("Stop retires before a late failure and skips reconciliation", async () => {
+  const stream = deferred<ChatUiMessageStream>();
+  let canonicalFetches = 0;
+  const { controller } = createHarness({
+    api: {
+      listMessages: async () => {
+        canonicalFetches += 1;
+        return [];
+      },
+      submitMessage: () => stream.promise,
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  controller.trySubmit(humanMessage("human-1", "submitted"), context());
+  assert.equal(controller.stopVisibleThread(), true);
+  stream.reject(new Error("late failure"));
+  await flush();
+
+  assert.equal(canonicalFetches, 0);
+  assert.equal(controller.getSnapshot().scopedError, null);
 });
 
 test("dispose retires controller-started transport and suppresses its late effects", async () => {

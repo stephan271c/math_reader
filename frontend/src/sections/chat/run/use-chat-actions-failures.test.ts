@@ -650,10 +650,7 @@ test("canonical refresh failure preserves prior messages, invalidates, and permi
   await waitFor(() => {
     assert.equal(rerunRequestCount, 1);
     assert.equal(snapshots.at(-1)?.isLoading, false);
-    assert.match(
-      snapshots.at(-1)?.error?.message ?? "",
-      /Failed to refresh messages after chat replacement/,
-    );
+    assert.equal(snapshots.at(-1)?.error?.message, "canonical refresh failed");
   });
   assert.deepEqual(
     queryClient.getQueryData(queryKeys.threadMessages(apiUrl, "thread-1")),

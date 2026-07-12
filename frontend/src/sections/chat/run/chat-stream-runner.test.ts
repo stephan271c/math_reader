@@ -6,8 +6,8 @@ import { QueryClient } from "@tanstack/react-query";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
 import { queryKeys } from "@/lib/query-keys";
+import { applyStreamingAssistantSnapshot } from "@/sections/chat/messages/chat-message-transforms";
 import { runChatStream } from "@/sections/chat/run/chat-stream-runner";
-import type { ChatStreamProjection } from "@/sections/chat/run/chat-stream-runner";
 import type {
   ChatRunHandle,
   ThreadChatRunScope,
@@ -85,14 +85,16 @@ async function run({
   context: runContext = context,
   initialMessages,
   handle = createHandle(),
-  projection = "live",
+  onMeaningfulAssistant,
+  projectAssistant = true,
   request,
 }: {
   context?: ChatRunContext;
   initialMessages: Message[];
   handle?: ChatRunHandle;
-  projection?: ChatStreamProjection;
-  request: Parameters<typeof runChatStream>[0]["request"];
+  onMeaningfulAssistant?: (assistantMessageId: string) => void;
+  projectAssistant?: boolean;
+  request: Parameters<typeof runChatStream>[2];
 }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -101,13 +103,21 @@ async function run({
     queryKeys.threadMessages(scope.apiUrl, scope.threadId),
     initialMessages,
   );
-  const promise = runChatStream({
-    context: runContext,
+  const promise = runChatStream(
+    runContext,
     handle,
-    projection,
-    queryClient,
     request,
-  });
+    projectAssistant
+      ? (assistant: Message) => {
+          queryClient.setQueryData<Message[]>(
+            queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+            (messages = []) =>
+              applyStreamingAssistantSnapshot(messages, assistant),
+          );
+          onMeaningfulAssistant?.(assistant.id);
+        }
+      : undefined,
+  );
   return { promise, queryClient };
 }
 
@@ -163,111 +173,64 @@ test("successful stream patches assistant output", async () => {
   );
 });
 
-test("stream failure installs an assistant that committed in the ambiguous completion window", async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async () =>
-    Response.json([
-      apiMessage("human-1", "human", "saved prompt"),
-      apiMessage("assistant-canonical", "ai", "committed answer"),
-    ]);
-
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  queryClient.setQueryData(
-    queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-    [human("human-1", "saved prompt")],
-  );
-
-  await runChatStream({
-    context,
-    handle: createHandle(),
-    projection: "live",
-    queryClient,
-    recovery: {
-      isCompleted: (messages) =>
-        messages.some((message) => message.id === "assistant-canonical"),
-      retryRequest: async () => {
-        throw new Error("a committed response must not be regenerated");
-      },
+test("empty assistant start snapshot is not meaningful output", async () => {
+  let projectedAssistantId: string | null = null;
+  const { promise } = await run({
+    initialMessages: [human("human-1", "saved prompt")],
+    onMeaningfulAssistant: (assistantMessageId) => {
+      projectedAssistantId = assistantMessageId;
     },
     request: async () => ({
       messages: {
         async *[Symbol.asyncIterator]() {
-          yield assistant("assistant-partial", "partial answer");
-          throw new TypeError("connection closed before finish");
+          yield { id: "assistant-start", parts: [], role: "assistant" };
         },
       },
     }),
   });
 
-  assert.deepEqual(
-    queryClient
-      .getQueryData<
-        Message[]
-      >(queryKeys.threadMessages(scope.apiUrl, scope.threadId))
-      ?.map((message) => message.id),
-    ["human-1", "assistant-canonical"],
-  );
+  await promise;
+  assert.equal(projectedAssistantId, null);
 });
 
-test("stream failure retries automatically after canonical reconciliation", async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async () =>
-    Response.json([apiMessage("human-1", "human", "saved prompt")]);
-
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  queryClient.setQueryData(
-    queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-    [human("human-1", "saved prompt")],
-  );
-  let retryCount = 0;
-
-  await runChatStream({
-    context,
-    handle: createHandle(),
-    projection: "live",
-    queryClient,
-    recovery: {
-      isCompleted: () => false,
-      retryRequest: async () => {
-        retryCount += 1;
-        return {
-          messages: {
-            async *[Symbol.asyncIterator]() {
-              yield assistant("assistant-retry", "recovered answer");
-            },
-          },
-        };
-      },
+test("connection failure invokes the request exactly once", async () => {
+  let requestCount = 0;
+  const { promise } = await run({
+    initialMessages: [human("human-1", "saved prompt")],
+    request: async () => {
+      requestCount += 1;
+      throw new TypeError("connection failed");
     },
-    request: async () => ({
-      messages: {
-        async *[Symbol.asyncIterator]() {
-          yield assistant("assistant-partial", "partial answer");
-          throw new TypeError("network disconnected");
-        },
-      },
-    }),
   });
 
-  assert.equal(retryCount, 1);
-  assert.deepEqual(
-    queryClient
-      .getQueryData<
-        Message[]
-      >(queryKeys.threadMessages(scope.apiUrl, scope.threadId))
-      ?.map((message) => message.id),
-    ["human-1", "assistant-retry"],
-  );
+  await assert.rejects(promise, /connection failed/);
+  assert.equal(requestCount, 1);
+});
+
+test("partial stream failure reports projection and never repeats the request", async () => {
+  let requestCount = 0;
+  let projectedAssistantId: string | null = null;
+  const { promise } = await run({
+    initialMessages: [human("human-1", "saved prompt")],
+    onMeaningfulAssistant: (assistantMessageId) => {
+      projectedAssistantId = assistantMessageId;
+    },
+    request: async () => {
+      requestCount += 1;
+      return {
+        messages: {
+          async *[Symbol.asyncIterator]() {
+            yield assistant("assistant-partial", "partial answer");
+            throw new TypeError("connection closed before finish");
+          },
+        },
+      };
+    },
+  });
+
+  await assert.rejects(promise, /connection closed before finish/);
+  assert.equal(requestCount, 1);
+  assert.equal(projectedAssistantId, "assistant-partial");
 });
 
 test("current request creation AbortError rejects with a non-aborted signal", async () => {
@@ -308,7 +271,7 @@ test("current stream iteration AbortError rejects with a non-aborted signal", as
   assert.equal(controller.signal.aborted, false);
 });
 
-test("retired request creation AbortError resolves quietly", async () => {
+test("single-attempt runner preserves a retired request AbortError", async () => {
   const { handle, retire } = createOwnedHandle();
   const { promise } = await run({
     initialMessages: [human("human-1", "saved prompt")],
@@ -319,10 +282,10 @@ test("retired request creation AbortError resolves quietly", async () => {
     },
   });
 
-  await promise;
+  await assert.rejects(promise, { name: "AbortError" });
 });
 
-test("retired stream iteration AbortError resolves quietly", async () => {
+test("single-attempt runner preserves a retired stream AbortError", async () => {
   const { handle, retire } = createOwnedHandle();
   const { promise } = await run({
     initialMessages: [human("human-1", "saved prompt")],
@@ -337,7 +300,7 @@ test("retired stream iteration AbortError resolves quietly", async () => {
     }),
   });
 
-  await promise;
+  await assert.rejects(promise, { name: "AbortError" });
 });
 
 test("canonical request failure leaves the prior transcript unchanged", async () => {
@@ -347,7 +310,7 @@ test("canonical request failure leaves the prior transcript unchanged", async ()
   ];
   const { promise, queryClient } = await run({
     initialMessages,
-    projection: "canonical-after-completion",
+    projectAssistant: false,
     request: async () => {
       throw new Error("request rejected");
     },
@@ -369,7 +332,7 @@ test("canonical partial provider failure never projects replacement snapshots", 
   ];
   const { promise, queryClient } = await run({
     initialMessages,
-    projection: "canonical-after-completion",
+    projectAssistant: false,
     request: async () => ({
       messages: {
         async *[Symbol.asyncIterator]() {
@@ -389,14 +352,10 @@ test("canonical partial provider failure never projects replacement snapshots", 
   );
 });
 
-test("canonical projection drains the stream before installing server messages", async (t) => {
+test("canonical projection drains once without fetching or projecting", async (t) => {
   const initialMessages = [
     human("human-source", "original prompt"),
     assistant("assistant-source", "original answer"),
-  ];
-  const canonicalMessages = [
-    human("human-source", "edited prompt"),
-    assistant("assistant-canonical", "canonical answer"),
   ];
   const events: string[] = [];
   const originalFetch = globalThis.fetch;
@@ -415,7 +374,7 @@ test("canonical projection drains the stream before installing server messages",
 
   const { promise, queryClient } = await run({
     initialMessages,
-    projection: "canonical-after-completion",
+    projectAssistant: false,
     request: async () => ({
       messages: {
         async *[Symbol.asyncIterator]() {
@@ -434,105 +393,12 @@ test("canonical projection drains the stream before installing server messages",
   });
 
   await promise;
-  assert.deepEqual(events, ["partial", "stream-complete", "canonical-fetch"]);
-  assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-    ),
-    canonicalMessages.map((message, index) => ({
-      ...message,
-      metadata: { backend_message_id: canonicalMessages[index]?.id },
-    })),
-  );
-});
-
-test("canonical fetch failure leaves prior messages unchanged", async (t) => {
-  const initialMessages = [
-    human("human-source", "original prompt"),
-    assistant("assistant-source", "original answer"),
-  ];
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async () =>
-    new Response("refresh failed", { status: 500 });
-
-  const { promise, queryClient } = await run({
-    initialMessages,
-    projection: "canonical-after-completion",
-    request: async () => ({
-      messages: {
-        async *[Symbol.asyncIterator]() {
-          yield assistant("assistant-stream", "replacement");
-        },
-      },
-    }),
-  });
-
-  await assert.rejects(
-    promise,
-    /Failed to refresh messages after chat replacement/,
-  );
+  assert.deepEqual(events, ["partial", "stream-complete"]);
   assert.deepEqual(
     queryClient.getQueryData(
       queryKeys.threadMessages(scope.apiUrl, scope.threadId),
     ),
     initialMessages,
-  );
-});
-
-test("retirement during canonical fetch prevents a late cache install", async (t) => {
-  let resolveFetch!: (response: Response) => void;
-  let markFetchStarted!: () => void;
-  const fetchStarted = new Promise<void>((resolve) => {
-    markFetchStarted = resolve;
-  });
-  const { handle, retire } = createOwnedHandle();
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async () => {
-    markFetchStarted();
-    return new Promise<Response>((resolve) => {
-      resolveFetch = resolve;
-    });
-  };
-
-  const { promise, queryClient } = await run({
-    handle,
-    initialMessages: [human("human-old", "old projection")],
-    projection: "canonical-after-completion",
-    request: async () => ({
-      messages: {
-        async *[Symbol.asyncIterator]() {
-          yield assistant("assistant-stream", "replacement");
-        },
-      },
-    }),
-  });
-
-  await fetchStarted;
-  retire();
-  const successorMessages = [human("human-new", "successor projection")];
-  queryClient.setQueryData(
-    queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-    successorMessages,
-  );
-  resolveFetch(
-    Response.json([
-      apiMessage("human-old", "human", "edited prompt"),
-      apiMessage("assistant-late", "ai", "late answer"),
-    ]),
-  );
-
-  await promise;
-  assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-    ),
-    successorMessages,
   );
 });
 
@@ -555,7 +421,7 @@ test("retirement as canonical stream drain completes skips the canonical fetch",
   const { promise, queryClient } = await run({
     handle,
     initialMessages,
-    projection: "canonical-after-completion",
+    projectAssistant: false,
     request: async () => ({
       messages: {
         async *[Symbol.asyncIterator]() {
@@ -576,7 +442,7 @@ test("retirement as canonical stream drain completes skips the canonical fetch",
   );
 });
 
-test("user stop leaves the last local projection without settlement work", async () => {
+test("single-attempt runner preserves stop after the last local projection", async () => {
   const { handle, retire } = createOwnedHandle();
   const { promise, queryClient } = await run({
     initialMessages: [human("human-1", "saved prompt")],
@@ -592,7 +458,7 @@ test("user stop leaves the last local projection without settlement work", async
     }),
   });
 
-  await promise;
+  await assert.rejects(promise, { name: "AbortError" });
   assert.deepEqual(
     queryClient
       .getQueryData<
@@ -623,7 +489,7 @@ test("retired late failure cannot overwrite a successor projection", async () =>
   );
   rejectRequest(new DOMException("Late stop", "AbortError"));
 
-  await promise;
+  await assert.rejects(promise, { name: "AbortError" });
   assert.deepEqual(
     queryClient.getQueryData(
       queryKeys.threadMessages(scope.apiUrl, scope.threadId),

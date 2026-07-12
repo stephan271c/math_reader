@@ -72,14 +72,13 @@ function propsFixture(events: string[] = []) {
     onFork: (messageId: string) => {
       events.push(`fork:${messageId}`);
     },
-    onRetryHuman: (messageId: string, content: string) => {
-      events.push(`retry:${messageId}:${content}`);
+    onRetryHuman: (messageId: string) => {
+      events.push(`retry:${messageId}`);
     },
     onSubmitEdit: (messageId: string, content: string) => {
       events.push(`edit:${messageId}:${content}`);
     },
     projectDocuments: [],
-    retryableHumanMessageId: "h1",
     showLoadingAssistantMessage: false,
     showReasoning: false,
     statementCitationTargetsByDocument: {},
@@ -109,8 +108,58 @@ test("message list exposes Retry, not Regenerate, for a trailing human", async (
 
   await user.click(view.getByRole("button", { name: "Retry response" }));
 
-  assert.deepEqual(events, ["retry:h1:Question"]);
+  assert.deepEqual(events, ["retry:h1"]);
   assert.equal(view.queryAllByRole("button", { name: "Refresh" }).length, 0);
+});
+
+test("message list keeps an interrupted partial and exposes inline Retry", async () => {
+  const MessageList = await loadMessageList();
+  const events: string[] = [];
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      PdfViewerHighlightContext.Provider,
+      { value: pdfHighlights },
+      createElement(MessageList, {
+        ...propsFixture(events),
+        interruptedResponse: {
+          humanMessageId: "h1",
+          provisionalAssistantMessageId: "a1",
+        },
+        messages: [userMessage, assistantMessage],
+      }),
+    ),
+  );
+
+  assert.ok(view.getByText("Response interrupted"));
+  assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
+  assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
+  await user.click(view.getByRole("button", { name: "Retry" }));
+  assert.deepEqual(events, ["retry:h1"]);
+});
+
+test("an interrupted partial can request canonical Retry revalidation", async () => {
+  const MessageList = await loadMessageList();
+  const events: string[] = [];
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      PdfViewerHighlightContext.Provider,
+      { value: pdfHighlights },
+      createElement(MessageList, {
+        ...propsFixture(events),
+        interruptedResponse: {
+          humanMessageId: "h1",
+          provisionalAssistantMessageId: "a1",
+        },
+        messages: [userMessage, assistantMessage],
+      }),
+    ),
+  );
+
+  assert.ok(view.getByText("Response interrupted"));
+  await user.click(view.getByRole("button", { name: "Retry" }));
+  assert.deepEqual(events, ["retry:h1"]);
 });
 
 test("message list exposes a fork action on a past assistant response", async () => {
@@ -149,7 +198,7 @@ test("message list hides actions when durable message identities are omitted", a
           latestAssistantMessageId: undefined,
           latestHumanMessageId: undefined,
           messages: [userMessage, assistantMessage],
-          retryableHumanMessageId: undefined,
+          onRetryHuman: undefined,
         }),
       ),
     );

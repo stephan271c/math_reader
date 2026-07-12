@@ -1,12 +1,18 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo } from "react";
+import { useCallback, useLayoutEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { useThreadMessages } from "@/hooks/use-server-state";
 import type { ChatEditSelectionMutation } from "@/lib/chat-api";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
-import type { ChatActionFocusRequest } from "@/sections/chat/run/chat-action-controller";
+import { queryKeys } from "@/lib/query-keys";
+import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
+import type {
+  ChatActionFocusRequest,
+  InterruptedChatResponse,
+} from "@/sections/chat/run/chat-action-controller";
 import {
   useChatActionController,
   useChatActionControllerSnapshot,
@@ -20,6 +26,7 @@ import { useIsThreadRunActive } from "@/sections/chat/run/active-chat-run";
 const EMPTY_MESSAGES: Message[] = [];
 
 export type ChatActions = {
+  canRetryResponse: boolean;
   draft: string;
   edit: (
     humanMessageId: string,
@@ -33,8 +40,10 @@ export type ChatActions = {
   canStop: boolean;
   isBusy: boolean;
   isLoading: boolean;
+  interruptedResponse: InterruptedChatResponse | null;
   messages: Message[];
   rerun: (assistantMessageId: string, context: ChatRunContext) => boolean;
+  retryResponse: (humanMessageId: string, context: ChatRunContext) => boolean;
   resetForNewChat: () => void;
   stop: () => boolean;
   submit: (humanMessage: Message, context: ChatRunContext) => boolean;
@@ -52,10 +61,8 @@ export function useChatActions({
   projectId,
   threadId,
 }: UseChatActionsOptions): ChatActions {
-  const routeScope = useMemo<ChatRunScope>(
-    () => ({ apiUrl, projectId, threadId: threadId ?? null }),
-    [apiUrl, projectId, threadId],
-  );
+  const routeScope: ChatRunScope = { apiUrl, projectId, threadId };
+  const queryClient = useQueryClient();
   const controller = useChatActionController();
   const controllerSnapshot = useChatActionControllerSnapshot();
   const isLoading = useIsThreadRunActive(threadId);
@@ -64,16 +71,56 @@ export function useChatActions({
     enabled: shouldFetchMessagesForRoute,
   });
   const messages = messagesQuery.data ?? EMPTY_MESSAGES;
+  const tail = chatMessageTail(messages);
 
   useLayoutEffect(() => {
-    controller.updateRouteScope(routeScope);
-  }, [controller, routeScope]);
+    controller.updateRouteScope({ apiUrl, projectId, threadId });
+  }, [apiUrl, controller, projectId, threadId]);
 
-  const visibleActionError =
+  const visibleScopedFailure =
     controllerSnapshot.scopedError &&
     sameChatRunScope(controllerSnapshot.scopedError.scope, routeScope)
-      ? controllerSnapshot.scopedError.error
+      ? controllerSnapshot.scopedError
       : null;
+  const candidateInterruption =
+    visibleScopedFailure?.kind === "interrupted" ? visibleScopedFailure : null;
+  const messagesAreInvalidated = Boolean(
+    threadId &&
+    queryClient.getQueryState(queryKeys.threadMessages(apiUrl, threadId))
+      ?.isInvalidated,
+  );
+  const interruptedResponse =
+    candidateInterruption &&
+    messagesAreInvalidated &&
+    tail.human?.id === candidateInterruption.humanMessageId &&
+    tail.assistant?.id === candidateInterruption.provisionalAssistantMessageId
+      ? candidateInterruption
+      : null;
+  const canObserveCanonicalMessages = Boolean(
+    threadId &&
+    messagesQuery.data &&
+    messagesQuery.dataUpdatedAt > 0 &&
+    !isLoading &&
+    !messagesAreInvalidated,
+  );
+
+  useLayoutEffect(() => {
+    if (threadId && canObserveCanonicalMessages) {
+      controller.observeCanonicalMessages(
+        { apiUrl, projectId, threadId },
+        messages,
+      );
+    }
+  }, [
+    apiUrl,
+    canObserveCanonicalMessages,
+    controller,
+    messages,
+    projectId,
+    threadId,
+  ]);
+
+  const visibleActionError = visibleScopedFailure?.error ?? null;
   const error =
     visibleActionError ??
     (shouldFetchMessagesForRoute ? (messagesQuery.error ?? null) : null);
@@ -98,41 +145,39 @@ export function useChatActions({
     (messageId, context) => controller.tryRerun(messageId, context).accepted,
     [controller],
   );
+  const canonicalTailIsRetryable = Boolean(
+    canObserveCanonicalMessages && tail.human && !tail.assistant,
+  );
+  const canRetryResponse = Boolean(
+    interruptedResponse || canonicalTailIsRetryable,
+  );
+  const retryResponse = useCallback<ChatActions["retryResponse"]>(
+    (humanMessageId, context) =>
+      controller.tryRetryResponse(humanMessageId, context, canRetryResponse)
+        .accepted,
+    [canRetryResponse, controller],
+  );
   const submit = useCallback<ChatActions["submit"]>(
     (message, context) => controller.trySubmit(message, context).accepted,
     [controller],
   );
-
-  return useMemo(
-    () => ({
-      canStop: isLoading,
-      draft: controllerSnapshot.draft,
-      edit,
-      error,
-      focusRequest: controllerSnapshot.focusRequest,
-      fork,
-      isBusy: isLoading || hasPendingNewThread || hasPendingFork,
-      isLoading,
-      messages,
-      rerun,
-      resetForNewChat: controller.resetForNewChat,
-      stop: controller.stopVisibleThread,
-      submit,
-      updateDraft: controller.updateDraft,
-    }),
-    [
-      controller,
-      controllerSnapshot.draft,
-      controllerSnapshot.focusRequest,
-      error,
-      edit,
-      fork,
-      hasPendingFork,
-      hasPendingNewThread,
-      isLoading,
-      messages,
-      rerun,
-      submit,
-    ],
-  );
+  return {
+    canRetryResponse,
+    canStop: isLoading,
+    draft: controllerSnapshot.draft,
+    edit,
+    error,
+    focusRequest: controllerSnapshot.focusRequest,
+    fork,
+    isBusy: isLoading || hasPendingNewThread || hasPendingFork,
+    isLoading,
+    interruptedResponse,
+    messages,
+    rerun,
+    retryResponse,
+    resetForNewChat: controller.resetForNewChat,
+    stop: controller.stopVisibleThread,
+    submit,
+    updateDraft: controller.updateDraft,
+  };
 }

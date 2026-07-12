@@ -87,6 +87,7 @@ export type RuntimeControls = {
   edit: ChatActions["edit"];
   fork: ChatActions["fork"];
   rerun: ChatActions["rerun"];
+  retryResponse: ChatActions["retryResponse"];
   resetForNewChat: ChatActions["resetForNewChat"];
   stop: ChatActions["stop"];
   submit: ChatActions["submit"];
@@ -101,10 +102,12 @@ export type RunRegistryTestControls = RunRetirementControls &
   Pick<ChatRunRegistryCommands, "settleThreadRun" | "tryStartThreadRun">;
 
 export type RuntimeSnapshot = {
+  canRetryResponse: boolean;
   canStop: boolean;
   error: Error | null;
   isBusy: boolean;
   isLoading: boolean;
+  interruptedResponse: ChatActions["interruptedResponse"];
   messages: Message[];
 };
 
@@ -521,6 +524,7 @@ export function ChatActionsProbe({
       edit: chatActions.edit,
       fork: chatActions.fork,
       rerun: chatActions.rerun,
+      retryResponse: chatActions.retryResponse,
       resetForNewChat: chatActions.resetForNewChat,
       stop: chatActions.stop,
       submit: chatActions.submit,
@@ -529,6 +533,7 @@ export function ChatActionsProbe({
     chatActions.edit,
     chatActions.fork,
     chatActions.rerun,
+    chatActions.retryResponse,
     chatActions.resetForNewChat,
     chatActions.stop,
     chatActions.submit,
@@ -537,17 +542,21 @@ export function ChatActionsProbe({
 
   useEffect(() => {
     onSnapshot({
+      canRetryResponse: chatActions.canRetryResponse,
       canStop: chatActions.canStop,
       error: chatActions.error,
       isBusy: chatActions.isBusy,
       isLoading: chatActions.isLoading,
+      interruptedResponse: chatActions.interruptedResponse,
       messages: chatActions.messages,
     });
   }, [
+    chatActions.canRetryResponse,
     chatActions.canStop,
     chatActions.error,
     chatActions.isBusy,
     chatActions.isLoading,
+    chatActions.interruptedResponse,
     chatActions.messages,
     onSnapshot,
   ]);

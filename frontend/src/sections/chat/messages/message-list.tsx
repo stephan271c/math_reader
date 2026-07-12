@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
@@ -59,9 +59,12 @@ interface MessageListProps {
   footer: ReactNode;
   hideToolCalls: boolean;
   isLoading: boolean;
+  interruptedResponse?: Readonly<{
+    humanMessageId: string;
+    provisionalAssistantMessageId: string;
+  }> | null;
   latestAssistantMessageId?: string;
   latestHumanMessageId?: string;
-  retryableHumanMessageId?: string;
   messages: Message[];
   projectDocuments: DocumentRead[];
   showLoadingAssistantMessage: boolean;
@@ -70,93 +73,11 @@ interface MessageListProps {
   hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
   onRegenerate: () => void;
   onFork: (assistantMessageId: string) => void;
-  onRetryHuman?: (messageId: string, content: string) => void;
+  onRetryHuman?: (messageId: string) => void;
   onSubmitEdit: (messageId: string, content: string) => void;
 }
-
-interface HumanMessageRowProps {
-  canEdit: boolean;
-  isLoading: boolean;
-  message: Extract<Message, { role: "user" }>;
-  messageId: string;
-  onSubmitEdit: (messageId: string, content: string) => void;
-  onRetryHuman?: (messageId: string, content: string) => void;
-  projectDocuments: DocumentRead[];
-  canRetry: boolean;
-}
-
-const HumanMessageRow = memo(function HumanMessageRow({
-  canEdit,
-  canRetry,
-  isLoading,
-  message,
-  messageId,
-  onSubmitEdit,
-  onRetryHuman,
-  projectDocuments,
-}: HumanMessageRowProps) {
-  return (
-    <HumanMessage
-      messageId={messageId}
-      message={message}
-      isLoading={isLoading}
-      canEdit={canEdit}
-      canRetry={canRetry}
-      projectDocuments={projectDocuments}
-      onSubmitEdit={canEdit ? onSubmitEdit : undefined}
-      onRetry={canRetry ? onRetryHuman : undefined}
-    />
-  );
-});
-
-interface AssistantMessageRowProps {
-  canFork: boolean;
-  canRegenerate: boolean;
-  hideToolCalls: boolean;
-  hydrateCitationTarget: (target: CitationTarget) => Promise<CitationTarget>;
-  isLoading: boolean;
-  message: Extract<Message, { role: "assistant" }>;
-  messageId: string;
-  onFork: (assistantMessageId: string) => void;
-  onRegenerate: () => void;
-  showReasoning: boolean;
-  statementCitationTargetsByDocument: Record<string, CitationTarget[]>;
-}
-
-const AssistantMessageRow = memo(function AssistantMessageRow({
-  canFork,
-  canRegenerate,
-  hideToolCalls,
-  hydrateCitationTarget,
-  isLoading,
-  message,
-  messageId,
-  onFork,
-  onRegenerate,
-  showReasoning,
-  statementCitationTargetsByDocument,
-}: AssistantMessageRowProps) {
-  return (
-    <AssistantMessage
-      message={message}
-      isLoading={isLoading}
-      canRegenerate={canRegenerate}
-      canFork={canFork}
-      handleFork={canFork ? () => onFork(messageId) : undefined}
-      handleRegenerate={canRegenerate ? onRegenerate : undefined}
-      hideToolCalls={hideToolCalls}
-      showReasoning={showReasoning}
-      statementCitationTargetsByDocument={statementCitationTargetsByDocument}
-      hydrateCitationTarget={hydrateCitationTarget}
-    />
-  );
-});
 
 export function MessageList(props: MessageListProps) {
-  const hasNoAIOrToolMessages = !props.messages.find(
-    (message: Message) => message.role === "assistant",
-  );
-
   return (
     <StickToBottom className="relative min-w-0 flex-1 overflow-hidden">
       <StickyToBottomContent
@@ -171,35 +92,45 @@ export function MessageList(props: MessageListProps) {
               switch (message.role) {
                 case "user": {
                   const messageId = requireRenderableMessageId(message);
+                  const canEdit = messageId === props.latestHumanMessageId;
+                  const canRetry = canEdit && Boolean(props.onRetryHuman);
                   return (
-                    <HumanMessageRow
+                    <HumanMessage
                       key={messageId}
                       messageId={messageId}
                       message={message}
                       isLoading={props.isLoading}
-                      canEdit={messageId === props.latestHumanMessageId}
-                      canRetry={messageId === props.retryableHumanMessageId}
+                      canEdit={canEdit}
+                      canRetry={canRetry}
                       projectDocuments={props.projectDocuments}
-                      onSubmitEdit={props.onSubmitEdit}
-                      onRetryHuman={props.onRetryHuman}
+                      onSubmitEdit={canEdit ? props.onSubmitEdit : undefined}
+                      onRetry={canRetry ? props.onRetryHuman : undefined}
                     />
                   );
                 }
 
                 case "assistant": {
                   const messageId = requireRenderableMessageId(message);
+                  const isInterrupted =
+                    messageId ===
+                    props.interruptedResponse?.provisionalAssistantMessageId;
+                  const canFork = !props.isLoading && !isInterrupted;
+                  const canRegenerate =
+                    messageId === props.latestAssistantMessageId &&
+                    !isInterrupted;
                   return (
-                    <AssistantMessageRow
+                    <AssistantMessage
                       key={messageId}
-                      messageId={messageId}
                       message={message}
                       isLoading={props.isLoading}
-                      canFork={!props.isLoading}
-                      canRegenerate={
-                        messageId === props.latestAssistantMessageId
+                      canFork={canFork}
+                      canRegenerate={canRegenerate}
+                      handleFork={
+                        canFork ? () => props.onFork(messageId) : undefined
                       }
-                      onRegenerate={props.onRegenerate}
-                      onFork={props.onFork}
+                      handleRegenerate={
+                        canRegenerate ? props.onRegenerate : undefined
+                      }
                       hideToolCalls={props.hideToolCalls}
                       showReasoning={props.showReasoning}
                       statementCitationTargetsByDocument={
@@ -214,7 +145,25 @@ export function MessageList(props: MessageListProps) {
                   return null;
               }
             })}
-            {hasNoAIOrToolMessages && null}
+            {props.interruptedResponse ? (
+              <p className="text-sm text-amber-800" role="status">
+                Response interrupted{" "}
+                {props.onRetryHuman ? (
+                  <Button
+                    className="h-auto p-0 text-amber-900 underline"
+                    onClick={() =>
+                      props.onRetryHuman?.(
+                        props.interruptedResponse!.humanMessageId,
+                      )
+                    }
+                    type="button"
+                    variant="link"
+                  >
+                    Retry
+                  </Button>
+                ) : null}
+              </p>
+            ) : null}
             {props.showLoadingAssistantMessage && <AssistantMessageLoading />}
           </>
         }

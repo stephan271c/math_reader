@@ -20,6 +20,7 @@ import {
   createProjectChatThreadForApi,
   editChatMessage,
   forkChatThreadAtMessageForApi,
+  listChatThreadMessagesForApi,
   rerunChatMessage,
   streamChatRun,
 } from "@/lib/chat-api";
@@ -103,6 +104,11 @@ export function useCreateWorkspaceChatActionController({
               scope.threadId,
               assistantMessageId,
             ),
+          listMessages: (scope, signal) =>
+            listChatThreadMessagesForApi(scope.apiUrl, scope.threadId, {
+              cache: "no-store",
+              signal,
+            }),
           rerunMessage: (scope, messageId, context, signal) =>
             rerunChatMessage(
               scope.apiUrl,
@@ -129,10 +135,16 @@ export function useCreateWorkspaceChatActionController({
             );
             upsertProjectThread(queryClient, scope, thread);
           },
+          cancelThreadMessages: (scope) => {
+            void queryClient.cancelQueries({
+              exact: true,
+              queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+            });
+          },
           getThreadMessages: (scope) =>
             queryClient.getQueryData<Message[]>(
               queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-            ) ?? [],
+            ),
           invalidateAnchors: (apiUrl, documentId) => {
             void queryClient
               .invalidateQueries({
@@ -143,11 +155,18 @@ export function useCreateWorkspaceChatActionController({
               });
           },
           invalidateThreadMessages: (scope) => {
-            void queryClient.invalidateQueries({
-              exact: true,
-              queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
-              refetchType: "none",
-            });
+            void queryClient
+              .invalidateQueries({
+                exact: true,
+                queryKey: queryKeys.threadMessages(
+                  scope.apiUrl,
+                  scope.threadId,
+                ),
+                refetchType: "none",
+              })
+              .catch((error) => {
+                logApiError("Failed to invalidate chat messages", error);
+              });
           },
           patchThreadMessages: (scope, update) => {
             patchThreadMessages(
@@ -174,7 +193,6 @@ export function useCreateWorkspaceChatActionController({
         captureWorkspaceHandoff: () =>
           captureWorkspaceHandoffRef.current?.() ?? null,
         logError: logApiError,
-        queryClient,
         registry,
         requestThreadNavigation,
       },
