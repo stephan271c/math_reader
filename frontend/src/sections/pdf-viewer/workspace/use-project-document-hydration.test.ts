@@ -16,6 +16,7 @@ import {
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
+import type { PdfWorkspaceHydrationFailure } from "./pdf-workspace-hydration-coordinator";
 import {
   derivePdfWorkspaceHydrationDesiredState,
   type PdfWorkspaceHydrationController,
@@ -29,6 +30,7 @@ function HydrationHarness({
   onController = () => undefined,
   onMarkHydrated,
   onOpenDocument,
+  onReportFailure = () => undefined,
   persistedWorkspace,
   projectDocuments,
   reconcileOpenDocuments = false,
@@ -44,6 +46,7 @@ function HydrationHarness({
     document: DocumentRead,
     options?: OpenDocumentOptions,
   ) => Promise<void>;
+  onReportFailure?: (failure: PdfWorkspaceHydrationFailure) => void;
   persistedWorkspace: {
     activeDocumentId: string | null;
     openDocumentIds: string[];
@@ -131,7 +134,7 @@ function HydrationHarness({
       }
       forceRender((value) => value + 1);
     },
-    reportFailure: () => undefined,
+    reportFailure: onReportFailure,
     viewerIdentity,
   });
   useEffect(() => {
@@ -313,12 +316,51 @@ test("hydration facade exposes a stable current-target retry command", async () 
   );
 
   view.unmount();
-  assert.equal(
-    failedController.retryFailedTarget(
-      failedController.status.status === "failed"
-        ? failedController.status.targetKey
-        : "",
-    ),
-    false,
+});
+
+test("a failed hydration retry command becomes inert on unmount", async () => {
+  const controllers: PdfWorkspaceHydrationController[] = [];
+  const failures: PdfWorkspaceHydrationFailure[] = [];
+  let openAttempts = 0;
+  const view = render(
+    createElement(HydrationHarness, {
+      hasDocumentIdsQuery: false,
+      onController: (controller) => controllers.push(controller),
+      onMarkHydrated: () => undefined,
+      onOpenDocument: async () => {
+        openAttempts += 1;
+        throw new Error("open failed");
+      },
+      onReportFailure: (failure) => failures.push(failure),
+      persistedWorkspace: {
+        activeDocumentId: "doc-a",
+        openDocumentIds: ["doc-a"],
+        pageByDocumentId: {},
+        updatedAt: "",
+      },
+      projectDocuments: [documentFixture("doc-a")],
+      viewerState: {
+        activeDocumentId: null,
+        documents: {},
+        openDocumentIds: [],
+      },
+    }),
   );
+
+  await waitFor(() => {
+    assert.equal(controllers.at(-1)?.status.status, "failed");
+  });
+  const failedController = controllers.at(-1);
+  assert.ok(failedController);
+  assert.equal(failedController.status.status, "failed");
+  const targetKey = failedController.status.targetKey;
+  const controllerCount = controllers.length;
+
+  view.unmount();
+  assert.equal(failedController.retryFailedTarget(targetKey), false);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.equal(openAttempts, 1);
+  assert.equal(failures.length, 1);
+  assert.equal(controllers.length, controllerCount);
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
@@ -21,6 +21,7 @@ import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facad
 import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
 import type {
   PdfWorkspaceHydrationFailure,
+  PdfWorkspaceHydrationStatus,
   PdfWorkspaceHydrationViewerSnapshot,
 } from "./pdf-workspace-hydration-coordinator";
 import {
@@ -101,6 +102,36 @@ function rejectedBackendDocumentIdsForError(
   }
 
   return new Set();
+}
+
+function usePdfWorkspaceHydrationFailurePresentation(
+  status: PdfWorkspaceHydrationStatus,
+  retryFailedTarget: (expectedTargetKey: string) => boolean,
+): void {
+  useEffect(() => {
+    if (status.status !== "failed") return;
+
+    const toastId = toast.error("Failed to load PDF workspace", {
+      action: {
+        label: "Retry",
+        onClick: () => {
+          if (retryFailedTarget(status.targetKey)) {
+            toast.dismiss(toastId);
+          }
+        },
+      },
+      description:
+        status.error instanceof Error
+          ? status.error.message
+          : "The PDF viewer could not restore this workspace.",
+      dismissible: false,
+      duration: Infinity,
+    });
+
+    return () => {
+      toast.dismiss(toastId);
+    };
+  }, [retryFailedTarget, status]);
 }
 
 export function usePdfWorkspaceSync({
@@ -300,45 +331,10 @@ export function usePdfWorkspaceSync({
     viewerIdentity,
   });
   const { retryFailedTarget, status: hydrationStatus } = hydration;
-  const presentedHydrationFailureRef = useRef<{
-    error: unknown;
-    targetKey: string;
-  } | null>(null);
-  useEffect(() => {
-    if (hydrationStatus.status !== "failed") {
-      presentedHydrationFailureRef.current = null;
-      return;
-    }
-
-    const failedStatus = hydrationStatus;
-    const presentedFailure = presentedHydrationFailureRef.current;
-    if (
-      presentedFailure?.targetKey === failedStatus.targetKey &&
-      presentedFailure.error === failedStatus.error
-    ) {
-      return;
-    }
-    presentedHydrationFailureRef.current = {
-      error: failedStatus.error,
-      targetKey: failedStatus.targetKey,
-    };
-
-    toast.error("Failed to load PDF workspace", {
-      action: {
-        label: "Retry",
-        onClick: () => {
-          if (retryFailedTarget(failedStatus.targetKey)) {
-            presentedHydrationFailureRef.current = null;
-          }
-        },
-      },
-      description:
-        failedStatus.error instanceof Error
-          ? failedStatus.error.message
-          : "The PDF viewer could not restore this workspace.",
-      id: `pdf-workspace-hydration:${failedStatus.targetKey}`,
-    });
-  }, [hydrationStatus, retryFailedTarget]);
+  usePdfWorkspaceHydrationFailurePresentation(
+    hydrationStatus,
+    retryFailedTarget,
+  );
   const isWorkspaceHydrated = Boolean(
     hydrationDesiredState.kind === "target" &&
     hydrationStatus.status === "hydrated" &&

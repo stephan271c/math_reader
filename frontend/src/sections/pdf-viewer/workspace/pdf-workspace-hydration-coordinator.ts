@@ -109,7 +109,6 @@ function ineffectiveOperationError(operation: HydrationOperation): Error {
 
 export class PdfWorkspaceHydrationCoordinator {
   private desiredState: PdfWorkspaceHydrationDesiredState | null = null;
-  private readonly failedTargets = new Map<string, unknown>();
   private readonly listeners = new Set<() => void>();
   private snapshot = IDLE_PDF_WORKSPACE_HYDRATION_STATUS;
   private draining = false;
@@ -150,15 +149,6 @@ export class PdfWorkspaceHydrationCoordinator {
 
     const admittedTarget = { ...desiredState };
     this.desiredState = admittedTarget;
-    if (this.failedTargets.has(desiredState.targetKey)) {
-      const failedError = this.failedTargets.get(desiredState.targetKey);
-      this.publish({
-        status: "failed",
-        targetKey: desiredState.targetKey,
-        error: failedError,
-      });
-      return;
-    }
     this.publish({ status: "reconciling", targetKey: desiredState.targetKey });
     this.startDrain();
   };
@@ -168,7 +158,8 @@ export class PdfWorkspaceHydrationCoordinator {
       this.disposed ||
       this.desiredState?.kind !== "target" ||
       this.desiredState.targetKey !== expectedTargetKey ||
-      !this.failedTargets.delete(expectedTargetKey)
+      this.snapshot.status !== "failed" ||
+      this.snapshot.targetKey !== expectedTargetKey
     ) {
       return false;
     }
@@ -352,7 +343,6 @@ export class PdfWorkspaceHydrationCoordinator {
     error: unknown,
   ): void {
     if (!this.isCurrent(target)) return;
-    this.failedTargets.set(target.targetKey, error);
     this.publish({ status: "failed", targetKey: target.targetKey, error });
     this.ports.reportFailure({
       type: operationFailureType(operation),
@@ -373,7 +363,12 @@ export class PdfWorkspaceHydrationCoordinator {
     while (!this.disposed) {
       const target = this.desiredState;
       if (target?.kind !== "target") return;
-      if (this.failedTargets.has(target.targetKey)) return;
+      if (
+        this.snapshot.status === "failed" &&
+        this.snapshot.targetKey === target.targetKey
+      ) {
+        return;
+      }
 
       const before = this.ports.getViewerSnapshot();
       if (this.targetIsSatisfied(target, before)) {

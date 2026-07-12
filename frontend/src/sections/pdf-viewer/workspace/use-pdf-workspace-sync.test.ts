@@ -2,11 +2,11 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement, useRef, useState } from "react";
+import { createElement, Fragment, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { toast, type ToastT } from "sonner";
+import { toast, Toaster, type ToastT } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
@@ -363,6 +363,57 @@ test("thread detail workspace hydrates stale viewer state without close/open chu
   assert.deepEqual(requests, []);
 });
 
+test("hydration recovery remains visible beyond the default toast timeout", async (t) => {
+  const failureMessage = "persistent hydration failure";
+  t.mock.method(console, "error", () => undefined);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const view = render(
+    createElement(
+      Fragment,
+      null,
+      createElement(Toaster),
+      createElement(
+        SearchParamsContext.Provider,
+        { value: new URLSearchParams() },
+        createElement(
+          QueryClientProvider,
+          { client: createQueryClient() },
+          createElement(SyncHarness, {
+            currentPageByDocument: {},
+            initialViewerState: {
+              activeDocumentId: null,
+              documents: {},
+              openDocumentIds: [],
+            },
+            onCloseDocument: () => undefined,
+            onOpenDocument: async () => {
+              throw new Error(failureMessage);
+            },
+          }),
+        ),
+      ),
+    ),
+  );
+
+  for (let index = 0; index < 50; index += 1) {
+    if (document.body.textContent?.includes(failureMessage)) break;
+    await act(async () => {
+      t.mock.timers.tick(0);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+  }
+  assert.match(document.body.textContent ?? "", /persistent hydration failure/);
+
+  await act(async () => {
+    t.mock.timers.tick(4_001);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+  assert.match(document.body.textContent ?? "", /persistent hydration failure/);
+
+  view.unmount();
+});
+
 test("hydration failure toast retries the current target once while persistence stays gated", async (t) => {
   const originalFetch = globalThis.fetch;
   const queryClient = createQueryClient();
@@ -452,10 +503,18 @@ test("hydration failure toast retries the current target once while persistence 
 
   const failureToast = hydrationFailureToast();
   assert.ok(failureToast);
+  assert.equal(failureToast.dismissible, false);
+  assert.equal(failureToast.duration, Infinity);
+  assert.notEqual(failureToast.id, undefined);
   const action = failureToast.action;
   assert.ok(action && typeof action === "object" && "onClick" in action);
   failClose = false;
   action.onClick(undefined as never);
+  action.onClick(undefined as never);
+  assert.equal(
+    toast.getToasts().some((entry) => entry.id === failureToast.id),
+    false,
+  );
   await waitFor(() => assert.equal(closeAttempts, 2));
   await new Promise((resolve) => setTimeout(resolve, 600));
   assert.deepEqual(requests, []);
@@ -473,6 +532,7 @@ test("failed retry with the same error publishes one new toast without retrying 
   const queryClient = createQueryClient();
   const repeatedFailure = new Error("repeated open failure");
   const retryActions: Array<(event: never) => void> = [];
+  const toastOptions: Array<Parameters<typeof toast.error>[1]> = [];
   let openAttempts = 0;
   const toastError = t.mock.method(
     toast,
@@ -481,6 +541,7 @@ test("failed retry with the same error publishes one new toast without retrying 
       _message: Parameters<typeof toast.error>[0],
       options: Parameters<typeof toast.error>[1],
     ) => {
+      toastOptions.push(options);
       const action = options?.action;
       if (action && typeof action === "object" && "onClick" in action) {
         retryActions.push(action.onClick);
@@ -526,11 +587,208 @@ test("failed retry with the same error publishes one new toast without retrying 
     assert.equal(toastError.mock.callCount(), 2);
     assert.equal(retryActions.length, 2);
   });
+  assert.equal(toastOptions[0]?.dismissible, false);
+  assert.equal(toastOptions[0]?.duration, Infinity);
 
   view.rerender(renderHarness());
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(openAttempts, 2);
   assert.equal(toastError.mock.callCount(), 2);
+});
+
+test("an immediate retry failure survives Sonner's deferred toast removals", async (t) => {
+  const initialFailure = "initial hydration failure";
+  const replacementFailure = "replacement hydration failure";
+  let openAttempts = 0;
+  t.mock.method(console, "error", () => undefined);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const view = render(
+    createElement(
+      Fragment,
+      null,
+      createElement(Toaster),
+      createElement(
+        SearchParamsContext.Provider,
+        { value: new URLSearchParams() },
+        createElement(
+          QueryClientProvider,
+          { client: createQueryClient() },
+          createElement(SyncHarness, {
+            currentPageByDocument: {},
+            initialViewerState: {
+              activeDocumentId: null,
+              documents: {},
+              openDocumentIds: [],
+            },
+            onCloseDocument: () => undefined,
+            onOpenDocument: async () => {
+              openAttempts += 1;
+              throw new Error(
+                openAttempts === 1 ? initialFailure : replacementFailure,
+              );
+            },
+          }),
+        ),
+      ),
+    ),
+  );
+
+  for (let index = 0; index < 50; index += 1) {
+    if (document.body.textContent?.includes(initialFailure)) break;
+    await act(async () => {
+      t.mock.timers.tick(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+  }
+  assert.equal(openAttempts, 1);
+  assert.match(document.body.textContent ?? "", /initial hydration failure/);
+  const initialToast = toast
+    .getToasts()
+    .find(
+      (entry) => "description" in entry && entry.description === initialFailure,
+    );
+  assert.ok(initialToast);
+
+  const initialRetry = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "Retry",
+  );
+  assert.ok(initialRetry);
+  await act(async () => {
+    initialRetry.click();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+
+  for (let index = 0; index < 50; index += 1) {
+    if (
+      toast
+        .getToasts()
+        .some(
+          (entry) =>
+            "description" in entry && entry.description === replacementFailure,
+        )
+    ) {
+      break;
+    }
+    await act(async () => {
+      t.mock.timers.tick(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+  }
+  assert.equal(openAttempts, 2);
+  const replacementToast = toast
+    .getToasts()
+    .find(
+      (entry) =>
+        "description" in entry && entry.description === replacementFailure,
+    );
+  assert.ok(replacementToast);
+  assert.notEqual(replacementToast.id, initialToast.id);
+
+  await act(async () => {
+    t.mock.timers.tick(1_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1_000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+
+  assert.match(
+    document.body.textContent ?? "",
+    /replacement hydration failure/,
+  );
+  assert.equal(
+    [...document.querySelectorAll("button")].filter(
+      (button) => button.textContent === "Retry",
+    ).length,
+    1,
+  );
+
+  view.unmount();
+});
+
+test("hydration recovery toast follows the current target and captured retry is inert after unmount", async (t) => {
+  const queryClient = createQueryClient();
+  const openAttempts: string[] = [];
+  t.mock.method(console, "error", () => undefined);
+
+  const renderHarness = (selectedDocumentIds: string[]) =>
+    createElement(
+      SearchParamsContext.Provider,
+      { value: new URLSearchParams() },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SyncHarness, {
+          currentPageByDocument: {},
+          hasDocumentIdsQuery: true,
+          hydrationScopeKey: `${API_URL}:${PROJECT_ID}:`,
+          initialViewerState: {
+            activeDocumentId: null,
+            documents: {},
+            openDocumentIds: [],
+          },
+          onCloseDocument: () => undefined,
+          onOpenDocument: async (documentId) => {
+            openAttempts.push(documentId);
+            throw new Error(`${documentId} failed`);
+          },
+          projectDocuments: [
+            documentFixture("doc-a"),
+            documentFixture("doc-b"),
+          ],
+          selectedDocumentIds,
+          threadId: null,
+          threadWorkspace: null,
+        }),
+      ),
+    );
+  const failedToast = (description: string) =>
+    toast
+      .getToasts()
+      .filter((entry): entry is ToastT => "description" in entry)
+      .findLast((entry) => entry.description === description);
+
+  const view = render(renderHarness(["doc-a"]));
+  await waitFor(() => {
+    assert.deepEqual(openAttempts, ["doc-a"]);
+    assert.ok(failedToast("doc-a failed"));
+  });
+  const failedTargetAToast = failedToast("doc-a failed");
+  assert.ok(failedTargetAToast);
+
+  view.rerender(renderHarness(["doc-b"]));
+  await waitFor(() => {
+    assert.deepEqual(openAttempts, ["doc-a", "doc-b"]);
+    assert.ok(failedToast("doc-b failed"));
+  });
+  const failedTargetBToast = failedToast("doc-b failed");
+  assert.ok(failedTargetBToast);
+  assert.notEqual(failedTargetBToast.id, failedTargetAToast.id);
+  assert.equal(
+    toast.getToasts().some((entry) => entry.id === failedTargetAToast.id),
+    false,
+  );
+
+  const capturedRetry = failedTargetBToast.action;
+  assert.ok(
+    capturedRetry &&
+      typeof capturedRetry === "object" &&
+      "onClick" in capturedRetry,
+  );
+  const attemptCount = openAttempts.length;
+  view.unmount();
+  assert.equal(
+    toast.getToasts().some((entry) => entry.id === failedTargetBToast.id),
+    false,
+  );
+
+  capturedRetry.onClick(undefined as never);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(openAttempts.length, attemptCount);
+  assert.equal(
+    toast.getToasts().some((entry) => entry.id === failedTargetBToast.id),
+    false,
+  );
 });
 
 test("selected document route sync stays gated until retry reaches hydrated", async (t) => {
