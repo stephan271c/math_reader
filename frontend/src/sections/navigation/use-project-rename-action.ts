@@ -1,22 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
-import { useProjectActionRequestToken } from "@/sections/navigation/use-project-action-request-token";
 import { projectRenameSubmission } from "@/sections/navigation/project-rename-policy";
 
 type ProjectActionTarget = Pick<ProjectRead, "id" | "name">;
 
+type ProjectRenameDraft = {
+  name: string;
+  projectId: string;
+  scope: object;
+};
+
 interface UseProjectRenameActionOptions {
   apiUrl: string;
-  projectActions: Pick<
-    ProjectActions,
-    "isRenamingProject" | "renameProject"
-  >;
+  projectActions: Pick<ProjectActions, "isRenamingProject" | "renameProject">;
   projects: readonly ProjectActionTarget[];
   resetKey?: string | null;
 }
@@ -27,81 +30,67 @@ export function useProjectRenameAction({
   projects,
   resetKey = null,
 }: UseProjectRenameActionOptions) {
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(
-    null,
-  );
-  const [renameName, setRenameName] = useState("");
-  const {
-    begin: beginRenameRequest,
-    clear: clearRenameRequest,
-    hasCurrent: hasRenameRequest,
-    isCurrent: isCurrentRenameRequest,
-    pending: renameRequestPending,
-  } = useProjectActionRequestToken();
+  const scope = useMemo(() => ({ apiUrl, resetKey }), [apiUrl, resetKey]);
+  const [draft, setDraft] = useState<ProjectRenameDraft | null>(null);
+  const draftInScope = draft?.scope === scope ? draft : null;
+  const draftProjectExists =
+    !!draftInScope &&
+    projects.some((project) => project.id === draftInScope.projectId);
+  const visibleDraft =
+    draftInScope &&
+    (draftProjectExists ||
+      projectActions.isRenamingProject(draftInScope.projectId))
+      ? draftInScope
+      : null;
+  const latestDraftRef = useLatestRef(draft);
+  const latestScopeRef = useLatestRef(scope);
 
   const cancelRename = useCallback(() => {
-    clearRenameRequest();
-    setRenamingProjectId(null);
-    setRenameName("");
-  }, [clearRenameRequest]);
-
-  useEffect(() => {
-    cancelRename();
-  }, [apiUrl, cancelRename, resetKey]);
-
-  useEffect(() => {
-    const projectIds = new Set(projects.map((project) => project.id));
-    if (
-      renamingProjectId &&
-      !renameRequestPending &&
-      !projectIds.has(renamingProjectId)
-    ) {
-      setRenamingProjectId(null);
-      setRenameName("");
-    }
-  }, [projects, renameRequestPending, renamingProjectId]);
+    setDraft((current) => (current?.scope === scope ? null : current));
+  }, [scope]);
 
   const startRename = useCallback(
     (project: ProjectActionTarget) => {
-      clearRenameRequest();
-      setRenamingProjectId(project.id);
-      setRenameName(project.name);
+      setDraft({
+        name: project.name,
+        projectId: project.id,
+        scope,
+      });
     },
-    [clearRenameRequest],
+    [scope],
   );
 
   const submitRename = useCallback(
     (project: ProjectActionTarget) => {
       if (
-        renamingProjectId !== project.id ||
-        projectActions.isRenamingProject ||
-        hasRenameRequest()
+        visibleDraft?.projectId !== project.id ||
+        projectActions.isRenamingProject(project.id)
       ) {
         return;
       }
 
-      const submission = projectRenameSubmission(renameName, project.name);
+      const submission = projectRenameSubmission(
+        visibleDraft.name,
+        project.name,
+      );
       if (submission.kind === "cancel") {
         cancelRename();
         return;
       }
 
-      const action = beginRenameRequest({ apiUrl, projectId: project.id });
+      const submittedDraft = visibleDraft;
       void projectActions
         .renameProject(project.id, submission.name)
         .then(() => {
-          if (!isCurrentRenameRequest(action)) {
-            return;
-          }
-          clearRenameRequest();
-          setRenamingProjectId(null);
-          setRenameName("");
+          setDraft((current) => (current === submittedDraft ? null : current));
         })
         .catch((error) => {
-          if (!isCurrentRenameRequest(action)) {
+          if (
+            latestScopeRef.current !== submittedDraft.scope ||
+            latestDraftRef.current !== submittedDraft
+          ) {
             return;
           }
-          clearRenameRequest();
           logApiError("Failed to rename project", error);
           const message =
             error instanceof Error ? error.message : "Project rename failed.";
@@ -111,38 +100,44 @@ export function useProjectRenameAction({
         });
     },
     [
-      apiUrl,
-      beginRenameRequest,
       cancelRename,
-      clearRenameRequest,
-      hasRenameRequest,
-      isCurrentRenameRequest,
+      latestDraftRef,
+      latestScopeRef,
       projectActions,
-      renameName,
-      renamingProjectId,
+      visibleDraft,
     ],
   );
 
-  const renamePending =
-    projectActions.isRenamingProject || renameRequestPending;
+  const isRenamePending = useCallback(
+    (projectId: string) => projectActions.isRenamingProject(projectId),
+    [projectActions],
+  );
+  const renamePending = visibleDraft
+    ? isRenamePending(visibleDraft.projectId)
+    : false;
 
   return useMemo(
     () => ({
       cancelRename,
-      renameName,
+      isRenamePending,
+      renameName: visibleDraft?.name ?? "",
       renamePending,
-      renamingProjectId,
-      setRenameName,
+      renamingProjectId: visibleDraft?.projectId ?? null,
+      setRenameName: (name: string) =>
+        setDraft((current) =>
+          current?.scope === scope ? { ...current, name } : current,
+        ),
       startRename,
       submitRename,
     }),
     [
       cancelRename,
-      renameName,
+      isRenamePending,
       renamePending,
-      renamingProjectId,
+      scope,
       startRename,
       submitRename,
+      visibleDraft,
     ],
   );
 }

@@ -1,31 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import type { ProjectActions } from "@/hooks/use-project-actions";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
 import type { ProjectNavigationProject } from "@/sections/navigation/project-management-controls";
-import { useProjectActionRequestToken } from "@/sections/navigation/use-project-action-request-token";
 
 type ProjectActionTarget = Pick<ProjectRead, "id" | "name">;
+
+type ProjectDeleteDraft = ProjectNavigationProject & {
+  scope: object;
+};
 
 interface UseProjectDeleteDialogOptions {
   apiUrl: string;
   onDeleteSuccess?: (project: ProjectNavigationProject) => void;
-  projectActions: Pick<
-    ProjectActions,
-    "deleteProject" | "isDeletingProject"
-  >;
+  projectActions: Pick<ProjectActions, "deleteProject" | "isDeletingProject">;
   projects: readonly ProjectActionTarget[];
   resetKey?: string | null;
-}
-
-function projectIdentity(
-  project: ProjectActionTarget,
-): ProjectNavigationProject {
-  return { id: project.id, name: project.name };
 }
 
 export function useProjectDeleteDialog({
@@ -35,69 +30,66 @@ export function useProjectDeleteDialog({
   projects,
   resetKey = null,
 }: UseProjectDeleteDialogOptions) {
-  const [pendingDeleteProject, setPendingDeleteProject] =
-    useState<ProjectNavigationProject | null>(null);
-  const {
-    begin: beginDeleteRequest,
-    clear: clearDeleteRequest,
-    hasCurrent: hasDeleteRequest,
-    isCurrent: isCurrentDeleteRequest,
-    pending: deleteRequestPending,
-  } = useProjectActionRequestToken();
+  const scope = useMemo(() => ({ apiUrl, resetKey }), [apiUrl, resetKey]);
+  const [draft, setDraft] = useState<ProjectDeleteDraft | null>(null);
+  const draftInScope = draft?.scope === scope ? draft : null;
+  const draftProjectExists =
+    !!draftInScope &&
+    projects.some((project) => project.id === draftInScope.id);
+  const pendingDeleteProject =
+    draftInScope &&
+    (draftProjectExists || projectActions.isDeletingProject(draftInScope.id))
+      ? draftInScope
+      : null;
+  const latestDraftRef = useLatestRef(draft);
+  const latestScopeRef = useLatestRef(scope);
 
   const closeDeleteDialog = useCallback(() => {
-    setPendingDeleteProject(null);
-    clearDeleteRequest();
-  }, [clearDeleteRequest]);
+    setDraft((current) => (current?.scope === scope ? null : current));
+  }, [scope]);
 
-  useEffect(() => {
-    closeDeleteDialog();
-  }, [apiUrl, closeDeleteDialog, resetKey]);
-
-  useEffect(() => {
-    const projectIds = new Set(projects.map((project) => project.id));
-    if (
-      pendingDeleteProject &&
-      !deleteRequestPending &&
-      !projectIds.has(pendingDeleteProject.id)
-    ) {
-      setPendingDeleteProject(null);
-    }
-  }, [deleteRequestPending, pendingDeleteProject, projects]);
-
-  const startDelete = useCallback((project: ProjectActionTarget) => {
-    setPendingDeleteProject(projectIdentity(project));
-  }, []);
+  const startDelete = useCallback(
+    (project: ProjectActionTarget) => {
+      setDraft({ id: project.id, name: project.name, scope });
+    },
+    [scope],
+  );
 
   const confirmDelete = useCallback(() => {
     if (
       !pendingDeleteProject ||
-      projectActions.isDeletingProject ||
-      hasDeleteRequest()
+      projectActions.isDeletingProject(pendingDeleteProject.id)
     ) {
       return;
     }
 
-    const project = pendingDeleteProject;
-    const action = beginDeleteRequest({ apiUrl, projectId: project.id });
+    const submittedDraft = pendingDeleteProject;
+    const project: ProjectNavigationProject = {
+      id: pendingDeleteProject.id,
+      name: pendingDeleteProject.name,
+    };
     void projectActions
       .deleteProject(project.id)
       .then(() => {
-        if (!isCurrentDeleteRequest(action)) {
+        if (
+          latestScopeRef.current !== submittedDraft.scope ||
+          latestDraftRef.current !== submittedDraft
+        ) {
           return;
         }
-        clearDeleteRequest();
-        setPendingDeleteProject(null);
+        setDraft((current) => (current === submittedDraft ? null : current));
         toast.success("Project deleted", {
           description: "The project and its project threads were removed.",
         });
         onDeleteSuccess?.(project);
       })
       .catch((error) => {
-        if (!isCurrentDeleteRequest(action)) {
+        if (
+          latestScopeRef.current !== submittedDraft.scope ||
+          latestDraftRef.current !== submittedDraft
+        ) {
           return;
         }
-        clearDeleteRequest();
         logApiError("Failed to delete project", error);
         const message =
           error instanceof Error ? error.message : "Project deletion failed.";
@@ -106,18 +98,16 @@ export function useProjectDeleteDialog({
         });
       });
   }, [
-    apiUrl,
-    beginDeleteRequest,
-    clearDeleteRequest,
-    hasDeleteRequest,
-    isCurrentDeleteRequest,
+    latestDraftRef,
+    latestScopeRef,
     onDeleteSuccess,
     pendingDeleteProject,
     projectActions,
   ]);
 
-  const deletePending =
-    projectActions.isDeletingProject || deleteRequestPending;
+  const deletePending = pendingDeleteProject
+    ? projectActions.isDeletingProject(pendingDeleteProject.id)
+    : false;
 
   const handleDeleteDialogOpenChange = useCallback(
     (open: boolean) => {

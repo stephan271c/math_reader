@@ -184,7 +184,7 @@ export function ProjectFolderSidebar() {
               expanded={expandedProjectIds.has(project.id)}
               newThreadDisabled={false}
               project={project}
-              renamePending={renameAction.renamePending}
+              renamePending={renameAction.isRenamePending(project.id)}
               renaming={renameAction.renamingProjectId === project.id}
               renameName={renameAction.renameName}
               visibleThreadCount={

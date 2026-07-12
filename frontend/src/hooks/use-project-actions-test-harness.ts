@@ -16,7 +16,10 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import type { ProjectRead } from "@/lib/backend-api";
 import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import {
+  WorkspaceScopeProvider,
+  useWorkspaceScope,
+} from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import {
   ChatRunRegistryProvider,
@@ -24,7 +27,12 @@ import {
   type ChatRunRegistryCommands,
 } from "@/sections/chat/run/active-chat-run";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { useProjectActions, type ProjectActions } from "./use-project-actions";
+import { useUploadTargetProject } from "@/sections/pdf-viewer/upload/use-upload-target-project";
+import {
+  ProjectActionsProvider,
+  useProjectActions,
+  type ProjectActions,
+} from "./use-project-actions";
 
 type NuqsAdapterProps = Omit<
   ComponentProps<typeof NuqsTestingAdapter>,
@@ -32,6 +40,8 @@ type NuqsAdapterProps = Omit<
 > & {
   children?: ReactNode;
 };
+
+type GetUploadProjectId = (file: File) => Promise<string | null>;
 
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
@@ -108,6 +118,37 @@ function ProjectActionsProbe({
   return null;
 }
 
+function SecondaryProjectActionsProbe({
+  onControls,
+}: {
+  onControls: (controls: ProjectActions) => void;
+}) {
+  const actions = useProjectActions();
+  useEffect(() => {
+    onControls(actions);
+  }, [actions, onControls]);
+  return null;
+}
+
+function UploadRuntimeProjectProbe({
+  onGetUploadProjectId,
+}: {
+  onGetUploadProjectId: (getUploadProjectId: GetUploadProjectId) => void;
+}) {
+  const { ensureProjectByName } = useProjectActions();
+  const { activeProjectId, apiUrl } = useWorkspaceScope();
+  const getUploadProjectId = useUploadTargetProject({
+    apiUrl,
+    ensureProjectByName,
+    projectId: activeProjectId,
+  });
+
+  useEffect(() => {
+    onGetUploadProjectId(getUploadProjectId);
+  }, [getUploadProjectId, onGetUploadProjectId]);
+  return null;
+}
+
 function searchParamsForProps({
   activeProjectId,
   apiUrl,
@@ -131,11 +172,21 @@ export function renderProjectActionsHarness(
     initialWorkspaceData(initialProps),
   );
   let controls: ProjectActions | null = null;
+  let secondaryControls: ProjectActions | null = null;
+  let getUploadProjectId: GetUploadProjectId | null = null;
   let runRegistry: ChatRunRegistryCommands | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
   const urlUpdates: UrlUpdateEvent[] = [];
   const observeControls = (nextControls: ProjectActions) => {
     controls = nextControls;
+  };
+  const observeSecondaryControls = (nextControls: ProjectActions) => {
+    secondaryControls = nextControls;
+  };
+  const observeGetUploadProjectId = (
+    nextGetUploadProjectId: GetUploadProjectId,
+  ) => {
+    getUploadProjectId = nextGetUploadProjectId;
   };
   const observeRunRegistry = (nextRegistry: ChatRunRegistryCommands) => {
     runRegistry = nextRegistry;
@@ -186,11 +237,21 @@ export function renderProjectActionsHarness(
               createElement(
                 WorkspaceNavigationProvider,
                 null,
-                createElement(ProjectActionsProbe, {
-                  onControls: observeControls,
-                  onRunRegistry: observeRunRegistry,
-                  onRouteState: observeRouteState,
-                }),
+                createElement(
+                  ProjectActionsProvider,
+                  null,
+                  createElement(ProjectActionsProbe, {
+                    onControls: observeControls,
+                    onRunRegistry: observeRunRegistry,
+                    onRouteState: observeRouteState,
+                  }),
+                  createElement(SecondaryProjectActionsProbe, {
+                    onControls: observeSecondaryControls,
+                  }),
+                  createElement(UploadRuntimeProjectProbe, {
+                    onGetUploadProjectId: observeGetUploadProjectId,
+                  }),
+                ),
               ),
             ),
           ),
@@ -213,6 +274,14 @@ export function renderProjectActionsHarness(
     get routeState() {
       assert.ok(latestRouteState);
       return latestRouteState;
+    },
+    get secondaryControls() {
+      assert.ok(secondaryControls);
+      return secondaryControls;
+    },
+    get getUploadProjectId() {
+      assert.ok(getUploadProjectId);
+      return getUploadProjectId;
     },
     get runRegistry() {
       assert.ok(runRegistry);

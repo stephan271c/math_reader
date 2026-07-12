@@ -32,7 +32,10 @@ import {
   PdfViewerHighlightContext,
   type PdfViewerHighlightContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { useProjectActions } from "@/hooks/use-project-actions";
+import {
+  ProjectActionsProvider,
+  useProjectActions,
+} from "@/hooks/use-project-actions";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
 import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import {
@@ -366,6 +369,7 @@ export const currentPdfContextValue: PdfCurrentContextValue = {
 export const pdfHighlightContextValue: PdfViewerHighlightContextValue = {
   clearDocumentHighlights: () => true,
   highlightBackendDocumentRegions: async () => true,
+  reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
 };
 
 export function defaultFetchResponse(request: Request): Response | null {
@@ -427,15 +431,15 @@ function ProjectProbe({
 }: {
   onControls: (controls: ProjectControls) => void;
 }) {
-  const projectActions = useProjectActions();
+  const { selectProject } = useProjectActions();
 
   useEffect(() => {
     onControls({
       setProjectId: (projectId) => {
-        void projectActions.selectProject(projectId);
+        void selectProject(projectId);
       },
     });
-  }, [onControls, projectActions.selectProject]);
+  }, [onControls, selectProject]);
 
   return null;
 }
@@ -648,7 +652,7 @@ export function ChatRuntimeTestHarness({
                 onChatThreadNavigation(nextThreadId, () => commit())
             : undefined,
         },
-        runtimeChildren,
+        createElement(ProjectActionsProvider, null, runtimeChildren),
       )
     : runtimeChildren;
 

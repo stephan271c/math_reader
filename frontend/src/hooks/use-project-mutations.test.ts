@@ -38,11 +38,11 @@ function createTestQueryClient(): QueryClient {
 
 const noopRetireRunsForProject = () => undefined;
 
-type ProjectMutationSnapshot = Pick<
-  ProjectMutations,
-  "isCreatingProject" | "isDeletingProject" | "isRenamingProject"
-> & {
+type ProjectMutationSnapshot = {
   apiUrl: string;
+  isCreatingProject: boolean;
+  isDeletingProject: boolean;
+  isRenamingProject: boolean;
 };
 
 function ProjectMutationsProbe({
@@ -63,6 +63,8 @@ function ProjectMutationsProbe({
     apiUrl,
     retireRunsForProject,
   });
+  const isDeletingProject = mutations.isDeletingProject(activeProjectId);
+  const isRenamingProject = mutations.isRenamingProject(activeProjectId);
 
   useEffect(() => {
     onControls(mutations);
@@ -72,14 +74,15 @@ function ProjectMutationsProbe({
     onSnapshot?.({
       apiUrl,
       isCreatingProject: mutations.isCreatingProject,
-      isDeletingProject: mutations.isDeletingProject,
-      isRenamingProject: mutations.isRenamingProject,
+      isDeletingProject,
+      isRenamingProject,
     });
   }, [
+    activeProjectId,
     apiUrl,
     mutations.isCreatingProject,
-    mutations.isDeletingProject,
-    mutations.isRenamingProject,
+    isDeletingProject,
+    isRenamingProject,
     onSnapshot,
   ]);
 
@@ -839,6 +842,151 @@ test("project delete fails before backend and cache cleanup when run retirement 
   }
 });
 
+test("project mutations deduplicate identical same-tick create commands", async () => {
+  const apiUrl = "http://api.test";
+  const createdProject = projectFixture("project-created", "Created Project");
+  const deferredProject = createDeferred<ProjectRead>();
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  let createCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    createCalls += 1;
+    return Response.json(await deferredProject.promise);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let firstRequest: Promise<ProjectRead> | undefined;
+    let secondRequest: Promise<ProjectRead> | undefined;
+    await act(async () => {
+      firstRequest = harness.controls.createProject("Created Project");
+      secondRequest = harness.controls.createProject("Created Project");
+    });
+    await waitFor(() => assert.equal(createCalls, 1));
+
+    await act(async () => {
+      deferredProject.resolve(createdProject);
+      assert.ok(firstRequest);
+      assert.ok(secondRequest);
+      assert.deepEqual(await firstRequest, createdProject);
+      assert.deepEqual(await secondRequest, createdProject);
+    });
+    assert.equal(createCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("project mutations admit same-tick renames with different names for one target", async () => {
+  const apiUrl = "http://api.test";
+  const firstRename = createDeferred<ProjectRead>();
+  const secondRename = createDeferred<ProjectRead>();
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  const submittedNames: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const body = (await request.json()) as { name: string };
+    submittedNames.push(body.name);
+    return Response.json(
+      await (body.name === "First Name"
+        ? firstRename.promise
+        : secondRename.promise),
+    );
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let firstRequest: Promise<ProjectRead> | undefined;
+    let secondRequest: Promise<ProjectRead> | undefined;
+    await act(async () => {
+      firstRequest = harness.controls.renameProject(
+        "project-1",
+        " First Name ",
+      );
+      secondRequest = harness.controls.renameProject(
+        "project-1",
+        "Second Name",
+      );
+    });
+    await waitFor(() =>
+      assert.deepEqual(submittedNames, ["First Name", "Second Name"]),
+    );
+
+    const firstProject = projectFixture("project-1", "First Name");
+    const secondProject = projectFixture("project-1", "Second Name");
+    await act(async () => {
+      firstRename.resolve(firstProject);
+      secondRename.resolve(secondProject);
+      assert.ok(firstRequest);
+      assert.ok(secondRequest);
+      assert.deepEqual(await firstRequest, firstProject);
+      assert.deepEqual(await secondRequest, secondProject);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("project rename pending state is target-specific", async () => {
+  const apiUrl = "http://api.test";
+  const firstRename = createDeferred<ProjectRead>();
+  const secondRename = createDeferred<ProjectRead>();
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    return Response.json(
+      await (request.url.endsWith("/project-1")
+        ? firstRename.promise
+        : secondRename.promise),
+    );
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let firstRequest: Promise<ProjectRead> | undefined;
+    let secondRequest: Promise<ProjectRead> | undefined;
+    await act(async () => {
+      firstRequest = harness.controls.renameProject("project-1", "First");
+      secondRequest = harness.controls.renameProject("project-2", "Second");
+    });
+    await waitFor(() => {
+      assert.equal(harness.controls.isRenamingProject("project-1"), true);
+      assert.equal(harness.controls.isRenamingProject("project-2"), true);
+      assert.equal(harness.controls.isRenamingProject("project-3"), false);
+    });
+
+    await act(async () => {
+      firstRename.resolve(projectFixture("project-1", "First"));
+      await firstRequest;
+    });
+    await waitFor(() => {
+      assert.equal(harness.controls.isRenamingProject("project-1"), false);
+      assert.equal(harness.controls.isRenamingProject("project-2"), true);
+    });
+
+    await act(async () => {
+      secondRename.resolve(projectFixture("project-2", "Second"));
+      await secondRequest;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
 const pendingScopeCases = [
   {
     name: "create",
@@ -952,6 +1100,58 @@ for (const pendingScopeCase of pendingScopeCases) {
     }
   });
 }
+
+test("stale create callback remains scoped to its captured API", async () => {
+  const apiUrlA = "http://api-a.test";
+  const apiUrlB = "http://api-b.test";
+  const createdProject = projectFixture("project-created", "Created Project");
+  const pendingMutation = createDeferred<ProjectRead>();
+  const harness = renderProjectMutationsHarness({
+    activeProjectId: "project-a",
+    apiUrl: apiUrlA,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), []);
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), []);
+  const originalFetch = globalThis.fetch;
+  const requestOrigins: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requestOrigins.push(new URL(request.url).origin);
+    return Response.json(await pendingMutation.promise);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    const staleApiAControls = harness.controls;
+    harness.rerenderMutations({
+      activeProjectId: "project-b",
+      apiUrl: apiUrlB,
+    });
+
+    let creation!: Promise<ProjectRead>;
+    act(() => {
+      creation = staleApiAControls.createProject("Created Project");
+    });
+    await waitFor(() => assert.deepEqual(requestOrigins, [apiUrlA]));
+    assert.equal(harness.controls.isCreatingProject, false);
+
+    await act(async () => {
+      pendingMutation.resolve(createdProject);
+      await creation;
+    });
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrlA)),
+      [createdProject],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrlB)),
+      [],
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
 
 test("refreshProjectDocuments invalidates exact project document queries", async (t) => {
   const apiUrl = "http://api.test";

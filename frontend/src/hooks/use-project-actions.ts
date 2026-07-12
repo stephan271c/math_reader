@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useMemo } from "react";
+import {
+  createContext,
+  createElement,
+  use,
+  useCallback,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 import type { ProjectRead } from "@/lib/backend-api";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
@@ -33,8 +40,8 @@ export interface ProjectActions {
     options?: EnsureProjectByNameOptions,
   ) => Promise<ProjectRead>;
   isCreatingProject: boolean;
-  isDeletingProject: boolean;
-  isRenamingProject: boolean;
+  isDeletingProject: (projectId: string) => boolean;
+  isRenamingProject: (projectId: string) => boolean;
   refreshProjectDocuments: (projectIdOverride?: string) => void;
   renameProject: (projectId: string, name: string) => Promise<ProjectRead>;
   selectProject: (projectId: string) => Promise<void>;
@@ -42,82 +49,83 @@ export interface ProjectActions {
   startNewThreadInProject: (projectId: string) => Promise<void>;
 }
 
-export function useProjectActions(): ProjectActions {
+const ProjectActionsContext = createContext<ProjectActions | undefined>(
+  undefined,
+);
+
+export function ProjectActionsProvider({ children }: { children: ReactNode }) {
   const { activeProjectId, apiUrl } = useWorkspaceScope();
   const navigation = useWorkspaceNavigation();
   const { retireRunsForProject } = useChatRunRegistryCommands();
-  const mutations = useProjectMutations({
-    activeProjectId,
-    apiUrl,
-    retireRunsForProject,
-  });
   const removeProjectWorkspace = useWorkspaceStateStore(
     (state) => state.removeProjectWorkspace,
   );
+  const mutations = useProjectMutations({
+    activeProjectId,
+    apiUrl,
+    completeProjectDelete: navigation.completeProjectDelete,
+    completeProjectSelection: navigation.afterProjectSelected,
+    removeProjectWorkspace,
+    retireRunsForProject,
+  });
+  const {
+    createProject: mutateCreateProject,
+    deleteProject: mutateDeleteProject,
+    ensureProjectByName: mutateEnsureProjectByName,
+  } = mutations;
 
   const createProject = useCallback(
-    async (
-      name: string,
-      options?: CreateProjectOptions,
-    ): Promise<ProjectRead> => {
+    (name: string, options?: CreateProjectOptions): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectionCapture = navigation.captureProjectSelection(
-        options?.select && !options.preservePendingNewThreadSubmission
-          ? {
-              requestApiUrl,
-              type: "select-created-project",
-            }
-          : { type: "none" },
-      );
-      const project = await mutations.createProject(name, {
+      const shouldSelect =
+        options?.select && !options.preservePendingNewThreadSubmission;
+      return mutateCreateProject(name, {
         apiUrl: requestApiUrl,
+        captureSelection: shouldSelect
+          ? () =>
+              navigation.captureProjectSelection({
+                requestApiUrl,
+                type: "select-created-project",
+              })
+          : undefined,
       });
-      await navigation.afterProjectSelected(project, selectionCapture);
-      return project;
     },
-    [apiUrl, mutations, navigation],
+    [apiUrl, mutateCreateProject, navigation],
   );
 
   const ensureProjectByName = useCallback(
-    async (
+    (
       name: string,
       options?: EnsureProjectByNameOptions,
     ): Promise<ProjectRead> => {
       const requestApiUrl = options?.apiUrl ?? apiUrl;
-      const selectionCapture = navigation.captureProjectSelection(
-        options?.select
-          ? {
-              requestApiUrl,
-              type: "select-ensured-project",
-            }
-          : { type: "none" },
-      );
-      const project = await mutations.ensureProjectByName(name, {
+      return mutateEnsureProjectByName(name, {
         apiUrl: requestApiUrl,
+        captureSelection: options?.select
+          ? () =>
+              navigation.captureProjectSelection({
+                requestApiUrl,
+                type: "select-ensured-project",
+              })
+          : undefined,
       });
-      await navigation.afterProjectSelected(project, selectionCapture);
-      return project;
     },
-    [apiUrl, mutations, navigation],
+    [apiUrl, mutateEnsureProjectByName, navigation],
   );
 
   const deleteProject = useCallback(
-    async (targetProjectId: string): Promise<void> => {
-      const deleteCapture = navigation.captureProjectDelete({
-        deletedProjectId: targetProjectId,
-      });
-      const remainingProjects = await mutations.deleteProject(targetProjectId);
-      removeProjectWorkspace(targetProjectId);
-
-      await navigation.completeProjectDelete({
-        capture: deleteCapture,
-        fallbackProjectId: remainingProjects?.[0]?.id ?? null,
+    (projectId: string): Promise<void> => {
+      return mutateDeleteProject(projectId, {
+        captureDelete: () =>
+          navigation.captureProjectDelete({
+            deletedProjectId: projectId,
+          }),
       });
     },
-    [mutations, navigation, removeProjectWorkspace],
+    [mutateDeleteProject, navigation],
   );
 
-  return useMemo<ProjectActions>(
+  const actions = useMemo<ProjectActions>(
     () => ({
       createProject,
       deleteProject,
@@ -128,10 +136,8 @@ export function useProjectActions(): ProjectActions {
       refreshProjectDocuments: mutations.refreshProjectDocuments,
       renameProject: mutations.renameProject,
       selectProject: navigation.selectProject,
-      selectProjectThread: (projectId: string, threadId: string) =>
-        navigation.selectProjectThread(projectId, threadId),
-      startNewThreadInProject: (projectId: string) =>
-        navigation.startNewThreadInProject(projectId),
+      selectProjectThread: navigation.selectProjectThread,
+      startNewThreadInProject: navigation.startNewThreadInProject,
     }),
     [
       createProject,
@@ -142,7 +148,25 @@ export function useProjectActions(): ProjectActions {
       mutations.isRenamingProject,
       mutations.refreshProjectDocuments,
       mutations.renameProject,
-      navigation,
+      navigation.selectProject,
+      navigation.selectProjectThread,
+      navigation.startNewThreadInProject,
     ],
   );
+
+  return createElement(
+    ProjectActionsContext.Provider,
+    { value: actions },
+    children,
+  );
+}
+
+export function useProjectActions(): ProjectActions {
+  const context = use(ProjectActionsContext);
+  if (!context) {
+    throw new Error(
+      "useProjectActions must be used within a ProjectActionsProvider",
+    );
+  }
+  return context;
 }

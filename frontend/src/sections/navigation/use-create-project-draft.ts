@@ -4,6 +4,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -11,6 +12,7 @@ import { toast } from "sonner";
 
 import type { ProjectRead } from "@/lib/backend-api";
 import { logApiError } from "@/lib/frontend-logger";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 
 interface UseCreateProjectDraftOptions {
   apiUrl: string;
@@ -18,6 +20,12 @@ interface UseCreateProjectDraftOptions {
   createPending: boolean;
   requiresProject: boolean;
 }
+
+type CreateProjectDraft = {
+  name: string;
+  open: boolean;
+  scope: object;
+};
 
 function normalizeProjectNameDraft(value: string): string | null {
   const name = value.trim();
@@ -31,48 +39,39 @@ export function useCreateProjectDraft({
   requiresProject,
 }: UseCreateProjectDraftOptions) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const submittedCreateRef = useRef<{ apiUrl: string } | null>(null);
-  const [createDraftOpen, setCreateDraftOpen] = useState(false);
-  const [name, setName] = useState("");
-  const showingCreate = requiresProject || createDraftOpen;
-
-  useEffect(() => {
-    submittedCreateRef.current = null;
-    setCreateDraftOpen(false);
-    setName("");
-  }, [apiUrl]);
+  const scope = useMemo(() => ({ apiUrl }), [apiUrl]);
+  const [draft, setDraft] = useState<CreateProjectDraft | null>(null);
+  const visibleDraft = draft?.scope === scope ? draft : null;
+  const latestDraftRef = useLatestRef(draft);
+  const latestScopeRef = useLatestRef(scope);
+  const showingCreate = requiresProject || visibleDraft?.open === true;
 
   useEffect(() => {
     if (!showingCreate) return;
     inputRef.current?.focus();
   }, [showingCreate]);
 
-  useEffect(() => {
-    if (requiresProject || createDraftOpen) return;
-    setName("");
-  }, [createDraftOpen, requiresProject]);
-
   const closeDraft = () => {
-    setCreateDraftOpen(false);
-    setName("");
-    submittedCreateRef.current = null;
+    setDraft((current) => (current?.scope === scope ? null : current));
   };
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const projectName = normalizeProjectNameDraft(name);
+    const projectName = normalizeProjectNameDraft(visibleDraft?.name ?? "");
     if (!projectName || createPending) return;
 
-    const action = { apiUrl };
-    submittedCreateRef.current = action;
+    const submittedDraft = visibleDraft;
+    if (!submittedDraft) return;
     try {
       await createAndSelectProject(projectName);
-      if (submittedCreateRef.current !== action) return;
-      submittedCreateRef.current = null;
-      closeDraft();
+      setDraft((current) => (current === submittedDraft ? null : current));
     } catch (error) {
-      if (submittedCreateRef.current !== action) return;
-      submittedCreateRef.current = null;
+      if (
+        latestScopeRef.current !== submittedDraft.scope ||
+        latestDraftRef.current !== submittedDraft
+      ) {
+        return;
+      }
       logApiError("Failed to create project", error);
       const message =
         error instanceof Error ? error.message : "Project creation failed.";
@@ -93,9 +92,19 @@ export function useCreateProjectDraft({
   return {
     closeDraft,
     inputRef,
-    name,
-    openDraft: () => setCreateDraftOpen(true),
-    setName,
+    name: visibleDraft?.name ?? "",
+    openDraft: () =>
+      setDraft({
+        name: "",
+        open: true,
+        scope,
+      }),
+    setName: (name: string) =>
+      setDraft((current) =>
+        current?.scope === scope
+          ? { ...current, name }
+          : { name, open: false, scope },
+      ),
     showingCreate,
     submit,
     handleKeyDown,

@@ -30,6 +30,7 @@ import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
+import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import {
   useChatActionController,
   useChatActionControllerSnapshot,
@@ -198,10 +199,14 @@ function SidebarHarness({
           WorkspaceNavigationProvider,
           null,
           createElement(
-            PdfViewerProvider,
+            ProjectActionsProvider,
             null,
-            createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
-            createElement(NavigationSidebar),
+            createElement(
+              PdfViewerProvider,
+              null,
+              createElement(NewChatResetProbe, { onReset: onNewChatCommand }),
+              createElement(NavigationSidebar),
+            ),
           ),
         ),
       ),

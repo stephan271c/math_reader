@@ -13,6 +13,7 @@ import {
   ChatRunRegistryProvider,
 } from "@/sections/chat/run/active-chat-run";
 import { WorkspaceNavigationChatBoundary } from "@/sections/workspace/workspace-navigation-chat-boundary";
+import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { WorkspaceE2EBridges } from "./WorkspaceE2EBridges";
 
 export function WorkspaceRuntime() {
@@ -41,10 +42,12 @@ function WorkspaceChatRuntime() {
     <ChatRunRegistryProvider>
       <ChatRunBackendTransitionBoundary apiUrl={apiUrl}>
         <WorkspaceNavigationChatBoundary>
-          <PdfViewerProvider>
-            {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
-            <ReaderWorkspace />
-          </PdfViewerProvider>
+          <ProjectActionsProvider>
+            <PdfViewerProvider>
+              {process.env.NEXT_PUBLIC_E2E === "1" && <WorkspaceE2EBridges />}
+              <ReaderWorkspace />
+            </PdfViewerProvider>
+          </ProjectActionsProvider>
         </WorkspaceNavigationChatBoundary>
       </ChatRunBackendTransitionBoundary>
     </ChatRunRegistryProvider>

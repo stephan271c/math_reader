@@ -14,6 +14,48 @@ import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { ChatRunHandle } from "@/sections/chat/run/chat-run-transport";
 
+test("project actions provider shares one mutation facade across consumers", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const deferredProject = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(await deferredProject.promise);
+
+  try {
+    await waitFor(() => {
+      assert.strictEqual(harness.controls, harness.secondaryControls);
+    });
+
+    let request: Promise<ProjectRead> | undefined;
+    await act(async () => {
+      request = harness.controls.createProject("Shared Project");
+    });
+    await waitFor(() => {
+      assert.strictEqual(harness.controls, harness.secondaryControls);
+      assert.equal(harness.controls.isCreatingProject, true);
+      assert.equal(harness.secondaryControls.isCreatingProject, true);
+    });
+
+    await act(async () => {
+      deferredProject.resolve(
+        projectFixture("project-shared", "Shared Project"),
+      );
+      await request;
+    });
+    await waitFor(() => {
+      assert.equal(harness.controls.isCreatingProject, false);
+      assert.equal(harness.secondaryControls.isCreatingProject, false);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
 test("createProject composes mutation cache updates with optional route selection", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.test";
@@ -432,6 +474,258 @@ test("deleteProject clears visible project and durable preference when deleting 
       undefined,
     );
     assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("same-tick selected create calls share the admitted navigation capture", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const createdProject = projectFixture("project-created", "Created Project");
+  const request = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectFixture("project-1"),
+  ]);
+  const originalFetch = globalThis.fetch;
+  let createCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const fetchRequest =
+      input instanceof Request ? input : new Request(input, init);
+    if (fetchRequest.method === "POST") {
+      createCalls += 1;
+      return Response.json(await request.promise);
+    }
+    return Response.json([]);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let first!: Promise<ProjectRead>;
+    let second!: Promise<ProjectRead>;
+    act(() => {
+      first = harness.controls.createProject("Created Project", {
+        select: true,
+      });
+      second = harness.controls.createProject("Created Project", {
+        select: true,
+      });
+    });
+    await waitFor(() => assert.equal(createCalls, 1));
+
+    await act(async () => {
+      request.resolve(createdProject);
+      await Promise.all([first, second]);
+    });
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, createdProject.id);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("same-tick selected ensure calls share the admitted navigation capture", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.test";
+  const ensuredProject = projectFixture("project-ensured", "Ensured Project");
+  const request = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-1",
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), []);
+  const originalFetch = globalThis.fetch;
+  let createCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const fetchRequest =
+      input instanceof Request ? input : new Request(input, init);
+    if (fetchRequest.method === "POST") {
+      createCalls += 1;
+      return Response.json(await request.promise);
+    }
+    return Response.json([]);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let first!: Promise<ProjectRead>;
+    let second!: Promise<ProjectRead>;
+    act(() => {
+      first = harness.controls.ensureProjectByName("Ensured Project", {
+        select: true,
+      });
+      second = harness.controls.ensureProjectByName("Ensured Project", {
+        select: true,
+      });
+    });
+    await waitFor(() => assert.equal(createCalls, 1));
+
+    await act(async () => {
+      request.resolve(ensuredProject);
+      await Promise.all([first, second]);
+    });
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, ensuredProject.id);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("same-tick current-project delete calls preserve the admitted fallback", async () => {
+  const apiUrl = "http://api.test";
+  const projectA = projectFixture("project-a");
+  const projectB = projectFixture("project-b");
+  const request = createDeferred<void>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: projectA.id,
+    apiUrl,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), [
+    projectA,
+    projectB,
+  ]);
+  const originalFetch = globalThis.fetch;
+  let deleteCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const fetchRequest =
+      input instanceof Request ? input : new Request(input, init);
+    const url = new URL(fetchRequest.url);
+    if (fetchRequest.method === "DELETE") {
+      deleteCalls += 1;
+      await request.promise;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === "/api/v1/projects") {
+      return Response.json([projectB]);
+    }
+    return Response.json([]);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => {
+      first = harness.controls.deleteProject(projectA.id);
+      second = harness.controls.deleteProject(projectA.id);
+    });
+    await waitFor(() => assert.equal(deleteCalls, 1));
+
+    await act(async () => {
+      request.resolve();
+      await Promise.all([first, second]);
+    });
+    await waitFor(() => {
+      assert.equal(harness.routeState.projectId, projectB.id);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("API override is tracked and settled by mutation variables", async () => {
+  const apiUrlA = "http://api-a.test";
+  const apiUrlB = "http://api-b.test";
+  const createdProject = projectFixture("project-a-created", "API A Project");
+  const request = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({
+    activeProjectId: "project-b",
+    apiUrl: apiUrlB,
+  });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrlA), []);
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrlB), [
+    projectFixture("project-b"),
+  ]);
+  const originalFetch = globalThis.fetch;
+  const requestOrigins: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const fetchRequest =
+      input instanceof Request ? input : new Request(input, init);
+    if (fetchRequest.method === "POST") {
+      requestOrigins.push(new URL(fetchRequest.url).origin);
+      return Response.json(await request.promise);
+    }
+    return Response.json([]);
+  };
+
+  try {
+    await waitFor(() => assert.ok(harness.controls));
+    let creation!: Promise<ProjectRead>;
+    act(() => {
+      creation = harness.controls.createProject("API A Project", {
+        apiUrl: apiUrlA,
+      });
+    });
+    await waitFor(() => assert.deepEqual(requestOrigins, [apiUrlA]));
+    assert.equal(harness.controls.isCreatingProject, false);
+
+    await act(async () => {
+      request.resolve(createdProject);
+      await creation;
+    });
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrlA)),
+      [createdProject],
+    );
+    assert.deepEqual(
+      harness.queryClient.getQueryData(queryKeys.projects(apiUrlB)),
+      [projectFixture("project-b")],
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    harness.unmount();
+  }
+});
+
+test("upload auto-project ensure shares provider pending and selection settlement", async () => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const apiUrl = "http://api.upload.test";
+  const ensuredProject = projectFixture("project-upload", "Upload Project");
+  const request = createDeferred<ProjectRead>();
+  const harness = renderProjectActionsHarness({ activeProjectId: "", apiUrl });
+  harness.queryClient.setQueryData(queryKeys.projects(apiUrl), []);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const fetchRequest =
+      input instanceof Request ? input : new Request(input, init);
+    if (fetchRequest.method === "POST") {
+      return Response.json(await request.promise);
+    }
+    return Response.json([]);
+  };
+  const file = new File(["pdf"], "Upload Project.pdf", {
+    type: "application/pdf",
+  });
+
+  try {
+    await waitFor(() => assert.ok(harness.getUploadProjectId));
+    let uploadProjectId!: Promise<string | null>;
+    act(() => {
+      uploadProjectId = harness.getUploadProjectId(file);
+    });
+    await waitFor(() => {
+      assert.equal(harness.controls.isCreatingProject, true);
+      assert.equal(harness.secondaryControls.isCreatingProject, true);
+    });
+
+    await act(async () => {
+      request.resolve(ensuredProject);
+      assert.equal(await uploadProjectId, ensuredProject.id);
+    });
+    await waitFor(() => {
+      assert.equal(harness.controls.isCreatingProject, false);
+      assert.equal(harness.routeState.projectId, ensuredProject.id);
+    });
   } finally {
     globalThis.fetch = originalFetch;
     harness.unmount();
