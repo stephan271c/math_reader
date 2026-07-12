@@ -115,7 +115,7 @@ test("closed local upload previews forget their browser file drafts", async () =
   });
 });
 
-test("project selection to a draft project retains that local upload draft", async () => {
+test("an initial empty project clears already committed drafts", async () => {
   const file = new File(["pdf"], "Created.pdf", { type: "application/pdf" });
   const harness = renderLocalUploadDraftCleanupHarness({
     projectId: "",
@@ -131,17 +131,17 @@ test("project selection to a draft project retains that local upload draft", asy
   });
 
   await waitFor(() => {
-    assert.equal(harness.getDrafts()["viewer-created"]?.file, file);
+    assert.deepEqual(harness.getDrafts(), {});
   });
 
   harness.rerender({ projectId: "project-created" });
 
   await waitFor(() => {
-    assert.equal(harness.getDrafts()["viewer-created"]?.file, file);
+    assert.deepEqual(harness.getDrafts(), {});
   });
 });
 
-test("project selection to a different project removes stale local upload drafts", async () => {
+test("project scope retains only drafts for the visible project", async () => {
   const createdFile = new File(["created"], "Created.pdf", {
     type: "application/pdf",
   });
@@ -169,14 +169,13 @@ test("project selection to a different project removes stale local upload drafts
 
   await waitFor(() => {
     assert.equal(harness.getDrafts()["viewer-created"]?.file, createdFile);
-    assert.equal(harness.getDrafts()["viewer-other"]?.file, otherFile);
+    assert.equal(harness.getDrafts()["viewer-other"], undefined);
   });
 
   harness.rerender({ projectId: "project-other" });
 
   await waitFor(() => {
-    assert.deepEqual(Object.keys(harness.getDrafts()), ["viewer-other"]);
-    assert.equal(harness.getDrafts()["viewer-other"]?.file, otherFile);
+    assert.deepEqual(harness.getDrafts(), {});
   });
 });
 

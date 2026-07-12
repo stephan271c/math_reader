@@ -158,6 +158,12 @@ test("same-turn retry clicks start only one canonical pending upload", async (t)
     harness.controls.retryUpload("viewer-temp");
   });
   await waitFor(() => assert.equal(uploadResponses.length, 1));
+  await waitFor(() =>
+    assert.deepEqual(harness.getLocalUploadListState()["viewer-temp"], {
+      canRetry: false,
+      status: "uploading",
+    }),
+  );
 
   await act(async () => {
     uploadResponses[0].resolve(jsonResponse(documentFixture("backend-new")));
@@ -165,7 +171,7 @@ test("same-turn retry clicks start only one canonical pending upload", async (t)
   await waitFor(() => assertSyncedRetryUpload(harness));
 });
 
-test("a stale retry response cannot overwrite replaced same-generation request ownership", async (t) => {
+test("a stale retry response cannot overwrite replaced request ownership", async (t) => {
   const originalFetch = globalThis.fetch;
   const uploadResponses: ReturnType<typeof createDeferred<Response>>[] = [];
   globalThis.fetch = async () => {
@@ -181,8 +187,6 @@ test("a stale retry response cannot overwrite replaced same-generation request o
   const harness = renderRetryUploadHarness({
     draftFile: file,
   });
-  const storeGeneration = harness.getStoreGeneration();
-
   await act(async () => {
     harness.controls.retryUpload("viewer-temp");
   });
@@ -191,7 +195,6 @@ test("a stale retry response cannot overwrite replaced same-generation request o
   assert.ok(staleRequestId);
 
   harness.replaceDraftRequestOwnership("newer-request");
-  assert.equal(harness.getStoreGeneration(), storeGeneration);
   assert.notEqual(harness.getUploadRequestId(), staleRequestId);
   assert.equal(harness.getUploadRequestId(), "newer-request");
   assert.equal(harness.getBackendDocumentId(), undefined);

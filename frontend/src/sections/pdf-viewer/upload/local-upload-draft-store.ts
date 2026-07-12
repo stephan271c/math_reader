@@ -12,19 +12,6 @@ export const EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT: LocalUploadDraftSnapshot =
 
 type StoreListener = () => void;
 
-export interface LocalUploadOpenScopeToken {
-  readonly apiUrl: string;
-  readonly generation: number;
-  readonly projectId: string;
-}
-
-interface ProjectHandoff {
-  apiUrl: string;
-  fromGeneration: number;
-  projectId: string;
-  toGeneration: number;
-}
-
 function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -71,10 +58,7 @@ function freezeSnapshot(
 
 export class LocalUploadDraftStore {
   private active = true;
-  private generation = 0;
   private listeners = new Set<StoreListener>();
-  private pendingProjectHandoff: ProjectHandoff | null = null;
-  private recentEmptyProjectTransition: ProjectHandoff | null = null;
   private scope: { apiUrl: string; projectId: string } | null = null;
   private snapshot: LocalUploadDraftSnapshot =
     EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT;
@@ -89,61 +73,6 @@ export class LocalUploadDraftStore {
     return this.snapshot[tempId.trim()];
   };
 
-  getGeneration = (): number => this.generation;
-
-  isActiveGeneration = (generation: number): boolean =>
-    this.active && generation === this.generation;
-
-  createOpenScopeToken = (apiUrl: string): LocalUploadOpenScopeToken | null => {
-    if (!this.active || this.scope?.apiUrl !== apiUrl) return null;
-    return Object.freeze({
-      apiUrl,
-      generation: this.generation,
-      projectId: this.scope.projectId,
-    });
-  };
-
-  claimOpenScope = (
-    token: LocalUploadOpenScopeToken,
-    projectId: string,
-  ): number | null => {
-    if (!this.active) return null;
-    const normalizedProjectId = requireLocalUploadProjectId(projectId);
-    const currentScope = this.scope;
-    if (!currentScope || currentScope.apiUrl !== token.apiUrl) return null;
-
-    if (
-      token.generation === this.generation &&
-      token.projectId === currentScope.projectId
-    ) {
-      if (currentScope.projectId) {
-        return currentScope.projectId === normalizedProjectId
-          ? this.generation
-          : null;
-      }
-      this.pendingProjectHandoff = {
-        apiUrl: token.apiUrl,
-        fromGeneration: token.generation,
-        projectId: normalizedProjectId,
-        toGeneration: token.generation,
-      };
-      return this.generation;
-    }
-
-    const recentTransition = this.recentEmptyProjectTransition;
-    if (
-      token.projectId === "" &&
-      recentTransition?.apiUrl === token.apiUrl &&
-      recentTransition.fromGeneration === token.generation &&
-      recentTransition.toGeneration === this.generation &&
-      recentTransition.projectId === normalizedProjectId &&
-      currentScope.projectId === normalizedProjectId
-    ) {
-      return this.generation;
-    }
-    return null;
-  };
-
   subscribe = (listener: StoreListener): (() => void) => {
     this.listeners.add(listener);
     return () => {
@@ -154,7 +83,6 @@ export class LocalUploadDraftStore {
   activate = (): void => {
     if (this.active) return;
     this.active = true;
-    this.generation += 1;
   };
 
   remember = (draft: LocalUploadDraft): void => {
@@ -214,44 +142,19 @@ export class LocalUploadDraftStore {
     const normalizedProjectId = hasText(projectId) ? projectId.trim() : "";
     const previousScope = this.scope;
     this.scope = { apiUrl, projectId: normalizedProjectId };
-    if (!previousScope) return;
+    if (!previousScope) {
+      if (normalizedProjectId) {
+        this.retainForProject(normalizedProjectId);
+      } else {
+        this.clear();
+      }
+      return;
+    }
     if (previousScope.apiUrl !== apiUrl) {
-      this.invalidateLifecycle();
       this.clear();
       return;
     }
     if (previousScope.projectId === normalizedProjectId) return;
-
-    const pendingHandoff = this.pendingProjectHandoff;
-    if (
-      previousScope.projectId === "" &&
-      normalizedProjectId &&
-      pendingHandoff?.apiUrl === apiUrl &&
-      pendingHandoff.fromGeneration === this.generation &&
-      pendingHandoff.projectId === normalizedProjectId
-    ) {
-      this.pendingProjectHandoff = null;
-      this.recentEmptyProjectTransition = {
-        apiUrl,
-        fromGeneration: pendingHandoff.fromGeneration,
-        projectId: normalizedProjectId,
-        toGeneration: this.generation,
-      };
-      this.retainForProject(normalizedProjectId);
-      return;
-    }
-
-    const previousGeneration = this.generation;
-    this.invalidateLifecycle();
-    this.recentEmptyProjectTransition =
-      previousScope.projectId === "" && normalizedProjectId
-        ? {
-            apiUrl,
-            fromGeneration: previousGeneration,
-            projectId: normalizedProjectId,
-            toGeneration: this.generation,
-          }
-        : null;
     if (normalizedProjectId) {
       this.retainForProject(normalizedProjectId);
       return;
@@ -272,19 +175,10 @@ export class LocalUploadDraftStore {
   dispose = (): void => {
     if (!this.active) return;
     this.active = false;
-    this.generation += 1;
     this.snapshot = EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT;
-    this.pendingProjectHandoff = null;
-    this.recentEmptyProjectTransition = null;
     this.scope = null;
     this.listeners.clear();
   };
-
-  private invalidateLifecycle(): void {
-    this.generation += 1;
-    this.pendingProjectHandoff = null;
-    this.recentEmptyProjectTransition = null;
-  }
 
   private install(next: Record<string, Readonly<LocalUploadDraft>>): void {
     this.snapshot = freezeSnapshot(next);

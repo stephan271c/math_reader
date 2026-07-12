@@ -124,15 +124,12 @@ test("commands preserve temp and project id validation", () => {
   );
 });
 
-test("scope reconciliation preserves auto-created project drafts and clears replacements", () => {
+test("scope reconciliation retains the visible project and clears replacements", () => {
   const store = new LocalUploadDraftStore();
   const createdDraft = draftFixture("created", "project-created");
   const otherDraft = draftFixture("other", "project-other");
 
   store.reconcileScope("http://api.test", "");
-  const openScope = store.createOpenScopeToken("http://api.test");
-  assert.ok(openScope);
-  assert.equal(store.claimOpenScope(openScope, "project-created"), 0);
   store.remember(createdDraft);
   store.remember(otherDraft);
   store.reconcileScope("http://api.test", "project-created");
@@ -149,67 +146,6 @@ test("scope reconciliation preserves auto-created project drafts and clears repl
   store.remember(createdDraft);
   store.reconcileScope("http://api-next.test", "project-created");
   assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
-});
-
-test("scope tokens reject stale API and project transitions", () => {
-  const store = new LocalUploadDraftStore();
-  store.reconcileScope("http://api.test", "");
-  const apiToken = store.createOpenScopeToken("http://api.test");
-  assert.ok(apiToken);
-  store.reconcileScope("http://api-next.test", "");
-  assert.equal(store.claimOpenScope(apiToken, "project-created"), null);
-
-  const projectToken = store.createOpenScopeToken("http://api-next.test");
-  assert.ok(projectToken);
-  store.reconcileScope("http://api-next.test", "project-other");
-  assert.equal(store.claimOpenScope(projectToken, "project-created"), null);
-});
-
-test("all empty-scope tokens can claim after the matching project transition", () => {
-  const store = new LocalUploadDraftStore();
-  store.reconcileScope("http://api.test", "");
-  const firstOpenScope = store.createOpenScopeToken("http://api.test");
-  const secondOpenScope = store.createOpenScopeToken("http://api.test");
-  assert.ok(firstOpenScope);
-  assert.ok(secondOpenScope);
-
-  store.reconcileScope("http://api.test", "project-created");
-
-  const firstGeneration = store.claimOpenScope(
-    firstOpenScope,
-    "project-created",
-  );
-  const secondGeneration = store.claimOpenScope(
-    secondOpenScope,
-    "project-created",
-  );
-  assert.equal(firstGeneration, store.getGeneration());
-  assert.equal(secondGeneration, store.getGeneration());
-  assert.equal(store.isActiveGeneration(firstGeneration), true);
-});
-
-test("a claimed empty-scope handoff remains available to sibling tokens after reconciliation", () => {
-  const store = new LocalUploadDraftStore();
-  store.reconcileScope("http://api.test", "");
-  const firstOpenScope = store.createOpenScopeToken("http://api.test");
-  const secondOpenScope = store.createOpenScopeToken("http://api.test");
-  assert.ok(firstOpenScope);
-  assert.ok(secondOpenScope);
-
-  const firstGeneration = store.claimOpenScope(
-    firstOpenScope,
-    "project-created",
-  );
-  assert.equal(firstGeneration, store.getGeneration());
-
-  store.reconcileScope("http://api.test", "project-created");
-
-  const secondGeneration = store.claimOpenScope(
-    secondOpenScope,
-    "project-created",
-  );
-  assert.equal(secondGeneration, store.getGeneration());
-  assert.equal(store.isActiveGeneration(secondGeneration), true);
 });
 
 test("preview reconciliation forgets closed drafts in one snapshot", () => {
@@ -229,25 +165,28 @@ test("preview reconciliation forgets closed drafts in one snapshot", () => {
   assert.equal(store.getDraft("second")?.file, second.file);
 });
 
-test("dispose releases files and invalidates stale generations until reactivated", () => {
+test("dispose releases files and keeps commands inert until reactivated", () => {
   const store = new LocalUploadDraftStore();
-  const staleGeneration = store.getGeneration();
   const first = draftFixture("first");
   const stale = draftFixture("stale");
   store.remember(first);
 
   store.dispose();
   assert.equal(store.getSnapshot(), EMPTY_LOCAL_UPLOAD_DRAFT_SNAPSHOT);
-  assert.equal(store.isActiveGeneration(staleGeneration), false);
   store.remember(stale);
   assert.equal(store.getDraft("stale"), undefined);
 
   store.activate();
-  assert.equal(store.isActiveGeneration(staleGeneration), false);
-  const activeGeneration = store.getGeneration();
-  assert.equal(store.isActiveGeneration(activeGeneration), true);
   store.remember(stale);
   assert.equal(store.getDraft("stale")?.file, stale.file);
+});
+
+test("draft store API has no open-attempt tokens or generations", () => {
+  const store = new LocalUploadDraftStore();
+  assert.equal("getGeneration" in store, false);
+  assert.equal("isActiveGeneration" in store, false);
+  assert.equal("createOpenScopeToken" in store, false);
+  assert.equal("claimOpenScope" in store, false);
 });
 
 test("the draft hook remains subscribed after Strict Mode lifecycle replay", async () => {

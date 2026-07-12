@@ -23,7 +23,6 @@ import {
   deriveLocalUploadListStateByTempId,
   type LocalUploadMutationDisplayInputs,
   useLocalUploadMutationDisplayInputs,
-  usePendingLocalUploadTempIds,
 } from "./use-local-upload-list-state";
 
 function createTestQueryClient(): QueryClient {
@@ -162,74 +161,6 @@ test("deriveLocalUploadListStateByTempId returns display-only row state", () => 
   );
 });
 
-test("usePendingLocalUploadTempIds exposes pending upload mutation temp IDs", async () => {
-  const apiUrl = "http://api.test";
-  const queryClient = createTestQueryClient();
-  let pendingTempIds = new Set<string>();
-  let startUpload!: (tempId: string) => void;
-  const uploads: Record<string, ReturnType<typeof createDeferred<void>>> = {
-    "viewer-temp-1": createDeferred<void>(),
-    "viewer-temp-2": createDeferred<void>(),
-  };
-  const file = new File(["pdf"], "Local.pdf", { type: "application/pdf" });
-
-  function Harness() {
-    pendingTempIds = usePendingLocalUploadTempIds(apiUrl);
-    const mutation = useMutation<void, Error, UploadDocumentMutationVariables>({
-      gcTime: Infinity,
-      mutationKey: mutationKeys.uploadDocument(apiUrl),
-      mutationFn: (variables) => uploads[variables.tempId].promise,
-    });
-    startUpload = (tempId: string) => {
-      mutation.mutate({
-        file,
-        fileName: file.name,
-        projectId: "project-1",
-        requestId: `request-${tempId}`,
-        storeGeneration: 0,
-        tempId,
-      });
-    };
-    return null;
-  }
-
-  const rendered = render(
-    createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(Harness),
-    ),
-  );
-
-  assert.equal(pendingTempIds.has("viewer-temp-1"), false);
-  assert.equal(pendingTempIds.has("viewer-temp-2"), false);
-
-  act(() => {
-    startUpload("viewer-temp-1");
-    startUpload("viewer-temp-2");
-  });
-
-  await waitFor(() => {
-    assert.equal(pendingTempIds.has("viewer-temp-1"), true);
-    assert.equal(pendingTempIds.has("viewer-temp-2"), true);
-  });
-
-  act(() => {
-    uploads["viewer-temp-1"].resolve();
-  });
-  await waitFor(() => {
-    assert.equal(pendingTempIds.has("viewer-temp-1"), false);
-    assert.equal(pendingTempIds.has("viewer-temp-2"), true);
-  });
-
-  act(() => {
-    uploads["viewer-temp-2"].resolve();
-  });
-  await waitFor(() => assert.equal(pendingTempIds.size, 0));
-  rendered.unmount();
-  queryClient.clear();
-});
-
 test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after newer attempts", async () => {
   const apiUrl = "http://api.test";
   const queryClient = createTestQueryClient();
@@ -259,7 +190,6 @@ test("useLocalUploadMutationDisplayInputs suppresses stale upload errors after n
         fileName: file.name,
         projectId: "project-1",
         requestId: crypto.randomUUID(),
-        storeGeneration: 0,
         tempId: "viewer-temp",
       });
     };

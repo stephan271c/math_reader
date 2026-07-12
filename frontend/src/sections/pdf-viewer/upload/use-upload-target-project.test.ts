@@ -4,19 +4,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement, useEffect } from "react";
 import { act, render, waitFor } from "@testing-library/react";
-import { toast, type ToastT } from "sonner";
 
 import type { ProjectRead } from "@/lib/backend-api";
 import { useUploadTargetProject } from "./use-upload-target-project";
 
 type GetUploadProjectId = (file: File) => Promise<string | null>;
-
-function lastToast(): ToastT {
-  const toastEntry = toast.getToasts().at(-1);
-  assert.ok(toastEntry);
-  assert.equal("dismiss" in toastEntry, false);
-  return toastEntry;
-}
 
 function projectFixture(id: string, name = id): ProjectRead {
   return { id, name };
@@ -150,13 +142,7 @@ test("upload target resolver derives a project name and selects ensured project"
   }
 });
 
-test("upload target resolver owns upload failure toast", async (t) => {
-  const originalConsoleError = console.error;
-  const toastCount = toast.getToasts().length;
-  console.error = () => {};
-  t.after(() => {
-    console.error = originalConsoleError;
-  });
+test("upload target resolver propagates project lookup failures", async () => {
   const harness = renderUploadTargetProjectHarness({
     ensureProjectByName: async () => {
       throw new Error("Project lookup failed.");
@@ -170,15 +156,16 @@ test("upload target resolver owns upload failure toast", async (t) => {
       assert.ok(harness.getUploadProjectId);
     });
 
-    let projectId: string | null = "project-not-null";
+    let rejection: unknown;
     await act(async () => {
-      projectId = await harness.getUploadProjectId(file);
+      try {
+        await harness.getUploadProjectId(file);
+      } catch (error) {
+        rejection = error;
+      }
     });
 
-    assert.equal(projectId, null);
-    assert.equal(toast.getToasts().length, toastCount + 1);
-    assert.equal(lastToast().title, "Upload failed");
-    assert.equal(lastToast().description, "Project lookup failed.");
+    assert.deepEqual(rejection, new Error("Project lookup failed."));
   } finally {
     harness.unmount();
   }

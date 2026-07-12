@@ -1,10 +1,6 @@
 import { useCallback } from "react";
-import { toast } from "sonner";
-
 import type { ProjectRead } from "@/lib/backend-api";
-import { logApiError } from "@/lib/frontend-logger";
 import { projectNameFromFileName } from "@/lib/projects";
-import { uploadErrorMessage } from "./upload-document-messages";
 
 interface UseUploadTargetProjectOptions {
   apiUrl: string;
@@ -26,20 +22,12 @@ export function useUploadTargetProject({
         return projectId;
       }
 
-      try {
-        const desiredName = projectNameFromFileName(file.name);
-        const project = await ensureProjectByName(desiredName, {
-          apiUrl,
-          select: true,
-        });
-        return project.id;
-      } catch (error) {
-        logApiError("Failed to upload document", error);
-        toast.error("Upload failed", {
-          description: uploadErrorMessage(error),
-        });
-        return null;
-      }
+      const desiredName = projectNameFromFileName(file.name);
+      const project = await ensureProjectByName(desiredName, {
+        apiUrl,
+        select: true,
+      });
+      return project.id;
     },
     [apiUrl, ensureProjectByName, projectId],
   );

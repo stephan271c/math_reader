@@ -218,7 +218,41 @@ test("openLocalDocument stops before preview when no upload project is available
   assert.equal(harness.projectDocumentsInvalidated("project-unused"), false);
 });
 
-test("openLocalDocument does not retain a file after its store generation is disposed", async () => {
+test("openLocalDocument reports a current project-resolution failure", async (t) => {
+  const originalConsoleError = console.error;
+  const toastCount = toast.getToasts().length;
+  console.error = () => {};
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  let fetchCalls = 0;
+  const harness = renderLocalUploadActionsHarness({
+    getUploadProjectId: async () => {
+      throw new Error("Project lookup failed.");
+    },
+    initialProjectId: "",
+  });
+
+  await withMockFetch(
+    async () => {
+      fetchCalls += 1;
+      throw new Error("fetch should not run");
+    },
+    async () => {
+      await harness.controls.openLocalDocument(
+        new File(["pdf"], "Failure.pdf", { type: "application/pdf" }),
+      );
+    },
+  );
+
+  assert.equal(fetchCalls, 0);
+  assertNoLocalUploadPreview(harness);
+  assert.equal(toast.getToasts().length, toastCount + 1);
+  assert.equal(lastToast().title, "Upload failed");
+  assert.equal(lastToast().description, "Project lookup failed.");
+});
+
+test("openLocalDocument does not retain a file after its owner is disposed", async () => {
   const targetProject = createDeferred<string | null>();
   let fetchCalls = 0;
   const harness = renderLocalUploadActionsHarness({

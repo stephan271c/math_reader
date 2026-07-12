@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { createElement, StrictMode, useLayoutEffect } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -30,6 +30,7 @@ import {
   useLocalUploadActionsRuntime,
   useLocalUploadDraftRuntime,
 } from "./use-local-upload-runtime";
+import type { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-owner";
 
 // Import after upload modules so use-upload-document keeps the short Node gcTime.
 import "@/test/dom-test-setup";
@@ -103,9 +104,11 @@ function assertQueriesNotInvalidated(
 function renderLocalUploadRuntimeFlowHarness({
   initialApiUrl = "http://api.test",
   initialProjectId = "",
+  strictMode = false,
 }: {
   initialApiUrl?: string;
   initialProjectId?: string;
+  strictMode?: boolean;
 } = {}) {
   const queryClient = createTestQueryClient();
   const ensureProject = createDeferred<ProjectRead>();
@@ -117,6 +120,9 @@ function renderLocalUploadRuntimeFlowHarness({
   let projectId = initialProjectId;
   let previewId: string | null = null;
   let viewerState: ViewerState = createViewerState();
+  let settleOnNextLayout:
+    | ((owner: LocalUploadOpenOperationOwner) => void)
+    | null = null;
   let uploadDrafts!: ReturnType<typeof useLocalUploadDraftRuntime>;
   let uploadActions!: ReturnType<typeof useLocalUploadActionsRuntime>;
 
@@ -174,14 +180,23 @@ function renderLocalUploadRuntimeFlowHarness({
       projectId,
       uploadDrafts,
     });
+    useLayoutEffect(() => {
+      const settle = settleOnNextLayout;
+      settleOnNextLayout = null;
+      settle?.(uploadDrafts.localUploadOpenOperationOwner);
+    });
     return null;
   }
 
+  const createHarnessElement = () =>
+    strictMode
+      ? createElement(StrictMode, null, createElement(Harness))
+      : createElement(Harness);
   const rendered = render(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(Harness),
+      createHarnessElement(),
     ),
   );
 
@@ -201,15 +216,19 @@ function renderLocalUploadRuntimeFlowHarness({
         nextProjectId,
       ),
     queryClient,
-    rerender: (next: { apiUrl?: string; projectId?: string } = {}) => {
+    rerender: (
+      next: { apiUrl?: string; projectId?: string } = {},
+      settleDuringLayout?: (owner: LocalUploadOpenOperationOwner) => void,
+    ) => {
       apiUrl = next.apiUrl ?? apiUrl;
       projectId = next.projectId ?? projectId;
+      settleOnNextLayout = settleDuringLayout ?? null;
       act(() => {
         rendered.rerender(
           createElement(
             QueryClientProvider,
             { client: queryClient },
-            createElement(Harness),
+            createHarnessElement(),
           ),
         );
       });
@@ -371,6 +390,104 @@ test("local upload runtime keeps ensured project identity through public upload 
   }
 });
 
+test("local upload runtime accepts selection commit before the project resolver returns", async () => {
+  const apiUrl = "http://api.test";
+  const file = new File(["pdf"], "Route First.pdf", {
+    type: "application/pdf",
+  });
+  const uploadResponse = createDeferred<Response>();
+  const uploadRequests: RecordedFetchRequest[] = [];
+  const harness = renderLocalUploadRuntimeFlowHarness({
+    initialApiUrl: apiUrl,
+    initialProjectId: "",
+  });
+  harness.seedProjectDocuments(apiUrl, "project-created");
+
+  try {
+    await withMockFetch(
+      async (input, init) => {
+        const request = await captureFetchRequest(input, init);
+        const path = new URL(request.url).pathname;
+        if (
+          request.method === "POST" &&
+          path === "/api/v1/projects/project-created/documents/upload"
+        ) {
+          uploadRequests.push(request);
+          return uploadResponse.promise;
+        }
+        throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+      },
+      async () => {
+        let openPromise!: Promise<void>;
+        await act(async () => {
+          openPromise = harness.openLocalDocument(file);
+          await Promise.resolve();
+        });
+        assert.equal(harness.ensureProjectCalls.length, 1);
+
+        harness.rerender({ projectId: "project-created" });
+        assert.equal(harness.getPreviewId(), null);
+        assert.equal(uploadRequests.length, 0);
+
+        await act(async () => {
+          harness.resolveEnsureProject({
+            id: "project-created",
+            name: "Route First",
+          });
+          await openPromise;
+        });
+
+        await waitFor(() => {
+          assert.ok(harness.getPreviewId());
+          assert.equal(uploadRequests.length, 1);
+        });
+        uploadResponse.resolve(jsonResponse(documentFixture("backend-route")));
+        await uploadResponse.promise;
+      },
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("local upload owner remains active after Strict Mode layout replay", async () => {
+  const apiUrl = "http://api.test";
+  const file = new File(["pdf"], "Strict Replay.pdf", {
+    type: "application/pdf",
+  });
+  const requests: RecordedFetchRequest[] = [];
+  const harness = renderLocalUploadRuntimeFlowHarness({
+    initialApiUrl: apiUrl,
+    initialProjectId: "project-active",
+    strictMode: true,
+  });
+  harness.seedProjectDocuments(apiUrl, "project-active");
+
+  try {
+    await withMockFetch(
+      async (input, init) => {
+        const request = await captureFetchRequest(input, init);
+        requests.push(request);
+        return jsonResponse(documentFixture("backend-strict"));
+      },
+      async () => {
+        await act(async () => {
+          await harness.openLocalDocument(file);
+        });
+      },
+    );
+
+    assert.ok(harness.getPreviewId());
+    assert.equal(requests.length, 1);
+    assert.equal(
+      new URL(requests[0].url).pathname,
+      "/api/v1/projects/project-active/documents/upload",
+    );
+  } finally {
+    harness.unmount();
+  }
+});
+
 test("API replacement invalidates a deferred local open before it can retain or upload", async () => {
   const file = new File(["pdf"], "Deferred API.pdf", {
     type: "application/pdf",
@@ -407,6 +524,71 @@ test("API replacement invalidates a deferred local open before it can retain or 
     );
 
     assert.equal(fetchCalls, 0);
+    assert.equal(harness.getPreviewId(), null);
+  } finally {
+    harness.unmount();
+  }
+});
+
+test("scope replacement fences a resolver settled during the replacement layout", async () => {
+  const file = new File(["pdf"], "Layout Settlement.pdf", {
+    type: "application/pdf",
+  });
+  const harness = renderLocalUploadRuntimeFlowHarness({
+    initialApiUrl: "http://api-old.test",
+    initialProjectId: "",
+  });
+  let fetchCalls = 0;
+  let staleResolverCalls = 0;
+
+  try {
+    await withMockFetch(
+      async () => {
+        fetchCalls += 1;
+        throw new Error("fetch should not run");
+      },
+      async () => {
+        let openPromise!: Promise<void>;
+        await act(async () => {
+          openPromise = harness.openLocalDocument(file);
+          await Promise.resolve();
+        });
+        assert.equal(harness.ensureProjectCalls.length, 1);
+
+        harness.rerender({ apiUrl: "http://api-new.test" }, (owner) => {
+          void owner.open(
+            {
+              apiUrl: "http://api-old.test",
+              file,
+              projectId: "",
+            },
+            {
+              createTempId: () => "stale-layout-probe",
+              getUploadProjectId: async () => {
+                staleResolverCalls += 1;
+                return null;
+              },
+              hasPreview: () => false,
+              openPreview: async () => {},
+              remember: () => {},
+              reportPreviewError: () => {},
+              reportProjectResolutionError: () => {},
+              startUpload: () => {},
+            },
+          );
+          harness.resolveEnsureProject({
+            id: "project-created",
+            name: "Layout Settlement",
+          });
+        });
+        await act(async () => {
+          await openPromise;
+        });
+      },
+    );
+
+    assert.equal(fetchCalls, 0);
+    assert.equal(staleResolverCalls, 0);
     assert.equal(harness.getPreviewId(), null);
   } finally {
     harness.unmount();

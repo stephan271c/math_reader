@@ -15,6 +15,7 @@ import {
 import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
 import type { LocalUploadAdapterPort } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import { LocalUploadDraftStore } from "@/sections/pdf-viewer/upload/local-upload-draft-store";
+import { LocalUploadOpenOperationOwner } from "@/sections/pdf-viewer/upload/local-upload-open-operation-owner";
 import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import {
   deriveLocalUploadListStateByTempId,
@@ -178,7 +179,9 @@ export function renderLocalUploadActionsHarness(options: {
     retryUpload: (viewerDocumentId) => controls.retryUpload(viewerDocumentId),
   };
   const localUploadDraftStore = new LocalUploadDraftStore();
+  const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
   localUploadDraftStore.reconcileScope(currentApiUrl, currentProjectId);
+  localUploadOpenOperationOwner.reconcileScope(currentApiUrl, currentProjectId);
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
       localUploadDraftsByTempId: localUploadDraftStore.getSnapshot(),
@@ -217,6 +220,8 @@ export function renderLocalUploadActionsHarness(options: {
         options.getUploadProjectId ??
         (async () => currentProjectId || "project-1"),
       localUploadDraftStore,
+      localUploadOpenOperationOwner,
+      projectId: currentProjectId,
     });
     return null;
   }
@@ -240,11 +245,15 @@ export function renderLocalUploadActionsHarness(options: {
       };
     },
     controls: controlsFacade,
-    disposeDraftStore: () => localUploadDraftStore.dispose(),
+    disposeDraftStore: () => {
+      localUploadOpenOperationOwner.dispose();
+      localUploadDraftStore.dispose();
+    },
     forgetLocalUploadDraft: localUploadDraftStore.forget,
     getLocalUploadListState,
     getPreviewState: () => previewState,
     reconcileProjectScope: (projectId: string) => {
+      localUploadOpenOperationOwner.reconcileScope(currentApiUrl, projectId);
       localUploadDraftStore.reconcileScope(currentApiUrl, projectId);
     },
     projectDocumentIds: (projectId: string) =>
@@ -285,8 +294,10 @@ export function renderRetryUploadHarness(options: {
     provider: "",
   };
   const localUploadDraftStore = new LocalUploadDraftStore();
+  const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
   const draftProjectId = options.draftProjectId ?? "project-1";
   localUploadDraftStore.reconcileScope(apiUrl, draftProjectId);
+  localUploadOpenOperationOwner.reconcileScope(apiUrl, draftProjectId);
   if (retryDraftFile !== null) {
     localUploadDraftStore.remember({
       tempId: previewId,
@@ -341,6 +352,8 @@ export function renderRetryUploadHarness(options: {
       extractionSettings,
       getUploadProjectId: async () => draftProjectId,
       localUploadDraftStore,
+      localUploadOpenOperationOwner,
+      projectId: draftProjectId,
     });
     return null;
   }
@@ -362,7 +375,6 @@ export function renderRetryUploadHarness(options: {
     controls: controlsFacade,
     getBackendDocumentId: (viewerDocumentId = previewId) =>
       localUploadDraftStore.getDraft(viewerDocumentId)?.backendDocumentId,
-    getStoreGeneration: () => localUploadDraftStore.getGeneration(),
     getUploadRequestId: (viewerDocumentId = previewId) =>
       localUploadDraftStore.getDraft(viewerDocumentId)?.uploadRequestId,
     getLocalUploadListState,

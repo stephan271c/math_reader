@@ -21,7 +21,6 @@ export interface UploadDocumentMutationVariables {
   fileName: string;
   failureDescriptionPrefix?: string;
   requestId: string;
-  storeGeneration: number;
 }
 
 export interface LocalUploadListState {
@@ -53,7 +52,6 @@ export function isUploadDocumentMutationVariables(
     typeof value.projectId === "string" &&
     typeof value.fileName === "string" &&
     typeof value.requestId === "string" &&
-    typeof value.storeGeneration === "number" &&
     (value.failureDescriptionPrefix === undefined ||
       typeof value.failureDescriptionPrefix === "string") &&
     isBrowserFile(value.file)

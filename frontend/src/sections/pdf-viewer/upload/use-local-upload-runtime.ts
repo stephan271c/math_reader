@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import type { ProjectRead } from "@/lib/backend-api";
@@ -12,6 +12,7 @@ import {
   useLocalUploadDrafts,
 } from "./use-local-upload-drafts";
 import { useLocalUploadListState } from "./use-local-upload-list-state";
+import { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-owner";
 import { useUploadTargetProject } from "./use-upload-target-project";
 
 interface UseLocalUploadRuntimeOptions {
@@ -46,6 +47,16 @@ export function useLocalUploadDraftRuntime({
     localUploadDraftStore,
     localUploadDraftsByTempId,
   } = useLocalUploadDrafts();
+  const [localUploadOpenOperationOwner] = useState(
+    () => new LocalUploadOpenOperationOwner(),
+  );
+  useLayoutEffect(() => {
+    localUploadOpenOperationOwner.activate();
+    return () => localUploadOpenOperationOwner.dispose();
+  }, [localUploadOpenOperationOwner]);
+  useLayoutEffect(() => {
+    localUploadOpenOperationOwner.reconcileScope(apiUrl, projectId);
+  }, [apiUrl, localUploadOpenOperationOwner, projectId]);
   const localUploadListStateByTempId = useLocalUploadListState({
     apiUrl,
     localUploadDraftsByTempId,
@@ -64,6 +75,7 @@ export function useLocalUploadDraftRuntime({
     localUploadBackendDocumentIds,
     localUploadDraftStore,
     localUploadListStateByTempId,
+    localUploadOpenOperationOwner,
   };
 }
 
@@ -100,6 +112,8 @@ export function useLocalUploadActionsRuntime({
     extractionSettings,
     getUploadProjectId,
     localUploadDraftStore: uploadDrafts.localUploadDraftStore,
+    localUploadOpenOperationOwner: uploadDrafts.localUploadOpenOperationOwner,
+    projectId,
   });
 
   return {
