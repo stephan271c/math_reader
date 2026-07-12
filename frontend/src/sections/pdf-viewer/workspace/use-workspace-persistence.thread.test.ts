@@ -49,12 +49,14 @@ function QueryHarness({
 
 function PersistenceHarness({
   currentPageByDocument,
+  isWorkspaceHydrated = true,
   onThreadWorkspacePatchError,
   projectDocuments = [documentFixture("backend-doc")],
   seededThreadWorkspacePayload = null,
   viewerState,
 }: {
   currentPageByDocument: Record<string, number>;
+  isWorkspaceHydrated?: boolean;
   onThreadWorkspacePatchError?: Parameters<
     typeof useWorkspacePersistence
   >[0]["onThreadWorkspacePatchError"];
@@ -68,7 +70,7 @@ function PersistenceHarness({
     apiUrl: API_URL,
     currentPageByDocument,
     hydrationScopeKey: HYDRATION_SCOPE_KEY,
-    isWorkspaceHydrated: true,
+    isWorkspaceHydrated,
     onThreadWorkspacePatchError,
     projectDocuments,
     projectId: PROJECT_ID,
@@ -101,6 +103,14 @@ function viewerStateWithLocalUpload(): ViewerState {
         error: null,
       }),
     },
+  };
+}
+
+function payloadFromPage(page: number) {
+  return {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc"],
+    pageByDocumentId: { "backend-doc": page },
   };
 }
 
@@ -297,6 +307,69 @@ test("thread workspace persistence debounces page changes and skips local-only v
   );
   assert.strictEqual(queryClient.getQueryData(listKey), cachedList);
   assert.strictEqual(queryClient.getQueryData(infiniteKey), cachedInfinite);
+});
+
+test("temporary same-scope hydration gating pauses offers without aborting the active request", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createTestQueryClient();
+  const requests: Array<{ body: unknown; signal: AbortSignal }> = [];
+  let resolveFirstRequest!: (response: Response) => void;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push({
+      body: JSON.parse(await request.clone().text()),
+      signal: request.signal,
+    });
+    if (requests.length === 1) {
+      return await new Promise<Response>((resolve) => {
+        resolveFirstRequest = resolve;
+      });
+    }
+    return Response.json({ ...payloadFromPage(2), schemaVersion: 1 });
+  };
+  const viewerState: ViewerState = {
+    activeDocumentId: "backend-doc",
+    openDocumentIds: ["backend-doc"],
+    documents: {
+      "backend-doc": createProjectViewerDocumentSnapshot({
+        id: "backend-doc",
+        name: "Backend.pdf",
+        status: "loaded",
+        error: null,
+      }),
+    },
+  };
+  const renderHarness = (isWorkspaceHydrated: boolean, page: number) =>
+    createElement(
+      QueryHarness,
+      { queryClient },
+      createElement(PersistenceHarness, {
+        currentPageByDocument: { "backend-doc": page },
+        isWorkspaceHydrated,
+        viewerState,
+      }),
+    );
+  const view = render(renderHarness(true, 1));
+  await waitFor(() => assert.equal(requests.length, 1), { timeout: 1500 });
+
+  view.rerender(renderHarness(false, 2));
+  assert.equal(requests[0].signal.aborted, false);
+  resolveFirstRequest(
+    Response.json({ ...payloadFromPage(1), schemaVersion: 1 }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].signal.aborted, false);
+
+  view.rerender(renderHarness(true, 2));
+  await waitFor(() => assert.equal(requests.length, 2), { timeout: 1500 });
+  assert.deepEqual(
+    requests.map(({ body }) => body),
+    [payloadFromPage(1), payloadFromPage(2)],
+  );
 });
 
 test("thread workspace persistence reports recoverable rejections without retrying invalid payloads", async (t) => {

@@ -228,16 +228,18 @@ export function usePdfWorkspaceSync({
   const handleThreadWorkspacePatchError = useCallback(
     async ({
       error,
+      isCurrent,
       payload,
     }: {
       error: unknown;
+      isCurrent: () => boolean;
       payload: ChatThreadWorkspaceStateUpdateForApi;
       scopeKey: string;
     }) => {
-      logApiError("Failed to update thread workspace", error);
       if (!isRecoverableWorkspacePatchError(error)) {
         return { recoverable: false };
       }
+      logApiError("Failed to update thread workspace", error);
 
       const rejectedDocumentIds = rejectedBackendDocumentIdsForError(
         error,
@@ -257,10 +259,18 @@ export function usePdfWorkspaceSync({
           }),
         );
       } catch (closeError) {
-        logApiError(
-          "Failed to reconcile rejected thread workspace",
-          closeError,
-        );
+        if (isCurrent()) {
+          logApiError(
+            "Failed to reconcile rejected thread workspace",
+            closeError,
+          );
+        }
+      }
+      if (!isCurrent()) {
+        return {
+          disableThreadPatchForScope: isApiErrorStatus(error, 404),
+          recoverable: true,
+        };
       }
       toast.message("Some PDFs were removed from this thread workspace.", {
         description:

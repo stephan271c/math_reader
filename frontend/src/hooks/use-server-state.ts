@@ -3,7 +3,6 @@
 import { useCallback, useMemo } from "react";
 import {
   queryOptions,
-  useMutation,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -243,8 +242,8 @@ export function patchChatThreadWorkspaceStateInDetailCache(
 
 export function useUpdateChatThreadWorkspaceState() {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
+  const updateThreadWorkspaceState = useCallback(
+    ({
       apiUrl,
       signal,
       threadId,
@@ -261,7 +260,18 @@ export function useUpdateChatThreadWorkspaceState() {
         workspaceState,
         signal,
       ),
-    onSuccess: (workspaceState, { apiUrl, threadId }) => {
+    [],
+  );
+  const installThreadWorkspaceState = useCallback(
+    ({
+      apiUrl,
+      threadId,
+      workspaceState,
+    }: {
+      apiUrl: string;
+      threadId: string;
+      workspaceState: ChatThreadWorkspaceStateRead;
+    }) => {
       patchChatThreadWorkspaceStateInDetailCache(
         queryClient,
         apiUrl,
@@ -269,7 +279,13 @@ export function useUpdateChatThreadWorkspaceState() {
         workspaceState,
       );
     },
-  });
+    [queryClient],
+  );
+
+  return useMemo(
+    () => ({ installThreadWorkspaceState, updateThreadWorkspaceState }),
+    [installThreadWorkspaceState, updateThreadWorkspaceState],
+  );
 }
 
 export function useThreadMessages(
