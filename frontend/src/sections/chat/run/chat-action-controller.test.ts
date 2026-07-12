@@ -189,8 +189,14 @@ function createHarness({
         ),
       invalidateAnchors: (_apiUrl, documentId) =>
         events.push(`anchors:${documentId}`),
-      invalidateThreadMessages: (scope) =>
-        events.push(`stale:${scope.threadId}`),
+      invalidateThreadMessages: (scope) => {
+        events.push(`stale:${scope.threadId}`);
+        void queryClient.invalidateQueries({
+          exact: true,
+          queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+          refetchType: "none",
+        });
+      },
       patchThreadMessages: (scope, update) => {
         queryClient.setQueryData<Message[]>(
           queryKeys.threadMessages(scope.apiUrl, scope.threadId),
@@ -844,6 +850,7 @@ test("a visible partial is retired exactly on navigation and invalidated for ret
   });
   controller.trySubmit(humanMessage("human-1", "submitted"), context());
   await flush();
+  const messageKey = queryKeys.threadMessages("http://api.test", "thread-1");
 
   assert.deepEqual(
     queryClient
@@ -864,6 +871,12 @@ test("a visible partial is retired exactly on navigation and invalidated for ret
       threadId: "thread-1",
     },
   });
+  queryClient.setQueryData<Message[]>(messageKey, (messages = []) => messages);
+  assert.equal(
+    queryClient.getQueryCache().find({ exact: true, queryKey: messageKey })
+      ?.state.isInvalidated,
+    false,
+  );
 
   controller.updateRouteScope({
     apiUrl: "http://api.test",
@@ -879,12 +892,124 @@ test("a visible partial is retired exactly on navigation and invalidated for ret
     ["human-1"],
   );
   assert.equal(events.includes("stale:thread-1"), true);
+  assert.equal(
+    queryClient.getQueryCache().find({ exact: true, queryKey: messageKey })
+      ?.state.isInvalidated,
+    true,
+  );
   controller.updateRouteScope({
     apiUrl: "http://api.test",
     projectId: "project-1",
     threadId: "thread-1",
   });
   assert.equal(controller.getSnapshot().scopedError, null);
+});
+
+test("Submit after an interruption removes only its exact provisional assistant", async () => {
+  const nextSubmit = deferred<ChatUiMessageStream>();
+  let submissionCount = 0;
+  const { controller, queryClient } = createHarness({
+    api: {
+      listMessages: async () => [
+        humanMessage("human-old", "old prompt"),
+        assistantMessage("assistant-old", "old answer"),
+        humanMessage("human-1", "interrupted prompt"),
+      ],
+      submitMessage: async () => {
+        submissionCount += 1;
+        if (submissionCount > 1) return nextSubmit.promise;
+        return {
+          messages: (async function* () {
+            yield assistantMessage("assistant-partial", "partial");
+            throw new Error("stream failed");
+          })(),
+        };
+      },
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  const messageKey = queryKeys.threadMessages("http://api.test", "thread-1");
+  queryClient.setQueryData<Message[]>(messageKey, [
+    humanMessage("human-old", "old prompt"),
+    assistantMessage("assistant-old", "old answer"),
+  ]);
+
+  controller.trySubmit(
+    humanMessage("human-1", "interrupted prompt"),
+    context(),
+  );
+  await flush();
+  assert.equal(controller.getSnapshot().scopedError?.kind, "interrupted");
+
+  assert.equal(
+    controller.trySubmit(humanMessage("human-2", "next prompt"), context())
+      .accepted,
+    true,
+  );
+  assert.equal(controller.getSnapshot().scopedError, null);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(messageKey)?.map(({ id }) => id),
+    ["human-old", "assistant-old", "human-1", "human-2"],
+  );
+
+  nextSubmit.resolve(emptyStream());
+  await flush();
+});
+
+test("Fork after an interruption removes only its exact provisional assistant", async () => {
+  const fork = deferred<ChatThread>();
+  const { controller, queryClient } = createHarness({
+    api: {
+      forkThread: () => fork.promise,
+      listMessages: async () => [
+        humanMessage("human-old", "old prompt"),
+        assistantMessage("assistant-old", "old answer"),
+        humanMessage("human-1", "interrupted prompt"),
+      ],
+      submitMessage: async () => ({
+        messages: (async function* () {
+          yield assistantMessage("assistant-partial", "partial");
+          throw new Error("stream failed");
+        })(),
+      }),
+    },
+    initialScope: {
+      apiUrl: "http://api.test",
+      projectId: "project-1",
+      threadId: "thread-1",
+    },
+  });
+  const messageKey = queryKeys.threadMessages("http://api.test", "thread-1");
+  queryClient.setQueryData<Message[]>(messageKey, [
+    humanMessage("human-old", "old prompt"),
+    assistantMessage("assistant-old", "old answer"),
+  ]);
+
+  controller.trySubmit(
+    humanMessage("human-1", "interrupted prompt"),
+    context(),
+  );
+  await flush();
+  assert.equal(controller.getSnapshot().scopedError?.kind, "interrupted");
+
+  assert.equal(controller.tryFork("assistant-old").accepted, true);
+  assert.equal(controller.getSnapshot().scopedError, null);
+  assert.deepEqual(
+    queryClient.getQueryData<Message[]>(messageKey)?.map(({ id }) => id),
+    ["human-old", "assistant-old", "human-1"],
+  );
+  assert.equal(
+    queryClient.getQueryCache().find({ exact: true, queryKey: messageKey })
+      ?.state.isInvalidated,
+    true,
+  );
+
+  fork.resolve(thread("forked-thread"));
+  await flush();
 });
 
 test("a route-stale partial is removed when reconciliation also fails", async () => {

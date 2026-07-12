@@ -393,16 +393,91 @@ test("matching final route values cannot upgrade a stale commit", async () => {
   assert.equal(harness.route.projectId, "project-2");
 });
 
-test("same-route New Chat still resets the chat surface", async () => {
+test("same-route New Chat resets and updates presentation synchronously", async () => {
   const harness = coordinatorHarness();
   harness.setRoute({ threadId: null });
+  harness.coordinator.showProjectThreadHistory();
+  harness.clearPresentationObservations();
+  const routeBefore = harness.route;
 
-  assert.equal(
-    await harness.coordinator.startNewChat("project-1"),
-    "committed",
-  );
+  const result = harness.coordinator.startNewChat("project-1");
+
   assert.equal(harness.resetCount, 1);
+  assert.deepEqual(harness.presentationStates, [
+    PROJECT_NEW_THREAD_PRESENTATION,
+  ]);
+  assert.deepEqual(harness.presentation, PROJECT_NEW_THREAD_PRESENTATION);
+  assert.equal(harness.commits.length, 0);
+  assert.deepEqual(harness.route, routeBefore);
+  assert.equal(await result, "committed");
+});
+
+test("project-free same-route New Chat resets synchronously without navigation", async () => {
+  const harness = coordinatorHarness();
+  harness.setRoute({ threadId: null });
+  const routeBefore = harness.route;
+
+  const result = harness.coordinator.startNewChat("");
+
+  assert.equal(harness.resetCount, 1);
+  assert.deepEqual(harness.presentationStates, []);
+  assert.equal(harness.commits.length, 0);
+  assert.deepEqual(harness.route, routeBefore);
+  assert.equal(await result, "committed");
+});
+
+test("same-route New Chat retires an older route-changing New Chat", async () => {
+  const harness = coordinatorHarness({ holdCommits: true });
+  harness.setRoute({ threadId: null });
+  const oldResult = harness.coordinator.startNewChat("project-2");
+
+  const currentResult = harness.coordinator.startNewChat("project-1");
+
+  assert.equal(harness.resetCount, 1);
+  assert.equal(harness.commits.length, 1);
+  assert.equal(await currentResult, "committed");
+  assert.equal(harness.commits[0]?.settle(), "stale");
+  assert.equal(await oldResult, "stale");
+  assert.equal(harness.route.projectId, "project-1");
   assert.equal(harness.route.threadId, null);
+  assert.deepEqual(harness.route.documentIds, ["doc-1"]);
+});
+
+test("route-changing New Chat waits for the route commit before resetting", async () => {
+  const harness = coordinatorHarness({ holdCommits: true });
+  const result = harness.coordinator.startNewChat("project-2");
+
+  assert.equal(harness.commits.length, 1);
+  assert.equal(harness.resetCount, 0);
+  assert.deepEqual(harness.presentationStates, []);
+  assert.equal(harness.route.projectId, "project-1");
+  assert.equal(harness.route.threadId, "thread-1");
+
+  assert.equal(harness.commits[0]?.settle(), "committed");
+  assert.equal(await result, "committed");
+  assert.equal(harness.resetCount, 1);
+  assert.equal(harness.route.projectId, "project-2");
+  assert.equal(harness.route.threadId, null);
+  assert.deepEqual(harness.route.documentIds, ["doc-1"]);
+});
+
+test("rejected and failed route-changing New Chat commands do not reset", async () => {
+  const rejected = coordinatorHarness({ holdCommits: true });
+  const rejectedResult = rejected.coordinator.startNewChat("project-2");
+  rejected.commits[0]?.settle("rejected");
+
+  assert.equal(await rejectedResult, "rejected");
+  assert.equal(rejected.resetCount, 0);
+  assert.deepEqual(rejected.presentationStates, []);
+
+  const failed = coordinatorHarness({ holdCommits: true });
+  const failedResult = failed.coordinator.startNewChat("project-2");
+  failed.commits[0]?.reject(new Error("route failed"));
+
+  assert.equal(await failedResult, "failed");
+  assert.deepEqual(failed.failures, ["Failed to start new chat"]);
+  assert.equal(failed.resetCount, 0);
+  assert.deepEqual(failed.presentationStates, []);
 });
 
 test("project-free New Chat clears only the thread and resets chat", async () => {
@@ -411,6 +486,7 @@ test("project-free New Chat clears only the thread and resets chat", async () =>
   assert.equal(await harness.coordinator.startNewChat(""), "committed");
   assert.equal(harness.route.projectId, "project-1");
   assert.equal(harness.route.threadId, null);
+  assert.deepEqual(harness.route.documentIds, ["doc-1"]);
   assert.equal(harness.resetCount, 1);
   assert.deepEqual(harness.presentationStates, []);
 });

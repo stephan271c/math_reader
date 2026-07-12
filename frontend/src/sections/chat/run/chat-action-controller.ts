@@ -252,9 +252,9 @@ export function createChatActionController({
   ): ChatRunHandle | null => {
     const handle = ports.registry.tryStartThreadRun(scope, options);
     if (!handle) return null;
+    retireScopedError();
     ports.cache.cancelThreadMessages(scope);
     ownedHandles.add(handle);
-    scopedError = null;
     publishOwnedState(state);
     return handle;
   };
@@ -278,12 +278,14 @@ export function createChatActionController({
     );
   };
 
-  const retireInterruption = (): void => {
-    if (scopedError?.kind !== "interrupted") return;
-    removeProvisionalAssistant(
-      scopedError.scope,
-      scopedError.provisionalAssistantMessageId,
-    );
+  const retireScopedError = (): void => {
+    if (scopedError?.kind === "interrupted") {
+      removeProvisionalAssistant(
+        scopedError.scope,
+        scopedError.provisionalAssistantMessageId,
+      );
+      ports.cache.invalidateThreadMessages(scopedError.scope);
+    }
     scopedError = null;
   };
 
@@ -465,11 +467,10 @@ export function createChatActionController({
       if (disposed) {
         return;
       }
-      retireInterruption();
+      retireScopedError();
       disposed = true;
       pendingNewThread = null;
       pendingFork = null;
-      scopedError = null;
       restorableSubmission = null;
       for (const handle of ownedHandles) {
         ports.registry.retireRunsForThread(handle.scope);
@@ -501,8 +502,7 @@ export function createChatActionController({
         return;
       }
       pendingNewThread = null;
-      retireInterruption();
-      scopedError = null;
+      retireScopedError();
       restorableSubmission = null;
       draftRevision += 1;
       publishOwnedState({
@@ -587,7 +587,7 @@ export function createChatActionController({
       const scope = routeScope as ThreadChatRunScope;
       const pending: PendingChatFork = { assistantMessageId, scope };
       pendingFork = pending;
-      scopedError = null;
+      retireScopedError();
       publishOwnedState();
       void (async () => {
         let forkedThread: ChatThread;
@@ -689,12 +689,6 @@ export function createChatActionController({
       if (!handle) {
         return rejected("active-run");
       }
-      if (interruption) {
-        removeProvisionalAssistant(
-          scope,
-          interruption.provisionalAssistantMessageId,
-        );
-      }
       // A deliberate Retry accepts an ambiguous duplicate-generation risk. The
       // backend's thread lock and latest-human validation remain authoritative.
       void runAndSettleStream(
@@ -759,7 +753,7 @@ export function createChatActionController({
         ),
       };
       pendingNewThread = pending;
-      scopedError = null;
+      retireScopedError();
       publishOwnedState();
       void (async () => {
         let createdThread: ChatThread;
@@ -835,8 +829,7 @@ export function createChatActionController({
         return;
       }
       if (scopedError && !sameChatRunScope(scopedError.scope, nextScope)) {
-        retireInterruption();
-        scopedError = null;
+        retireScopedError();
       }
       const submissionPromotedToNextScope =
         pendingNewThread?.createdThreadId === nextScope.threadId &&

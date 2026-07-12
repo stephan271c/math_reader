@@ -262,20 +262,32 @@ export class WorkspaceNavigationCoordinator {
   }
 
   startNewChat(projectId: string): Promise<NavigationCommandOutcome> {
+    const currentness = this.#beginIntent();
+    const currentRoute = this.#ports.readLatestRoute();
+    const resetChatAndUpdatePresentation = () => {
+      this.#ports.resetChatSurface();
+      if (projectId) {
+        this.#ports.transitionPresentation({ type: "show-header-new-chat" });
+      }
+    };
+
+    if (
+      currentRoute.threadId === null &&
+      (!projectId || currentRoute.projectId === projectId)
+    ) {
+      resetChatAndUpdatePresentation();
+      return Promise.resolve("committed");
+    }
+
     return this.#commit(
       {
-        currentness: this.#beginIntent(),
+        currentness,
         errorMessage: "Failed to start new chat",
         routeState: projectId
           ? { projectId, threadId: null }
           : { threadId: null },
       },
-      () => {
-        this.#ports.resetChatSurface();
-        if (projectId) {
-          this.#ports.transitionPresentation({ type: "show-header-new-chat" });
-        }
-      },
+      resetChatAndUpdatePresentation,
     );
   }
 
