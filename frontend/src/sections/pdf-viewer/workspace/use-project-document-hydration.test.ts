@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement, StrictMode, useEffect, useRef, useState } from "react";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 
 import {
   createLocalUploadViewerDocumentSnapshot,
@@ -18,6 +18,7 @@ import {
 import type { OpenDocumentOptions } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
 import {
   derivePdfWorkspaceHydrationDesiredState,
+  type PdfWorkspaceHydrationController,
   useProjectDocumentHydration,
 } from "./use-project-document-hydration";
 
@@ -25,6 +26,7 @@ function HydrationHarness({
   closeDocument = async () => undefined,
   hasDocumentIdsQuery,
   onActivateDocument = () => undefined,
+  onController = () => undefined,
   onMarkHydrated,
   onOpenDocument,
   persistedWorkspace,
@@ -36,6 +38,7 @@ function HydrationHarness({
   closeDocument?: (documentId: string) => Promise<void>;
   hasDocumentIdsQuery: boolean;
   onActivateDocument?: (documentId: string) => void;
+  onController?: (controller: PdfWorkspaceHydrationController) => void;
   onMarkHydrated: (scopeKey: string) => void;
   onOpenDocument: (
     document: DocumentRead,
@@ -71,7 +74,7 @@ function HydrationHarness({
     selectedDocumentIds,
     threadId: reconcileOpenDocuments ? "thread-1" : null,
   });
-  const status = useProjectDocumentHydration({
+  const hydration = useProjectDocumentHydration({
     activateDocument: (documentId) => {
       onActivateDocument(documentId);
       viewerStateRef.current = {
@@ -132,8 +135,11 @@ function HydrationHarness({
     viewerIdentity,
   });
   useEffect(() => {
-    if (status.status === "hydrated") onMarkHydrated("scope");
-  }, [onMarkHydrated, status.status]);
+    onController(hydration);
+  }, [hydration, onController]);
+  useEffect(() => {
+    if (hydration.status.status === "hydrated") onMarkHydrated("scope");
+  }, [hydration.status.status, onMarkHydrated]);
   return null;
 }
 
@@ -239,4 +245,80 @@ test("thread hydration closes stale project and unresolved local viewer document
   await waitFor(() => {
     assert.deepEqual(closedDocuments, ["stale-doc", "local-viewer-doc"]);
   });
+});
+
+test("hydration facade exposes a stable current-target retry command", async () => {
+  const controllers: PdfWorkspaceHydrationController[] = [];
+  let openAttempts = 0;
+  let shouldFail = true;
+  const onController = (controller: PdfWorkspaceHydrationController) => {
+    controllers.push(controller);
+  };
+  const harness = () =>
+    createElement(HydrationHarness, {
+      hasDocumentIdsQuery: false,
+      onController,
+      onMarkHydrated: () => undefined,
+      onOpenDocument: async () => {
+        openAttempts += 1;
+        if (shouldFail) throw new Error("transient open failure");
+      },
+      persistedWorkspace: {
+        activeDocumentId: "doc-a",
+        openDocumentIds: ["doc-a"],
+        pageByDocumentId: {},
+        updatedAt: "",
+      },
+      projectDocuments: [documentFixture("doc-a")],
+      viewerState: {
+        activeDocumentId: null,
+        documents: {},
+        openDocumentIds: [],
+      },
+    });
+
+  const view = render(harness());
+  await waitFor(() => {
+    assert.equal(controllers.at(-1)?.status.status, "failed");
+  });
+  const failedController = controllers.at(-1);
+  assert.ok(failedController);
+  assert.equal(openAttempts, 1);
+
+  view.rerender(harness());
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(openAttempts, 1);
+  assert.equal(
+    controllers.at(-1)?.retryFailedTarget,
+    failedController.retryFailedTarget,
+  );
+
+  shouldFail = false;
+  let retryAdmitted = false;
+  await act(async () => {
+    retryAdmitted = failedController.retryFailedTarget(
+      failedController.status.status === "failed"
+        ? failedController.status.targetKey
+        : "",
+    );
+  });
+  assert.equal(retryAdmitted, true);
+  await waitFor(() => {
+    assert.equal(controllers.at(-1)?.status.status, "hydrated");
+  });
+  assert.equal(openAttempts, 2);
+  assert.equal(
+    controllers.at(-1)?.retryFailedTarget,
+    failedController.retryFailedTarget,
+  );
+
+  view.unmount();
+  assert.equal(
+    failedController.retryFailedTarget(
+      failedController.status.status === "failed"
+        ? failedController.status.targetKey
+        : "",
+    ),
+    false,
+  );
 });

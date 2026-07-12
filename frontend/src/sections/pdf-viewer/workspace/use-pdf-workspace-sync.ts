@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { toast } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
@@ -290,7 +290,7 @@ export function usePdfWorkspaceSync({
     },
     [],
   );
-  const hydrationStatus = useProjectDocumentHydration({
+  const hydration = useProjectDocumentHydration({
     activateDocument,
     closeDocument,
     desiredState: hydrationDesiredState,
@@ -299,6 +299,46 @@ export function usePdfWorkspaceSync({
     reportFailure: reportHydrationFailure,
     viewerIdentity,
   });
+  const { retryFailedTarget, status: hydrationStatus } = hydration;
+  const presentedHydrationFailureRef = useRef<{
+    error: unknown;
+    targetKey: string;
+  } | null>(null);
+  useEffect(() => {
+    if (hydrationStatus.status !== "failed") {
+      presentedHydrationFailureRef.current = null;
+      return;
+    }
+
+    const failedStatus = hydrationStatus;
+    const presentedFailure = presentedHydrationFailureRef.current;
+    if (
+      presentedFailure?.targetKey === failedStatus.targetKey &&
+      presentedFailure.error === failedStatus.error
+    ) {
+      return;
+    }
+    presentedHydrationFailureRef.current = {
+      error: failedStatus.error,
+      targetKey: failedStatus.targetKey,
+    };
+
+    toast.error("Failed to load PDF workspace", {
+      action: {
+        label: "Retry",
+        onClick: () => {
+          if (retryFailedTarget(failedStatus.targetKey)) {
+            presentedHydrationFailureRef.current = null;
+          }
+        },
+      },
+      description:
+        failedStatus.error instanceof Error
+          ? failedStatus.error.message
+          : "The PDF viewer could not restore this workspace.",
+      id: `pdf-workspace-hydration:${failedStatus.targetKey}`,
+    });
+  }, [hydrationStatus, retryFailedTarget]);
   const isWorkspaceHydrated = Boolean(
     hydrationDesiredState.kind === "target" &&
     hydrationStatus.status === "hydrated" &&

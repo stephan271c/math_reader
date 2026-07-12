@@ -6,7 +6,7 @@ import { createElement, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { toast } from "sonner";
+import { toast, type ToastT } from "sonner";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
@@ -21,6 +21,7 @@ import {
   createViewerIdentityTestResolver,
   documentFixture,
 } from "@/sections/pdf-viewer/test-utils";
+import type { VisibleWorkspaceScope } from "@/sections/workspace/workspace-navigation";
 import { usePdfWorkspaceSync } from "./use-pdf-workspace-sync";
 
 const API_URL = "http://api.test";
@@ -67,12 +68,15 @@ function SyncHarness({
   currentPageByDocument = DEFAULT_CURRENT_PAGE_BY_DOCUMENT,
   initialViewerState = viewerStateWithCapturedThreadWorkspace(),
   hydrationScopeKey = HYDRATION_SCOPE_KEY,
+  hasDocumentIdsQuery = false,
   isReady = true,
   onCloseDocument,
   onOpenDocument,
   projectDocuments = [documentFixture("backend-doc")],
   projectDocumentsReadyForWorkspaceSync = true,
   projectId = PROJECT_ID,
+  selectedDocumentIds = [],
+  setSelectedDocumentIds = () => undefined,
   threadId = THREAD_ID,
   threadWorkspace = {
     activeDocumentId: "backend-doc",
@@ -85,6 +89,7 @@ function SyncHarness({
 }: {
   apiUrl?: string;
   currentPageByDocument?: Record<string, number>;
+  hasDocumentIdsQuery?: boolean;
   hydrationScopeKey?: string;
   initialViewerState?: ViewerState;
   isReady?: boolean;
@@ -92,12 +97,17 @@ function SyncHarness({
   onOpenDocument: (
     documentId: string,
     options?: { autoActivate?: boolean; initialPageNumber?: number },
-  ) => void;
+  ) => unknown;
   projectDocuments?: DocumentRead[];
   projectDocumentsReadyForWorkspaceSync?: boolean;
   projectId?: string;
-  threadId?: string;
-  threadWorkspace?: ChatThreadWorkspaceStateForApi;
+  selectedDocumentIds?: string[];
+  setSelectedDocumentIds?: (input: {
+    documentIds: string[];
+    visibleScope: VisibleWorkspaceScope;
+  }) => void | Promise<void>;
+  threadId?: string | null;
+  threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
   threadWorkspaceLoaded?: boolean;
   viewerStateOverride?: ViewerState;
 }) {
@@ -151,11 +161,11 @@ function SyncHarness({
         ? currentPageByDocument
         : pageByViewerDocumentRef.current,
     }),
-    hasDocumentIdsQuery: false,
+    hasDocumentIdsQuery,
     hydrationScopeKey,
     isReady,
     openDocument: async (document, options) => {
-      onOpenDocument(document.id, options);
+      await onOpenDocument(document.id, options);
       const current = viewerStateRef.current;
       const nextState = {
         activeDocumentId:
@@ -190,8 +200,8 @@ function SyncHarness({
     projectDocuments,
     projectDocumentsReadyForWorkspaceSync,
     projectId,
-    selectedDocumentIds: [],
-    setSelectedDocumentIds: () => undefined,
+    selectedDocumentIds,
+    setSelectedDocumentIds,
     threadId,
     threadWorkspace,
     threadWorkspaceLoaded,
@@ -351,6 +361,259 @@ test("thread detail workspace hydrates stale viewer state without close/open chu
   await new Promise((resolve) => setTimeout(resolve, 600));
 
   assert.deepEqual(requests, []);
+});
+
+test("hydration failure toast retries the current target once while persistence stays gated", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = createQueryClient();
+  const requests: unknown[] = [];
+  const openedDocumentIds: string[] = [];
+  let closeAttempts = 0;
+  let failClose = true;
+  let releaseRetryClose!: () => void;
+  const retryCloseReleased = new Promise<void>((resolve) => {
+    releaseRetryClose = resolve;
+  });
+  t.mock.method(console, "error", () => undefined);
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(await request.clone().json());
+    return Response.json(workspaceState(2));
+  };
+  const hydrationToastCount = toast
+    .getToasts()
+    .filter(
+      (entry) =>
+        "title" in entry && entry.title === "Failed to load PDF workspace",
+    ).length;
+
+  const renderHarness = () =>
+    createElement(
+      SearchParamsContext.Provider,
+      { value: new URLSearchParams() },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SyncHarness, {
+          currentPageByDocument: { "stale-doc": 1 },
+          initialViewerState: {
+            activeDocumentId: "stale-doc",
+            documents: {
+              "stale-doc": createProjectViewerDocumentSnapshot({
+                error: null,
+                id: "stale-doc",
+                name: "Stale.pdf",
+                status: "loaded",
+              }),
+            },
+            openDocumentIds: ["stale-doc"],
+          },
+          onCloseDocument: async () => {
+            closeAttempts += 1;
+            if (failClose) throw new Error("transient close failure");
+            await retryCloseReleased;
+          },
+          onOpenDocument: (documentId) => {
+            openedDocumentIds.push(documentId);
+          },
+          projectDocuments: [
+            documentFixture("stale-doc"),
+            documentFixture("backend-doc"),
+          ],
+        }),
+      ),
+    );
+
+  const view = render(renderHarness());
+  const hydrationFailureToast = () =>
+    toast
+      .getToasts()
+      .filter((entry): entry is ToastT => "title" in entry)
+      .findLast((entry) => entry.title === "Failed to load PDF workspace");
+  await waitFor(() => {
+    assert.ok(hydrationFailureToast());
+    assert.equal(closeAttempts, 1);
+  });
+
+  view.rerender(renderHarness());
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(
+    toast
+      .getToasts()
+      .filter(
+        (entry) =>
+          "title" in entry && entry.title === "Failed to load PDF workspace",
+      ).length,
+    hydrationToastCount + 1,
+  );
+
+  const failureToast = hydrationFailureToast();
+  assert.ok(failureToast);
+  const action = failureToast.action;
+  assert.ok(action && typeof action === "object" && "onClick" in action);
+  failClose = false;
+  action.onClick(undefined as never);
+  await waitFor(() => assert.equal(closeAttempts, 2));
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.deepEqual(requests, []);
+  assert.deepEqual(openedDocumentIds, []);
+
+  releaseRetryClose();
+  await waitFor(() => {
+    assert.deepEqual(openedDocumentIds, ["backend-doc"]);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.deepEqual(requests, []);
+});
+
+test("failed retry with the same error publishes one new toast without retrying again", async (t) => {
+  const queryClient = createQueryClient();
+  const repeatedFailure = new Error("repeated open failure");
+  const retryActions: Array<(event: never) => void> = [];
+  let openAttempts = 0;
+  const toastError = t.mock.method(
+    toast,
+    "error",
+    (
+      _message: Parameters<typeof toast.error>[0],
+      options: Parameters<typeof toast.error>[1],
+    ) => {
+      const action = options?.action;
+      if (action && typeof action === "object" && "onClick" in action) {
+        retryActions.push(action.onClick);
+      }
+      return "toast-id";
+    },
+  );
+  t.mock.method(console, "error", () => undefined);
+
+  const renderHarness = () =>
+    createElement(
+      SearchParamsContext.Provider,
+      { value: new URLSearchParams() },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SyncHarness, {
+          currentPageByDocument: {},
+          initialViewerState: {
+            activeDocumentId: null,
+            documents: {},
+            openDocumentIds: [],
+          },
+          onCloseDocument: () => undefined,
+          onOpenDocument: async () => {
+            openAttempts += 1;
+            throw repeatedFailure;
+          },
+        }),
+      ),
+    );
+
+  const view = render(renderHarness());
+  await waitFor(() => {
+    assert.equal(openAttempts, 1);
+    assert.equal(toastError.mock.callCount(), 1);
+    assert.equal(retryActions.length, 1);
+  });
+
+  retryActions[0]?.(undefined as never);
+  await waitFor(() => {
+    assert.equal(openAttempts, 2);
+    assert.equal(toastError.mock.callCount(), 2);
+    assert.equal(retryActions.length, 2);
+  });
+
+  view.rerender(renderHarness());
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(openAttempts, 2);
+  assert.equal(toastError.mock.callCount(), 2);
+});
+
+test("selected document route sync stays gated until retry reaches hydrated", async (t) => {
+  const queryClient = createQueryClient();
+  const selectedDocumentUpdates: Array<{
+    documentIds: string[];
+    visibleScope: VisibleWorkspaceScope;
+  }> = [];
+  let openAttempts = 0;
+  let failOpen = true;
+  let releaseRetryOpen!: () => void;
+  const retryOpenReleased = new Promise<void>((resolve) => {
+    releaseRetryOpen = resolve;
+  });
+  t.mock.method(console, "error", () => undefined);
+
+  render(
+    createElement(
+      SearchParamsContext.Provider,
+      { value: new URLSearchParams() },
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SyncHarness, {
+          currentPageByDocument: {},
+          hasDocumentIdsQuery: true,
+          hydrationScopeKey: `${API_URL}:${PROJECT_ID}:`,
+          initialViewerState: {
+            activeDocumentId: null,
+            documents: {},
+            openDocumentIds: [],
+          },
+          onCloseDocument: () => undefined,
+          onOpenDocument: async () => {
+            openAttempts += 1;
+            if (failOpen) throw new Error("transient route open failure");
+            await retryOpenReleased;
+          },
+          projectDocuments: [documentFixture("backend-doc")],
+          selectedDocumentIds: ["backend-doc", "missing-doc"],
+          setSelectedDocumentIds: (input) => {
+            selectedDocumentUpdates.push(input);
+          },
+          threadId: null,
+          threadWorkspace: null,
+        }),
+      ),
+    ),
+  );
+
+  const routeFailureToast = () =>
+    toast
+      .getToasts()
+      .filter((entry): entry is ToastT => "description" in entry)
+      .findLast(
+        (entry) => entry.description === "transient route open failure",
+      );
+  await waitFor(() => {
+    assert.equal(openAttempts, 1);
+    assert.ok(routeFailureToast());
+  });
+  assert.deepEqual(selectedDocumentUpdates, []);
+
+  const action = routeFailureToast()?.action;
+  assert.ok(action && typeof action === "object" && "onClick" in action);
+  failOpen = false;
+  action.onClick(undefined as never);
+  await waitFor(() => assert.equal(openAttempts, 2));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(selectedDocumentUpdates, []);
+
+  releaseRetryOpen();
+  await waitFor(() => {
+    assert.ok(selectedDocumentUpdates.length > 0);
+    assert.deepEqual(selectedDocumentUpdates.at(-1), {
+      documentIds: ["backend-doc"],
+      visibleScope: {
+        apiUrl: API_URL,
+        projectId: PROJECT_ID,
+        threadId: null,
+      },
+    });
+  });
 });
 
 test("stale 404 reconciliation cannot affect a replacement workspace scope", async (t) => {

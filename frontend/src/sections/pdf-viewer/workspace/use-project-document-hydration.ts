@@ -129,6 +129,11 @@ interface UseProjectDocumentHydrationOptions {
   };
 }
 
+export type PdfWorkspaceHydrationController = Readonly<{
+  status: PdfWorkspaceHydrationStatus;
+  retryFailedTarget: (expectedTargetKey: string) => boolean;
+}>;
+
 export function useProjectDocumentHydration({
   activateDocument,
   closeDocument,
@@ -137,7 +142,7 @@ export function useProjectDocumentHydration({
   openDocument,
   reportFailure,
   viewerIdentity,
-}: UseProjectDocumentHydrationOptions): PdfWorkspaceHydrationStatus {
+}: UseProjectDocumentHydrationOptions): PdfWorkspaceHydrationController {
   const ports = useMemo<PdfWorkspaceHydrationPorts>(
     () => ({
       activateDocument,
@@ -180,5 +185,11 @@ export function useProjectDocumentHydration({
     coordinator.offerDesiredState(desiredState);
   }, [coordinator, desiredState]);
 
-  return snapshot;
+  return useMemo(
+    () => ({
+      retryFailedTarget: coordinator.retryFailedTarget,
+      status: snapshot,
+    }),
+    [coordinator.retryFailedTarget, snapshot],
+  );
 }

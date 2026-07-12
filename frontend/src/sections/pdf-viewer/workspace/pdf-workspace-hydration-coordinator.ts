@@ -163,12 +163,18 @@ export class PdfWorkspaceHydrationCoordinator {
     this.startDrain();
   };
 
-  readonly retryFailedTarget = (): void => {
-    if (this.disposed || this.desiredState?.kind !== "target") return;
-    const targetKey = this.desiredState.targetKey;
-    if (!this.failedTargets.delete(targetKey)) return;
-    this.publish({ status: "reconciling", targetKey });
+  readonly retryFailedTarget = (expectedTargetKey: string): boolean => {
+    if (
+      this.disposed ||
+      this.desiredState?.kind !== "target" ||
+      this.desiredState.targetKey !== expectedTargetKey ||
+      !this.failedTargets.delete(expectedTargetKey)
+    ) {
+      return false;
+    }
+    this.publish({ status: "reconciling", targetKey: expectedTargetKey });
     this.startDrain();
+    return true;
   };
 
   readonly dispose = (): void => {

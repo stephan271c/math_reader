@@ -425,13 +425,85 @@ test("current unchanged failure reports once and requires explicit retry", async
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(harness.events.length, 1);
   shouldFail = false;
-  harness.coordinator.retryFailedTarget();
+  assert.equal(harness.coordinator.retryFailedTarget(target.targetKey), true);
+  assert.deepEqual(harness.coordinator.getSnapshot(), {
+    status: "reconciling",
+    targetKey: target.targetKey,
+  });
   await waitForStatus(harness.coordinator, "hydrated");
   assert.equal(harness.failures.length, 1);
   assert.equal(
     harness.events.filter((event) => event.startsWith("open:")).length,
     2,
   );
+});
+
+test("an explicit retry failure reports once and remains suppressed", async () => {
+  const harness = createHarness(
+    undefined,
+    {},
+    {
+      open: async () => {
+        throw new Error("open failed");
+      },
+    },
+  );
+  const target = hydrationTarget({
+    activeDocumentId: "doc-a",
+    documentIds: ["doc-a"],
+    scopeKey: "a",
+  });
+  harness.coordinator.offerDesiredState(target);
+  await waitForStatus(harness.coordinator, "failed");
+
+  assert.equal(harness.coordinator.retryFailedTarget(target.targetKey), true);
+  await waitForStatus(harness.coordinator, "failed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(harness.failures.length, 2);
+  assert.equal(
+    harness.events.filter((event) => event.startsWith("open:")).length,
+    2,
+  );
+  assert.equal(harness.coordinator.retryFailedTarget("obsolete-target"), false);
+});
+
+test("a stale retry cannot alter a replacement target's failure", async () => {
+  const harness = createHarness(
+    undefined,
+    {},
+    {
+      open: async (document) => {
+        throw new Error(`${document.id} failed`);
+      },
+    },
+  );
+  const targetA = hydrationTarget({
+    activeDocumentId: "doc-a",
+    documentIds: ["doc-a"],
+    scopeKey: "a",
+  });
+  const targetB = hydrationTarget({
+    activeDocumentId: "doc-b",
+    documentIds: ["doc-b"],
+    scopeKey: "b",
+  });
+  harness.coordinator.offerDesiredState(targetA);
+  await waitForStatus(harness.coordinator, "failed");
+  harness.coordinator.offerDesiredState(targetB);
+  await waitForStatus(harness.coordinator, "failed");
+  const failedB = harness.coordinator.getSnapshot();
+
+  assert.equal(harness.coordinator.retryFailedTarget(targetA.targetKey), false);
+  assert.equal(harness.coordinator.getSnapshot(), failedB);
+  harness.coordinator.offerDesiredState({ ...targetB });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(
+    harness.events.filter((event) => event === "open:doc-b:none").length,
+    1,
+  );
+  assert.equal(harness.coordinator.retryFailedTarget(targetB.targetKey), true);
+  await waitForStatus(harness.coordinator, "failed");
+  assert.equal(harness.failures.length, 3);
 });
 
 test("a command that throws after changing viewer truth continues", async () => {
@@ -584,13 +656,12 @@ test("disposal during an operation prevents later publication and reporting", as
       },
     },
   );
-  harness.coordinator.offerDesiredState(
-    hydrationTarget({
-      activeDocumentId: "doc-a",
-      documentIds: ["doc-a"],
-      scopeKey: "a",
-    }),
-  );
+  const target = hydrationTarget({
+    activeDocumentId: "doc-a",
+    documentIds: ["doc-a"],
+    scopeKey: "a",
+  });
+  harness.coordinator.offerDesiredState(target);
   await new Promise<void>((resolve) => setImmediate(resolve));
   harness.coordinator.dispose();
   pendingOpen.resolve();
@@ -601,6 +672,7 @@ test("disposal during an operation prevents later publication and reporting", as
     harness.events.some((event) => event.startsWith("activate:")),
     false,
   );
+  assert.equal(harness.coordinator.retryFailedTarget(target.targetKey), false);
 });
 
 test("server snapshot and each coordinator start from one stable idle object", () => {
