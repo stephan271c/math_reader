@@ -166,7 +166,6 @@ function WorkspaceScopeHarness({
     },
     [queryClient],
   );
-
   return createElement(
     OptionalChildrenNuqsTestingAdapter,
     {
@@ -437,6 +436,212 @@ function NavigationCommandProbe({
 
   return null;
 }
+
+function NavigationCommandsProbe({
+  onCommands,
+}: {
+  onCommands: (commands: ReturnType<typeof useWorkspaceNavigation>) => void;
+}) {
+  const navigation = useWorkspaceNavigation();
+
+  useEffect(() => {
+    onCommands(navigation);
+  }, [navigation, onCommands]);
+
+  return null;
+}
+
+test("a settled explicit project route projects to workspace preference", async (t) => {
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-1",
+    projects: {},
+  });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  const queryClient = createQueryClient(initialData());
+
+  render(
+    createElement(WorkspaceScopeHarness, {
+      initialSearchParams: new URLSearchParams({
+        apiUrl: API_URL,
+        assistantId: "assistant",
+        projectId: "project-2",
+      }).toString(),
+      queryClient,
+    }),
+  );
+
+  await waitFor(() => {
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-2",
+    );
+  });
+});
+
+test("an unresolved newer project navigation is not overwritten by old preference", async (t) => {
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-1",
+    projects: {},
+  });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  const queryClient = createQueryClient(initialData());
+  const urlUpdates: string[] = [];
+  let commands: ReturnType<typeof useWorkspaceNavigation> | null = null;
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        applyUrlUpdates: false,
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        onUrlUpdate: (event) => urlUpdates.push(event.queryString),
+        queryClient,
+      },
+      createElement(NavigationCommandsProbe, {
+        onCommands: (nextCommands) => {
+          commands = nextCommands;
+        },
+      }),
+    ),
+  );
+
+  await waitFor(() => assert.ok(commands));
+  const admittedCommands = commands as ReturnType<
+    typeof useWorkspaceNavigation
+  > | null;
+  assert.ok(admittedCommands);
+  await act(async () => {
+    await admittedCommands.selectProject("project-2");
+  });
+
+  assert.ok(
+    urlUpdates.some(
+      (queryString) =>
+        new URLSearchParams(queryString).get("projectId") === "project-2",
+    ),
+  );
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, "project-1");
+});
+
+test("deleted preference is retained while fallback route settlement is unresolved", async (t) => {
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-1",
+    projects: {},
+  });
+  t.after(() => {
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+  const queryClient = createQueryClient(initialData());
+  let commands: ReturnType<typeof useWorkspaceNavigation> | null = null;
+  const urlUpdates: string[] = [];
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        applyUrlUpdates: false,
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "project-1",
+        }).toString(),
+        onUrlUpdate: (event) => {
+          urlUpdates.push(event.queryString);
+        },
+        queryClient,
+      },
+      createElement(NavigationCommandsProbe, {
+        onCommands: (nextCommands) => {
+          commands = nextCommands;
+        },
+      }),
+    ),
+  );
+
+  await waitFor(() => assert.ok(commands));
+  const admittedCommands = commands as ReturnType<
+    typeof useWorkspaceNavigation
+  > | null;
+  assert.ok(admittedCommands);
+  const capture = admittedCommands.captureProjectDelete({
+    deletedProjectId: "project-1",
+  });
+  await act(async () => {
+    await admittedCommands.completeProjectDelete({
+      capture,
+      fallbackProjectId: "project-2",
+    });
+  });
+
+  assert.equal(
+    new URLSearchParams(urlUpdates.at(-1)).get("projectId"),
+    "project-2",
+  );
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, "project-1");
+});
+
+test("a valid selected thread repairs an invalid explicit project route", async (t) => {
+  useWorkspaceStateStore.setState({
+    activeProjectId: "project-1",
+    projects: {},
+  });
+  const selectedThread = threadFixture("thread-cross", "project-2");
+  const queryClient = createQueryClient(initialData());
+  const urlUpdates: string[] = [];
+  const restoreFetch = installFetchMock((request) => {
+    const url = new URL(request.url);
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/threads/thread-cross"
+    ) {
+      return Response.json(selectedThread);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  });
+  t.after(() => {
+    restoreFetch();
+    useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  });
+
+  render(
+    createElement(
+      WorkspaceScopeHarness,
+      {
+        initialSearchParams: new URLSearchParams({
+          apiUrl: API_URL,
+          assistantId: "assistant",
+          projectId: "missing-project",
+          threadId: "thread-cross",
+        }).toString(),
+        onUrlUpdate: (event) => urlUpdates.push(event.queryString),
+        queryClient,
+      },
+      createElement(ScopeProbe, { onSnapshot: () => undefined }),
+    ),
+  );
+
+  await waitFor(() => {
+    const settledRoute = new URLSearchParams(urlUpdates.at(-1));
+    assert.equal(settledRoute.get("projectId"), "project-2");
+    assert.equal(settledRoute.get("threadId"), "thread-cross");
+    assert.equal(
+      useWorkspaceStateStore.getState().activeProjectId,
+      "project-2",
+    );
+  });
+  for (const queryString of urlUpdates) {
+    const routeUpdate = new URLSearchParams(queryString);
+    assert.equal(routeUpdate.get("projectId"), "project-2");
+    assert.equal(routeUpdate.get("threadId"), "thread-cross");
+  }
+});
 
 test("workspace scope exposes project, document, and selected-thread load state", async (t) => {
   const data = initialData();

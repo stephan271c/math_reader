@@ -62,7 +62,8 @@ export function SelectedProjectNavigationPane({
   presentation,
   onBack,
 }: SelectedProjectNavigationPaneProps) {
-  const { apiUrl, loading, projects, threadId } = useWorkspaceScope();
+  const { apiUrl, loading, projects, requestedProjectId, threadId } =
+    useWorkspaceScope();
   const {
     openProjectDocuments,
     selectProjectThread,
@@ -70,7 +71,7 @@ export function SelectedProjectNavigationPane({
     startNewThreadInProject,
   } = useWorkspaceNavigation();
   const projectActions = useProjectActions();
-  const selectedProjectId = presentation.projectId;
+  const selectedProjectId = requestedProjectId;
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
@@ -99,9 +100,9 @@ export function SelectedProjectNavigationPane({
         return;
       }
       if (tab === "documents") {
-        openProjectDocuments(selectedProject.id);
+        openProjectDocuments();
       } else {
-        showProjectThreadHistory(selectedProject.id);
+        showProjectThreadHistory();
       }
     },
     [openProjectDocuments, selectedProject, showProjectThreadHistory],

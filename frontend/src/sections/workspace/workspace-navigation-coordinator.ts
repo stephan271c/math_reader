@@ -15,17 +15,16 @@ export type NavigationPresentation =
   | { view: "projects" }
   | {
       view: "project";
-      projectId: string;
       content: SelectedProjectDetailContent;
       highlightedTab: SelectedProjectHighlightedTab;
     };
 
 export type NavigationPresentationAction =
   | { type: "return-to-projects" }
-  | { projectId: string; type: "show-project-documents" }
-  | { projectId: string; type: "show-project-threads" }
-  | { projectId: string; type: "show-project-new-thread" }
-  | { projectId: string; type: "show-header-new-chat" };
+  | { type: "show-project-documents" }
+  | { type: "show-project-threads" }
+  | { type: "show-project-new-thread" }
+  | { type: "show-header-new-chat" };
 
 export const INITIAL_NAVIGATION_PRESENTATION: NavigationPresentation = {
   view: "projects",
@@ -41,30 +40,25 @@ export function transitionNavigationPresentation(
     case "show-project-documents":
       return {
         view: "project",
-        projectId: action.projectId,
         content: "documents",
         highlightedTab: "documents",
       };
     case "show-project-threads":
       return {
         view: "project",
-        projectId: action.projectId,
         content: "thread-history",
         highlightedTab: "chats",
       };
     case "show-project-new-thread":
       return {
         view: "project",
-        projectId: action.projectId,
         content: "thread-history",
         highlightedTab: null,
       };
     case "show-header-new-chat":
-      return current.view === "project" &&
-        current.projectId === action.projectId
+      return current.view === "project"
         ? {
             view: "project",
-            projectId: action.projectId,
             content: "thread-history",
             highlightedTab: null,
           }
@@ -80,38 +74,38 @@ export interface VisibleWorkspaceScope {
   threadId: string | null;
 }
 
-declare const selectionCaptureBrand: unique symbol;
-export type ProjectSelectionCapture = {
-  readonly [selectionCaptureBrand]: true;
-};
+interface NavigationCurrentness {
+  current(): boolean;
+}
 
-declare const deleteCaptureBrand: unique symbol;
-export type ProjectDeleteCapture = {
-  readonly [deleteCaptureBrand]: true;
-};
+const visibleScopeCaptureBrand: unique symbol = Symbol("visible-scope-capture");
+
+export type VisibleScopeCapture = Readonly<
+  NavigationCurrentness & {
+    [visibleScopeCaptureBrand]: object;
+    scope: VisibleWorkspaceScope;
+  }
+>;
+
+export type ProjectSelectionCapture = Readonly<
+  VisibleScopeCapture & {
+    kind: "select-created-project" | "select-ensured-project";
+    requestApiUrl: string;
+  }
+>;
+
+export type ProjectDeleteCapture = Readonly<
+  VisibleScopeCapture & {
+    deletedProjectId: string;
+  }
+>;
 
 type NavigationIntent = Readonly<object>;
 
-interface ProjectSelectionCaptureData {
-  intent: NavigationIntent;
-  kind: "select-created-project" | "select-ensured-project";
-  requestApiUrl: string;
-  requestScope: VisibleWorkspaceScope;
-}
-
-interface ProjectDeleteCaptureData {
-  intent: NavigationIntent | null;
-  requestScope: VisibleWorkspaceScope;
-  deletedProjectId: string;
-}
-
 interface RouteCommand {
-  activeProjectId?: string | null;
+  currentness: NavigationCurrentness;
   errorMessage: string;
   guard?: (currentRoute: WorkspaceRouteValues) => boolean;
-  intent: NavigationIntent;
-  presentation?: NavigationPresentationAction;
-  resetChatSurface?: boolean;
   routeState: ProjectScopedRouteState;
   sourceScope?: VisibleWorkspaceScope;
 }
@@ -125,26 +119,13 @@ export interface WorkspaceNavigationCoordinatorPorts {
     apiUrl: string,
     threadId: string,
   ) => Promise<string | null>;
-  setActiveProjectId: (projectId: string | null) => void;
   transitionPresentation: (action: NavigationPresentationAction) => void;
 }
 
 export class WorkspaceNavigationCoordinator {
+  #captureIssuer = Object.freeze({});
   #ports: WorkspaceNavigationCoordinatorPorts;
   #currentIntent: NavigationIntent = Object.freeze({});
-  #bufferedActiveProjectConvergence: {
-    projectId: string | null;
-  } | null = null;
-  #lastActiveProjectPreference: string | null | undefined;
-  readonly #pendingPreferenceOwners = new Set<RouteCommand>();
-  readonly #selectionCaptures = new WeakMap<
-    ProjectSelectionCapture,
-    ProjectSelectionCaptureData
-  >();
-  readonly #deleteCaptures = new WeakMap<
-    ProjectDeleteCapture,
-    ProjectDeleteCaptureData
-  >();
 
   constructor(ports: WorkspaceNavigationCoordinatorPorts) {
     this.#ports = ports;
@@ -154,130 +135,88 @@ export class WorkspaceNavigationCoordinator {
     this.#ports = ports;
   }
 
-  #beginIntent(): NavigationIntent {
+  #currentness(intent: NavigationIntent): NavigationCurrentness {
+    return Object.freeze({
+      current: () => this.#currentIntent === intent,
+    });
+  }
+
+  #beginIntent(): NavigationCurrentness {
     const intent = Object.freeze({});
     this.#currentIntent = intent;
-    return intent;
+    return this.#currentness(intent);
   }
 
-  #isCurrent(intent: NavigationIntent): boolean {
-    return this.#currentIntent === intent;
+  #captureCurrentIntent(): NavigationCurrentness {
+    return this.#currentness(this.#currentIntent);
   }
 
-  #setActiveProjectPreference(projectId: string | null): void {
-    const nextProjectId = projectId || null;
-    if (this.#lastActiveProjectPreference === nextProjectId) {
-      return;
-    }
-    this.#lastActiveProjectPreference = nextProjectId;
-    this.#ports.setActiveProjectId(nextProjectId);
+  #captureVisibleScope(
+    currentness: NavigationCurrentness,
+    scope = this.#ports.readLatestRoute(),
+  ): VisibleScopeCapture {
+    return Object.freeze({
+      [visibleScopeCaptureBrand]: this.#captureIssuer,
+      current: currentness.current,
+      scope: Object.freeze({ ...scope }),
+    });
+  }
+
+  #ownsCapture(capture: VisibleScopeCapture): boolean {
+    return capture[visibleScopeCaptureBrand] === this.#captureIssuer;
   }
 
   #handleFailure(
-    intent: NavigationIntent,
+    currentness: NavigationCurrentness,
     message: string,
     error: unknown,
   ): "failed" | "stale" {
-    if (!this.#isCurrent(intent)) {
+    if (!currentness.current()) {
       return "stale";
     }
     this.#ports.logFailure(message, error);
     return "failed";
   }
 
-  #finishPreferenceOwnership(
+  async #commit(
     command: RouteCommand,
-    outcome: NavigationCommandOutcome,
-  ): void {
-    if (command.activeProjectId === undefined) {
-      return;
-    }
-
-    this.#pendingPreferenceOwners.delete(command);
-    if (outcome === "committed") {
-      this.#bufferedActiveProjectConvergence = null;
-      return;
-    }
-    if (this.#hasCurrentPreferenceOwner()) {
-      return;
-    }
-
-    const bufferedConvergence = this.#bufferedActiveProjectConvergence;
-    if (!bufferedConvergence) {
-      return;
-    }
-    const { projectId } = bufferedConvergence;
-    this.#bufferedActiveProjectConvergence = null;
-    this.#setActiveProjectPreference(projectId);
-  }
-
-  #hasCurrentPreferenceOwner(): boolean {
-    for (const command of this.#pendingPreferenceOwners) {
-      if (this.#isCurrent(command.intent)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  async #commit(command: RouteCommand): Promise<NavigationCommandOutcome> {
-    if (command.activeProjectId !== undefined) {
-      this.#pendingPreferenceOwners.add(command);
-    }
-    let outcome: NavigationCommandOutcome = "stale";
+    onCommitted?: () => void,
+  ): Promise<NavigationCommandOutcome> {
+    let routeOutcome: RouteCommitOutcome;
     try {
-      let routeOutcome: RouteCommitOutcome;
-      try {
-        routeOutcome = await this.#ports.commitRoute({
-          isCurrent: () => this.#isCurrent(command.intent),
-          update: (currentRoute) =>
-            (command.sourceScope &&
-              !routeMatchesVisibleScope(currentRoute, command.sourceScope)) ||
-            (command.guard && !command.guard(currentRoute))
-              ? null
-              : command.routeState,
-        });
-      } catch (error) {
-        outcome = this.#handleFailure(
-          command.intent,
-          command.errorMessage,
-          error,
-        );
-        return outcome;
-      }
-
-      if (routeOutcome !== "committed") {
-        outcome = routeOutcome;
-        return outcome;
-      }
-      if (!this.#isCurrent(command.intent)) {
-        outcome = "stale";
-        return outcome;
-      }
-
-      if (command.activeProjectId !== undefined) {
-        this.#setActiveProjectPreference(command.activeProjectId);
-      }
-      if (command.resetChatSurface) {
-        this.#ports.resetChatSurface();
-      }
-      if (command.presentation) {
-        this.#ports.transitionPresentation(command.presentation);
-      }
-      outcome = "committed";
-      return outcome;
-    } finally {
-      this.#finishPreferenceOwnership(command, outcome);
+      routeOutcome = await this.#ports.commitRoute({
+        isCurrent: command.currentness.current,
+        update: (currentRoute) =>
+          (command.sourceScope &&
+            !routeMatchesVisibleScope(currentRoute, command.sourceScope)) ||
+          (command.guard && !command.guard(currentRoute))
+            ? null
+            : command.routeState,
+      });
+    } catch (error) {
+      return this.#handleFailure(
+        command.currentness,
+        command.errorMessage,
+        error,
+      );
     }
+
+    if (routeOutcome !== "committed") {
+      return routeOutcome;
+    }
+    if (!command.currentness.current()) {
+      return "stale";
+    }
+
+    onCommitted?.();
+    return "committed";
   }
 
   selectProject(projectId: string): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
     const nextProjectId = projectId || null;
     return this.#commit({
-      activeProjectId: nextProjectId,
+      currentness: this.#beginIntent(),
       errorMessage: "Failed to select project",
-      intent,
       routeState: {
         documentIds: null,
         projectId: nextProjectId,
@@ -290,55 +229,62 @@ export class WorkspaceNavigationCoordinator {
     projectId: string,
     threadId: string,
   ): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
-    return this.#commit({
-      activeProjectId: projectId || null,
-      errorMessage: "Failed to select project thread",
-      intent,
-      presentation: { projectId, type: "show-project-threads" },
-      routeState: {
-        projectId: projectId || null,
-        threadId: threadId || null,
+    return this.#commit(
+      {
+        currentness: this.#beginIntent(),
+        errorMessage: "Failed to select project thread",
+        routeState: {
+          projectId: projectId || null,
+          threadId: threadId || null,
+        },
       },
-    });
+      () =>
+        this.#ports.transitionPresentation({ type: "show-project-threads" }),
+    );
   }
 
   startNewThreadInProject(
     projectId: string,
   ): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
-    return this.#commit({
-      activeProjectId: projectId || null,
-      errorMessage: "Failed to start project thread",
-      intent,
-      presentation: { projectId, type: "show-project-new-thread" },
-      resetChatSurface: true,
-      routeState: { projectId: projectId || null, threadId: null },
-    });
+    return this.#commit(
+      {
+        currentness: this.#beginIntent(),
+        errorMessage: "Failed to start project thread",
+        routeState: { projectId: projectId || null, threadId: null },
+      },
+      () => {
+        this.#ports.resetChatSurface();
+        this.#ports.transitionPresentation({
+          type: "show-project-new-thread",
+        });
+      },
+    );
   }
 
   startNewChat(projectId: string): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
-    return this.#commit({
-      activeProjectId: projectId ? projectId : undefined,
-      errorMessage: "Failed to start new chat",
-      intent,
-      presentation: projectId
-        ? { projectId, type: "show-header-new-chat" }
-        : undefined,
-      resetChatSurface: true,
-      routeState: projectId
-        ? { projectId, threadId: null }
-        : { threadId: null },
-    });
+    return this.#commit(
+      {
+        currentness: this.#beginIntent(),
+        errorMessage: "Failed to start new chat",
+        routeState: projectId
+          ? { projectId, threadId: null }
+          : { threadId: null },
+      },
+      () => {
+        this.#ports.resetChatSurface();
+        if (projectId) {
+          this.#ports.transitionPresentation({ type: "show-header-new-chat" });
+        }
+      },
+    );
   }
 
   async selectThreadById(threadId: string): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
+    const currentness = this.#beginIntent();
     if (!threadId) {
       return this.#commit({
+        currentness,
         errorMessage: "Failed to select thread",
-        intent,
         routeState: { threadId: null },
       });
     }
@@ -351,30 +297,31 @@ export class WorkspaceNavigationCoordinator {
         threadId,
       );
     } catch (error) {
-      return this.#handleFailure(intent, "Failed to select thread", error);
+      return this.#handleFailure(currentness, "Failed to select thread", error);
     }
-    if (!this.#isCurrent(intent)) {
+    if (!currentness.current()) {
       return "stale";
     }
     if (!projectId) {
       return "rejected";
     }
 
-    return this.#commit({
-      activeProjectId: projectId,
-      errorMessage: "Failed to select thread",
-      intent,
-      presentation: { projectId, type: "show-project-threads" },
-      routeState: { projectId, threadId },
-      sourceScope: requestRoute,
-    });
+    return this.#commit(
+      {
+        currentness,
+        errorMessage: "Failed to select thread",
+        routeState: { projectId, threadId },
+        sourceScope: requestRoute,
+      },
+      () =>
+        this.#ports.transitionPresentation({ type: "show-project-threads" }),
+    );
   }
 
   clearThreadForCurrentProject(): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
     return this.#commit({
+      currentness: this.#beginIntent(),
       errorMessage: "Failed to clear selected thread",
-      intent,
       routeState: { threadId: null },
       sourceScope: this.#ports.readLatestRoute(),
     });
@@ -391,15 +338,11 @@ export class WorkspaceNavigationCoordinator {
     ) {
       return Promise.resolve("rejected");
     }
-    const intent = this.#beginIntent();
     return this.#commit({
+      currentness: this.#beginIntent(),
       errorMessage: "Failed to clear deleted thread",
-      guard: (currentRoute) =>
-        currentRoute.apiUrl === requestScope.apiUrl &&
-        currentRoute.projectId === input.projectId &&
-        currentRoute.threadId === input.threadId,
-      intent,
       routeState: { threadId: null },
+      sourceScope: requestScope,
     });
   }
 
@@ -407,15 +350,13 @@ export class WorkspaceNavigationCoordinator {
     activeProjectId: string;
     requestedProjectId: string;
   }): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
     const requestApiUrl = this.#ports.readLatestRoute().apiUrl;
     return this.#commit({
-      activeProjectId: input.activeProjectId || null,
+      currentness: this.#beginIntent(),
       errorMessage: "Failed to normalize active project route",
       guard: (currentRoute) =>
         currentRoute.apiUrl === requestApiUrl &&
         currentRoute.projectId === input.requestedProjectId,
-      intent,
       routeState: {
         documentIds: null,
         projectId: input.activeProjectId || null,
@@ -428,193 +369,159 @@ export class WorkspaceNavigationCoordinator {
     projectId: string;
     threadId: string;
   }): Promise<NavigationCommandOutcome> {
-    const intent = this.#beginIntent();
-    const requestScope = this.#ports.readLatestRoute();
-    return this.#commit({
-      activeProjectId: input.projectId || null,
-      errorMessage: "Failed to repair selected thread project",
-      intent,
-      presentation: {
-        projectId: input.projectId,
-        type: "show-project-threads",
+    return this.#commit(
+      {
+        currentness: this.#beginIntent(),
+        errorMessage: "Failed to repair selected thread project",
+        routeState: {
+          documentIds: null,
+          projectId: input.projectId || null,
+          threadId: input.threadId || null,
+        },
+        sourceScope: this.#ports.readLatestRoute(),
       },
-      routeState: {
-        documentIds: null,
-        projectId: input.projectId || null,
-        threadId: input.threadId || null,
-      },
-      sourceScope: requestScope,
-    });
+      () =>
+        this.#ports.transitionPresentation({ type: "show-project-threads" }),
+    );
   }
 
   syncSelectedDocumentIds(input: {
     documentIds: string[];
     visibleScope: VisibleWorkspaceScope;
   }): Promise<NavigationCommandOutcome> {
-    const latestRoute = this.#ports.readLatestRoute();
-    if (!sameVisibleScope(latestRoute, input.visibleScope)) {
+    if (!sameVisibleScope(this.#ports.readLatestRoute(), input.visibleScope)) {
       return Promise.resolve("rejected");
     }
-    const intent = this.#currentIntent;
     return this.#commit({
+      currentness: this.#captureCurrentIntent(),
       errorMessage: "Failed to sync selected documents",
-      guard: (currentRoute) =>
-        currentRoute.apiUrl === input.visibleScope.apiUrl &&
-        currentRoute.projectId === input.visibleScope.projectId &&
-        (currentRoute.threadId ?? null) === input.visibleScope.threadId,
-      intent,
       routeState: { documentIds: input.documentIds },
+      sourceScope: input.visibleScope,
     });
   }
 
   captureProjectSelection(input: {
-    kind: ProjectSelectionCaptureData["kind"];
+    kind: ProjectSelectionCapture["kind"];
     requestApiUrl: string;
   }): ProjectSelectionCapture {
-    const capture = Object.freeze({}) as ProjectSelectionCapture;
-    this.#selectionCaptures.set(capture, {
-      intent: this.#beginIntent(),
+    const capture = this.#captureVisibleScope(this.#beginIntent());
+    return Object.freeze({
+      ...capture,
       kind: input.kind,
       requestApiUrl: input.requestApiUrl,
-      requestScope: this.#ports.readLatestRoute(),
     });
-    return capture;
   }
 
   completeProjectSelection(
     project: ProjectRead,
     capture: ProjectSelectionCapture | null,
   ): Promise<NavigationCommandOutcome> {
-    if (!capture) {
+    if (
+      !capture ||
+      !this.#ownsCapture(capture) ||
+      capture.requestApiUrl !== capture.scope.apiUrl
+    ) {
       return Promise.resolve("rejected");
     }
-    const data = this.#selectionCaptures.get(capture);
-    if (!data) {
-      return Promise.resolve("rejected");
-    }
-    if (!this.#isCurrent(data.intent)) {
-      return Promise.resolve("stale");
-    }
-    if (data.requestApiUrl !== data.requestScope.apiUrl) {
-      return Promise.resolve("rejected");
-    }
-    const latestRoute = this.#ports.readLatestRoute();
-    if (latestRoute.apiUrl !== data.requestScope.apiUrl) {
-      return Promise.resolve("stale");
-    }
-    if (!sameProjectScope(latestRoute, data.requestScope)) {
-      return Promise.resolve("rejected");
+    const scopeOutcome = this.#captureScopeOutcome(capture);
+    if (scopeOutcome) {
+      return Promise.resolve(scopeOutcome);
     }
 
     return this.#commit({
-      activeProjectId: project.id || null,
+      currentness: capture,
       errorMessage:
-        data.kind === "select-created-project"
+        capture.kind === "select-created-project"
           ? "Failed to select created project"
           : "Failed to select ensured project",
-      guard: (currentRoute) =>
-        currentRoute.apiUrl === data.requestScope.apiUrl &&
-        currentRoute.projectId === data.requestScope.projectId,
-      intent: data.intent,
       routeState: {
         documentIds: null,
         projectId: project.id || null,
         threadId: null,
       },
+      sourceScope: capture.scope,
     });
   }
 
   captureProjectDelete(deletedProjectId: string): ProjectDeleteCapture {
-    const requestScope = this.#ports.readLatestRoute();
-    const capture = Object.freeze({}) as ProjectDeleteCapture;
-    this.#deleteCaptures.set(capture, {
+    const scope = this.#ports.readLatestRoute();
+    const capture = this.#captureVisibleScope(
+      scope.projectId === deletedProjectId
+        ? this.#beginIntent()
+        : this.#captureCurrentIntent(),
+      scope,
+    );
+    return Object.freeze({
+      ...capture,
       deletedProjectId,
-      intent:
-        requestScope.projectId === deletedProjectId
-          ? this.#beginIntent()
-          : null,
-      requestScope,
     });
-    return capture;
   }
 
   completeProjectDelete(
     capture: ProjectDeleteCapture,
     fallbackProjectId: string | null,
   ): Promise<NavigationCommandOutcome> {
-    const data = this.#deleteCaptures.get(capture);
-    if (!data || !data.intent) {
+    if (
+      !this.#ownsCapture(capture) ||
+      capture.scope.projectId !== capture.deletedProjectId
+    ) {
       return Promise.resolve("rejected");
     }
-    if (!this.#isCurrent(data.intent)) {
-      return Promise.resolve("stale");
-    }
-    if (!sameProjectScope(this.#ports.readLatestRoute(), data.requestScope)) {
-      return Promise.resolve("rejected");
+    const scopeOutcome = this.#captureScopeOutcome(capture);
+    if (scopeOutcome) {
+      return Promise.resolve(scopeOutcome);
     }
 
-    const nextProjectId = fallbackProjectId || null;
     return this.#commit({
-      activeProjectId: nextProjectId,
+      currentness: capture,
       errorMessage: "Failed to apply deleted project fallback",
-      guard: (currentRoute) =>
-        currentRoute.apiUrl === data.requestScope.apiUrl &&
-        currentRoute.projectId === data.deletedProjectId,
-      intent: data.intent,
       routeState: {
         documentIds: null,
-        projectId: nextProjectId,
+        projectId: fallbackProjectId || null,
         threadId: null,
       },
+      sourceScope: capture.scope,
     });
   }
 
-  showProjectThreadHistory(projectId: string): void {
-    this.#beginIntent();
-    this.#ports.transitionPresentation({
-      projectId,
-      type: "show-project-threads",
-    });
+  #captureScopeOutcome(
+    capture: VisibleScopeCapture,
+  ): "rejected" | "stale" | null {
+    if (!capture.current()) {
+      return "stale";
+    }
+    const latestRoute = this.#ports.readLatestRoute();
+    if (latestRoute.apiUrl !== capture.scope.apiUrl) {
+      return "stale";
+    }
+    return sameVisibleScope(latestRoute, capture.scope) ? null : "rejected";
   }
 
-  openProjectDocuments(projectId: string): void {
+  showProjectThreadHistory(): void {
     this.#beginIntent();
-    this.#ports.transitionPresentation({
-      projectId,
-      type: "show-project-documents",
-    });
+    this.#ports.transitionPresentation({ type: "show-project-threads" });
+  }
+
+  openProjectDocuments(): void {
+    this.#beginIntent();
+    this.#ports.transitionPresentation({ type: "show-project-documents" });
   }
 
   returnToProjectList(): void {
     this.#beginIntent();
     this.#ports.transitionPresentation({ type: "return-to-projects" });
   }
-
-  convergeActiveProjectPreference(projectId: string): void {
-    const nextProjectId = projectId || null;
-    if (this.#hasCurrentPreferenceOwner()) {
-      this.#bufferedActiveProjectConvergence = {
-        projectId: nextProjectId,
-      };
-      return;
-    }
-    this.#bufferedActiveProjectConvergence = null;
-    this.#setActiveProjectPreference(nextProjectId);
-  }
-}
-
-function sameProjectScope(
-  left: VisibleWorkspaceScope,
-  right: VisibleWorkspaceScope,
-): boolean {
-  return left.apiUrl === right.apiUrl && left.projectId === right.projectId;
 }
 
 function sameVisibleScope(
   left: VisibleWorkspaceScope,
   right: VisibleWorkspaceScope,
 ): boolean {
-  return sameProjectScope(left, right) && left.threadId === right.threadId;
+  return (
+    left.apiUrl === right.apiUrl &&
+    left.projectId === right.projectId &&
+    left.threadId === right.threadId
+  );
 }
 
 function routeMatchesVisibleScope(

@@ -41,6 +41,10 @@ const WORKSPACE_NAVIGATION_SOURCE_PATH = join(
   process.cwd(),
   "src/sections/workspace/workspace-navigation.tsx",
 );
+const WORKSPACE_NAVIGATION_COORDINATOR_SOURCE_PATH = join(
+  process.cwd(),
+  "src/sections/workspace/workspace-navigation-coordinator.ts",
+);
 const FORBIDDEN_PROJECT_ACTION_DOM_MARKERS = ["data-project-action-menu"];
 const FORBIDDEN_NAVIGATION_BOUNDARY_MODE_FLAGS = ["provideNavigationBoundary"];
 const FORBIDDEN_ADAPTER_DECISION_LEAKS = [
@@ -200,6 +204,36 @@ test("workspace navigation exposes commands and presentation through separate co
   for (const name of FORBIDDEN_HOOK_CURRENTNESS_COUNTERS) {
     assert.equal(source.includes(name), false);
   }
+});
+
+test("workspace navigation keeps route identity out of presentation and preference ownership out of the coordinator", () => {
+  const source = readFileSync(
+    WORKSPACE_NAVIGATION_COORDINATOR_SOURCE_PATH,
+    "utf8",
+  );
+
+  for (const removedConcept of [
+    "bufferedActiveProjectConvergence",
+    "lastActiveProjectPreference",
+    "pendingPreferenceOwners",
+    "selectionCaptures",
+    "deleteCaptures",
+    "convergeActiveProjectPreference",
+  ]) {
+    assert.equal(source.includes(removedConcept), false);
+  }
+  const presentationStart = source.indexOf(
+    "export type NavigationPresentation",
+  );
+  const presentationEnd = source.indexOf(
+    "export const INITIAL_NAVIGATION_PRESENTATION",
+  );
+  assert.notEqual(presentationStart, -1);
+  assert.notEqual(presentationEnd, -1);
+  assert.equal(
+    source.slice(presentationStart, presentationEnd).includes("projectId"),
+    false,
+  );
 });
 
 test("rename form and project action menu do not share DOM marker policy", () => {

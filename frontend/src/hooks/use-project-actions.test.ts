@@ -14,6 +14,136 @@ import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import type { ChatRunHandle } from "@/sections/chat/run/chat-run-transport";
 
+for (const mutationKind of ["create", "ensure", "delete"] as const) {
+  const mutationDescription =
+    mutationKind === "delete" ? "visible delete" : `selected ${mutationKind}`;
+  test(`late ${mutationDescription} completion preserves superseding workspace intent`, async () => {
+    const apiUrl = "http://api.test";
+    const projectA = projectFixture("project-a");
+    const projectB = projectFixture("project-b");
+    const createdProject = projectFixture(
+      `project-${mutationKind}`,
+      `${mutationKind} project`,
+    );
+    const projectsKey = queryKeys.projects(apiUrl);
+    const backendCompletion = createDeferred<void>();
+    useWorkspaceStateStore.setState({
+      activeProjectId: projectA.id,
+      projects: {},
+    });
+    const harness = renderProjectActionsHarness({
+      activeProjectId: projectA.id,
+      apiUrl,
+    });
+    harness.queryClient.setQueryData(projectsKey, [projectA, projectB]);
+    const originalFetch = globalThis.fetch;
+    let backendStarted = false;
+
+    globalThis.fetch = async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (
+        mutationKind === "delete" &&
+        request.method === "DELETE" &&
+        url.pathname === `/api/v1/projects/${projectA.id}`
+      ) {
+        backendStarted = true;
+        await backendCompletion.promise;
+        return new Response(null, { status: 204 });
+      }
+      if (
+        mutationKind !== "delete" &&
+        request.method === "POST" &&
+        url.pathname === "/api/v1/projects"
+      ) {
+        backendStarted = true;
+        await backendCompletion.promise;
+        return Response.json(createdProject);
+      }
+      if (request.method === "GET" && url.pathname === "/api/v1/projects") {
+        return Response.json([projectB]);
+      }
+      return new Response("Unexpected request", { status: 500 });
+    };
+
+    try {
+      await waitFor(() => assert.ok(harness.controls));
+      let mutation!: Promise<unknown>;
+      act(() => {
+        if (mutationKind === "create") {
+          mutation = harness.controls.createProject(createdProject.name, {
+            select: true,
+          });
+        } else if (mutationKind === "ensure") {
+          mutation = harness.controls.ensureProjectByName(createdProject.name, {
+            select: true,
+          });
+        } else {
+          mutation = harness.controls.deleteProject(projectA.id);
+        }
+      });
+      await waitFor(() => assert.equal(backendStarted, true));
+
+      await act(async () => {
+        await harness.controls.startNewThreadInProject(projectB.id);
+      });
+      await waitFor(() => {
+        assert.equal(harness.routeState.projectId, projectB.id);
+        assert.equal(harness.routeState.threadId, null);
+        assert.equal(
+          useWorkspaceStateStore.getState().activeProjectId,
+          projectB.id,
+        );
+      });
+      assert.deepEqual(harness.presentation, {
+        view: "project",
+        content: "thread-history",
+        highlightedTab: null,
+      });
+      const supersedingPresentation = harness.presentation;
+      const urlUpdateCountAfterSuperseding = harness.urlUpdates.length;
+      act(() => {
+        harness.chatActionController.updateDraft("superseding draft");
+      });
+      const supersedingFocusRequest =
+        harness.chatActionController.getSnapshot().focusRequest;
+      assert.ok(supersedingFocusRequest);
+
+      await act(async () => {
+        backendCompletion.resolve();
+        await mutation;
+      });
+
+      assert.deepEqual(
+        harness.queryClient.getQueryData(projectsKey),
+        mutationKind === "delete"
+          ? [projectB]
+          : [createdProject, projectA, projectB],
+      );
+      assert.equal(harness.routeState.projectId, projectB.id);
+      assert.equal(harness.routeState.threadId, null);
+      assert.equal(
+        useWorkspaceStateStore.getState().activeProjectId,
+        projectB.id,
+      );
+      assert.equal(harness.urlUpdates.length, urlUpdateCountAfterSuperseding);
+      assert.deepEqual(harness.presentation, supersedingPresentation);
+      assert.equal(
+        harness.chatActionController.getSnapshot().draft,
+        "superseding draft",
+      );
+      assert.strictEqual(
+        harness.chatActionController.getSnapshot().focusRequest,
+        supersedingFocusRequest,
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      harness.unmount();
+    }
+  });
+}
+
 test("project actions provider shares one mutation facade across consumers", async () => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const apiUrl = "http://api.test";

@@ -164,6 +164,7 @@ test("single document preference actions reject blank document IDs", () => {
 });
 
 test("scoped workspace mutators trim valid project IDs", () => {
+  useWorkspaceStateStore.setState({ activeProjectId: "project-1" });
   useWorkspaceStateStore
     .getState()
     .syncProjectWorkspacePreferences(" project-1 ", PROJECT_WORKSPACE);
@@ -176,6 +177,7 @@ test("scoped workspace mutators trim valid project IDs", () => {
   useWorkspaceStateStore.getState().removeProjectWorkspace(" project-1 ");
 
   assert.deepEqual(useWorkspaceStateStore.getState().projects, {});
+  assert.equal(useWorkspaceStateStore.getState().activeProjectId, "project-1");
 });
 
 test("project workspace preference sync normalizes candidates and avoids timestamp churn", () => {
@@ -359,7 +361,16 @@ test("active project can still be cleared with null", () => {
   assert.equal(useWorkspaceStateStore.getState().activeProjectId, null);
 });
 
-test("project pruning removes stale project entries", () => {
+test("setting the same active project is idempotent", () => {
+  useWorkspaceStateStore.getState().setActiveProjectId("project-1");
+  const state = useWorkspaceStateStore.getState();
+
+  state.setActiveProjectId("project-1");
+
+  assert.equal(useWorkspaceStateStore.getState(), state);
+});
+
+test("project pruning removes stale entries without changing preference", () => {
   const pruned = pruneWorkspaceProjectsState(
     {
       activeProjectId: "project-2",
@@ -381,7 +392,7 @@ test("project pruning removes stale project entries", () => {
     ["project-1"],
   );
 
-  assert.equal(pruned.activeProjectId, null);
+  assert.equal(pruned.activeProjectId, "project-2");
   assert.deepEqual(Object.keys(pruned.projects), ["project-1"]);
 });
 

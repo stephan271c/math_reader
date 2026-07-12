@@ -139,14 +139,7 @@ export const useWorkspaceStateStore = create<WorkspaceState>()(
         set((state) => {
           const projects = { ...state.projects };
           delete projects[trimmedProjectId];
-          const clearedActiveProject =
-            state.activeProjectId === trimmedProjectId;
-          return {
-            activeProjectId: clearedActiveProject
-              ? null
-              : state.activeProjectId,
-            projects,
-          };
+          return { projects };
         });
       },
       pruneProjects: (validProjectIds) =>

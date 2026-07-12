@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
@@ -84,7 +85,7 @@ type WorkspaceNavigationCommands = {
     activeProjectId: string;
     requestedProjectId: string;
   }) => Promise<void>;
-  openProjectDocuments: (projectId: string) => void;
+  openProjectDocuments: () => void;
   repairSelectedThreadProject: (input: {
     projectId: string;
     threadId: string;
@@ -97,7 +98,7 @@ type WorkspaceNavigationCommands = {
     documentIds: string[];
     visibleScope: VisibleWorkspaceScope;
   }) => Promise<void>;
-  showProjectThreadHistory: (projectId: string) => void;
+  showProjectThreadHistory: () => void;
   startNewChatFromHeader: () => void;
   startNewThreadInProject: (projectId: string) => Promise<void>;
 };
@@ -117,6 +118,7 @@ export function WorkspaceNavigationProvider({
   onChatThreadNavigation?: ChatThreadNavigationPort;
 }) {
   const queryClient = useQueryClient();
+  const searchParams = useSearchParams();
   const {
     activeProjectId,
     apiUrl,
@@ -132,10 +134,10 @@ export function WorkspaceNavigationProvider({
   const visibleRoute = useMemo<VisibleWorkspaceScope>(
     () => ({
       apiUrl,
-      projectId: activeProjectId || requestedProjectId,
+      projectId: requestedProjectId,
       threadId: threadId ?? null,
     }),
-    [activeProjectId, apiUrl, requestedProjectId, threadId],
+    [apiUrl, requestedProjectId, threadId],
   );
   const pruneWorkspaceProjects = useWorkspaceStateStore(
     (state) => state.pruneProjects,
@@ -143,6 +145,7 @@ export function WorkspaceNavigationProvider({
   const setWorkspaceActiveProjectId = useWorkspaceStateStore(
     (state) => state.setActiveProjectId,
   );
+  const settledProjectId = searchParams.get("projectId") ?? "";
   const [presentation, dispatchPresentation] = useReducer(
     transitionNavigationPresentation,
     INITIAL_NAVIGATION_PRESENTATION,
@@ -172,7 +175,7 @@ export function WorkspaceNavigationProvider({
   const chatActionControllerContext = useCreateWorkspaceChatActionController({
     initialScope: {
       apiUrl,
-      projectId: activeProjectId || requestedProjectId,
+      projectId: requestedProjectId,
       threadId: threadId ?? null,
     },
     requestThreadNavigation,
@@ -201,14 +204,12 @@ export function WorkspaceNavigationProvider({
         });
         return thread.project_id;
       },
-      setActiveProjectId: setWorkspaceActiveProjectId,
       transitionPresentation: dispatchPresentation,
     }),
     [
       chatActionControllerContext.controller,
       queryClient,
       routeAdapter.commit,
-      setWorkspaceActiveProjectId,
       visibleRoute,
     ],
   );
@@ -249,8 +250,7 @@ export function WorkspaceNavigationProvider({
       normalizeActiveProjectRoute: async (input) => {
         await coordinator.normalizeActiveProjectRoute(input);
       },
-      openProjectDocuments: (projectId) =>
-        coordinator.openProjectDocuments(projectId),
+      openProjectDocuments: () => coordinator.openProjectDocuments(),
       repairSelectedThreadProject: async (input) => {
         await coordinator.repairSelectedThreadProject(input);
       },
@@ -267,16 +267,15 @@ export function WorkspaceNavigationProvider({
       setSelectedDocumentIds: async (input) => {
         await coordinator.syncSelectedDocumentIds(input);
       },
-      showProjectThreadHistory: (projectId) =>
-        coordinator.showProjectThreadHistory(projectId),
+      showProjectThreadHistory: () => coordinator.showProjectThreadHistory(),
       startNewChatFromHeader: () => {
-        void coordinator.startNewChat(activeProjectId || requestedProjectId);
+        void coordinator.startNewChat(requestedProjectId);
       },
       startNewThreadInProject: async (projectId) => {
         await coordinator.startNewThreadInProject(projectId);
       },
     }),
-    [activeProjectId, coordinator, requestedProjectId],
+    [coordinator, requestedProjectId],
   );
 
   useEffect(() => {
@@ -285,13 +284,24 @@ export function WorkspaceNavigationProvider({
     }
     const validProjectIds = projects.map((project) => project.id);
     pruneWorkspaceProjects(validProjectIds);
-    coordinator.convergeActiveProjectPreference(activeProjectId);
+  }, [projects, projectsQuery.data, pruneWorkspaceProjects]);
+
+  useEffect(() => {
+    if (
+      projectsQuery.data === undefined ||
+      settledProjectId !== requestedProjectId ||
+      requestedProjectId !== activeProjectId
+    ) {
+      return;
+    }
+    // Preference bootstraps an empty route, then follows only the settled visible route.
+    setWorkspaceActiveProjectId(requestedProjectId || null);
   }, [
     activeProjectId,
-    coordinator,
-    projects,
     projectsQuery.data,
-    pruneWorkspaceProjects,
+    requestedProjectId,
+    settledProjectId,
+    setWorkspaceActiveProjectId,
   ]);
 
   useEffect(() => {
@@ -317,7 +327,7 @@ export function WorkspaceNavigationProvider({
       return;
     }
 
-    if (!selectedThread || selectedThread.project_id === activeProjectId) {
+    if (!selectedThread || selectedThread.project_id === requestedProjectId) {
       return;
     }
 
@@ -326,8 +336,8 @@ export function WorkspaceNavigationProvider({
       threadId: selectedThread.id,
     });
   }, [
-    activeProjectId,
     coordinator,
+    requestedProjectId,
     selectedThread,
     selectedThreadAuthoritative,
     selectedThreadError,

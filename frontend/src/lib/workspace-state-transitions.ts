@@ -191,10 +191,7 @@ export function pruneWorkspaceProjectsState(
     }
   }
   return {
-    activeProjectId:
-      state.activeProjectId && validIds.has(state.activeProjectId)
-        ? state.activeProjectId
-        : null,
+    activeProjectId: state.activeProjectId,
     projects,
   };
 }

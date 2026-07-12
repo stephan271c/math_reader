@@ -12,6 +12,8 @@ import {
   type NavigationCommandOutcome,
   type NavigationPresentation,
   type NavigationPresentationAction,
+  type ProjectDeleteCapture,
+  type ProjectSelectionCapture,
   type WorkspaceNavigationCoordinatorPorts,
 } from "./workspace-navigation-coordinator";
 import type {
@@ -50,7 +52,6 @@ function applyRouteUpdate(
 interface ControlledCommit {
   apply: () => RouteCommitOutcome;
   reject: (error: unknown) => void;
-  request: WorkspaceRouteCommitRequest;
   settle: (outcome?: RouteCommitOutcome) => RouteCommitOutcome;
 }
 
@@ -66,14 +67,12 @@ function coordinatorHarness({ holdCommits = false } = {}) {
   let resetCount = 0;
   let resolveThreadProjectId: WorkspaceNavigationCoordinatorPorts["resolveThreadProjectId"] =
     async () => "project-2";
-  const activeProjectIds: Array<string | null> = [];
   const commits: ControlledCommit[] = [];
-  const effects: string[] = [];
   const failures: string[] = [];
   const presentationStates: NavigationPresentation[] = [];
 
   const ports: WorkspaceNavigationCoordinatorPorts = {
-    commitRoute: async (request) => {
+    commitRoute: async (request: WorkspaceRouteCommitRequest) => {
       const deferred = createDeferred<RouteCommitOutcome>();
       let decision: RouteCommitOutcome | null = null;
       const apply = (): RouteCommitOutcome => {
@@ -96,7 +95,6 @@ function coordinatorHarness({ holdCommits = false } = {}) {
       const controlled: ControlledCommit = {
         apply,
         reject: deferred.reject,
-        request,
         settle: (outcome = apply()) => {
           deferred.resolve(outcome);
           return outcome;
@@ -108,10 +106,7 @@ function coordinatorHarness({ holdCommits = false } = {}) {
       }
       return deferred.promise;
     },
-    logFailure: (message) => {
-      failures.push(message);
-      effects.push(`failure:${message}`);
-    },
+    logFailure: (message) => failures.push(message),
     readLatestRoute: () => ({
       apiUrl: route.apiUrl,
       projectId: route.projectId,
@@ -119,26 +114,18 @@ function coordinatorHarness({ holdCommits = false } = {}) {
     }),
     resetChatSurface: () => {
       resetCount += 1;
-      effects.push("reset-chat");
     },
     resolveThreadProjectId: (...args) => resolveThreadProjectId(...args),
-    setActiveProjectId: (projectId) => {
-      activeProjectIds.push(projectId);
-      effects.push(`preference:${projectId ?? "null"}`);
-    },
     transitionPresentation: (action) => {
       presentation = transitionNavigationPresentation(presentation, action);
       presentationStates.push(presentation);
-      effects.push(`presentation:${action.type}`);
     },
   };
   const coordinator = new WorkspaceNavigationCoordinator(ports);
 
   return {
-    activeProjectIds,
     commits,
     coordinator,
-    effects,
     failures,
     presentationStates,
     clearPresentationObservations() {
@@ -164,51 +151,234 @@ function coordinatorHarness({ holdCommits = false } = {}) {
   };
 }
 
-function assertCompletePresentation(state: NavigationPresentation) {
-  if (state.view === "projects") {
-    assert.deepEqual(Object.keys(state), ["view"]);
-    return;
-  }
-  assert.equal(typeof state.projectId, "string");
-  assert.ok(
-    state.content === "thread-history" || state.content === "documents",
-  );
-  assert.ok(
-    state.highlightedTab === null ||
-      state.highlightedTab === "chats" ||
-      state.highlightedTab === "documents",
-  );
+type Harness = ReturnType<typeof coordinatorHarness>;
+
+const PROJECT_THREADS_PRESENTATION: NavigationPresentation = {
+  view: "project",
+  content: "thread-history",
+  highlightedTab: "chats",
+};
+
+const PROJECT_NEW_THREAD_PRESENTATION: NavigationPresentation = {
+  view: "project",
+  content: "thread-history",
+  highlightedTab: null,
+};
+
+interface AsyncCommandCase {
+  expectedPresentation?: NavigationPresentation;
+  expectedResetCount?: number;
+  expectedRoute: Partial<WorkspaceRouteValues>;
+  name: string;
+  start: (harness: Harness) => Promise<NavigationCommandOutcome>;
 }
 
-test("route settlement reports current commit and stale superseded commits", async () => {
-  const current = coordinatorHarness({ holdCommits: true });
-  const currentSelection = current.coordinator.selectProject("project-2");
-  assert.equal(current.commits[0]?.settle(), "committed");
-  assert.equal(await currentSelection, "committed");
-  assert.equal(current.route.projectId, "project-2");
-  assert.deepEqual(current.activeProjectIds, ["project-2"]);
+const visibleScope = {
+  apiUrl: "http://api.test",
+  projectId: "project-1",
+  threadId: "thread-1",
+};
 
-  const stale = coordinatorHarness({ holdCommits: true });
-  const oldSelection = stale.coordinator.selectProject("project-2");
-  const newSelection = stale.coordinator.selectProject("project-3");
-  assert.equal(stale.commits[1]?.settle(), "committed");
-  assert.equal(await newSelection, "committed");
-  assert.equal(stale.commits[0]?.settle(), "stale");
-  assert.equal(await oldSelection, "stale");
-  assert.deepEqual(stale.activeProjectIds, ["project-3"]);
-  assert.equal(stale.route.projectId, "project-3");
+const asyncCommandCases: AsyncCommandCase[] = [
+  {
+    name: "selectProject",
+    start: (harness) => harness.coordinator.selectProject("project-2"),
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-2",
+      threadId: null,
+    },
+  },
+  {
+    name: "selectProjectThread",
+    start: (harness) =>
+      harness.coordinator.selectProjectThread("project-2", "thread-2"),
+    expectedRoute: { projectId: "project-2", threadId: "thread-2" },
+    expectedPresentation: PROJECT_THREADS_PRESENTATION,
+  },
+  {
+    name: "startNewThreadInProject",
+    start: (harness) =>
+      harness.coordinator.startNewThreadInProject("project-2"),
+    expectedRoute: { projectId: "project-2", threadId: null },
+    expectedPresentation: PROJECT_NEW_THREAD_PRESENTATION,
+    expectedResetCount: 1,
+  },
+  {
+    name: "startNewChat",
+    start: (harness) => harness.coordinator.startNewChat("project-1"),
+    expectedRoute: { projectId: "project-1", threadId: null },
+    expectedPresentation: INITIAL_NAVIGATION_PRESENTATION,
+    expectedResetCount: 1,
+  },
+  {
+    name: "selectThreadById",
+    start: (harness) => harness.coordinator.selectThreadById("thread-2"),
+    expectedRoute: { projectId: "project-2", threadId: "thread-2" },
+    expectedPresentation: PROJECT_THREADS_PRESENTATION,
+  },
+  {
+    name: "clearThreadForCurrentProject",
+    start: (harness) => harness.coordinator.clearThreadForCurrentProject(),
+    expectedRoute: { projectId: "project-1", threadId: null },
+  },
+  {
+    name: "clearThreadForDeletedThread",
+    start: (harness) =>
+      harness.coordinator.clearThreadForDeletedThread({
+        projectId: "project-1",
+        threadId: "thread-1",
+      }),
+    expectedRoute: { projectId: "project-1", threadId: null },
+  },
+  {
+    name: "normalizeActiveProjectRoute",
+    start: (harness) =>
+      harness.coordinator.normalizeActiveProjectRoute({
+        activeProjectId: "project-2",
+        requestedProjectId: "project-1",
+      }),
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-2",
+      threadId: null,
+    },
+  },
+  {
+    name: "repairSelectedThreadProject",
+    start: (harness) =>
+      harness.coordinator.repairSelectedThreadProject({
+        projectId: "project-2",
+        threadId: "thread-1",
+      }),
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-2",
+      threadId: "thread-1",
+    },
+    expectedPresentation: PROJECT_THREADS_PRESENTATION,
+  },
+  {
+    name: "syncSelectedDocumentIds",
+    start: (harness) =>
+      harness.coordinator.syncSelectedDocumentIds({
+        documentIds: ["doc-2"],
+        visibleScope,
+      }),
+    expectedRoute: { documentIds: ["doc-2"] },
+  },
+  {
+    name: "created project selection completion",
+    start: (harness) => {
+      const capture = harness.coordinator.captureProjectSelection({
+        kind: "select-created-project",
+        requestApiUrl: "http://api.test",
+      });
+      return harness.coordinator.completeProjectSelection(
+        { id: "project-result", name: "Result" },
+        capture,
+      );
+    },
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-result",
+      threadId: null,
+    },
+  },
+  {
+    name: "ensured project selection completion",
+    start: (harness) => {
+      const capture = harness.coordinator.captureProjectSelection({
+        kind: "select-ensured-project",
+        requestApiUrl: "http://api.test",
+      });
+      return harness.coordinator.completeProjectSelection(
+        { id: "project-result", name: "Result" },
+        capture,
+      );
+    },
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-result",
+      threadId: null,
+    },
+  },
+  {
+    name: "project delete completion",
+    start: (harness) => {
+      const capture = harness.coordinator.captureProjectDelete("project-1");
+      return harness.coordinator.completeProjectDelete(capture, "project-2");
+    },
+    expectedRoute: {
+      documentIds: [],
+      projectId: "project-2",
+      threadId: null,
+    },
+  },
+];
 
-  const delayedSettlement = coordinatorHarness({ holdCommits: true });
-  const appliedWhileCurrent =
-    delayedSettlement.coordinator.selectProject("project-2");
-  assert.equal(delayedSettlement.commits[0]?.apply(), "committed");
-  const laterIntent = delayedSettlement.coordinator.selectProject("project-3");
-  delayedSettlement.commits[1]?.settle();
-  assert.equal(await laterIntent, "committed");
-  delayedSettlement.commits[0]?.settle();
-  assert.equal(await appliedWhileCurrent, "stale");
-  assert.equal(delayedSettlement.route.projectId, "project-3");
-  assert.deepEqual(delayedSettlement.activeProjectIds, ["project-3"]);
+async function waitForCommit(harness: Harness) {
+  for (let index = 0; index < 10 && harness.commits.length === 0; index += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(harness.commits.length, 1);
+}
+
+for (const commandCase of asyncCommandCases) {
+  test(`${commandCase.name} applies a delayed current settlement`, async () => {
+    const harness = coordinatorHarness({ holdCommits: true });
+    const pending = commandCase.start(harness);
+    await waitForCommit(harness);
+
+    assert.equal(harness.commits[0]?.settle(), "committed");
+    assert.equal(await pending, "committed");
+    assert.deepEqual(harness.route, {
+      apiUrl: "http://api.test",
+      assistantId: "assistant",
+      documentIds: ["doc-1"],
+      projectId: "project-1",
+      threadId: "thread-1",
+      ...commandCase.expectedRoute,
+    });
+    assert.equal(harness.resetCount, commandCase.expectedResetCount ?? 0);
+    assert.deepEqual(
+      harness.presentation,
+      commandCase.expectedPresentation ?? INITIAL_NAVIGATION_PRESENTATION,
+    );
+  });
+
+  test(`${commandCase.name} suppresses a delayed stale settlement`, async () => {
+    const harness = coordinatorHarness({ holdCommits: true });
+    const routeBefore = harness.route;
+    const pending = commandCase.start(harness);
+    await waitForCommit(harness);
+
+    harness.coordinator.returnToProjectList();
+    harness.clearPresentationObservations();
+    assert.equal(harness.commits[0]?.settle(), "stale");
+
+    assert.equal(await pending, "stale");
+    assert.deepEqual(harness.route, routeBefore);
+    assert.equal(harness.resetCount, 0);
+    assert.deepEqual(harness.presentation, INITIAL_NAVIGATION_PRESENTATION);
+    assert.deepEqual(harness.presentationStates, []);
+  });
+}
+
+test("a commit applied while current runs no continuation after later supersession", async () => {
+  const harness = coordinatorHarness({ holdCommits: true });
+  const pending = harness.coordinator.startNewThreadInProject("project-2");
+
+  assert.equal(harness.commits[0]?.apply(), "committed");
+  harness.coordinator.returnToProjectList();
+  harness.clearPresentationObservations();
+  harness.commits[0]?.settle();
+
+  assert.equal(await pending, "stale");
+  assert.equal(harness.route.projectId, "project-2");
+  assert.equal(harness.route.threadId, null);
+  assert.equal(harness.resetCount, 0);
+  assert.deepEqual(harness.presentationStates, []);
 });
 
 test("matching final route values cannot upgrade a stale commit", async () => {
@@ -221,349 +391,6 @@ test("matching final route values cannot upgrade a stale commit", async () => {
 
   assert.equal(await oldSelection, "stale");
   assert.equal(harness.route.projectId, "project-2");
-  assert.deepEqual(harness.activeProjectIds, []);
-});
-
-test("newer intent makes a remote thread lookup stale", async () => {
-  const resolvedProject = createDeferred<string | null>();
-  const harness = coordinatorHarness();
-  harness.setThreadResolver(() => resolvedProject.promise);
-
-  const pendingSelection = harness.coordinator.selectThreadById("thread-2");
-  await harness.coordinator.selectProject("project-3");
-  resolvedProject.resolve("project-2");
-
-  assert.equal(await pendingSelection, "stale");
-  assert.equal(harness.route.projectId, "project-3");
-  assert.equal(harness.route.threadId, null);
-  assert.deepEqual(harness.presentation, { view: "projects" });
-});
-
-test("project-thread selection commits atomically and updates presentation", async () => {
-  const harness = coordinatorHarness();
-
-  assert.equal(
-    await harness.coordinator.selectProjectThread("project-2", "thread-2"),
-    "committed",
-  );
-  assert.equal(harness.route.projectId, "project-2");
-  assert.equal(harness.route.threadId, "thread-2");
-  assert.deepEqual(harness.presentation, {
-    view: "project",
-    projectId: "project-2",
-    content: "thread-history",
-    highlightedTab: "chats",
-  });
-  assert.equal(harness.presentationStates.length, 1);
-});
-
-test("document ID synchronization distinguishes current, rejected, and stale ownership", async () => {
-  const visibleScope = {
-    apiUrl: "http://api.test",
-    projectId: "project-1",
-    threadId: "thread-1",
-  };
-  const current = coordinatorHarness();
-  assert.equal(
-    await current.coordinator.syncSelectedDocumentIds({
-      documentIds: ["doc-2"],
-      visibleScope,
-    }),
-    "committed",
-  );
-  assert.deepEqual(current.route.documentIds, ["doc-2"]);
-
-  current.setRoute({ projectId: "project-external" });
-  assert.equal(
-    await current.coordinator.syncSelectedDocumentIds({
-      documentIds: ["doc-rejected"],
-      visibleScope,
-    }),
-    "rejected",
-  );
-
-  for (const supersede of [
-    (harness: ReturnType<typeof coordinatorHarness>) =>
-      harness.coordinator.selectProject("project-2"),
-    (harness: ReturnType<typeof coordinatorHarness>) =>
-      harness.coordinator.selectProjectThread("project-1", "thread-2"),
-    (harness: ReturnType<typeof coordinatorHarness>) => {
-      harness.coordinator.openProjectDocuments("project-1");
-      return Promise.resolve<NavigationCommandOutcome>("committed");
-    },
-  ]) {
-    const harness = coordinatorHarness({ holdCommits: true });
-    const pendingSync = harness.coordinator.syncSelectedDocumentIds({
-      documentIds: ["doc-stale"],
-      visibleScope,
-    });
-    const newer = supersede(harness);
-    if (harness.commits[1]) {
-      harness.commits[1].settle();
-    }
-    await newer;
-    harness.commits[0]?.settle();
-    assert.equal(await pendingSync, "stale");
-    assert.notDeepEqual(harness.route.documentIds, ["doc-stale"]);
-  }
-});
-
-test("document ID synchronization rejects a guard-invalidated route", async () => {
-  const harness = coordinatorHarness({ holdCommits: true });
-  const pendingSync = harness.coordinator.syncSelectedDocumentIds({
-    documentIds: ["doc-2"],
-    visibleScope: {
-      apiUrl: "http://api.test",
-      projectId: "project-1",
-      threadId: "thread-1",
-    },
-  });
-  harness.setRoute({ threadId: "thread-external" });
-
-  assert.equal(harness.commits[0]?.settle(), "rejected");
-  assert.equal(await pendingSync, "rejected");
-  assert.deepEqual(harness.route.documentIds, ["doc-1"]);
-});
-
-for (const selectionKind of [
-  "select-created-project",
-  "select-ensured-project",
-] as const) {
-  test(`${selectionKind} capture commits only in its current API and project scope`, async () => {
-    const current = coordinatorHarness();
-    const capture = current.coordinator.captureProjectSelection({
-      kind: selectionKind,
-      requestApiUrl: "http://api.test",
-    });
-    assert.equal(
-      await current.coordinator.completeProjectSelection(
-        { id: "project-result", name: "Result" },
-        capture,
-      ),
-      "committed",
-    );
-    assert.equal(current.route.projectId, "project-result");
-    assert.deepEqual(current.activeProjectIds, ["project-result"]);
-
-    const replacedApi = coordinatorHarness();
-    const apiCapture = replacedApi.coordinator.captureProjectSelection({
-      kind: selectionKind,
-      requestApiUrl: "http://api.test",
-    });
-    replacedApi.setRoute({ apiUrl: "http://replacement.test" });
-    assert.equal(
-      await replacedApi.coordinator.completeProjectSelection(
-        { id: "project-result", name: "Result" },
-        apiCapture,
-      ),
-      "stale",
-    );
-    assert.deepEqual(replacedApi.activeProjectIds, []);
-
-    for (const navigate of [
-      (harness: ReturnType<typeof coordinatorHarness>) =>
-        harness.coordinator.selectProject("project-newer"),
-      (harness: ReturnType<typeof coordinatorHarness>) =>
-        harness.coordinator.selectProjectThread("project-1", "thread-newer"),
-    ]) {
-      const superseded = coordinatorHarness();
-      const staleCapture = superseded.coordinator.captureProjectSelection({
-        kind: selectionKind,
-        requestApiUrl: "http://api.test",
-      });
-      await navigate(superseded);
-      const routeAfterNavigation = superseded.route;
-      assert.equal(
-        await superseded.coordinator.completeProjectSelection(
-          { id: "project-result", name: "Result" },
-          staleCapture,
-        ),
-        "stale",
-      );
-      assert.deepEqual(superseded.route, routeAfterNavigation);
-      assert.deepEqual(superseded.activeProjectIds, [
-        routeAfterNavigation.projectId,
-      ]);
-    }
-  });
-}
-
-test("project selection capture rejects an initially different request API", async () => {
-  const harness = coordinatorHarness();
-  const capture = harness.coordinator.captureProjectSelection({
-    kind: "select-created-project",
-    requestApiUrl: "http://other-api.test",
-  });
-  assert.equal(
-    await harness.coordinator.completeProjectSelection(
-      { id: "project-created", name: "Created" },
-      capture,
-    ),
-    "rejected",
-  );
-});
-
-test("delete fallback commits once only while the deleted project owns the view", async () => {
-  const fallback = coordinatorHarness();
-  const fallbackCapture =
-    fallback.coordinator.captureProjectDelete("project-1");
-  assert.equal(
-    await fallback.coordinator.completeProjectDelete(
-      fallbackCapture,
-      "project-2",
-    ),
-    "committed",
-  );
-  assert.equal(fallback.route.projectId, "project-2");
-  assert.equal(fallback.route.threadId, null);
-  assert.deepEqual(fallback.route.documentIds, []);
-  assert.deepEqual(fallback.activeProjectIds, ["project-2"]);
-
-  const empty = coordinatorHarness();
-  const emptyCapture = empty.coordinator.captureProjectDelete("project-1");
-  assert.equal(
-    await empty.coordinator.completeProjectDelete(emptyCapture, null),
-    "committed",
-  );
-  assert.equal(empty.route.projectId, "");
-  assert.equal(empty.route.threadId, null);
-  assert.deepEqual(empty.activeProjectIds, [null]);
-
-  const unrelated = coordinatorHarness();
-  const unrelatedCapture = unrelated.coordinator.captureProjectDelete("other");
-  assert.equal(
-    await unrelated.coordinator.completeProjectDelete(
-      unrelatedCapture,
-      "project-2",
-    ),
-    "rejected",
-  );
-  assert.deepEqual(unrelated.activeProjectIds, []);
-});
-
-test("delete completion is stale after project or thread navigation and rejected after external scope change", async () => {
-  for (const navigate of [
-    (harness: ReturnType<typeof coordinatorHarness>) =>
-      harness.coordinator.selectProject("project-2"),
-    (harness: ReturnType<typeof coordinatorHarness>) =>
-      harness.coordinator.selectProjectThread("project-1", "thread-2"),
-  ]) {
-    const harness = coordinatorHarness();
-    const capture = harness.coordinator.captureProjectDelete("project-1");
-    await navigate(harness);
-    const routeAfterNavigation = harness.route;
-    assert.equal(
-      await harness.coordinator.completeProjectDelete(capture, "fallback"),
-      "stale",
-    );
-    assert.deepEqual(harness.route, routeAfterNavigation);
-    assert.deepEqual(harness.activeProjectIds, [
-      routeAfterNavigation.projectId,
-    ]);
-  }
-
-  const external = coordinatorHarness();
-  const capture = external.coordinator.captureProjectDelete("project-1");
-  external.setRoute({ projectId: "project-external" });
-  assert.equal(
-    await external.coordinator.completeProjectDelete(capture, "fallback"),
-    "rejected",
-  );
-  assert.deepEqual(external.activeProjectIds, []);
-});
-
-test("passive preference convergence cannot overwrite an unresolved navigation intent", async () => {
-  const winning = coordinatorHarness({ holdCommits: true });
-  const toProjectB = winning.coordinator.selectProject("project-b");
-  winning.coordinator.convergeActiveProjectPreference("project-a");
-  assert.deepEqual(winning.activeProjectIds, []);
-  winning.commits[0]?.settle();
-  assert.equal(await toProjectB, "committed");
-  winning.coordinator.convergeActiveProjectPreference("project-b");
-  assert.deepEqual(winning.activeProjectIds, ["project-b"]);
-
-  const superseded = coordinatorHarness({ holdCommits: true });
-  const toProjectBStale = superseded.coordinator.selectProject("project-b");
-  superseded.coordinator.convergeActiveProjectPreference("project-a");
-  const toProjectC = superseded.coordinator.selectProject("project-c");
-  superseded.coordinator.convergeActiveProjectPreference("project-a");
-  superseded.commits[0]?.settle();
-  assert.equal(await toProjectBStale, "stale");
-  superseded.commits[1]?.settle();
-  assert.equal(await toProjectC, "committed");
-  superseded.coordinator.convergeActiveProjectPreference("project-c");
-  assert.deepEqual(superseded.activeProjectIds, ["project-c"]);
-});
-
-test("commands without preference ownership do not suppress passive convergence", async () => {
-  const harness = coordinatorHarness({ holdCommits: true });
-  const pendingSync = harness.coordinator.syncSelectedDocumentIds({
-    documentIds: ["doc-2"],
-    visibleScope: {
-      apiUrl: "http://api.test",
-      projectId: "project-1",
-      threadId: "thread-1",
-    },
-  });
-
-  harness.coordinator.convergeActiveProjectPreference("project-1");
-  assert.deepEqual(harness.activeProjectIds, ["project-1"]);
-
-  harness.commits[0]?.settle();
-  assert.equal(await pendingSync, "committed");
-  assert.deepEqual(harness.activeProjectIds, ["project-1"]);
-});
-
-test("rejected preference owner releases the latest buffered convergence", async () => {
-  const harness = coordinatorHarness({ holdCommits: true });
-  const normalization = harness.coordinator.normalizeActiveProjectRoute({
-    activeProjectId: "project-2",
-    requestedProjectId: "project-1",
-  });
-  harness.coordinator.convergeActiveProjectPreference("project-old");
-  harness.coordinator.convergeActiveProjectPreference("project-current");
-  assert.deepEqual(harness.activeProjectIds, []);
-
-  harness.setRoute({ projectId: "project-current" });
-  assert.equal(harness.commits[0]?.settle(), "rejected");
-  assert.equal(await normalization, "rejected");
-  assert.deepEqual(harness.activeProjectIds, ["project-current"]);
-});
-
-test("stale owner settling before a rejected current owner preserves buffered convergence", async () => {
-  const harness = coordinatorHarness({ holdCommits: true });
-  const staleSelection = harness.coordinator.selectProject("project-a");
-  harness.coordinator.convergeActiveProjectPreference("project-passive");
-  const rejectedNormalization = harness.coordinator.normalizeActiveProjectRoute(
-    {
-      activeProjectId: "project-b",
-      requestedProjectId: "project-1",
-    },
-  );
-
-  assert.equal(harness.commits[0]?.settle(), "stale");
-  assert.equal(await staleSelection, "stale");
-  assert.deepEqual(harness.activeProjectIds, []);
-
-  harness.setRoute({ projectId: "project-external" });
-  assert.equal(harness.commits[1]?.settle(), "rejected");
-  assert.equal(await rejectedNormalization, "rejected");
-  assert.deepEqual(harness.activeProjectIds, ["project-passive"]);
-});
-
-test("failed current owner settling before a stale owner releases buffered convergence once", async () => {
-  const harness = coordinatorHarness({ holdCommits: true });
-  const staleSelection = harness.coordinator.selectProject("project-a");
-  harness.coordinator.convergeActiveProjectPreference("project-passive");
-  const failedSelection = harness.coordinator.selectProject("project-b");
-
-  harness.commits[1]?.reject(new Error("route failed"));
-  assert.equal(await failedSelection, "failed");
-  assert.deepEqual(harness.activeProjectIds, ["project-passive"]);
-
-  assert.equal(harness.commits[0]?.settle(), "stale");
-  assert.equal(await staleSelection, "stale");
-  assert.deepEqual(harness.activeProjectIds, ["project-passive"]);
 });
 
 test("same-route New Chat still resets the chat surface", async () => {
@@ -578,29 +405,27 @@ test("same-route New Chat still resets the chat surface", async () => {
   assert.equal(harness.route.threadId, null);
 });
 
-test("project-free New Chat clears the thread without project presentation or preference", async () => {
+test("project-free New Chat clears only the thread and resets chat", async () => {
   const harness = coordinatorHarness();
 
   assert.equal(await harness.coordinator.startNewChat(""), "committed");
   assert.equal(harness.route.projectId, "project-1");
   assert.equal(harness.route.threadId, null);
   assert.equal(harness.resetCount, 1);
-  assert.deepEqual(harness.activeProjectIds, []);
   assert.deepEqual(harness.presentationStates, []);
 });
 
-test("thread lookup rejection and failure have no navigation presentation effects", async () => {
+test("thread lookup rejection and failure have no route or UI effects", async () => {
   const missing = coordinatorHarness();
   missing.setThreadResolver(async () => null);
   assert.equal(
     await missing.coordinator.selectThreadById("missing-thread"),
     "rejected",
   );
-  assert.deepEqual(missing.presentationStates, []);
-  assert.equal(missing.resetCount, 0);
-  assert.deepEqual(missing.activeProjectIds, []);
-  assert.deepEqual(missing.failures, []);
   assert.equal(missing.route.threadId, "thread-1");
+  assert.equal(missing.resetCount, 0);
+  assert.deepEqual(missing.presentationStates, []);
+  assert.deepEqual(missing.failures, []);
 
   const failed = coordinatorHarness();
   failed.setThreadResolver(async () => {
@@ -610,204 +435,259 @@ test("thread lookup rejection and failure have no navigation presentation effect
     await failed.coordinator.selectThreadById("broken-thread"),
     "failed",
   );
-  assert.deepEqual(failed.presentationStates, []);
-  assert.equal(failed.resetCount, 0);
-  assert.deepEqual(failed.activeProjectIds, []);
-  assert.deepEqual(failed.failures, ["Failed to select thread"]);
   assert.equal(failed.route.threadId, "thread-1");
-});
-
-test("project New Thread applies effects only for its current outcome", async () => {
-  const current = coordinatorHarness();
-  assert.equal(
-    await current.coordinator.startNewThreadInProject("project-2"),
-    "committed",
-  );
-  assert.equal(current.route.projectId, "project-2");
-  assert.equal(current.route.threadId, null);
-  assert.equal(current.resetCount, 1);
-  assert.deepEqual(current.activeProjectIds, ["project-2"]);
-  assert.deepEqual(current.presentationStates, [
-    {
-      view: "project",
-      projectId: "project-2",
-      content: "thread-history",
-      highlightedTab: null,
-    },
-  ]);
-
-  const stale = coordinatorHarness({ holdCommits: true });
-  const staleNewThread = stale.coordinator.startNewThreadInProject("project-2");
-  stale.coordinator.returnToProjectList();
-  stale.clearPresentationObservations();
-  stale.commits[0]?.settle();
-  assert.equal(await staleNewThread, "stale");
-  assert.deepEqual(stale.presentationStates, []);
-  assert.equal(stale.resetCount, 0);
-  assert.deepEqual(stale.activeProjectIds, []);
-
-  const failed = coordinatorHarness({ holdCommits: true });
-  const failedNewThread =
-    failed.coordinator.startNewThreadInProject("project-2");
-  failed.coordinator.convergeActiveProjectPreference("project-1");
-  assert.deepEqual(failed.activeProjectIds, []);
-  failed.commits[0]?.reject(new Error("route failed"));
-  assert.equal(await failedNewThread, "failed");
-  assert.deepEqual(failed.presentationStates, []);
   assert.equal(failed.resetCount, 0);
-  assert.deepEqual(failed.activeProjectIds, ["project-1"]);
-  assert.deepEqual(failed.failures, ["Failed to start project thread"]);
+  assert.deepEqual(failed.presentationStates, []);
+  assert.deepEqual(failed.failures, ["Failed to select thread"]);
 });
 
-test("authoritative repair and missing-thread cleanup use coordinator commits", async () => {
+test("a superseded remote thread lookup never reaches the route adapter", async () => {
+  const resolvedProject = createDeferred<string | null>();
   const harness = coordinatorHarness();
+  harness.setThreadResolver(() => resolvedProject.promise);
 
-  assert.equal(
-    await harness.coordinator.repairSelectedThreadProject({
-      projectId: "project-2",
-      threadId: "thread-1",
-    }),
-    "committed",
-  );
-  assert.equal(harness.route.projectId, "project-2");
-  assert.equal(
-    await harness.coordinator.clearThreadForCurrentProject(),
-    "committed",
-  );
+  const pendingSelection = harness.coordinator.selectThreadById("thread-2");
+  await harness.coordinator.selectProject("project-3");
+  resolvedProject.resolve("project-2");
+
+  assert.equal(await pendingSelection, "stale");
+  assert.equal(harness.route.projectId, "project-3");
   assert.equal(harness.route.threadId, null);
 });
 
-test("presentation-producing public commands each emit one complete state", async () => {
-  const commands: Array<
-    (harness: ReturnType<typeof coordinatorHarness>) => Promise<unknown> | void
-  > = [
-    (harness) =>
-      harness.coordinator.selectProjectThread("project-2", "thread-2"),
-    (harness) => harness.coordinator.startNewThreadInProject("project-2"),
-    async (harness) => {
-      harness.coordinator.showProjectThreadHistory("project-1");
-      harness.clearPresentationObservations();
-      await harness.coordinator.startNewChat("project-1");
-    },
-    (harness) => harness.coordinator.selectThreadById("thread-2"),
-    (harness) =>
-      harness.coordinator.repairSelectedThreadProject({
-        projectId: "project-2",
-        threadId: "thread-1",
-      }),
-    (harness) => harness.coordinator.showProjectThreadHistory("project-1"),
-    (harness) => harness.coordinator.openProjectDocuments("project-1"),
-    (harness) => harness.coordinator.returnToProjectList(),
-  ];
+test("scope-bound commands reject external route changes", async () => {
+  const syncHarness = coordinatorHarness({ holdCommits: true });
+  const pendingSync = syncHarness.coordinator.syncSelectedDocumentIds({
+    documentIds: ["doc-2"],
+    visibleScope,
+  });
+  syncHarness.setRoute({ threadId: "thread-external" });
+  assert.equal(syncHarness.commits[0]?.settle(), "rejected");
+  assert.equal(await pendingSync, "rejected");
+  assert.deepEqual(syncHarness.route.documentIds, ["doc-1"]);
 
-  for (const run of commands) {
-    const harness = coordinatorHarness();
-    await run(harness);
-    assert.equal(harness.presentationStates.length, 1);
-    assertCompletePresentation(harness.presentationStates[0]!);
-  }
-});
-
-test("public commands without presentation actions leave presentation unchanged", async () => {
-  const commands: Array<
-    (harness: ReturnType<typeof coordinatorHarness>) => Promise<unknown> | void
-  > = [
-    (harness) => harness.coordinator.selectProject("project-2"),
-    (harness) => harness.coordinator.clearThreadForCurrentProject(),
-    (harness) =>
-      harness.coordinator.clearThreadForDeletedThread({
-        projectId: "project-1",
-        threadId: "thread-1",
-      }),
-    (harness) =>
-      harness.coordinator.normalizeActiveProjectRoute({
-        activeProjectId: "project-2",
-        requestedProjectId: "project-1",
-      }),
-    (harness) =>
-      harness.coordinator.syncSelectedDocumentIds({
-        documentIds: ["doc-2"],
-        visibleScope: {
-          apiUrl: "http://api.test",
-          projectId: "project-1",
-          threadId: "thread-1",
-        },
-      }),
-    async (harness) => {
-      const capture = harness.coordinator.captureProjectSelection({
-        kind: "select-created-project",
-        requestApiUrl: "http://api.test",
-      });
-      await harness.coordinator.completeProjectSelection(
-        { id: "project-2", name: "Project 2" },
-        capture,
-      );
-    },
-    async (harness) => {
-      const capture = harness.coordinator.captureProjectDelete("project-1");
-      await harness.coordinator.completeProjectDelete(capture, "project-2");
-    },
-    (harness) =>
-      harness.coordinator.convergeActiveProjectPreference("project-1"),
-  ];
-
-  for (const run of commands) {
-    const harness = coordinatorHarness();
-    await run(harness);
-    assert.deepEqual(harness.presentation, INITIAL_NAVIGATION_PRESENTATION);
-    assert.deepEqual(harness.presentationStates, []);
-  }
-});
-
-test("rejected, stale, and failed outcomes do not transition presentation", async () => {
-  const rejected = coordinatorHarness();
+  const clearHarness = coordinatorHarness();
   assert.equal(
-    await rejected.coordinator.clearThreadForDeletedThread({
-      projectId: "other",
+    await clearHarness.coordinator.clearThreadForDeletedThread({
+      projectId: "other-project",
       threadId: "thread-1",
     }),
     "rejected",
   );
-  assert.deepEqual(rejected.presentationStates, []);
-
-  const stale = coordinatorHarness({ holdCommits: true });
-  const old = stale.coordinator.selectProjectThread("project-2", "thread-2");
-  stale.coordinator.returnToProjectList();
-  stale.clearPresentationObservations();
-  stale.commits[0]?.settle();
-  assert.equal(await old, "stale");
-  assert.deepEqual(stale.presentationStates, []);
-
-  const failed = coordinatorHarness({ holdCommits: true });
-  const failure = failed.coordinator.selectProjectThread(
-    "project-2",
-    "thread-2",
-  );
-  failed.commits[0]?.reject(new Error("route failed"));
-  assert.equal(await failure, "failed");
-  assert.deepEqual(failed.failures, ["Failed to select project thread"]);
-  assert.deepEqual(failed.presentationStates, []);
-
-  const staleFailure = coordinatorHarness({ holdCommits: true });
-  const staleRequest = staleFailure.coordinator.selectProject("project-2");
-  staleFailure.coordinator.returnToProjectList();
-  staleFailure.commits[0]?.reject(new Error("late failure"));
-  assert.equal(await staleRequest, "stale");
-  assert.deepEqual(staleFailure.failures, []);
 });
 
-test("presentation transitions always produce one complete state", () => {
+for (const kind of [
+  "select-created-project",
+  "select-ensured-project",
+] as const) {
+  test(`${kind} capture enforces request API and full visible scope`, async () => {
+    const wrongRequestApi = coordinatorHarness();
+    const wrongApiCapture = wrongRequestApi.coordinator.captureProjectSelection(
+      {
+        kind,
+        requestApiUrl: "http://other-api.test",
+      },
+    );
+    assert.equal(
+      await wrongRequestApi.coordinator.completeProjectSelection(
+        { id: "project-result", name: "Result" },
+        wrongApiCapture,
+      ),
+      "rejected",
+    );
+
+    const replacedApi = coordinatorHarness();
+    const apiCapture = replacedApi.coordinator.captureProjectSelection({
+      kind,
+      requestApiUrl: "http://api.test",
+    });
+    replacedApi.setRoute({ apiUrl: "http://replacement.test" });
+    assert.equal(
+      await replacedApi.coordinator.completeProjectSelection(
+        { id: "project-result", name: "Result" },
+        apiCapture,
+      ),
+      "stale",
+    );
+
+    const changedThread = coordinatorHarness();
+    const threadCapture = changedThread.coordinator.captureProjectSelection({
+      kind,
+      requestApiUrl: "http://api.test",
+    });
+    changedThread.setRoute({ threadId: "thread-external" });
+    assert.equal(
+      await changedThread.coordinator.completeProjectSelection(
+        { id: "project-result", name: "Result" },
+        threadCapture,
+      ),
+      "rejected",
+    );
+  });
+}
+
+test("delete completion applies fallback only for its captured visible scope", async () => {
+  const empty = coordinatorHarness();
+  const emptyCapture = empty.coordinator.captureProjectDelete("project-1");
+  assert.equal(
+    await empty.coordinator.completeProjectDelete(emptyCapture, null),
+    "committed",
+  );
+  assert.equal(empty.route.projectId, "");
+  assert.equal(empty.route.threadId, null);
+  assert.deepEqual(empty.route.documentIds, []);
+
+  const unrelated = coordinatorHarness();
+  const unrelatedCapture = unrelated.coordinator.captureProjectDelete("other");
+  assert.equal(
+    await unrelated.coordinator.completeProjectDelete(
+      unrelatedCapture,
+      "project-2",
+    ),
+    "rejected",
+  );
+
+  const changedThread = coordinatorHarness();
+  const changedCapture =
+    changedThread.coordinator.captureProjectDelete("project-1");
+  changedThread.setRoute({ threadId: "thread-external" });
+  assert.equal(
+    await changedThread.coordinator.completeProjectDelete(
+      changedCapture,
+      "project-2",
+    ),
+    "rejected",
+  );
+});
+
+interface MutationCompletionCase {
+  capture: (harness: Harness) => ProjectDeleteCapture | ProjectSelectionCapture;
+  complete: (
+    harness: Harness,
+    capture: ProjectDeleteCapture | ProjectSelectionCapture,
+  ) => Promise<NavigationCommandOutcome>;
+  name: string;
+}
+
+const mutationCompletionCases: MutationCompletionCase[] = [
+  ...(["select-created-project", "select-ensured-project"] as const).map(
+    (kind): MutationCompletionCase => ({
+      name: kind,
+      capture: (harness) =>
+        harness.coordinator.captureProjectSelection({
+          kind,
+          requestApiUrl: "http://api.test",
+        }),
+      complete: (harness, capture) =>
+        harness.coordinator.completeProjectSelection(
+          { id: "project-result", name: "Result" },
+          capture as ProjectSelectionCapture,
+        ),
+    }),
+  ),
+  {
+    name: "delete-project",
+    capture: (harness) => harness.coordinator.captureProjectDelete("project-1"),
+    complete: (harness, capture) =>
+      harness.coordinator.completeProjectDelete(
+        capture as ProjectDeleteCapture,
+        "project-result",
+      ),
+  },
+];
+
+for (const mutationCase of mutationCompletionCases) {
+  for (const supersedingIntent of ["navigation", "presentation"] as const) {
+    test(`${mutationCase.name} completion is stale after newer ${supersedingIntent} intent`, async () => {
+      const harness = coordinatorHarness();
+      const capture = mutationCase.capture(harness);
+
+      if (supersedingIntent === "navigation") {
+        assert.equal(
+          await harness.coordinator.selectProject("project-newer"),
+          "committed",
+        );
+      } else {
+        harness.coordinator.openProjectDocuments();
+      }
+
+      const routeAfterNewerIntent = harness.route;
+      const presentationAfterNewerIntent = harness.presentation;
+      const commitCountBeforeCompletion = harness.commits.length;
+      const resetCountBeforeCompletion = harness.resetCount;
+
+      assert.equal(await mutationCase.complete(harness, capture), "stale");
+      assert.equal(harness.commits.length, commitCountBeforeCompletion);
+      assert.deepEqual(harness.route, routeAfterNewerIntent);
+      assert.equal(harness.resetCount, resetCountBeforeCompletion);
+      assert.deepEqual(harness.presentation, presentationAfterNewerIntent);
+    });
+  }
+}
+
+test("capture completion rejects structurally forged and foreign captures", async () => {
+  const harness = coordinatorHarness();
+  const foreignHarness = coordinatorHarness();
+  const foreignSelection = foreignHarness.coordinator.captureProjectSelection({
+    kind: "select-created-project",
+    requestApiUrl: "http://api.test",
+  });
+  const forgedDelete = {
+    current: () => true,
+    deletedProjectId: "project-1",
+    scope: visibleScope,
+  } as unknown as ProjectDeleteCapture;
+
+  assert.equal(
+    await harness.coordinator.completeProjectSelection(
+      { id: "project-result", name: "Result" },
+      foreignSelection,
+    ),
+    "rejected",
+  );
+  assert.equal(
+    await harness.coordinator.completeProjectDelete(
+      forgedDelete,
+      "project-result",
+    ),
+    "rejected",
+  );
+  assert.equal(harness.commits.length, 0);
+});
+
+test("failed and stale route errors do not apply UI effects", async () => {
+  const failed = coordinatorHarness({ holdCommits: true });
+  const failure = failed.coordinator.startNewThreadInProject("project-2");
+  failed.commits[0]?.reject(new Error("route failed"));
+  assert.equal(await failure, "failed");
+  assert.deepEqual(failed.failures, ["Failed to start project thread"]);
+  assert.equal(failed.resetCount, 0);
+  assert.deepEqual(failed.presentationStates, []);
+
+  const stale = coordinatorHarness({ holdCommits: true });
+  const staleFailure = stale.coordinator.startNewThreadInProject("project-2");
+  stale.coordinator.returnToProjectList();
+  stale.clearPresentationObservations();
+  stale.commits[0]?.reject(new Error("late route failure"));
+  assert.equal(await staleFailure, "stale");
+  assert.deepEqual(stale.failures, []);
+  assert.equal(stale.resetCount, 0);
+  assert.deepEqual(stale.presentationStates, []);
+});
+
+test("presentation stores only UI state, never route identity", () => {
   const actions: NavigationPresentationAction[] = [
-    { projectId: "project-1", type: "show-project-threads" },
-    { projectId: "project-1", type: "show-project-documents" },
-    { projectId: "project-1", type: "show-project-new-thread" },
-    { projectId: "project-1", type: "show-header-new-chat" },
+    { type: "show-project-threads" },
+    { type: "show-project-documents" },
+    { type: "show-project-new-thread" },
+    { type: "show-header-new-chat" },
     { type: "return-to-projects" },
   ];
   let presentation = INITIAL_NAVIGATION_PRESENTATION;
 
   for (const action of actions) {
     presentation = transitionNavigationPresentation(presentation, action);
-    assertCompletePresentation(presentation);
+    assert.equal("projectId" in presentation, false);
+    assert.equal("threadId" in presentation, false);
   }
 });
