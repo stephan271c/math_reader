@@ -23,7 +23,10 @@ import type {
   ChatThread,
   Message,
 } from "@/lib/chat-types";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import {
+  installWorkspaceQueryFixture,
+  type WorkspaceQueryFixture,
+} from "@/test/workspace-query-fixture";
 import {
   PdfCurrentContext,
   type PdfCurrentContextValue,
@@ -37,7 +40,6 @@ import {
   useProjectActions,
 } from "@/hooks/use-project-actions";
 import { useWorkspaceRouteState } from "@/hooks/use-workspace-route-state";
-import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import {
   useChatActions,
   type ChatActions,
@@ -311,15 +313,12 @@ export function storedSelectionFixture(
 export function initialWorkspaceData(
   activeProjectId: string,
   threads: ChatThread[] = [],
-): InitialWorkspaceData {
+): WorkspaceQueryFixture {
   return {
     activeProjectId,
     apiUrl,
-    assistantId: "assistant-1",
-    hasProjectIdQuery: true,
     projectDocuments: [],
     projects: [projectFixture("project-1"), projectFixture("project-2")],
-    requestedProjectId: activeProjectId,
     threads,
   };
 }
@@ -689,7 +688,7 @@ export function ChatRuntimeTestHarness({
 }
 
 export function createQueryClient(
-  initialData: InitialWorkspaceData,
+  initialData: WorkspaceQueryFixture,
 ): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -697,7 +696,7 @@ export function createQueryClient(
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
-  seedInitialWorkspaceQueryData(queryClient, initialData);
+  installWorkspaceQueryFixture(queryClient, initialData);
   return queryClient;
 }
 
@@ -714,7 +713,7 @@ export function renderCapturedRuntime({
   capture: PublicRuntimeCapture;
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   currentPdfContext?: PdfCurrentContextValue;
-  initialData: InitialWorkspaceData;
+  initialData: WorkspaceQueryFixture;
   initialSearchParams?: URLSearchParams;
   onChatThreadNavigation?: ThreadNavigationHandler;
   pdfHighlights?: PdfViewerHighlightContextValue;
@@ -941,7 +940,7 @@ export function renderRuntime({
 }: {
   captureWorkspaceState?: () => ChatThreadWorkspaceStateUpdateForApi | null;
   currentPdfContext?: PdfCurrentContextValue;
-  initialData: InitialWorkspaceData;
+  initialData: WorkspaceQueryFixture;
   initialSearchParams: string;
   onChatThreadNavigation?: ThreadNavigationHandler;
   onRuntimeControls: (controls: RuntimeControls) => void;

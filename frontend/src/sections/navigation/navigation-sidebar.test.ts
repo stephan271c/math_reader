@@ -21,11 +21,13 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 import { toast, type ToastT } from "sonner";
 
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
 import { PdfViewerProvider } from "@/providers/PdfViewer";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
-import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+import {
+  installWorkspaceQueryFixture,
+  type WorkspaceQueryFixture,
+} from "@/test/workspace-query-fixture";
 import { SelectionProvider } from "@/providers/selection";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
@@ -93,7 +95,11 @@ interface InitialDataOptions {
   threads?: ChatThread[];
 }
 
-function initialData(options: InitialDataOptions = {}): InitialWorkspaceData {
+interface NavigationInitialData extends WorkspaceQueryFixture {
+  assistantId: string;
+}
+
+function initialData(options: InitialDataOptions = {}): NavigationInitialData {
   const {
     activeProjectId = "project-1",
     projectDocuments = [],
@@ -107,10 +113,8 @@ function initialData(options: InitialDataOptions = {}): InitialWorkspaceData {
     activeProjectId,
     apiUrl: "http://api-a.test",
     assistantId: "assistant",
-    hasProjectIdQuery: true,
     projectDocuments,
     projects,
-    requestedProjectId: activeProjectId,
     threads,
   };
 }
@@ -146,7 +150,7 @@ function SidebarHarness({
   routeBackedNewChatCommand: _routeBackedNewChatCommand = false,
   withOverlayPortalContainer = false,
 }: {
-  initialData: InitialWorkspaceData;
+  initialData: NavigationInitialData;
   initialSearchParams: string;
   onNewChatCommand?: () => void;
   onUrlUpdate: (event: UrlUpdateEvent) => void;
@@ -160,7 +164,7 @@ function SidebarHarness({
         queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
       },
     });
-    seedInitialWorkspaceQueryData(client, initialData);
+    installWorkspaceQueryFixture(client, initialData);
     return client;
   });
   const [searchParams, setSearchParams] = useState(

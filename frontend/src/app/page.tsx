@@ -1,7 +1,7 @@
 import React, { Suspense } from "react";
 import { WorkspacePage } from "@/views/WorkspacePage";
 import {
-  loadInitialWorkspaceData,
+  loadInitialWorkspaceQueryState,
   type WorkspaceSearchParams,
 } from "@/lib/initial-workspace-data";
 
@@ -26,9 +26,9 @@ async function WorkspaceWithInitialData({
 }: {
   searchParams: WorkspaceSearchParams;
 }) {
-  const initialData = await loadInitialWorkspaceData(searchParams);
+  const dehydratedState = await loadInitialWorkspaceQueryState(searchParams);
 
-  return <WorkspacePage initialData={initialData} />;
+  return <WorkspacePage dehydratedState={dehydratedState} />;
 }
 
 function WorkspaceLoading() {

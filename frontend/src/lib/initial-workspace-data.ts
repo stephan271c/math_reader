@@ -1,72 +1,30 @@
 import {
-  listProjectDocuments,
-  listProjects,
-  type DocumentRead,
-  type ProjectRead,
-} from "@/lib/backend-api";
-import { DEFAULT_API_URL, DEFAULT_ASSISTANT_ID } from "@/lib/chat-config";
-import {
-  listProjectChatThreadsForApi,
-  type ProjectThreadListRequestOptions,
-} from "@/lib/chat-api";
-import type { ChatThread } from "@/lib/chat-types";
-import { SELECTED_PROJECT_THREAD_HISTORY_PAGINATION } from "@/lib/project-thread-history-cache";
+  dehydrate,
+  QueryClient,
+  type DehydratedState,
+} from "@tanstack/react-query";
+
+import { DEFAULT_API_URL } from "@/lib/chat-config";
+import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
 import { normalizeActiveProjectId } from "@/lib/projects";
+import {
+  projectDocumentsQueryOptions,
+  projectsQueryOptions,
+  projectThreadsInfiniteQueryOptions,
+} from "@/lib/workspace-query-options";
 
 export type WorkspaceSearchParams = Record<
   string,
   string | string[] | undefined
 >;
 
-export interface InitialWorkspaceData {
-  activeProjectId: string;
-  apiUrl: string;
-  assistantId: string;
-  hasProjectIdQuery: boolean;
-  projectDocuments?: DocumentRead[];
-  projects: ProjectRead[];
-  requestedProjectId: string;
-  threads?: ChatThread[];
-}
-
 export interface InitialWorkspaceRequest {
   apiUrl: string;
-  assistantId: string;
   hasProjectIdQuery: boolean;
   requestedProjectId: string;
 }
 
-type ApiRequestOptions = Pick<RequestInit, "cache" | "signal">;
-
-interface InitialWorkspaceLoaders {
-  listProjectChatThreadsForApi: (
-    apiUrl: string,
-    projectId: string,
-    requestOptions?: ProjectThreadListRequestOptions,
-  ) => Promise<ChatThread[]>;
-  listProjectDocuments: (
-    apiUrl: string,
-    projectId: string,
-    requestOptions?: ApiRequestOptions,
-  ) => Promise<DocumentRead[]>;
-  listProjects: (
-    apiUrl: string,
-    requestOptions?: ApiRequestOptions,
-  ) => Promise<ProjectRead[]>;
-}
-
-const defaultLoaders: InitialWorkspaceLoaders = {
-  listProjectChatThreadsForApi,
-  listProjectDocuments,
-  listProjects,
-};
-
 const noStoreRequestOptions = { cache: "no-store" as const };
-const initialThreadHistoryPageRequest = {
-  ...noStoreRequestOptions,
-  limit: SELECTED_PROJECT_THREAD_HISTORY_PAGINATION.initialLimit,
-  offset: 0,
-} as const;
 const serverApiUrlAllowlistEnv = "INITIAL_WORKSPACE_API_URL_ALLOWLIST";
 
 function firstSearchParamValue(value: string | string[] | undefined): string {
@@ -112,80 +70,63 @@ export function canServerLoadInitialWorkspaceApi(apiUrl: string): boolean {
   });
 }
 
-async function settledData<T>(request: Promise<T>): Promise<T | undefined> {
-  const result = await Promise.allSettled([request]);
-  const [settled] = result;
-  return settled.status === "fulfilled" ? settled.value : undefined;
-}
-
 export function resolveInitialWorkspaceRequest(
   searchParams: WorkspaceSearchParams,
 ): InitialWorkspaceRequest {
   return {
     apiUrl: firstSearchParamValue(searchParams.apiUrl) || DEFAULT_API_URL,
-    assistantId:
-      firstSearchParamValue(searchParams.assistantId) || DEFAULT_ASSISTANT_ID,
     hasProjectIdQuery: Object.hasOwn(searchParams, "projectId"),
     requestedProjectId: firstSearchParamValue(searchParams.projectId),
   };
 }
 
-export async function loadInitialWorkspaceData(
+export async function loadInitialWorkspaceQueryState(
   searchParams: WorkspaceSearchParams,
-  loaders: InitialWorkspaceLoaders = defaultLoaders,
-): Promise<InitialWorkspaceData | null> {
+): Promise<DehydratedState> {
+  const queryClient = new QueryClient();
   const request = resolveInitialWorkspaceRequest(searchParams);
   if (!canServerLoadInitialWorkspaceApi(request.apiUrl)) {
-    return null;
+    return dehydrate(queryClient);
   }
 
-  let projects: ProjectRead[];
-  try {
-    projects = await loaders.listProjects(
-      request.apiUrl,
-      noStoreRequestOptions,
-    );
-  } catch {
-    return null;
+  const projectsOptions = projectsQueryOptions(
+    request.apiUrl,
+    noStoreRequestOptions,
+  );
+  await queryClient.prefetchQuery(projectsOptions);
+
+  const projectsState = queryClient.getQueryState(projectsOptions.queryKey);
+  const projects = queryClient.getQueryData(projectsOptions.queryKey);
+  if (projectsState?.status !== "success" || !projects) {
+    return dehydrate(queryClient);
   }
 
-  const activeProjectId =
-    request.hasProjectIdQuery && projects.length > 0
-      ? normalizeActiveProjectId(projects, request.requestedProjectId)
-      : "";
-
+  const activeProjectId = request.hasProjectIdQuery
+    ? normalizeActiveProjectId(projects, request.requestedProjectId)
+    : "";
   if (!activeProjectId) {
     // Blank URLs intentionally stay projects-only here: persisted workspace
     // project selection is browser-owned and must be able to win on hydration.
-    return {
-      ...request,
-      activeProjectId,
-      projects,
-    };
+    return dehydrate(queryClient);
   }
 
-  const [projectDocuments, threads] = await Promise.all([
-    settledData(
-      loaders.listProjectDocuments(
+  await Promise.all([
+    queryClient.prefetchQuery(
+      projectDocumentsQueryOptions(
         request.apiUrl,
         activeProjectId,
         noStoreRequestOptions,
       ),
     ),
-    settledData(
-      loaders.listProjectChatThreadsForApi(
+    queryClient.prefetchInfiniteQuery(
+      projectThreadsInfiniteQueryOptions(
         request.apiUrl,
         activeProjectId,
-        initialThreadHistoryPageRequest,
+        SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+        noStoreRequestOptions,
       ),
     ),
   ]);
 
-  return {
-    ...request,
-    activeProjectId,
-    ...(projectDocuments ? { projectDocuments } : {}),
-    projects,
-    ...(threads ? { threads } : {}),
-  };
+  return dehydrate(queryClient);
 }

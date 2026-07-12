@@ -9,7 +9,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 
 import type { ChatThread } from "@/lib/chat-types";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
   SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
   SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
@@ -19,8 +18,11 @@ import {
 } from "@/lib/project-thread-history-cache";
 import { renderedProjectThreadsFromInfiniteData } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
-import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
+import {
+  installWorkspaceQueryFixture,
+  type WorkspaceQueryFixture,
+} from "@/test/workspace-query-fixture";
 
 const apiUrl = "http://api.test";
 const now = "2026-06-27T12:00:00.000Z";
@@ -28,8 +30,7 @@ const now = "2026-06-27T12:00:00.000Z";
 const RAW_SELECTED_HISTORY_KEY_PATTERN =
   /queryKeys\.projectThreadsInfinite\([\s\S]{0,400}(?:\bSELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY\b|["']selectedHistory["'])/g;
 
-const RAW_SELECTED_HISTORY_KEY_OWNER =
-  "lib/project-thread-history-cache.ts";
+const RAW_SELECTED_HISTORY_KEY_OWNER = "lib/project-thread-history-cache.ts";
 
 function threadFixture(id: string, projectId: string): ChatThread {
   return {
@@ -61,13 +62,10 @@ function initialWorkspaceData(threads: ChatThread[] | undefined) {
   return {
     activeProjectId: "project-1",
     apiUrl,
-    assistantId: "assistant-1",
-    hasProjectIdQuery: true,
     projectDocuments: [],
     projects: [],
-    requestedProjectId: "project-1",
     threads,
-  } satisfies InitialWorkspaceData;
+  } satisfies WorkspaceQueryFixture;
 }
 
 type SelectedHistorySnapshot = ReturnType<typeof useProjectThreadsInfinite>;
@@ -147,16 +145,17 @@ function sourceFiles(root: string): string[] {
   });
 }
 
-test("initial workspace seeding is read by the selected-history query path", async () => {
+test("an initial workspace fixture is read by the selected-history query path", async () => {
   const queryClient = createTestQueryClient();
   const threads = [threadFixture("thread-selected", "project-1")];
 
-  seedInitialWorkspaceQueryData(queryClient, initialWorkspaceData(threads));
+  installWorkspaceQueryFixture(queryClient, initialWorkspaceData(threads));
   const snapshot = await renderSelectedHistoryFromCache(queryClient);
 
-  assert.deepEqual(snapshot.threads.map((thread) => thread.id), [
-    "thread-selected",
-  ]);
+  assert.deepEqual(
+    snapshot.threads.map((thread) => thread.id),
+    ["thread-selected"],
+  );
   assert.deepEqual(
     renderedProjectThreadsFromInfiniteData(
       SELECTED_PROJECT_THREAD_HISTORY_PAGINATION,
@@ -201,7 +200,7 @@ test("selected-shaped data under another profile is ignored by the selected-hist
   assert.deepEqual(emptySnapshot.threads, []);
   assert.equal(queryClient.getQueryData(selectedKey), undefined);
 
-  seedInitialWorkspaceQueryData(
+  installWorkspaceQueryFixture(
     queryClient,
     initialWorkspaceData([threadFixture("thread-selected", "project-1")]),
   );

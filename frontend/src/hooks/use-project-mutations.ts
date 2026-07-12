@@ -16,7 +16,7 @@ import {
 } from "@/lib/backend-api";
 import { removeDeletedProjectFromCache } from "@/lib/destructive-query-cache";
 import { queryKeys } from "@/lib/query-keys";
-import { projectsQueryOptions } from "@/hooks/use-server-state";
+import { projectsQueryOptions } from "@/lib/workspace-query-options";
 import type {
   ProjectDeleteCapture,
   ProjectSelectionCapture,

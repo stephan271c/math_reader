@@ -53,6 +53,7 @@ const assistantMessage: Message = {
 const pdfHighlights = {
   clearDocumentHighlights: () => true,
   highlightBackendDocumentRegions: async () => true,
+  reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
 };
 
 function propsFixture(events: string[] = []) {

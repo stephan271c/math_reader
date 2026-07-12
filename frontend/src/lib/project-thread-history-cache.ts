@@ -10,8 +10,8 @@ import { queryKeys } from "@/lib/query-keys";
 export const SELECTED_PROJECT_THREAD_HISTORY_PROFILE_KEY =
   "selectedHistory" as const;
 
-// Stable cache contract for SSR initial workspace loading and client query
-// seeding. Keep this key aligned with the selected-project history query key.
+// Stable cache contract shared by server prefetching and the selected-project
+// history query. Keep this key aligned with the infinite-query options.
 export const SELECTED_PROJECT_THREAD_HISTORY_PAGINATION = {
   appendLimit: 11,
   appendVisibleCount: 10,

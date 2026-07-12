@@ -14,8 +14,6 @@ import {
   getDocumentStatementDetail,
   listDocumentChatAnchors,
   listDocumentStatementCatalog,
-  listProjectDocuments,
-  listProjects,
   type DocumentChatAnchorRead,
   type DocumentRead,
   type DocumentStatementCatalogItem,
@@ -31,21 +29,18 @@ import {
 } from "@/lib/chat-api";
 import type { ChatThreadWorkspaceStateRead } from "@/lib/api-client/types.gen";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat-types";
-import { isDocumentProcessing } from "@/lib/document-status";
 import {
-  appendProjectThreadPageParam,
-  initialProjectThreadPageParam,
-  projectThreadPageHasContinuation,
   type ProjectThreadPaginationProfile,
   renderedProjectThreadsFromInfiniteData,
-  renderedProjectThreadsFromPages,
-  type ProjectThreadInfiniteData,
-  type ProjectThreadPageParam,
 } from "@/lib/project-thread-pagination";
 import { queryKeys } from "@/lib/query-keys";
 import { findCachedChatThread } from "@/lib/thread-list-cache";
+import {
+  projectDocumentsQueryOptions,
+  projectsQueryOptions,
+  projectThreadsInfiniteQueryOptions,
+} from "@/lib/workspace-query-options";
 
-const DOCUMENT_STATUS_POLL_INTERVAL_MS = 5000;
 const STATEMENT_DETAIL_STALE_TIME_MS = 60_000;
 
 type ServerQueryOptions<TData> = Omit<
@@ -78,13 +73,6 @@ export function useProjects(
   });
 }
 
-export function projectsQueryOptions(apiUrl: string) {
-  return queryOptions<ProjectRead[], Error>({
-    queryKey: queryKeys.projects(apiUrl),
-    queryFn: ({ signal }) => listProjects(apiUrl, { signal }),
-  });
-}
-
 export function useProjectDocuments(
   apiUrl: string,
   projectId: string,
@@ -92,14 +80,8 @@ export function useProjectDocuments(
 ) {
   return useQuery<DocumentRead[], Error>({
     ...options,
-    queryKey: queryKeys.projectDocuments(apiUrl, projectId),
-    queryFn: ({ signal }) =>
-      listProjectDocuments(apiUrl, projectId, { signal }),
+    ...projectDocumentsQueryOptions(apiUrl, projectId),
     enabled: queryEnabled([apiUrl, projectId], options?.enabled),
-    refetchInterval: (query) =>
-      query.state.data?.some(isDocumentProcessing)
-        ? DOCUMENT_STATUS_POLL_INTERVAL_MS
-        : false,
   });
 }
 
@@ -124,42 +106,9 @@ export function useProjectThreadsInfinite(
   options?: ProjectThreadInfiniteOptions,
 ) {
   const enabled = queryEnabled([apiUrl, projectId], options?.enabled);
-  const initialPageParam = useMemo(
-    () => initialProjectThreadPageParam(profile.pagination),
-    [profile.pagination],
-  );
-
-  const threadsQuery = useInfiniteQuery<
-    ChatThread[],
-    Error,
-    ProjectThreadInfiniteData,
-    ReturnType<typeof queryKeys.projectThreadsInfinite>,
-    ProjectThreadPageParam
-  >({
+  const threadsQuery = useInfiniteQuery({
+    ...projectThreadsInfiniteQueryOptions(apiUrl, projectId, profile),
     enabled,
-    initialPageParam,
-    queryKey: queryKeys.projectThreadsInfinite(apiUrl, projectId, profile.key),
-    queryFn: ({ pageParam, signal }) =>
-      listProjectChatThreadsForApi(apiUrl, projectId, {
-        limit: pageParam.limit,
-        offset: pageParam.offset,
-        signal,
-      }),
-    getNextPageParam: (lastPage, allPages) => {
-      if (
-        !projectThreadPageHasContinuation(
-          profile.pagination,
-          lastPage,
-          allPages.length - 1,
-        )
-      ) {
-        return undefined;
-      }
-      return appendProjectThreadPageParam(
-        profile.pagination,
-        renderedProjectThreadsFromPages(profile.pagination, allPages).length,
-      );
-    },
   });
   const {
     data,

@@ -20,7 +20,6 @@ import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import {
   selectedProjectThreadHistoryInfiniteData,
   selectedProjectThreadHistoryInfiniteKey,
@@ -32,7 +31,10 @@ import {
 } from "@/lib/pdf-viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace-state-store";
-import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+import {
+  installWorkspaceQueryFixture,
+  type WorkspaceQueryFixture,
+} from "@/test/workspace-query-fixture";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePdfWorkspaceSync } from "@/sections/pdf-viewer/workspace/use-pdf-workspace-sync";
 import { ChatRunRegistryProvider } from "@/sections/chat/run/active-chat-run";
@@ -114,14 +116,14 @@ function threadFixture(
   };
 }
 
-function createQueryClient(initialData: InitialWorkspaceData): QueryClient {
+function createQueryClient(initialData: WorkspaceQueryFixture): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { gcTime: Infinity, retry: false },
       queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
     },
   });
-  seedInitialWorkspaceQueryData(queryClient, initialData);
+  installWorkspaceQueryFixture(queryClient, initialData);
   return queryClient;
 }
 
@@ -131,16 +133,13 @@ function initialData({
 }: {
   projectDocuments?: DocumentRead[] | null;
   projects?: ProjectRead[];
-} = {}): InitialWorkspaceData {
+} = {}): WorkspaceQueryFixture {
   const documentData = projectDocuments === null ? {} : { projectDocuments };
   return {
     activeProjectId: "project-1",
     apiUrl: API_URL,
-    assistantId: "assistant",
-    hasProjectIdQuery: true,
     ...documentData,
     projects,
-    requestedProjectId: "project-1",
   };
 }
 

@@ -14,8 +14,10 @@ import { render } from "@testing-library/react";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
 import type { ProjectRead } from "@/lib/backend-api";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
-import { seedInitialWorkspaceQueryData } from "@/providers/query-client-provider";
+import {
+  installWorkspaceQueryFixture,
+  type WorkspaceQueryFixture,
+} from "@/test/workspace-query-fixture";
 import {
   WorkspaceScopeProvider,
   useWorkspaceScope,
@@ -78,15 +80,11 @@ export function createTestQueryClient(): QueryClient {
 function initialWorkspaceData({
   activeProjectId,
   apiUrl,
-  projectId,
-}: ProjectActionHarnessProps): InitialWorkspaceData {
+}: ProjectActionHarnessProps): WorkspaceQueryFixture {
   return {
     activeProjectId,
     apiUrl,
-    assistantId: "assistant-1",
-    hasProjectIdQuery: true,
     projects: activeProjectId ? [projectFixture(activeProjectId)] : [],
-    requestedProjectId: projectId ?? activeProjectId,
   };
 }
 
@@ -167,10 +165,7 @@ export function renderProjectActionsHarness(
   initialProps: ProjectActionHarnessProps,
 ) {
   const queryClient = createTestQueryClient();
-  seedInitialWorkspaceQueryData(
-    queryClient,
-    initialWorkspaceData(initialProps),
-  );
+  installWorkspaceQueryFixture(queryClient, initialWorkspaceData(initialProps));
   let controls: ProjectActions | null = null;
   let secondaryControls: ProjectActions | null = null;
   let getUploadProjectId: GetUploadProjectId | null = null;
@@ -288,7 +283,7 @@ export function renderProjectActionsHarness(
       return runRegistry;
     },
     rerenderActions: (props: ProjectActionHarnessProps) => {
-      seedInitialWorkspaceQueryData(queryClient, initialWorkspaceData(props));
+      installWorkspaceQueryFixture(queryClient, initialWorkspaceData(props));
       view.rerender(createElement(ProjectActionsHarness, { props }));
     },
     unmount: view.unmount,

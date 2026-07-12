@@ -12,7 +12,7 @@ import {
   type PendingSelection,
 } from "@/lib/chat-scope";
 import type { Message } from "@/lib/chat-types";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import type { WorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import { queryKeys } from "@/lib/query-keys";
 import type { PdfViewerHighlightContextValue } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import {
@@ -164,14 +164,11 @@ test("ChatPanel shows the missing project error without submitting", async (t) =
   installNextImageTestDouble();
   const toastCount = toast.getToasts().length;
   let streamPostCount = 0;
-  const initialData: InitialWorkspaceData = {
+  const initialData: WorkspaceQueryFixture = {
     activeProjectId: "",
     apiUrl,
-    assistantId: "assistant-1",
-    hasProjectIdQuery: false,
     projectDocuments: [],
     projects: [],
-    requestedProjectId: "",
     threads: [],
   };
 

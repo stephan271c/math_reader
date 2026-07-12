@@ -6,6 +6,7 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 
+import type { DocumentRead } from "@/lib/backend-api";
 import type { ChatThread } from "@/lib/chat-types";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/project-thread-history-cache";
 import type {
@@ -17,11 +18,18 @@ import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thr
 import {
   isSelectedThreadQueryAuthoritative,
   useChatThread,
+  useProjectDocuments,
+  useProjects,
   useProjectThreads,
   useProjectThreadsInfinite,
   useThreadMessages,
   useUpdateChatThreadWorkspaceState,
 } from "./use-server-state";
+import {
+  projectDocumentsQueryOptions,
+  projectsQueryOptions,
+  projectThreadsInfiniteQueryOptions,
+} from "@/lib/workspace-query-options";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -50,6 +58,22 @@ function ProjectThreadsProbe({
   projectId: string;
 }) {
   useProjectThreads(apiUrl, projectId);
+  return null;
+}
+
+function ProjectsProbe({ apiUrl }: { apiUrl: string }) {
+  useProjects(apiUrl);
+  return null;
+}
+
+function ProjectDocumentsProbe({
+  apiUrl,
+  projectId,
+}: {
+  apiUrl: string;
+  projectId: string;
+}) {
+  useProjectDocuments(apiUrl, projectId);
   return null;
 }
 
@@ -629,6 +653,120 @@ test("thread query hooks pass TanStack Query cancellation signals to fetch", asy
       true,
     );
   });
+});
+
+test("shared workspace factories and hooks use browser defaults and cancellation signals", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requests: Request[] = [];
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(request);
+    return new Promise<Response>(() => {});
+  };
+
+  const view = render(
+    createElement(
+      QueryHarness,
+      null,
+      createElement(
+        TestFragment,
+        null,
+        createElement(ProjectsProbe, { apiUrl: "http://api.test" }),
+        createElement(ProjectDocumentsProbe, {
+          apiUrl: "http://api.test",
+          projectId: "project-1",
+        }),
+        createElement(ProjectThreadsInfiniteProbe, {
+          apiUrl: "http://api.test",
+          onSnapshot: () => undefined,
+          profile: SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+          projectId: "project-1",
+        }),
+      ),
+    ),
+  );
+
+  await waitFor(() => assert.equal(requests.length, 3));
+  assert.deepEqual(
+    requests.map((request) => request.cache),
+    ["default", "default", "default"],
+  );
+  assert.equal(
+    requests.every((request) => !request.signal.aborted),
+    true,
+  );
+
+  view.unmount();
+
+  await waitFor(() =>
+    assert.equal(
+      requests.every((request) => request.signal.aborted),
+      true,
+    ),
+  );
+});
+
+test("shared workspace factories apply server cache mode and document polling", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requests: Request[] = [];
+  const processingDocument = {
+    status: "statements_pending",
+  } as DocumentRead;
+  const indexedDocument = { status: "indexed" } as DocumentRead;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(request);
+    return Response.json([]);
+  };
+
+  const queryClient = createTestQueryClient();
+  await queryClient.prefetchQuery(
+    projectsQueryOptions("http://api.test", { cache: "no-store" }),
+  );
+  await queryClient.prefetchQuery(
+    projectDocumentsQueryOptions("http://api.test", "project-1", {
+      cache: "no-store",
+    }),
+  );
+  await queryClient.prefetchInfiniteQuery(
+    projectThreadsInfiniteQueryOptions(
+      "http://api.test",
+      "project-1",
+      SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+      { cache: "no-store" },
+    ),
+  );
+
+  assert.deepEqual(
+    requests.map((request) => request.cache),
+    ["no-store", "no-store", "no-store"],
+  );
+
+  const refetchInterval = projectDocumentsQueryOptions(
+    "http://api.test",
+    "project-1",
+  ).refetchInterval;
+  assert.equal(typeof refetchInterval, "function");
+  if (typeof refetchInterval !== "function") {
+    throw new Error("Expected document refetch interval callback");
+  }
+  assert.equal(
+    refetchInterval({ state: { data: [processingDocument] } } as never),
+    5000,
+  );
+  assert.equal(
+    refetchInterval({ state: { data: [indexedDocument] } } as never),
+    false,
+  );
+  queryClient.clear();
 });
 
 test("useChatThread falls back to single-thread fetch when thread is absent from loaded lists", async (t) => {

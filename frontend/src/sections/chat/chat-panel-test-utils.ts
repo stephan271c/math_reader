@@ -5,7 +5,7 @@ import NextImage from "next/image";
 
 import type { DocumentRead } from "@/lib/backend-api";
 import type { PendingSelection } from "@/lib/chat-scope";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import type { WorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 import type { PdfCurrentContextValue } from "@/sections/pdf-viewer/pdf-current-context";
 import type { PdfViewerHighlightContextValue } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { SelectionProvider, useSelection } from "@/providers/selection";
@@ -112,7 +112,7 @@ export function renderChatPanel({
   queryClient = createQueryClient(initialData),
 }: {
   currentPdfContext?: PdfCurrentContextValue;
-  initialData?: InitialWorkspaceData;
+  initialData?: WorkspaceQueryFixture;
   initialSearchParams?: string;
   pdfHighlights?: PdfViewerHighlightContextValue;
   pendingSelection?: PendingSelection | null;

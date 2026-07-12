@@ -1,229 +1,247 @@
+import "@/test/dom-test-setup";
+
 import test from "node:test";
 import assert from "node:assert/strict";
-import { QueryClient } from "@tanstack/react-query";
+import { createElement, useEffect } from "react";
+import {
+  dehydrate,
+  HydrationBoundary,
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
 
 import type { DocumentRead, ProjectRead } from "@/lib/backend-api";
 import { DEFAULT_API_URL } from "@/lib/chat-config";
-import type { ChatThread } from "@/lib/chat-types";
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
+import { useProjectDocuments, useProjects } from "@/hooks/use-server-state";
 import {
-  selectedProjectThreadHistoryInfiniteData,
-  selectedProjectThreadHistoryInfiniteKey,
-} from "@/lib/project-thread-history-cache";
-import { queryKeys } from "@/lib/query-keys";
-import {
-  initialWorkspaceSeedKey,
-  seedInitialWorkspaceQueryData,
-} from "./query-client-provider";
+  projectDocumentsQueryOptions,
+  projectsQueryOptions,
+} from "@/lib/workspace-query-options";
+import { WorkspaceQueryClientProvider } from "./query-client-provider";
 
-const now = "2026-06-22T12:00:00.000Z";
-
-function projectFixture(id: string): ProjectRead {
-  return { id, name: id };
+function QueryClientProbe({
+  onClient,
+}: {
+  onClient: (queryClient: QueryClient) => void;
+}) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    onClient(queryClient);
+  }, [onClient, queryClient]);
+  return null;
 }
 
-function documentFixture(id: string): DocumentRead {
-  return {
-    checksum_sha256: `${id}-checksum`,
-    created_at: now,
-    file_size: 1,
-    id,
-    original_filename: `${id}.pdf`,
-    project_ids: ["project-1"],
-    status: "indexed",
-    title: `${id}.pdf`,
-    updated_at: now,
+function ProjectsProbe({
+  apiUrl,
+  onProjects,
+}: {
+  apiUrl: string;
+  onProjects: (projects: ProjectRead[] | undefined) => void;
+}) {
+  const query = useProjects(apiUrl);
+  useEffect(() => {
+    onProjects(query.data);
+  }, [onProjects, query.data]);
+  return null;
+}
+
+test("workspace hooks consume dehydrated data without manual cache seeding", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const apiUrl = "http://hydrated-workspace.test";
+  const projects = [{ id: "project-server", name: "Server project" }];
+  const serverQueryClient = new QueryClient();
+  serverQueryClient.setQueryData(
+    projectsQueryOptions(apiUrl).queryKey,
+    projects,
+  );
+  let fetchCalls = 0;
+  let observedProjects: ProjectRead[] | undefined;
+  let browserQueryClient: QueryClient | undefined;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return Response.json([]);
   };
-}
 
-function threadFixture(id: string, projectId: string): ChatThread {
-  return {
-    created_at: now,
-    id,
-    preview: id,
-    project_id: projectId,
-    title: id,
-    updated_at: now,
-    workspaceState: {
-      activeDocumentId: null,
-      openDocumentIds: [],
-      pageByDocumentId: {},
-      schemaVersion: 1,
+  const view = render(
+    createElement(
+      WorkspaceQueryClientProvider,
+      null,
+      createElement(
+        HydrationBoundary,
+        { state: dehydrate(serverQueryClient) },
+        createElement(
+          "div",
+          null,
+          createElement(QueryClientProbe, {
+            onClient: (queryClient) => {
+              browserQueryClient = queryClient;
+            },
+          }),
+          createElement(ProjectsProbe, {
+            apiUrl,
+            onProjects: (value) => {
+              observedProjects = value;
+            },
+          }),
+        ),
+      ),
+    ),
+  );
+
+  try {
+    await waitFor(() => assert.deepEqual(observedProjects, projects));
+    assert.ok(browserQueryClient);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    view.unmount();
+    browserQueryClient?.clear();
+    serverQueryClient.clear();
+  }
+});
+
+test("hydration and remount keep newer browser cache data", async () => {
+  const apiUrl = "http://newer-browser-cache.test";
+  const queryKey = projectsQueryOptions(apiUrl).queryKey;
+  const serverProjects = [{ id: "project-server", name: "Server project" }];
+  const browserProjects = [
+    { id: "project-browser", name: "Newer browser project" },
+  ];
+  const serverQueryClient = new QueryClient();
+  const browserQueryClient = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  });
+  serverQueryClient.setQueryData(queryKey, serverProjects, {
+    updatedAt: 1_000,
+  });
+  browserQueryClient.setQueryData(queryKey, browserProjects, {
+    updatedAt: 2_000,
+  });
+  const state = dehydrate(serverQueryClient);
+  let observedProjects: ProjectRead[] | undefined;
+
+  const boundary = () =>
+    createElement(
+      QueryClientProvider,
+      { client: browserQueryClient },
+      createElement(
+        HydrationBoundary,
+        { state },
+        createElement(ProjectsProbe, {
+          apiUrl,
+          onProjects: (value) => {
+            observedProjects = value;
+          },
+        }),
+      ),
+    );
+  const view = render(boundary());
+
+  try {
+    await waitFor(() => assert.deepEqual(observedProjects, browserProjects));
+    view.rerender(boundary());
+    await waitFor(() =>
+      assert.deepEqual(
+        browserQueryClient.getQueryData(queryKey),
+        browserProjects,
+      ),
+    );
+  } finally {
+    view.unmount();
+    browserQueryClient.clear();
+    serverQueryClient.clear();
+  }
+});
+
+test("a failed server document prefetch is fetched by the ordinary client hook", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const projects = [{ id: "project-1", name: "Project 1" }];
+  const clientDocuments: DocumentRead[] = [
+    {
+      checksum_sha256: "doc-1-checksum",
+      created_at: "2026-07-11T00:00:00.000Z",
+      file_size: 1,
+      id: "doc-1",
+      original_filename: "doc-1.pdf",
+      project_ids: ["project-1"],
+      status: "indexed",
+      title: "Document 1",
+      updated_at: "2026-07-11T00:00:00.000Z",
     },
+  ];
+  let documentRequests = 0;
+  let observedDocuments: DocumentRead[] | undefined;
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/v1/projects") {
+      return Response.json(projects);
+    }
+    if (pathname.endsWith("/documents")) {
+      documentRequests += 1;
+      return documentRequests === 1
+        ? new Response("server prefetch failed", { status: 500 })
+        : Response.json(clientDocuments);
+    }
+    if (pathname.endsWith("/chat/threads")) {
+      return Response.json([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
   };
-}
 
-function initialWorkspaceData(
-  overrides: Partial<InitialWorkspaceData> = {},
-): InitialWorkspaceData {
-  return {
-    activeProjectId: "project-1",
-    apiUrl: DEFAULT_API_URL,
-    assistantId: "assistant-1",
-    hasProjectIdQuery: true,
-    projectDocuments: [documentFixture("document-1")],
-    projects: [projectFixture("project-1")],
-    requestedProjectId: "project-1",
-    threads: [threadFixture("thread-1", "project-1")],
-    ...overrides,
-  };
-}
-
-function initialThreadHistoryKey(projectId = "project-1") {
-  return selectedProjectThreadHistoryInfiniteKey(DEFAULT_API_URL, projectId);
-}
-
-test("seedInitialWorkspaceQueryData seeds projects and active project resources", () => {
-  const queryClient = new QueryClient();
-  const initialData = initialWorkspaceData();
-
-  seedInitialWorkspaceQueryData(queryClient, initialData);
-
-  assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    initialData.projects,
+  const serverQueryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  await serverQueryClient.prefetchQuery(
+    projectsQueryOptions(DEFAULT_API_URL, { cache: "no-store" }),
   );
-  assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
-    ),
-    initialData.projectDocuments,
+  await serverQueryClient.prefetchQuery(
+    projectDocumentsQueryOptions(DEFAULT_API_URL, "project-1", {
+      cache: "no-store",
+    }),
   );
-  assert.deepEqual(
-    queryClient.getQueryData(initialThreadHistoryKey()),
-    selectedProjectThreadHistoryInfiniteData(initialData.threads ?? []),
-  );
-  assert.equal(
-    queryClient.getQueryData(
-      queryKeys.projectThreads(DEFAULT_API_URL, "project-1"),
-    ),
-    undefined,
-  );
-  assert.equal(
-    queryClient.getQueryData(
-      queryKeys.threadMessages(DEFAULT_API_URL, "thread-1"),
-    ),
-    undefined,
-  );
-});
-
-test("seedInitialWorkspaceQueryData keeps no-query initial data projects-only", () => {
-  const queryClient = new QueryClient();
-  const initialData = initialWorkspaceData({
-    activeProjectId: "",
-    hasProjectIdQuery: false,
-    projectDocuments: undefined,
-    requestedProjectId: "",
-    threads: undefined,
+  const state = dehydrate(serverQueryClient);
+  const browserQueryClient = new QueryClient({
+    defaultOptions: {
+      queries: { gcTime: Infinity, retry: false, staleTime: Infinity },
+    },
   });
 
-  seedInitialWorkspaceQueryData(queryClient, initialData);
+  function DocumentsProbe() {
+    const query = useProjectDocuments(DEFAULT_API_URL, "project-1");
+    useEffect(() => {
+      observedDocuments = query.data;
+    }, [query.data]);
+    return null;
+  }
 
-  assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    initialData.projects,
-  );
-  assert.equal(
-    queryClient.getQueryData(queryKeys.projectDocuments(DEFAULT_API_URL, "")),
-    undefined,
-  );
-  assert.equal(
-    queryClient.getQueryData(initialThreadHistoryKey("")),
-    undefined,
-  );
-});
-
-test("seedInitialWorkspaceQueryData ignores null initial data", () => {
-  const queryClient = new QueryClient();
-
-  seedInitialWorkspaceQueryData(queryClient, null);
-
-  assert.equal(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    undefined,
-  );
-});
-
-test("seedInitialWorkspaceQueryData does not overwrite existing cache data", () => {
-  const queryClient = new QueryClient();
-  const existingProjects = [projectFixture("project-existing")];
-  const existingDocuments = [documentFixture("document-existing")];
-  const existingThreads = [threadFixture("thread-existing", "project-1")];
-  const existingThreadData =
-    selectedProjectThreadHistoryInfiniteData(existingThreads);
-
-  queryClient.setQueryData(
-    queryKeys.projects(DEFAULT_API_URL),
-    existingProjects,
-  );
-  queryClient.setQueryData(
-    queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
-    existingDocuments,
-  );
-  queryClient.setQueryData(initialThreadHistoryKey(), existingThreadData);
-
-  seedInitialWorkspaceQueryData(queryClient, initialWorkspaceData());
-
-  assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projects(DEFAULT_API_URL)),
-    existingProjects,
-  );
-  assert.deepEqual(
-    queryClient.getQueryData(
-      queryKeys.projectDocuments(DEFAULT_API_URL, "project-1"),
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: browserQueryClient },
+      createElement(
+        HydrationBoundary,
+        { state },
+        createElement(DocumentsProbe),
+      ),
     ),
-    existingDocuments,
-  );
-  assert.deepEqual(
-    queryClient.getQueryData(initialThreadHistoryKey()),
-    existingThreadData,
-  );
-});
-
-test("seedInitialWorkspaceQueryData ignores selected-shaped data under a non-canonical profile", () => {
-  const queryClient = new QueryClient();
-  const otherProfileKey = queryKeys.projectThreadsInfinite(
-    DEFAULT_API_URL,
-    "project-1",
-    "nonCanonicalSelectedShape",
-  );
-  const otherProfileData = selectedProjectThreadHistoryInfiniteData([
-    threadFixture("thread-other-profile", "project-1"),
-  ]);
-  const seededThreads = [threadFixture("thread-selected", "project-1")];
-
-  queryClient.setQueryData(otherProfileKey, otherProfileData);
-
-  seedInitialWorkspaceQueryData(
-    queryClient,
-    initialWorkspaceData({ threads: undefined }),
   );
 
-  assert.equal(queryClient.getQueryData(initialThreadHistoryKey()), undefined);
-  assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
-
-  seedInitialWorkspaceQueryData(
-    queryClient,
-    initialWorkspaceData({ threads: seededThreads }),
-  );
-
-  assert.deepEqual(
-    queryClient.getQueryData(initialThreadHistoryKey()),
-    selectedProjectThreadHistoryInfiniteData(seededThreads),
-  );
-  assert.deepEqual(queryClient.getQueryData(otherProfileKey), otherProfileData);
-});
-
-test("initialWorkspaceSeedKey distinguishes same-count payloads with different ids", () => {
-  const first = initialWorkspaceData();
-  const second = initialWorkspaceData({
-    projectDocuments: [documentFixture("document-2")],
-    projects: [projectFixture("project-2")],
-    threads: [threadFixture("thread-2", "project-2")],
-  });
-
-  assert.notEqual(
-    initialWorkspaceSeedKey(first),
-    initialWorkspaceSeedKey(second),
-  );
+  try {
+    await waitFor(() => assert.deepEqual(observedDocuments, clientDocuments));
+    assert.equal(documentRequests, 2);
+  } finally {
+    view.unmount();
+    browserQueryClient.clear();
+    serverQueryClient.clear();
+  }
 });

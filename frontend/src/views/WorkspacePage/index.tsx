@@ -1,17 +1,18 @@
-"use client";
+import { HydrationBoundary, type DehydratedState } from "@tanstack/react-query";
 
-import type { InitialWorkspaceData } from "@/lib/initial-workspace-data";
 import { WorkspaceQueryClientProvider } from "@/providers/query-client-provider";
 import { WorkspaceRuntime } from "./WorkspaceRuntime";
 
 export function WorkspacePage({
-  initialData,
+  dehydratedState,
 }: {
-  initialData?: InitialWorkspaceData | null;
+  dehydratedState: DehydratedState;
 }) {
   return (
-    <WorkspaceQueryClientProvider initialData={initialData}>
-      <WorkspaceRuntime />
+    <WorkspaceQueryClientProvider>
+      <HydrationBoundary state={dehydratedState}>
+        <WorkspaceRuntime />
+      </HydrationBoundary>
     </WorkspaceQueryClientProvider>
   );
 }
