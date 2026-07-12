@@ -132,6 +132,11 @@ export interface WorkspaceNavigationCoordinatorPorts {
 export class WorkspaceNavigationCoordinator {
   #ports: WorkspaceNavigationCoordinatorPorts;
   #currentIntent: NavigationIntent = Object.freeze({});
+  #bufferedActiveProjectConvergence: {
+    projectId: string | null;
+  } | null = null;
+  #lastActiveProjectPreference: string | null | undefined;
+  readonly #pendingPreferenceOwners = new Set<RouteCommand>();
   readonly #selectionCaptures = new WeakMap<
     ProjectSelectionCapture,
     ProjectSelectionCaptureData
@@ -160,7 +165,12 @@ export class WorkspaceNavigationCoordinator {
   }
 
   #setActiveProjectPreference(projectId: string | null): void {
-    this.#ports.setActiveProjectId(projectId);
+    const nextProjectId = projectId || null;
+    if (this.#lastActiveProjectPreference === nextProjectId) {
+      return;
+    }
+    this.#lastActiveProjectPreference = nextProjectId;
+    this.#ports.setActiveProjectId(nextProjectId);
   }
 
   #handleFailure(
@@ -175,39 +185,90 @@ export class WorkspaceNavigationCoordinator {
     return "failed";
   }
 
+  #finishPreferenceOwnership(
+    command: RouteCommand,
+    outcome: NavigationCommandOutcome,
+  ): void {
+    if (command.activeProjectId === undefined) {
+      return;
+    }
+
+    this.#pendingPreferenceOwners.delete(command);
+    if (outcome === "committed") {
+      this.#bufferedActiveProjectConvergence = null;
+      return;
+    }
+    if (this.#hasCurrentPreferenceOwner()) {
+      return;
+    }
+
+    const bufferedConvergence = this.#bufferedActiveProjectConvergence;
+    if (!bufferedConvergence) {
+      return;
+    }
+    const { projectId } = bufferedConvergence;
+    this.#bufferedActiveProjectConvergence = null;
+    this.#setActiveProjectPreference(projectId);
+  }
+
+  #hasCurrentPreferenceOwner(): boolean {
+    for (const command of this.#pendingPreferenceOwners) {
+      if (this.#isCurrent(command.intent)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async #commit(command: RouteCommand): Promise<NavigationCommandOutcome> {
-    let routeOutcome: RouteCommitOutcome;
-    try {
-      routeOutcome = await this.#ports.commitRoute({
-        isCurrent: () => this.#isCurrent(command.intent),
-        update: (currentRoute) =>
-          (command.sourceScope &&
-            !routeMatchesVisibleScope(currentRoute, command.sourceScope)) ||
-          (command.guard && !command.guard(currentRoute))
-            ? null
-            : command.routeState,
-      });
-    } catch (error) {
-      return this.#handleFailure(command.intent, command.errorMessage, error);
-    }
-
-    if (routeOutcome !== "committed") {
-      return routeOutcome;
-    }
-    if (!this.#isCurrent(command.intent)) {
-      return "stale";
-    }
-
     if (command.activeProjectId !== undefined) {
-      this.#setActiveProjectPreference(command.activeProjectId);
+      this.#pendingPreferenceOwners.add(command);
     }
-    if (command.resetChatSurface) {
-      this.#ports.resetChatSurface();
+    let outcome: NavigationCommandOutcome = "stale";
+    try {
+      let routeOutcome: RouteCommitOutcome;
+      try {
+        routeOutcome = await this.#ports.commitRoute({
+          isCurrent: () => this.#isCurrent(command.intent),
+          update: (currentRoute) =>
+            (command.sourceScope &&
+              !routeMatchesVisibleScope(currentRoute, command.sourceScope)) ||
+            (command.guard && !command.guard(currentRoute))
+              ? null
+              : command.routeState,
+        });
+      } catch (error) {
+        outcome = this.#handleFailure(
+          command.intent,
+          command.errorMessage,
+          error,
+        );
+        return outcome;
+      }
+
+      if (routeOutcome !== "committed") {
+        outcome = routeOutcome;
+        return outcome;
+      }
+      if (!this.#isCurrent(command.intent)) {
+        outcome = "stale";
+        return outcome;
+      }
+
+      if (command.activeProjectId !== undefined) {
+        this.#setActiveProjectPreference(command.activeProjectId);
+      }
+      if (command.resetChatSurface) {
+        this.#ports.resetChatSurface();
+      }
+      if (command.presentation) {
+        this.#ports.transitionPresentation(command.presentation);
+      }
+      outcome = "committed";
+      return outcome;
+    } finally {
+      this.#finishPreferenceOwnership(command, outcome);
     }
-    if (command.presentation) {
-      this.#ports.transitionPresentation(command.presentation);
-    }
-    return "committed";
   }
 
   selectProject(projectId: string): Promise<NavigationCommandOutcome> {
@@ -437,7 +498,11 @@ export class WorkspaceNavigationCoordinator {
     if (data.requestApiUrl !== data.requestScope.apiUrl) {
       return Promise.resolve("rejected");
     }
-    if (!sameProjectScope(this.#ports.readLatestRoute(), data.requestScope)) {
+    const latestRoute = this.#ports.readLatestRoute();
+    if (latestRoute.apiUrl !== data.requestScope.apiUrl) {
+      return Promise.resolve("stale");
+    }
+    if (!sameProjectScope(latestRoute, data.requestScope)) {
       return Promise.resolve("rejected");
     }
 
@@ -526,7 +591,15 @@ export class WorkspaceNavigationCoordinator {
   }
 
   convergeActiveProjectPreference(projectId: string): void {
-    this.#setActiveProjectPreference(projectId || null);
+    const nextProjectId = projectId || null;
+    if (this.#hasCurrentPreferenceOwner()) {
+      this.#bufferedActiveProjectConvergence = {
+        projectId: nextProjectId,
+      };
+      return;
+    }
+    this.#bufferedActiveProjectConvergence = null;
+    this.#setActiveProjectPreference(nextProjectId);
   }
 }
 

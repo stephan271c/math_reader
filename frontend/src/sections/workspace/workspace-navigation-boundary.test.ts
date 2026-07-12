@@ -43,6 +43,15 @@ const WORKSPACE_NAVIGATION_SOURCE_PATH = join(
 );
 const FORBIDDEN_PROJECT_ACTION_DOM_MARKERS = ["data-project-action-menu"];
 const FORBIDDEN_NAVIGATION_BOUNDARY_MODE_FLAGS = ["provideNavigationBoundary"];
+const FORBIDDEN_ADAPTER_DECISION_LEAKS = [
+  "adapterCommitToken",
+  "adapterDecision",
+  "routeCommitToken",
+];
+const FORBIDDEN_HOOK_CURRENTNESS_COUNTERS = [
+  "routeActionSequenceRef",
+  "transactionIdRef",
+];
 
 function sourceFiles(root: string): string[] {
   return readdirSync(root).flatMap((entry) => {
@@ -185,6 +194,12 @@ test("workspace navigation exposes commands and presentation through separate co
     source.includes("prepareProjectDeleteFallbackForCurrentWorkspace"),
     false,
   );
+  for (const name of FORBIDDEN_ADAPTER_DECISION_LEAKS) {
+    assert.equal(source.includes(name), false);
+  }
+  for (const name of FORBIDDEN_HOOK_CURRENTNESS_COUNTERS) {
+    assert.equal(source.includes(name), false);
+  }
 });
 
 test("rename form and project action menu do not share DOM marker policy", () => {

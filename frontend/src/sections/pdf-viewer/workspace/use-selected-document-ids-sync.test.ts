@@ -59,7 +59,10 @@ function SyncHarness({
 }
 
 test("selected document ID sync waits for workspace hydration", async () => {
-  const viewerState = viewerStateWithOpenDocuments(["document-a", "document-b"]);
+  const viewerState = viewerStateWithOpenDocuments([
+    "document-a",
+    "document-b",
+  ]);
   const updates: string[][] = [];
 
   const view = render(
@@ -89,7 +92,10 @@ test("selected document ID sync waits for workspace hydration", async () => {
 });
 
 test("selected document ID sync skips equivalent route state writes", async () => {
-  const viewerState = viewerStateWithOpenDocuments(["document-a", "document-b"]);
+  const viewerState = viewerStateWithOpenDocuments([
+    "document-a",
+    "document-b",
+  ]);
   const updates: string[][] = [];
 
   render(
@@ -183,3 +189,52 @@ test("selected document ID sync uses backend IDs for synced local previews and d
     assert.deepEqual(updates, [["document-b"]]);
   });
 });
+
+test("selected document ID sync emits the document snapshot captured by each render", async () => {
+  const firstSettlement = createDeferred<void>();
+  const secondSettlement = createDeferred<void>();
+  const updates: string[][] = [];
+  let callCount = 0;
+  const setSelectedDocumentIds = async (documentIds: string[]) => {
+    updates.push(documentIds);
+    const settlement = callCount === 0 ? firstSettlement : secondSettlement;
+    callCount += 1;
+    await settlement.promise;
+  };
+  const view = render(
+    createElement(SyncHarness, {
+      isWorkspaceHydrated: true,
+      selectedDocumentIds: [],
+      setSelectedDocumentIds,
+      viewerState: viewerStateWithOpenDocuments(["document-a"]),
+    }),
+  );
+  await waitFor(() => assert.deepEqual(updates, [["document-a"]]));
+
+  view.rerender(
+    createElement(SyncHarness, {
+      isWorkspaceHydrated: true,
+      selectedDocumentIds: [],
+      setSelectedDocumentIds,
+      viewerState: viewerStateWithOpenDocuments(["document-b"]),
+    }),
+  );
+  await waitFor(() =>
+    assert.deepEqual(updates, [["document-a"], ["document-b"]]),
+  );
+
+  secondSettlement.resolve();
+  firstSettlement.resolve();
+  await act(async () =>
+    Promise.all([firstSettlement.promise, secondSettlement.promise]),
+  );
+  assert.deepEqual(updates, [["document-a"], ["document-b"]]);
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}

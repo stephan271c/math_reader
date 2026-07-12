@@ -255,6 +255,7 @@ test("ensureProjectByName composes creation with the stale route guard", async (
     });
 
     let ensureRequest: Promise<ProjectRead> | undefined;
+    const urlUpdateCountBeforeRequest = harness.urlUpdates.length;
     await act(async () => {
       ensureRequest = harness.controls.ensureProjectByName("Created Upload", {
         select: true,
@@ -286,6 +287,7 @@ test("ensureProjectByName composes creation with the stale route guard", async (
       [projectB],
     );
     assert.notEqual(harness.routeState.projectId, "project-created");
+    assert.equal(harness.urlUpdates.length, urlUpdateCountBeforeRequest);
     assert.equal(
       useWorkspaceStateStore.getState().activeProjectId,
       "project-b",
