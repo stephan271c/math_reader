@@ -25,10 +25,12 @@ from app.chat.streaming.persistence import (
     persist_assistant_message,
     stream_message_metadata,
 )
+from app.chat.streaming.projection import AssistantCommitProjection
 from app.chat.streaming.protocol import (
     FinishChunk,
     MessageMetadataChunk,
     StartChunk,
+    StreamChunk,
 )
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.service import ObservabilityService
@@ -145,8 +147,8 @@ async def execute_chat_run(
     observability_service: ObservabilityService,
     request_id: str,
     prepared: PreparedChatRun,
-    publish: Callable[[Any], Awaitable[None]],
-    reserve_commit: Callable[[], Awaitable[None]],
+    publish: Callable[[StreamChunk], Awaitable[None]],
+    reserve_commit: Callable[[], Awaitable[AssistantCommitProjection | None]],
     committed: Callable[[], Awaitable[None]],
     checkpoint_history: PdfChatCheckpointHistory,
 ) -> None:
@@ -226,7 +228,13 @@ async def execute_chat_run(
         # The hub owns the Stop-vs-persistence ordering. Once this reservation
         # succeeds Stop observes completion-in-progress and cannot cancel it;
         # if Stop won first, cancellation is raised before any DB write.
-        await reserve_commit()
+        commit_projection = await reserve_commit()
+        if commit_projection is None:
+            raise RuntimeError("Completed assistant is missing its live projection.")
+        if commit_projection.assistant_message_id != state.assistant_message_id:
+            raise RuntimeError(
+                "Live assistant projection does not match the executing response."
+            )
 
         canonical_checkpoint = (
             await checkpoint_history.canonical_ref_for_completed_assistant(
@@ -242,8 +250,8 @@ async def execute_chat_run(
                 thread_id=thread_id,
                 assistant_message_id=state.assistant_message_id,
                 turn_id=prepared.turn_id,
-                emitted_text=state.emitted_text,
-                persisted_ui_parts=state.tool_steps.persisted_parts(),
+                emitted_text=commit_projection.emitted_text,
+                persisted_ui_parts=commit_projection.detached_ui_parts(),
                 citation_context=citation_context,
                 replacement_plan=prepared.replacement_plan,
                 canonical_checkpoint=canonical_checkpoint,

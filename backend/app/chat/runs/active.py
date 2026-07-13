@@ -13,7 +13,11 @@ from app.chat.runs.replacement import (
     UnansweredRegenerationReplacementPlan,
 )
 from app.chat.runs.service import PreparedChatRun
-from app.chat.streaming.mapper import CapturedLiveAssistant, LiveAssistantProjection
+from app.chat.streaming.projection import (
+    AssistantCommitProjection,
+    CapturedLiveAssistant,
+    LiveAssistantProjection,
+)
 from app.chat.streaming.protocol import StreamChunk
 
 
@@ -108,7 +112,7 @@ class ActiveRun:
     admission: asyncio.Future[RunAdmission]
     phase: ActiveRunPhase = field(default_factory=_Preparing)
     task: asyncio.Task[None] | None = None
-    _assistant: LiveAssistantProjection = field(
+    _assistant: LiveAssistantProjection | None = field(
         default_factory=LiveAssistantProjection,
         repr=False,
     )
@@ -123,6 +127,10 @@ class ActiveRun:
     @property
     def completion_won(self) -> bool:
         return isinstance(self.phase, _Committed)
+
+    @property
+    def permits_live_publication(self) -> bool:
+        return isinstance(self.phase, (_Generating, _Committing))
 
     @property
     def stop_waits_for_settlement(self) -> bool:
@@ -193,12 +201,14 @@ class ActiveRun:
             return True
         return False
 
-    def reserve_assistant_commit(self) -> None:
+    def reserve_assistant_commit(self) -> AssistantCommitProjection | None:
         if isinstance(self.phase, _CancellingRun):
             raise asyncio.CancelledError
         if not isinstance(self.phase, _Generating):
             raise RuntimeError("Assistant commit reservation is out of order.")
         self.phase = _Committing(self.phase.prepared)
+        assistant = self._assistant
+        return None if assistant is None else assistant.commit_projection()
 
     def mark_assistant_committed(self) -> bool:
         if isinstance(self.phase, _Committed):
@@ -206,23 +216,30 @@ class ActiveRun:
         if not isinstance(self.phase, _Committing):
             raise RuntimeError("Assistant commit notification is out of order.")
         self.phase = _Committed(self.phase.prepared)
+        self._assistant = None
         return True
 
-    def apply_chunk(self, chunk: StreamChunk) -> bool:
+    def apply_chunk(self, chunk: StreamChunk) -> int | None:
         if isinstance(self.phase, _Committed):
-            return False
+            return None
         if isinstance(self.phase, _CancellingRun):
             raise asyncio.CancelledError
         if not isinstance(self.phase, (_Generating, _Committing)):
-            return False
-        self._assistant.apply(chunk)
-        return True
+            return None
+        assistant = self._assistant
+        if assistant is None:
+            return None
+        return assistant.apply(chunk)
 
     def capture_live_assistant(self) -> CapturedLiveAssistant | None:
-        if not self.is_admitted or self.completion_won:
+        assistant = self._assistant
+        if not self.permits_live_publication or assistant is None:
             return None
-        captured = self._assistant.capture()
-        return captured if captured.head is not None else None
+        captured = assistant.capture()
+        return captured if captured.assistant_id is not None else None
+
+    def discard_live_assistant(self) -> None:
+        self._assistant = None
 
     def matches_prepared_intent(self, prepared: PreparedChatRun) -> bool:
         """Match the complete admitted command to its immutable preparation."""

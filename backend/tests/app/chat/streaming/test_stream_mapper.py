@@ -9,20 +9,12 @@ from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
 from app.chat.streaming.mapper import (
     AssistantStreamState,
-    LiveAssistantProjection,
     StreamEventMapper,
 )
-from app.chat.streaming.protocol import (
-    StartChunk,
-    TextDeltaChunk,
-    TextEndChunk,
-    TextStartChunk,
-    encode_ui_sse_chunk,
-)
+from app.chat.streaming.protocol import encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     ToolOutputResult,
-    tool_step_title,
 )
 
 from tests.app.chat_streaming_helpers import _ui_chunks
@@ -52,8 +44,6 @@ def _state_with_started_tool_call(
     state.tool_steps.start_tool_call(
         tool_call_id=tool_call_id,
         tool_name=tool_name,
-        tool_input=tool_input,
-        title=tool_step_title(tool_name),
     )
     return state
 
@@ -73,7 +63,7 @@ def _message_events_from_content(content: object) -> list[dict | str]:
     return _ui_chunks("".join(encode_ui_sse_chunk(event) for event in events))
 
 
-def test_assistant_stream_state_streams_text_parts_and_emitted_text() -> None:
+def test_assistant_stream_state_streams_text_parts() -> None:
     state = AssistantStreamState()
 
     first_events = state.append_text_delta("Hello ")
@@ -87,33 +77,12 @@ def test_assistant_stream_state_streams_text_parts_and_emitted_text() -> None:
         "text-delta",
         "text-end",
     ]
-    assert state.emitted_text == "Hello worldAgain"
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
     assert restarted_events[0].id.endswith("-2")
 
 
-def test_live_assistant_projection_reuses_mapper_protocol_for_reconnect() -> None:
-    projection = LiveAssistantProjection()
-    state = AssistantStreamState()
-    projection.apply(StartChunk(messageId=str(state.assistant_message_id)))
-    projection.apply(TextStartChunk(id="text-1"))
-    projection.apply(TextDeltaChunk(id="text-1", delta="Projected"))
-
-    streaming = projection.capture().read()
-    assert streaming is not None
-    assert streaming.id == state.assistant_message_id
-    assert streaming.parts[0].type == "text"
-    assert streaming.parts[0].text == "Projected"
-    assert streaming.parts[0].state == "streaming"
-
-    projection.apply(TextEndChunk(id="text-1"))
-    completed = projection.capture().read()
-    assert completed is not None
-    assert completed.parts[0].state == "done"
-
-
-def test_assistant_stream_state_streams_reasoning_without_emitted_text() -> None:
+def test_assistant_stream_state_streams_reasoning_parts() -> None:
     state = AssistantStreamState()
 
     first_events = state.append_reasoning_delta("plan ")
@@ -127,7 +96,6 @@ def test_assistant_stream_state_streams_reasoning_without_emitted_text() -> None
         "reasoning-delta",
         "reasoning-end",
     ]
-    assert state.emitted_text == ""
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
     assert restarted_events[0].id.endswith("-2")
@@ -388,8 +356,6 @@ def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> Non
     state.tool_steps.start_tool_call(
         tool_call_id="call-done",
         tool_name="list_project_documents",
-        tool_input={},
-        title="Listing documents",
     )
     state.tool_steps.complete_tool_call(
         "call-done",
@@ -607,10 +573,6 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     assert isinstance(data_part, dict)
     assert data_part["id"] == "call-statement"
     assert data_part["data"]["toolCallId"] == "call-statement"
-    persisted_parts = state.tool_steps.persisted_parts()
-    assert persisted_parts[1]["state"] == "output-available"
-    assert persisted_parts[2]["type"] == "data-statement-search-source"
-    assert persisted_parts[2]["id"] == "call-statement"
 
 
 async def test_step_events_title_invalid_tool() -> None:

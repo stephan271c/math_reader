@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 from langchain_core.messages import ToolMessage
 
-from app.chat.context.message_metadata_types import PersistedUiPart
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     ToolOutputResult,
@@ -12,99 +11,26 @@ from app.chat.streaming.tool_parts import (
 )
 
 
-def _ledger_with_corrupt_state(
-    *,
-    parts: list[PersistedUiPart],
-    part_indexes_by_call_id: dict[str, int],
-    completed_call_ids: set[str] | None = None,
-) -> ToolStepLedger:
-    ledger = ToolStepLedger()
-    ledger._parts.extend(parts)
-    ledger._part_indexes_by_call_id.update(part_indexes_by_call_id)
-    for tool_call_id in part_indexes_by_call_id:
-        ledger._steps[tool_call_id] = object()
-    if completed_call_ids is not None:
-        ledger._completed_call_ids.update(completed_call_ids)
-    return ledger
-
-
-def test_tool_step_ledger_adds_tool_input_part() -> None:
+def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
     ledger = ToolStepLedger()
 
     started = ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
-        tool_input={"limit": 5},
-        title="Listing documents",
     )
-
-    assert started is True
-    assert ledger.persisted_parts() == [
-        {"type": "step-start"},
-        {
-            "type": "tool-list_project_documents",
-            "toolCallId": "call-list",
-            "state": "input-available",
-            "input": {"limit": 5},
-            "title": "Listing documents",
-        },
-    ]
-
-
-def test_tool_step_ledger_parts_are_detached_snapshots() -> None:
-    ledger = ToolStepLedger()
-    ledger.start_tool_call(
+    duplicate = ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
-        tool_input={"filters": {"limit": 5}},
-        title="Listing documents",
     )
-
-    parts_snapshot = ledger.parts
-    persisted_snapshot = ledger.persisted_parts()
-
-    parts_snapshot[1]["toolCallId"] = "mutated"
-    parts_snapshot[1]["input"]["filters"]["limit"] = 99
-    persisted_snapshot.append({"type": "step-start"})
-    persisted_snapshot[1]["state"] = "output-error"
-
-    assert ledger.persisted_parts() == [
-        {"type": "step-start"},
-        {
-            "type": "tool-list_project_documents",
-            "toolCallId": "call-list",
-            "state": "input-available",
-            "input": {"filters": {"limit": 5}},
-            "title": "Listing documents",
-        },
-    ]
-
-
-def test_tool_step_ledger_copies_tool_input_when_persisting() -> None:
-    ledger = ToolStepLedger()
-    tool_input = {"filters": {"limit": 5}}
-
-    ledger.start_tool_call(
-        tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input=tool_input,
-        title="Listing documents",
-    )
-    tool_input["filters"]["limit"] = 99
-
-    assert ledger.persisted_parts()[1]["input"] == {"filters": {"limit": 5}}
-
-
-def test_tool_step_ledger_applies_successful_tool_output() -> None:
-    ledger = ToolStepLedger()
-    ledger.start_tool_call(
-        tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={},
-        title="Listing documents",
-    )
-
     completed = ledger.complete_tool_call(
+        "call-list",
+        ToolOutputResult(
+            status="success",
+            output=[],
+            tool_name="list_project_documents",
+        ),
+    )
+    repeated_completion = ledger.complete_tool_call(
         "call-list",
         ToolOutputResult(
             status="success",
@@ -114,68 +40,10 @@ def test_tool_step_ledger_applies_successful_tool_output() -> None:
     )
 
     assert completed is True
-    assert ledger.persisted_parts()[1] == {
-        "type": "tool-list_project_documents",
-        "toolCallId": "call-list",
-        "state": "output-available",
-        "input": {},
-        "title": "Listing documents",
-        "output": [],
-    }
-
-
-def test_tool_step_ledger_copies_success_output_when_persisting() -> None:
-    ledger = ToolStepLedger()
-    output = [{"document_id": "doc-1", "scores": {"rank": 1}}]
-    ledger.start_tool_call(
-        tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={},
-        title="Listing documents",
-    )
-
-    ledger.complete_tool_call(
-        "call-list",
-        ToolOutputResult(
-            status="success",
-            output=output,
-            tool_name="list_project_documents",
-        ),
-    )
-    output[0]["scores"]["rank"] = 99
-
-    assert ledger.persisted_parts()[1]["output"] == [
-        {"document_id": "doc-1", "scores": {"rank": 1}}
-    ]
-
-
-def test_tool_step_ledger_applies_error_tool_output() -> None:
-    ledger = ToolStepLedger()
-    ledger.start_tool_call(
-        tool_call_id="call-read",
-        tool_name="read_file",
-        tool_input={"document_id": "doc-1"},
-        title="Reading PDF markdown",
-    )
-
-    ledger.complete_tool_call(
-        "call-read",
-        ToolOutputResult(
-            status="error",
-            output="Document OCR unavailable",
-            tool_name="read_file",
-            error_text="Document OCR unavailable",
-        ),
-    )
-
-    assert ledger.persisted_parts()[1] == {
-        "type": "tool-read_file",
-        "toolCallId": "call-read",
-        "state": "output-error",
-        "input": {"document_id": "doc-1"},
-        "title": "Reading PDF markdown",
-        "errorText": "Document OCR unavailable",
-    }
+    assert started is True
+    assert duplicate is False
+    assert repeated_completion is False
+    assert ledger.is_completed("call-list") is True
 
 
 def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
@@ -187,27 +55,16 @@ def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
             ToolOutputResult(
                 status="success",
                 output=[],
-                tool_name="list_project_documents",
+                tool_name="read_file",
             ),
         )
 
 
-def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises() -> (
-    None
-):
-    # Protects persisted UI metadata rehydration: a matching call id must not let
-    # a completion overwrite a stored tool part for a different tool type.
-    persisted_part = {
-        "type": "tool-read_file",
-        "toolCallId": "call-list",
-        "state": "output-available",
-        "input": {"document_id": "doc-1"},
-        "title": "Reading PDF markdown",
-        "output": "old output",
-    }
-    ledger = _ledger_with_corrupt_state(
-        parts=[persisted_part.copy()],
-        part_indexes_by_call_id={"call-list": 0},
+def test_tool_step_ledger_rejects_output_for_different_registered_tool() -> None:
+    ledger = ToolStepLedger()
+    ledger.start_tool_call(
+        tool_call_id="call-list",
+        tool_name="list_project_documents",
     )
 
     with pytest.raises(ChatStreamArtifactContractError) as exc_info:
@@ -216,15 +73,14 @@ def test_tool_step_ledger_wrong_tool_part_type_with_matching_tool_call_id_raises
             ToolOutputResult(
                 status="success",
                 output=[],
-                tool_name="list_project_documents",
+                tool_name="read_file",
             ),
         )
 
     error = str(exc_info.value)
     assert "call-list" in error
-    assert "tool-list_project_documents" in error
-    assert "tool-read_file" in error
-    assert ledger.persisted_parts()[0] == persisted_part
+    assert "list_project_documents" in error
+    assert "read_file" in error
 
 
 def test_tool_output_result_rejects_missing_tool_message_name() -> None:

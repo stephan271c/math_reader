@@ -27,7 +27,7 @@ type ThreadEventType = Literal[
     "thread.run.failed",
     "thread.run.cancelled",
 ]
-type SnapshotPublisher = Callable[[], Awaitable[None]]
+type SnapshotPublisher = Callable[[int, int], Awaitable[None]]
 
 
 class _SubscriptionClosed(Exception):
@@ -36,40 +36,49 @@ class _SubscriptionClosed(Exception):
 
 @dataclass(slots=True, eq=False)
 class _Mailbox:
-    records: deque[tuple[bool, ChatThreadRunEventRead]] = field(default_factory=deque)
+    """Connection queue fenced at its atomically captured initial watermark."""
+
+    initial_watermark: int
+    records: deque[tuple[bool, int, ChatThreadRunEventRead]] = field(
+        default_factory=deque
+    )
     semantic_count: int = 0
     closed: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def offer(self, event: ChatThreadRunEventRead, *, semantic: bool) -> bool:
+    def offer(
+        self,
+        event: ChatThreadRunEventRead,
+        *,
+        semantic: bool,
+        watermark: int,
+    ) -> bool:
         if self.closed:
             return False
+        if watermark <= self.initial_watermark:
+            return True
         if semantic:
             if self.semantic_count >= MAX_PENDING_SEMANTIC_EVENTS:
                 self.close()
                 return False
             self.semantic_count += 1
-            self.records.append((True, event))
+            self.records.append((True, watermark, event))
         elif self.records and not self.records[-1][0]:
-            self.records[-1] = (False, event)
+            self.records[-1] = (False, watermark, event)
         else:
-            self.records.append((False, event))
+            self.records.append((False, watermark, event))
         self.wake.set()
         return True
 
-    def rebase_at_snapshot(self) -> bool:
-        """Discard events already represented by the complete initial snapshot."""
+    def activate_at_snapshot(self) -> bool:
+        """Retain events queued strictly after the captured initial snapshot."""
 
-        if self.closed:
-            return False
-        self.records.clear()
-        self.semantic_count = 0
-        return True
+        return not self.closed
 
     async def receive(self) -> ChatThreadRunEventRead:
         while True:
             if self.records:
-                semantic, event = self.records.popleft()
+                semantic, _watermark, event = self.records.popleft()
                 if semantic:
                     self.semantic_count -= 1
                 return event
@@ -86,7 +95,11 @@ class _Mailbox:
 @dataclass(slots=True)
 class _ThreadChannel:
     subscribers: set[_Mailbox] = field(default_factory=set)
+    event_watermark: int = 0
     snapshot_task: asyncio.Task[None] | None = None
+    requested_snapshot_revision: int | None = None
+    requested_snapshot_watermark: int | None = None
+    snapshot_publisher: SnapshotPublisher | None = None
 
 
 class ThreadRunSubscription:
@@ -145,8 +158,9 @@ class ThreadEventBroadcaster:
         self._channels: dict[UUID, _ThreadChannel] = {}
 
     def begin_subscription_locked(self, thread_id: UUID) -> _Mailbox:
-        mailbox = _Mailbox()
-        self._channels.setdefault(thread_id, _ThreadChannel()).subscribers.add(mailbox)
+        channel = self._channels.setdefault(thread_id, _ThreadChannel())
+        mailbox = _Mailbox(initial_watermark=channel.event_watermark)
+        channel.subscribers.add(mailbox)
         return mailbox
 
     def abort_subscription_locked(self, thread_id: UUID, mailbox: _Mailbox) -> None:
@@ -162,7 +176,7 @@ class ThreadEventBroadcaster:
         mailbox: _Mailbox,
         snapshot: ChatThreadRunSnapshotRead,
     ) -> ThreadRunSubscription | None:
-        if not mailbox.rebase_at_snapshot():
+        if not mailbox.activate_at_snapshot():
             self.abort_subscription_locked(thread_id, mailbox)
             return None
         return ThreadRunSubscription(
@@ -178,6 +192,7 @@ class ThreadEventBroadcaster:
         thread_id: UUID,
         event_type: ThreadEventType,
         snapshot: ChatThreadRunSnapshotRead,
+        watermark: int | None = None,
     ) -> None:
         event_classes = {
             "thread.run.snapshot": ChatThreadRunSnapshotEventRead,
@@ -192,22 +207,42 @@ class ThreadEventBroadcaster:
         channel = self._channels.get(thread_id)
         if channel is None:
             return
+        if watermark is None:
+            channel.event_watermark += 1
+            watermark = channel.event_watermark
+        elif watermark > channel.event_watermark:
+            raise RuntimeError("Snapshot publication watermark was not reserved.")
         semantic = event_type != "thread.run.snapshot"
         for mailbox in tuple(channel.subscribers):
-            if not mailbox.offer(event, semantic=semantic):
+            if not mailbox.offer(
+                event,
+                semantic=semantic,
+                watermark=watermark,
+            ):
                 channel.subscribers.discard(mailbox)
 
     def request_snapshot_locked(
         self,
         *,
         thread_id: UUID,
+        revision: int,
         publisher: SnapshotPublisher,
     ) -> None:
         channel = self._channels.setdefault(thread_id, _ThreadChannel())
+        if not channel.subscribers:
+            return
+        requested = channel.requested_snapshot_revision
+        if requested is None or revision > requested:
+            # Reserve ordering when the live projection changes, not when its
+            # possibly slow materialization eventually reaches publication.
+            channel.event_watermark += 1
+            channel.requested_snapshot_revision = revision
+            channel.requested_snapshot_watermark = channel.event_watermark
+            channel.snapshot_publisher = publisher
         if channel.snapshot_task is not None:
             return
         task = asyncio.create_task(
-            self._publish_coalesced(thread_id, publisher),
+            self._publish_coalesced(thread_id),
             name=f"chat-events-snapshot:{thread_id}",
         )
         channel.snapshot_task = task
@@ -215,18 +250,50 @@ class ThreadEventBroadcaster:
     async def _publish_coalesced(
         self,
         thread_id: UUID,
-        publisher: SnapshotPublisher,
     ) -> None:
-        await asyncio.sleep(SNAPSHOT_COALESCE_SECONDS)
         task = asyncio.current_task()
-        async with self._mutex:
-            channel = self._channels.get(thread_id)
-            if channel is None or channel.snapshot_task is not task:
-                return
-            # Clear before projection work so a concurrent chunk schedules the
-            # next replacement rather than being hidden behind a stale snapshot.
-            channel.snapshot_task = None
-        await publisher()
+        try:
+            await asyncio.sleep(SNAPSHOT_COALESCE_SECONDS)
+            while True:
+                async with self._mutex:
+                    channel = self._channels.get(thread_id)
+                    if channel is None or channel.snapshot_task is not task:
+                        return
+                    revision = channel.requested_snapshot_revision
+                    watermark = channel.requested_snapshot_watermark
+                    publisher = channel.snapshot_publisher
+                    channel.requested_snapshot_revision = None
+                    channel.requested_snapshot_watermark = None
+                    channel.snapshot_publisher = None
+                if revision is None or watermark is None or publisher is None:
+                    return
+                await publisher(revision, watermark)
+                async with self._mutex:
+                    channel = self._channels.get(thread_id)
+                    if channel is None or channel.snapshot_task is not task:
+                        return
+                    if channel.requested_snapshot_revision is None:
+                        channel.snapshot_task = None
+                        return
+        finally:
+            async with self._mutex:
+                channel = self._channels.get(thread_id)
+                if channel is not None and channel.snapshot_task is task:
+                    channel.snapshot_task = None
+
+    def retire_snapshot_publisher_locked(self, thread_id: UUID) -> None:
+        """Fence one run's pending live replacements before terminal publication."""
+
+        channel = self._channels.get(thread_id)
+        if channel is None:
+            return
+        task = channel.snapshot_task
+        channel.snapshot_task = None
+        channel.requested_snapshot_revision = None
+        channel.requested_snapshot_watermark = None
+        channel.snapshot_publisher = None
+        if task is not None:
+            task.cancel()
 
     async def unsubscribe(self, thread_id: UUID, mailbox: _Mailbox) -> None:
         async with self._mutex:
@@ -251,6 +318,10 @@ class ThreadEventBroadcaster:
                 if channel.snapshot_task is not None:
                     channel.snapshot_task.cancel()
                     tasks.append(channel.snapshot_task)
+                    channel.snapshot_task = None
+                channel.requested_snapshot_revision = None
+                channel.requested_snapshot_watermark = None
+                channel.snapshot_publisher = None
                 for mailbox in channel.subscribers:
                     mailbox.close()
                 channel.subscribers.clear()

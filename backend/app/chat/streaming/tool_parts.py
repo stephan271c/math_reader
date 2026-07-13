@@ -7,19 +7,13 @@ create structured source events unless a contract is defined in this module.
 
 from __future__ import annotations
 
-from copy import deepcopy
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal, NoReturn, TypeGuard, cast
+from typing import Any, Literal, NoReturn, cast
 
 from langchain_core.messages import ToolMessage
 from pydantic import ValidationError
 
-from app.chat.context.message_metadata_types import (
-    PersistedDataPart,
-    PersistedToolPart,
-    PersistedUiPart,
-)
 from app.chat.agent.tool.types import ToolArtifact
 from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
@@ -53,13 +47,6 @@ _STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
     )
 )
 _RAG_SOURCES_ARTIFACT_KEYS = frozenset(("toolCallId", "sources"))
-_PERSISTED_TOOL_PART_STATES = frozenset(
-    ("input-available", "output-available", "output-error")
-)
-_STREAM_TOOL_CHUNK_TYPES = frozenset(
-    ("tool-input-available", "tool-output-available", "tool-output-error")
-)
-
 __all__ = [
     "ChatStreamArtifactContractError",
     "RagSourcesArtifact",
@@ -230,57 +217,26 @@ class ToolOutputResult:
 @dataclass(frozen=True, slots=True)
 class _ToolStep:
     tool_name: str
-    title: str
 
 
 @dataclass(slots=True)
 class ToolStepLedger:
-    """Mutable ledger for tool steps that must be streamed and persisted once."""
+    """Track tool lifecycle transitions that must be streamed exactly once."""
 
-    _parts: list[PersistedUiPart] = field(default_factory=list, init=False)
     _steps: dict[str, _ToolStep] = field(default_factory=dict, init=False)
     _completed_call_ids: set[str] = field(default_factory=set, init=False)
-    _part_indexes_by_call_id: dict[str, int] = field(
-        default_factory=dict,
-        init=False,
-    )
-
-    @property
-    def parts(self) -> tuple[PersistedUiPart, ...]:
-        return tuple(self.persisted_parts())
-
-    def persisted_parts(self) -> list[PersistedUiPart]:
-        """Return a detached copy safe for persistence metadata."""
-
-        return cast(list[PersistedUiPart], deepcopy(self._parts))
 
     def start_tool_call(
         self,
         *,
         tool_call_id: str,
         tool_name: str,
-        tool_input: dict[str, Any],
-        title: str,
     ) -> bool:
-        """Register a tool input and its persisted UI part exactly once."""
+        """Register a validated tool input exactly once."""
 
         if tool_call_id in self._steps:
             return False
-        self._parts.append({"type": "step-start"})
-        tool_part_index = len(self._parts)
-        self._parts.append(
-            _persisted_tool_input_part(
-                tool_call_id=tool_call_id,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                title=title,
-            )
-        )
-        self._part_indexes_by_call_id[tool_call_id] = tool_part_index
-        self._steps[tool_call_id] = _ToolStep(
-            tool_name=tool_name,
-            title=title,
-        )
+        self._steps[tool_call_id] = _ToolStep(tool_name=tool_name)
         return True
 
     def is_completed(self, tool_call_id: str) -> bool:
@@ -295,15 +251,18 @@ class ToolStepLedger:
 
         if tool_call_id in self._completed_call_ids:
             return False
-        self._apply_tool_output(tool_call_id, output_result)
+        step = self._steps.get(tool_call_id)
+        if step is None:
+            raise ChatStreamArtifactContractError(
+                f"Tool output for {tool_call_id!r} has no registered input."
+            )
+        if step.tool_name != output_result.tool_name:
+            raise ChatStreamArtifactContractError(
+                f"Tool output for {tool_call_id!r} expected tool "
+                f"{step.tool_name!r}, but observed {output_result.tool_name!r}."
+            )
         self._completed_call_ids.add(tool_call_id)
         return True
-
-    def add_data_chunk(
-        self,
-        chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
-    ) -> None:
-        self._parts.append(_persisted_data_part(chunk))
 
     def finish_uncompleted(self) -> int:
         """Mark started-but-unanswered tool steps complete for stream closure."""
@@ -315,32 +274,6 @@ class ToolStepLedger:
             self._completed_call_ids.add(tool_call_id)
             finished_count += 1
         return finished_count
-
-    def _apply_tool_output(
-        self,
-        tool_call_id: str,
-        output_result: ToolOutputResult,
-    ) -> None:
-        tool_part_index = self._required_tool_part_index(tool_call_id)
-        matching_part = self._parts[tool_part_index]
-        expected_type = _persisted_tool_part_type(output_result.tool_name)
-        updated_part = _updated_persisted_tool_part(
-            output_result,
-            _required_persisted_tool_part(
-                tool_call_id=tool_call_id,
-                expected_type=expected_type,
-                matching_part=matching_part,
-            ),
-        )
-        self._parts[tool_part_index] = updated_part
-
-    def _required_tool_part_index(self, tool_call_id: str) -> int:
-        if tool_call_id not in self._part_indexes_by_call_id:
-            raise ChatStreamArtifactContractError(
-                f"Tool output for {tool_call_id!r} has no registered input part."
-            )
-        tool_part_index = self._part_indexes_by_call_id[tool_call_id]
-        return tool_part_index
 
 
 def required_tool_name(value: object, *, context: str) -> str:
@@ -364,26 +297,6 @@ def stream_tool_input_chunk(
         input=tool_input,
         title=title,
     )
-
-
-def _persisted_tool_input_part(
-    *,
-    tool_call_id: str,
-    tool_name: str,
-    tool_input: dict[str, Any],
-    title: str,
-) -> PersistedToolPart:
-    return {
-        "type": _persisted_tool_part_type(tool_name),
-        "toolCallId": tool_call_id,
-        "state": "input-available",
-        "input": deepcopy(tool_input),
-        "title": title,
-    }
-
-
-def _persisted_tool_part_type(tool_name: str) -> str:
-    return f"tool-{tool_name}"
 
 
 def stream_tool_output_chunk(
@@ -454,80 +367,6 @@ def _required_rag_sources_artifact(
         "Successful retrieve_project_context output requires a parsed RAG "
         "sources artifact."
     )
-
-
-def _persisted_data_part(
-    chunk: DataStatementSearchSourceChunk | DataRagSourcesChunk,
-) -> PersistedUiPart:
-    data = chunk.data.model_dump(by_alias=True)
-    part: PersistedDataPart = {
-        "type": chunk.type,
-        "data": data,
-    }
-    if chunk.id is not None:
-        part["id"] = chunk.id
-    return part
-
-
-def _required_persisted_tool_part(
-    *,
-    tool_call_id: str,
-    expected_type: str,
-    matching_part: PersistedUiPart,
-) -> PersistedToolPart:
-    if not _is_persisted_tool_part(matching_part):
-        observed_type = matching_part.get("type")
-        raise ChatStreamArtifactContractError(
-            f"Tool output for {tool_call_id!r} maps to ui part with type "
-            f"{observed_type!r}, not a persisted tool part."
-        )
-    if matching_part["toolCallId"] != tool_call_id:
-        raise ChatStreamArtifactContractError(
-            f"Tool output for {tool_call_id!r} maps to ui part for "
-            f"{matching_part['toolCallId']!r}."
-        )
-    observed_type = matching_part["type"]
-    if observed_type != expected_type:
-        raise ChatStreamArtifactContractError(
-            f"Tool output for {tool_call_id!r} expected persisted ui part type "
-            f"{expected_type!r}, but observed {observed_type!r}."
-        )
-    return matching_part
-
-
-def _is_persisted_tool_part(
-    part: PersistedUiPart,
-) -> TypeGuard[PersistedToolPart]:
-    part_type = part.get("type")
-    return (
-        isinstance(part_type, str)
-        and part_type.startswith("tool-")
-        and len(part_type) > len("tool-")
-        and part_type not in _STREAM_TOOL_CHUNK_TYPES
-        and isinstance(part.get("toolCallId"), str)
-        and part.get("state") in _PERSISTED_TOOL_PART_STATES
-        and isinstance(part.get("input"), dict)
-        and isinstance(part.get("title"), str)
-    )
-
-
-def _updated_persisted_tool_part(
-    output_result: ToolOutputResult,
-    matching_part: PersistedToolPart,
-) -> PersistedToolPart:
-    if output_result.status == "error":
-        updated_part = {
-            key: value for key, value in matching_part.items() if key != "output"
-        }
-        updated_part["state"] = "output-error"
-        updated_part["errorText"] = output_result.error_text or ""
-    else:
-        updated_part = {
-            key: value for key, value in matching_part.items() if key != "errorText"
-        }
-        updated_part["state"] = "output-available"
-        updated_part["output"] = deepcopy(output_result.output)
-    return cast(PersistedToolPart, updated_part)
 
 
 def tool_output_result(message: ToolMessage) -> ToolOutputResult:

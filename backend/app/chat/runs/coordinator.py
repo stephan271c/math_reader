@@ -47,7 +47,10 @@ from app.chat.schemas import (
     ChatRegenerationUnavailableRead,
     ChatThreadRunSnapshotRead,
 )
-from app.chat.streaming.mapper import CapturedLiveAssistant
+from app.chat.streaming.projection import (
+    AssistantCommitProjection,
+    CapturedLiveAssistant,
+)
 from app.chat.streaming.protocol import StreamChunk
 
 STOP_SETTLEMENT_TIMEOUT_SECONDS = 1.0
@@ -59,7 +62,7 @@ type RunStatus = Literal["idle", "running", "failed", "cancelled"]
 type EligibilityLoader = Callable[[], Awaitable[RegenerationAvailability]]
 type ChunkPublisher = Callable[[StreamChunk], Awaitable[None]]
 type CommitPublisher = Callable[[], Awaitable[None]]
-type CommitReservation = Callable[[], Awaitable[None]]
+type CommitReservation = Callable[[], Awaitable[AssistantCommitProjection | None]]
 type RunExecutor = Callable[
     [PreparedChatRun, ChunkPublisher, CommitReservation, CommitPublisher],
     Awaitable[None],
@@ -268,14 +271,18 @@ class ThreadRunCoordinator:
             state.version += 1
             self._authority_changed.notify_all()
 
-    async def reserve_assistant_commit(self, active: ActiveRun) -> None:
+    async def reserve_assistant_commit(
+        self,
+        active: ActiveRun,
+    ) -> AssistantCommitProjection | None:
         """Order Stop before any durable assistant persistence can begin."""
 
         async with self._mutex:
             if self._active_state(active) is None:
                 raise asyncio.CancelledError
-            active.reserve_assistant_commit()
+            projection = active.reserve_assistant_commit()
             self._states[active.thread_id].version += 1
+            return projection
 
     async def mark_assistant_committed(self, active: ActiveRun) -> None:
         """Publish canonical message change only after its database commit."""
@@ -287,17 +294,11 @@ class ThreadRunCoordinator:
             if not active.mark_assistant_committed():
                 return
             state.version += 1
-            projection = self._capture_projection_locked(active.thread_id, state)
-        snapshot = self._materialize_projection(projection)
-        await asyncio.sleep(0)
-        async with self._mutex:
-            state = self._active_state(active)
-            if state is None or state.version != projection.version:
-                return
-            self._events.publish_locked(
-                thread_id=active.thread_id,
-                event_type="thread.messages.changed",
-                snapshot=snapshot,
+            self._events.retire_snapshot_publisher_locked(active.thread_id)
+            self._publish_current_locked(
+                active.thread_id,
+                state,
+                "thread.messages.changed",
             )
 
     async def publish_chunk(self, active: ActiveRun, chunk: StreamChunk) -> None:
@@ -305,30 +306,46 @@ class ThreadRunCoordinator:
             state = self._active_state(active)
             if state is None:
                 return
-            if not active.apply_chunk(chunk):
+            revision = active.apply_chunk(chunk)
+            if revision is None:
                 return
-            state.version += 1
             self._events.request_snapshot_locked(
                 thread_id=active.thread_id,
-                publisher=lambda: self._publish_live_snapshot(active),
+                revision=revision,
+                publisher=lambda requested_revision, watermark: (
+                    self._publish_live_snapshot(
+                        active,
+                        requested_revision,
+                        watermark,
+                    )
+                ),
             )
 
-    async def _publish_live_snapshot(self, active: ActiveRun) -> None:
+    async def _publish_live_snapshot(
+        self,
+        active: ActiveRun,
+        requested_revision: int,
+        publication_watermark: int,
+    ) -> None:
         async with self._mutex:
             state = self._active_state(active)
             if state is None:
                 return
             projection = self._capture_projection_locked(active.thread_id, state)
+            captured = projection.assistant
+            if captured is None or captured.revision < requested_revision:
+                return
         snapshot = self._materialize_projection(projection)
         await asyncio.sleep(0)
         async with self._mutex:
             state = self._active_state(active)
-            if state is None or state.version != projection.version:
+            if state is None or not active.permits_live_publication:
                 return
             self._events.publish_locked(
                 thread_id=active.thread_id,
                 event_type="thread.run.snapshot",
                 snapshot=snapshot,
+                watermark=publication_watermark,
             )
 
     async def _settle_uninterruptibly(
@@ -365,6 +382,8 @@ class ThreadRunCoordinator:
             if active.completion_won:
                 outcome = "completed"
                 error = None
+            active.discard_live_assistant()
+            self._events.retire_snapshot_publisher_locked(thread_id)
             if outcome == "completed":
                 state.status = "idle"
                 state.error = None
@@ -400,6 +419,8 @@ class ThreadRunCoordinator:
             if active is None or active.task is None:
                 return
             if active.request_stop():
+                active.discard_live_assistant()
+                self._events.retire_snapshot_publisher_locked(thread_id)
                 active.task.cancel()
             if not active.stop_waits_for_settlement:
                 return
@@ -448,14 +469,14 @@ class ThreadRunCoordinator:
                     if not self._accepting:
                         self._events.abort_subscription_locked(thread_id, mailbox)
                         raise RuntimeError("Chat run coordination is closed.")
-                    if (
-                        state.version != version
-                        or state.authority is not authority
-                        or mailbox.closed
-                    ):
+                    if mailbox.closed:
                         self._events.abort_subscription_locked(thread_id, mailbox)
                         continue
-                    if not privately_owned:
+                    if (
+                        not privately_owned
+                        and state.version == version
+                        and state.authority is authority
+                    ):
                         state.regeneration = regeneration
                     subscription = self._events.complete_subscription_locked(
                         thread_id=thread_id,

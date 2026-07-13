@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import pytest
 from langchain_core.messages import ToolMessage
+from uuid import uuid4
 
+from app.chat.streaming.projection import LiveAssistantProjection
+from app.chat.streaming.protocol import StartChunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     RagSourcesArtifact,
     StatementSearchSourcesArtifact,
     ToolOutputResult,
-    ToolStepLedger,
     tool_data_chunks,
     tool_output_result,
 )
@@ -42,13 +44,16 @@ def test_statement_search_data_part_persistence() -> None:
 
     assert isinstance(output_result.artifact, StatementSearchSourcesArtifact)
     chunks = tool_data_chunks("call-statement", output_result)
-    ledger = ToolStepLedger()
-    ledger.add_data_chunk(chunks[0])
+    projection = LiveAssistantProjection()
+    projection.apply(StartChunk(messageId=str(uuid4())))
+    projection.apply(chunks[0])
+    committed = projection.commit_projection()
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-statement-search-source"
     assert chunks[0].id == "call-statement"
-    assert ledger.persisted_parts() == [
+    assert committed is not None
+    assert committed.detached_ui_parts() == [
         {
             "type": "data-statement-search-source",
             "id": "call-statement",
@@ -120,13 +125,16 @@ def test_rag_sources_data_part_persistence() -> None:
 
     assert isinstance(output_result.artifact, RagSourcesArtifact)
     chunks = tool_data_chunks("call-rag", output_result)
-    ledger = ToolStepLedger()
-    ledger.add_data_chunk(chunks[0])
+    projection = LiveAssistantProjection()
+    projection.apply(StartChunk(messageId=str(uuid4())))
+    projection.apply(chunks[0])
+    committed = projection.commit_projection()
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-rag-sources"
     assert chunks[0].id == "call-rag"
-    assert ledger.persisted_parts() == [
+    assert committed is not None
+    assert committed.detached_ui_parts() == [
         {
             "type": "data-rag-sources",
             "id": "call-rag",
