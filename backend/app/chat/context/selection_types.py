@@ -95,7 +95,7 @@ class SelectionExpansionInput(TypedDict):
 # SelectionInput is the app-owned persisted chat subset of
 # documents.schemas.ResolvedSelectionResponse. Persisted metadata enters the app
 # as untrusted JSON, so selection_input_from_metadata is the single boundary that
-# validates and normalizes this subset before rendering, rerun, edit, or replay.
+# validates and normalizes this subset before rendering, regeneration, edit, or replay.
 class SelectionInput(TypedDict):
     document_id: str
     document_title: NotRequired[str | None]

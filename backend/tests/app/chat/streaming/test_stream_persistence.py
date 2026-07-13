@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
-from app.chat.runs.replacement import RerunReplacementPlan
+from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
 from app.chat.streaming.persistence import (
     _assistant_metadata,
     citation_context_from_chat_context,
@@ -137,10 +137,10 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
             turn_id=turn_id,
             emitted_text="replacement",
             persisted_ui_parts=[],
-            replacement_plan=RerunReplacementPlan(
+            replacement_plan=AnsweredRegenerationReplacementPlan(
                 human_message_id=human_id,
                 turn_id=turn_id,
-                assistant_message_id=previous_assistant_id,
+                expected_assistant_message_id=previous_assistant_id,
             ),
             canonical_checkpoint=CanonicalCheckpointRef(
                 checkpoint_id="provisional-checkpoint",

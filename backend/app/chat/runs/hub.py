@@ -20,7 +20,9 @@ from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import PreparedChatRun
+from app.chat.runs.regeneration import RegenerationTarget
 from app.chat.schemas import (
+    ChatRegenerateResponseTargetRead,
     ChatLiveAssistantRead,
     ChatThreadMessagesChangedEventRead,
     ChatThreadRunCancelledEventRead,
@@ -47,7 +49,7 @@ RunEventType = Literal[
     "thread.run.failed",
     "thread.run.cancelled",
 ]
-EligibilityLoader = Callable[[], Awaitable[UUID | None]]
+EligibilityLoader = Callable[[], Awaitable[RegenerationTarget | None]]
 ChunkPublisher = Callable[[StreamChunk], Awaitable[None]]
 CommitPublisher = Callable[[], Awaitable[None]]
 CommitReservation = Callable[[], Awaitable[None]]
@@ -198,7 +200,7 @@ class _SnapshotProjection:
     status: RunStatus
     assistant: _AssistantProjection | None
     error: str | None
-    retry_target: UUID | None
+    regeneration_target: RegenerationTarget | None
     version: int
 
 
@@ -311,7 +313,7 @@ class _ProjectedAssistant:
 class _ThreadState:
     status: RunStatus = "idle"
     error: str | None = None
-    retry_human_message_id: UUID | None = None
+    regeneration_target: RegenerationTarget | None = None
     assistant: _LiveAssistant | None = None
     authority: _ActiveRun | ThreadMutationLease | None = None
     mutation_waiters: int = 0
@@ -489,7 +491,7 @@ class ThreadRunHub:
                 active.phase = _ActiveRunPhase.GENERATING
                 state.status = "running"
                 state.error = None
-                state.retry_human_message_id = None
+                state.regeneration_target = None
                 state.assistant = None
                 state.version += 1
                 self._publish_state_event_locked(
@@ -638,7 +640,7 @@ class ThreadRunHub:
             state.snapshot_task = None
             state.status = status
             state.error = error
-            state.retry_human_message_id = None
+            state.regeneration_target = None
             state.assistant = None
             state.authority = None
             active.phase = _ActiveRunPhase.QUIESCENT
@@ -651,16 +653,16 @@ class ThreadRunHub:
             else:
                 event_type = "thread.run.cancelled"
             # Publish the lossless terminal transition before releasing the
-            # authority token. Retry eligibility is a later replaceable
+            # authority token. Regeneration eligibility is a later replaceable
             # snapshot and never delays ownership cleanup.
             self._publish_state_event_locked(thread_id, state, event_type)
             self._authority_changed.notify_all()
         if snapshot_task is not None:
             snapshot_task.cancel()
             await _await_task_bounded(snapshot_task)
-        # Retry discovery is database/checkpointer I/O and must never retain
+        # Regeneration discovery is database/checkpointer I/O and must never retain
         # thread ownership. It is bounded so Stop and shutdown remain bounded.
-        retry_target = await self._load_eligibility_bounded(eligibility_loader)
+        regeneration_target = await self._load_eligibility_bounded(eligibility_loader)
         async with self._mutex:
             state = self._states.get(thread_id)
             if (
@@ -669,7 +671,7 @@ class ThreadRunHub:
                 or state.version != terminal_version
             ):
                 return
-            state.retry_human_message_id = retry_target
+            state.regeneration_target = regeneration_target
             state.version += 1
             self._publish_state_event_locked(thread_id, state, "thread.run.snapshot")
 
@@ -721,12 +723,12 @@ class ThreadRunHub:
                 privately_owned = state.authority is not None
                 status = state.status
                 error = state.error
-                existing_retry_target = state.retry_human_message_id
+                existing_regeneration_target = state.regeneration_target
                 assistant = (
                     None if state.assistant is None else state.assistant.capture()
                 )
-            retry_target = (
-                existing_retry_target
+            regeneration_target = (
+                existing_regeneration_target
                 if privately_owned
                 else await self._load_eligibility_bounded(eligibility_loader)
             )
@@ -749,7 +751,7 @@ class ThreadRunHub:
                     mailbox.close()
                     continue
                 if not privately_owned:
-                    state.retry_human_message_id = retry_target
+                    state.regeneration_target = regeneration_target
                 barrier = state.sequence
                 initial = ChatThreadRunSnapshotEventRead(
                     sequence=barrier,
@@ -759,7 +761,7 @@ class ThreadRunHub:
                         status=status,
                         assistant=assistant_read,
                         error=error,
-                        retry_target=None if busy else retry_target,
+                        regeneration_target=(None if busy else regeneration_target),
                     ),
                 )
                 if not mailbox.discard_through(barrier):
@@ -859,7 +861,9 @@ class ThreadRunHub:
         self._retained_tasks.add(task)
         task.add_done_callback(self._retained_tasks.discard)
 
-    async def _load_eligibility_bounded(self, loader: EligibilityLoader) -> UUID | None:
+    async def _load_eligibility_bounded(
+        self, loader: EligibilityLoader
+    ) -> RegenerationTarget | None:
         async with self._mutex:
             if not self._accepting:
                 return None
@@ -903,7 +907,7 @@ class ThreadRunHub:
                 status=state.status,
                 assistant=None,
                 error=state.error,
-                retry_target=state.retry_human_message_id,
+                regeneration_target=state.regeneration_target,
             ),
         )
 
@@ -940,7 +944,7 @@ class ThreadRunHub:
             status=state.status,
             assistant=(None if state.assistant is None else state.assistant.capture()),
             error=state.error,
-            retry_target=state.retry_human_message_id,
+            regeneration_target=state.regeneration_target,
             version=state.version,
         )
 
@@ -956,7 +960,7 @@ class ThreadRunHub:
                 None if projection.assistant is None else projection.assistant.read()
             ),
             error=projection.error,
-            retry_target=projection.retry_target,
+            regeneration_target=projection.regeneration_target,
         )
 
     @staticmethod
@@ -967,15 +971,23 @@ class ThreadRunHub:
         status: RunStatus,
         assistant: ChatLiveAssistantRead | None,
         error: str | None,
-        retry_target: UUID | None,
+        regeneration_target: RegenerationTarget | None,
     ) -> ChatThreadRunSnapshotRead:
         return ChatThreadRunSnapshotRead(
             threadId=thread_id,
             status="running" if busy else status,
             assistant=assistant,
             error=error,
-            retryAllowed=not busy and retry_target is not None,
-            retryHumanMessageId=None if busy else retry_target,
+            regenerateResponseTarget=(
+                None
+                if busy or regeneration_target is None
+                else ChatRegenerateResponseTargetRead(
+                    humanMessageId=regeneration_target.human_message_id,
+                    expectedAssistantMessageId=(
+                        regeneration_target.expected_assistant_message_id
+                    ),
+                )
+            ),
         )
 
 
@@ -1045,7 +1057,7 @@ def get_thread_run_hub(request: Request) -> ThreadRunHub:
 
 def _public_error(exc: BaseException) -> str:
     del exc
-    return "The assistant response failed. Retry the unanswered message."
+    return "The assistant response failed. Regenerate the response when ready."
 
 
 __all__ = [

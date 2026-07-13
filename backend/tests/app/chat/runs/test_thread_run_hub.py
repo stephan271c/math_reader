@@ -11,6 +11,7 @@ from app.chat.exceptions import ChatTurnConflictError, ThreadNotFoundError
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 from app.chat.runs.hub import MAX_PENDING_SEMANTIC_EVENTS, ThreadRunHub
+from app.chat.runs.regeneration import RegenerationTarget
 from app.chat.runs.service import CanonicalRunBase, ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatRunRequest
 from app.documents.models import DocumentChatAnchor
@@ -190,7 +191,7 @@ async def test_admission_returns_while_retained_execution_is_pending(
 
     subscription = await hub.subscribe(thread_id, no_retry)
     assert subscription.initial.snapshot.status == "running"
-    assert subscription.initial.snapshot.retry_allowed is False
+    assert subscription.initial.snapshot.regenerate_response_target is None
 
     release.set()
     events = subscription.events()
@@ -300,6 +301,7 @@ async def test_stop_after_commit_publishes_completion_not_cancellation(
     thread_id = run_hub.test_thread_id
     committed = asyncio.Event()
     block_after_commit = asyncio.Event()
+    assistant_id = uuid4()
     prepared = PreparedChatRun(
         thread_id=thread_id,
         human_message_id=uuid4(),
@@ -315,16 +317,19 @@ async def test_stop_after_commit_publishes_completion_not_cancellation(
         committed.set()
         await block_after_commit.wait()
 
-    async def no_retry():
-        return None
+    async def answered_target():
+        return RegenerationTarget(
+            human_message_id=prepared.human_message_id,
+            expected_assistant_message_id=assistant_id,
+        )
 
     await hub.admit(
         thread_id=thread_id,
         prepare=lambda session: _prepare_durable_admission(session, prepared),
         execute=execute,
-        eligibility_loader=no_retry,
+        eligibility_loader=answered_target,
     )
-    subscription = await hub.subscribe(thread_id, no_retry)
+    subscription = await hub.subscribe(thread_id, answered_target)
     await asyncio.wait_for(committed.wait(), timeout=1)
     await asyncio.wait_for(hub.stop(thread_id), timeout=2)
     block_after_commit.set()
@@ -335,6 +340,17 @@ async def test_stop_after_commit_publishes_completion_not_cancellation(
     terminal = await anext(events)
     assert terminal.type == "thread.run.completed"
     assert terminal.snapshot.status == "completed"
+    settled = await anext(events)
+    assert settled.type == "thread.run.snapshot"
+    assert settled.snapshot.regenerate_response_target is not None
+    assert (
+        settled.snapshot.regenerate_response_target.human_message_id
+        == prepared.human_message_id
+    )
+    assert (
+        settled.snapshot.regenerate_response_target.expected_assistant_message_id
+        == assistant_id
+    )
     await events.aclose()
 
 

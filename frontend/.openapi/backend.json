@@ -415,6 +415,240 @@
         "title": "ChatEditRequest",
         "type": "object"
       },
+      "ChatLiveAssistantRead": {
+        "description": "Complete replace-in-place projection of the process-local assistant.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "parts": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ChatLiveTextPartRead"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatLiveReasoningPartRead"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatLiveStepStartPartRead"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatLiveToolPartRead"
+                },
+                {
+                  "$ref": "#/components/schemas/ChatLiveDataPartRead"
+                }
+              ]
+            },
+            "title": "Parts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ChatLiveAssistantRead",
+        "type": "object"
+      },
+      "ChatLiveDataPartRead": {
+        "properties": {
+          "data": {
+            "title": "Data"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "transient": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transient"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ],
+        "title": "ChatLiveDataPartRead",
+        "type": "object"
+      },
+      "ChatLiveReasoningPartRead": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "streaming",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "const": "reasoning",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "text",
+          "state"
+        ],
+        "title": "ChatLiveReasoningPartRead",
+        "type": "object"
+      },
+      "ChatLiveStepStartPartRead": {
+        "properties": {
+          "type": {
+            "const": "step-start",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ChatLiveStepStartPartRead",
+        "type": "object"
+      },
+      "ChatLiveTextPartRead": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "streaming",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "type": {
+            "const": "text",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "text",
+          "state"
+        ],
+        "title": "ChatLiveTextPartRead",
+        "type": "object"
+      },
+      "ChatLiveToolPartRead": {
+        "properties": {
+          "errorText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errortext"
+          },
+          "input": {
+            "additionalProperties": true,
+            "title": "Input",
+            "type": "object"
+          },
+          "output": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "state": {
+            "enum": [
+              "input-available",
+              "output-available",
+              "output-error"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "toolCallId": {
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "toolCallId",
+          "state",
+          "input"
+        ],
+        "title": "ChatLiveToolPartRead",
+        "type": "object"
+      },
       "ChatMessageRead": {
         "description": "Public message shape; generated context rows are filtered by routes.",
         "properties": {
@@ -479,8 +713,9 @@
         "title": "ChatMessageRole",
         "type": "string"
       },
-      "ChatRerunRequest": {
+      "ChatRegenerateRequest": {
         "additionalProperties": false,
+        "description": "Regenerate the latest human turn with an optimistic answer guard.",
         "properties": {
           "agentApiKey": {
             "anyOf": [
@@ -537,40 +772,74 @@
             ],
             "title": "Agentreasoningeffort"
           },
-          "currentPdfDocumentId": {
+          "expected_assistant_message_id": {
             "anyOf": [
               {
+                "format": "uuid",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Currentpdfdocumentid"
-          },
-          "currentPdfName": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Currentpdfname"
-          },
-          "currentPdfPage": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CurrentPdfPageInput"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "title": "Expected Assistant Message Id"
           }
         },
-        "title": "ChatRerunRequest",
+        "title": "ChatRegenerateRequest",
+        "type": "object"
+      },
+      "ChatRegenerateResponseTargetRead": {
+        "description": "Latest canonical human turn that may regenerate once quiescent.",
+        "properties": {
+          "expectedAssistantMessageId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedassistantmessageid"
+          },
+          "humanMessageId": {
+            "format": "uuid",
+            "title": "Humanmessageid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "humanMessageId"
+        ],
+        "title": "ChatRegenerateResponseTargetRead",
+        "type": "object"
+      },
+      "ChatRunAdmissionRead": {
+        "description": "Stable identity returned after a backend chat run is retained.",
+        "properties": {
+          "humanMessageId": {
+            "format": "uuid",
+            "title": "Humanmessageid",
+            "type": "string"
+          },
+          "status": {
+            "const": "accepted",
+            "default": "accepted",
+            "title": "Status",
+            "type": "string"
+          },
+          "threadId": {
+            "format": "uuid",
+            "title": "Threadid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId",
+          "humanMessageId"
+        ],
+        "title": "ChatRunAdmissionRead",
         "type": "object"
       },
       "ChatRunRequest": {
@@ -723,6 +992,30 @@
         "title": "ChatThreadCreate",
         "type": "object"
       },
+      "ChatThreadMessagesChangedEventRead": {
+        "properties": {
+          "sequence": {
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
+          },
+          "type": {
+            "const": "thread.messages.changed",
+            "default": "thread.messages.changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "snapshot"
+        ],
+        "title": "ChatThreadMessagesChangedEventRead",
+        "type": "object"
+      },
       "ChatThreadRead": {
         "properties": {
           "created_at": {
@@ -773,6 +1066,161 @@
           "updated_at"
         ],
         "title": "ChatThreadRead",
+        "type": "object"
+      },
+      "ChatThreadRunCancelledEventRead": {
+        "properties": {
+          "sequence": {
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
+          },
+          "type": {
+            "const": "thread.run.cancelled",
+            "default": "thread.run.cancelled",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "snapshot"
+        ],
+        "title": "ChatThreadRunCancelledEventRead",
+        "type": "object"
+      },
+      "ChatThreadRunCompletedEventRead": {
+        "properties": {
+          "sequence": {
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
+          },
+          "type": {
+            "const": "thread.run.completed",
+            "default": "thread.run.completed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "snapshot"
+        ],
+        "title": "ChatThreadRunCompletedEventRead",
+        "type": "object"
+      },
+      "ChatThreadRunFailedEventRead": {
+        "properties": {
+          "sequence": {
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
+          },
+          "type": {
+            "const": "thread.run.failed",
+            "default": "thread.run.failed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "snapshot"
+        ],
+        "title": "ChatThreadRunFailedEventRead",
+        "type": "object"
+      },
+      "ChatThreadRunSnapshotEventRead": {
+        "properties": {
+          "sequence": {
+            "minimum": 0.0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ChatThreadRunSnapshotRead"
+          },
+          "type": {
+            "const": "thread.run.snapshot",
+            "default": "thread.run.snapshot",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "snapshot"
+        ],
+        "title": "ChatThreadRunSnapshotEventRead",
+        "type": "object"
+      },
+      "ChatThreadRunSnapshotRead": {
+        "description": "Current backend-owned lifecycle state for one chat thread.",
+        "properties": {
+          "assistant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatLiveAssistantRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "regenerateResponseTarget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatRegenerateResponseTargetRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "threadId": {
+            "format": "uuid",
+            "title": "Threadid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId",
+          "status",
+          "regenerateResponseTarget"
+        ],
+        "title": "ChatThreadRunSnapshotRead",
         "type": "object"
       },
       "ChatThreadUpdate": {
@@ -4204,6 +4652,137 @@
         ]
       }
     },
+    "/api/v1/chat/threads/{thread_id}/events": {
+      "get": {
+        "operationId": "observeChatThreadEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "discriminator": {
+                    "mapping": {
+                      "thread.messages.changed": "#/components/schemas/ChatThreadMessagesChangedEventRead",
+                      "thread.run.cancelled": "#/components/schemas/ChatThreadRunCancelledEventRead",
+                      "thread.run.completed": "#/components/schemas/ChatThreadRunCompletedEventRead",
+                      "thread.run.failed": "#/components/schemas/ChatThreadRunFailedEventRead",
+                      "thread.run.snapshot": "#/components/schemas/ChatThreadRunSnapshotEventRead"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ChatThreadRunSnapshotEventRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChatThreadMessagesChangedEventRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChatThreadRunCompletedEventRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChatThreadRunFailedEventRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChatThreadRunCancelledEventRead"
+                    }
+                  ],
+                  "title": "Response 200 Observechatthreadevents",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent chat events."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Observe Chat Thread Events",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
     "/api/v1/chat/threads/{thread_id}/messages": {
       "get": {
         "operationId": "listChatThreadMessages",
@@ -4424,132 +5003,9 @@
         ]
       }
     },
-    "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream": {
+    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit": {
       "post": {
-        "operationId": "rerunChatMessageStream",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "thread_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Thread Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "assistant_message_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Assistant Message Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRerunRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Server-sent chat events."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Rerun Chat Message",
-        "tags": [
-          "chat"
-        ]
-      }
-    },
-    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream": {
-      "post": {
-        "operationId": "editChatMessageStream",
+        "operationId": "editChatMessage",
         "parameters": [
           {
             "in": "path",
@@ -4583,15 +5039,15 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ChatRunAdmissionRead"
                 }
               }
             },
-            "description": "Server-sent chat events."
+            "description": "Successful Response"
           },
           "400": {
             "content": {
@@ -4670,9 +5126,9 @@
         ]
       }
     },
-    "/api/v1/chat/threads/{thread_id}/runs/stream": {
+    "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate": {
       "post": {
-        "operationId": "streamChatRun",
+        "operationId": "regenerateChatResponse",
         "parameters": [
           {
             "in": "path",
@@ -4683,28 +5139,38 @@
               "title": "Thread Id",
               "type": "string"
             }
+          },
+          {
+            "in": "path",
+            "name": "human_message_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Human Message Id",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ChatRunRequest"
+                "$ref": "#/components/schemas/ChatRegenerateRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ChatRunAdmissionRead"
                 }
               }
             },
-            "description": "Server-sent chat events."
+            "description": "Successful Response"
           },
           "400": {
             "content": {
@@ -4777,7 +5243,216 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Stream Chat Run",
+        "summary": "Regenerate Chat Response",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/threads/{thread_id}/runs": {
+      "post": {
+        "operationId": "startChatRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRunAdmissionRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Start Chat Run",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/threads/{thread_id}/runs/current": {
+      "delete": {
+        "operationId": "stopCurrentChatRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Stop Current Chat Run",
         "tags": [
           "chat"
         ]

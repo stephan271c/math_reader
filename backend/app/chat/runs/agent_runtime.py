@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
 
 
 class AgentRuntimeContextFields(TypedDict):
@@ -29,7 +29,7 @@ class AgentRuntimeOverride:
     @classmethod
     def from_payload(
         cls,
-        payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+        payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
     ) -> AgentRuntimeOverride:
         """Normalize blank override fields so context consumers see absence."""
 

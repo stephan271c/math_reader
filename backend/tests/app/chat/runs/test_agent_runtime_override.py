@@ -3,19 +3,19 @@ from __future__ import annotations
 import pytest
 
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
 
 
 @pytest.mark.parametrize(
     "payload",
     [
         ChatRunRequest(message="Explain this"),
-        ChatRerunRequest(),
+        ChatRegenerateRequest(),
         ChatEditRequest(message="Revise this"),
     ],
 )
 def test_agent_runtime_override_absent_fields_produce_context_none_values(
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+    payload: ChatRunRequest | ChatRegenerateRequest | ChatEditRequest,
 ) -> None:
     override = AgentRuntimeOverride.from_payload(payload)
 

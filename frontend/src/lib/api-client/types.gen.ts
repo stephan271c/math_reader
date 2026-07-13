@@ -192,6 +192,140 @@ export type ChatEditRequest = {
 };
 
 /**
+ * ChatLiveAssistantRead
+ *
+ * Complete replace-in-place projection of the process-local assistant.
+ */
+export type ChatLiveAssistantRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Metadata
+     */
+    metadata?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Parts
+     */
+    parts?: Array<ChatLiveTextPartRead | ChatLiveReasoningPartRead | ChatLiveStepStartPartRead | ChatLiveToolPartRead | ChatLiveDataPartRead>;
+};
+
+/**
+ * ChatLiveDataPartRead
+ */
+export type ChatLiveDataPartRead = {
+    /**
+     * Data
+     */
+    data: unknown;
+    /**
+     * Id
+     */
+    id?: string | null;
+    /**
+     * Transient
+     */
+    transient?: boolean | null;
+    /**
+     * Type
+     */
+    type: string;
+};
+
+/**
+ * ChatLiveReasoningPartRead
+ */
+export type ChatLiveReasoningPartRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * State
+     */
+    state: 'streaming' | 'done';
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Type
+     */
+    type: 'reasoning';
+};
+
+/**
+ * ChatLiveStepStartPartRead
+ */
+export type ChatLiveStepStartPartRead = {
+    /**
+     * Type
+     */
+    type: 'step-start';
+};
+
+/**
+ * ChatLiveTextPartRead
+ */
+export type ChatLiveTextPartRead = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * State
+     */
+    state: 'streaming' | 'done';
+    /**
+     * Text
+     */
+    text: string;
+    /**
+     * Type
+     */
+    type: 'text';
+};
+
+/**
+ * ChatLiveToolPartRead
+ */
+export type ChatLiveToolPartRead = {
+    /**
+     * Errortext
+     */
+    errorText?: string | null;
+    /**
+     * Input
+     */
+    input: {
+        [key: string]: unknown;
+    };
+    /**
+     * Output
+     */
+    output?: unknown | null;
+    /**
+     * State
+     */
+    state: 'input-available' | 'output-available' | 'output-error';
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type: string;
+};
+
+/**
  * ChatMessageRead
  *
  * Public message shape; generated context rows are filtered by routes.
@@ -234,9 +368,11 @@ export type ChatMessageRead = {
 export type ChatMessageRole = 'context' | 'human' | 'ai';
 
 /**
- * ChatRerunRequest
+ * ChatRegenerateRequest
+ *
+ * Regenerate the latest human turn with an optimistic answer guard.
  */
-export type ChatRerunRequest = {
+export type ChatRegenerateRequest = {
     /**
      * Agentapikey
      */
@@ -258,14 +394,45 @@ export type ChatRerunRequest = {
      */
     agentReasoningEffort?: string | null;
     /**
-     * Currentpdfdocumentid
+     * Expected Assistant Message Id
      */
-    currentPdfDocumentId?: string | null;
+    expected_assistant_message_id?: string | null;
+};
+
+/**
+ * ChatRegenerateResponseTargetRead
+ *
+ * Latest canonical human turn that may regenerate once quiescent.
+ */
+export type ChatRegenerateResponseTargetRead = {
     /**
-     * Currentpdfname
+     * Expectedassistantmessageid
      */
-    currentPdfName?: string | null;
-    currentPdfPage?: CurrentPdfPageInput | null;
+    expectedAssistantMessageId?: string | null;
+    /**
+     * Humanmessageid
+     */
+    humanMessageId: string;
+};
+
+/**
+ * ChatRunAdmissionRead
+ *
+ * Stable identity returned after a backend chat run is retained.
+ */
+export type ChatRunAdmissionRead = {
+    /**
+     * Humanmessageid
+     */
+    humanMessageId: string;
+    /**
+     * Status
+     */
+    status?: 'accepted';
+    /**
+     * Threadid
+     */
+    threadId: string;
 };
 
 /**
@@ -326,6 +493,21 @@ export type ChatThreadCreate = {
 };
 
 /**
+ * ChatThreadMessagesChangedEventRead
+ */
+export type ChatThreadMessagesChangedEventRead = {
+    /**
+     * Sequence
+     */
+    sequence: number;
+    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Type
+     */
+    type?: 'thread.messages.changed';
+};
+
+/**
  * ChatThreadRead
  */
 export type ChatThreadRead = {
@@ -354,6 +536,88 @@ export type ChatThreadRead = {
      */
     updated_at: string;
     workspaceState: ChatThreadWorkspaceStateRead;
+};
+
+/**
+ * ChatThreadRunCancelledEventRead
+ */
+export type ChatThreadRunCancelledEventRead = {
+    /**
+     * Sequence
+     */
+    sequence: number;
+    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Type
+     */
+    type?: 'thread.run.cancelled';
+};
+
+/**
+ * ChatThreadRunCompletedEventRead
+ */
+export type ChatThreadRunCompletedEventRead = {
+    /**
+     * Sequence
+     */
+    sequence: number;
+    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Type
+     */
+    type?: 'thread.run.completed';
+};
+
+/**
+ * ChatThreadRunFailedEventRead
+ */
+export type ChatThreadRunFailedEventRead = {
+    /**
+     * Sequence
+     */
+    sequence: number;
+    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Type
+     */
+    type?: 'thread.run.failed';
+};
+
+/**
+ * ChatThreadRunSnapshotEventRead
+ */
+export type ChatThreadRunSnapshotEventRead = {
+    /**
+     * Sequence
+     */
+    sequence: number;
+    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Type
+     */
+    type?: 'thread.run.snapshot';
+};
+
+/**
+ * ChatThreadRunSnapshotRead
+ *
+ * Current backend-owned lifecycle state for one chat thread.
+ */
+export type ChatThreadRunSnapshotRead = {
+    assistant?: ChatLiveAssistantRead | null;
+    /**
+     * Error
+     */
+    error?: string | null;
+    regenerateResponseTarget: ChatRegenerateResponseTargetRead | null;
+    /**
+     * Status
+     */
+    status: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled';
+    /**
+     * Threadid
+     */
+    threadId: string;
 };
 
 /**
@@ -2266,6 +2530,72 @@ export type UpdateChatThreadResponses = {
 
 export type UpdateChatThreadResponse = UpdateChatThreadResponses[keyof UpdateChatThreadResponses];
 
+export type ObserveChatThreadEventsData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/events';
+};
+
+export type ObserveChatThreadEventsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ObserveChatThreadEventsError = ObserveChatThreadEventsErrors[keyof ObserveChatThreadEventsErrors];
+
+export type ObserveChatThreadEventsResponses = {
+    /**
+     * Response 200 Observechatthreadevents
+     *
+     * Server-sent chat events.
+     */
+    200: ({
+        type: 'thread.run.snapshot';
+    } & ChatThreadRunSnapshotEventRead) | ({
+        type: 'thread.messages.changed';
+    } & ChatThreadMessagesChangedEventRead) | ({
+        type: 'thread.run.completed';
+    } & ChatThreadRunCompletedEventRead) | ({
+        type: 'thread.run.failed';
+    } & ChatThreadRunFailedEventRead) | ({
+        type: 'thread.run.cancelled';
+    } & ChatThreadRunCancelledEventRead);
+};
+
+export type ObserveChatThreadEventsResponse = ObserveChatThreadEventsResponses[keyof ObserveChatThreadEventsResponses];
+
 export type ListChatThreadMessagesData = {
     body?: never;
     path: {
@@ -2380,65 +2710,7 @@ export type ForkChatThreadAtMessageResponses = {
 
 export type ForkChatThreadAtMessageResponse = ForkChatThreadAtMessageResponses[keyof ForkChatThreadAtMessageResponses];
 
-export type RerunChatMessageStreamData = {
-    body: ChatRerunRequest;
-    path: {
-        /**
-         * Thread Id
-         */
-        thread_id: string;
-        /**
-         * Assistant Message Id
-         */
-        assistant_message_id: string;
-    };
-    query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream';
-};
-
-export type RerunChatMessageStreamErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type RerunChatMessageStreamError = RerunChatMessageStreamErrors[keyof RerunChatMessageStreamErrors];
-
-export type RerunChatMessageStreamResponses = {
-    /**
-     * Server-sent chat events.
-     */
-    200: string;
-};
-
-export type RerunChatMessageStreamResponse = RerunChatMessageStreamResponses[keyof RerunChatMessageStreamResponses];
-
-export type EditChatMessageStreamData = {
+export type EditChatMessageData = {
     body: ChatEditRequest;
     path: {
         /**
@@ -2451,10 +2723,10 @@ export type EditChatMessageStreamData = {
         human_message_id: string;
     };
     query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream';
+    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit';
 };
 
-export type EditChatMessageStreamErrors = {
+export type EditChatMessageErrors = {
     /**
      * Bad Request
      */
@@ -2485,18 +2757,76 @@ export type EditChatMessageStreamErrors = {
     503: ErrorResponse;
 };
 
-export type EditChatMessageStreamError = EditChatMessageStreamErrors[keyof EditChatMessageStreamErrors];
+export type EditChatMessageError = EditChatMessageErrors[keyof EditChatMessageErrors];
 
-export type EditChatMessageStreamResponses = {
+export type EditChatMessageResponses = {
     /**
-     * Server-sent chat events.
+     * Successful Response
      */
-    200: string;
+    202: ChatRunAdmissionRead;
 };
 
-export type EditChatMessageStreamResponse = EditChatMessageStreamResponses[keyof EditChatMessageStreamResponses];
+export type EditChatMessageResponse = EditChatMessageResponses[keyof EditChatMessageResponses];
 
-export type StreamChatRunData = {
+export type RegenerateChatResponseData = {
+    body: ChatRegenerateRequest;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+        /**
+         * Human Message Id
+         */
+        human_message_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate';
+};
+
+export type RegenerateChatResponseErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type RegenerateChatResponseError = RegenerateChatResponseErrors[keyof RegenerateChatResponseErrors];
+
+export type RegenerateChatResponseResponses = {
+    /**
+     * Successful Response
+     */
+    202: ChatRunAdmissionRead;
+};
+
+export type RegenerateChatResponseResponse = RegenerateChatResponseResponses[keyof RegenerateChatResponseResponses];
+
+export type StartChatRunData = {
     body: ChatRunRequest;
     path: {
         /**
@@ -2505,10 +2835,10 @@ export type StreamChatRunData = {
         thread_id: string;
     };
     query?: never;
-    url: '/api/v1/chat/threads/{thread_id}/runs/stream';
+    url: '/api/v1/chat/threads/{thread_id}/runs';
 };
 
-export type StreamChatRunErrors = {
+export type StartChatRunErrors = {
     /**
      * Bad Request
      */
@@ -2539,16 +2869,70 @@ export type StreamChatRunErrors = {
     503: ErrorResponse;
 };
 
-export type StreamChatRunError = StreamChatRunErrors[keyof StreamChatRunErrors];
+export type StartChatRunError = StartChatRunErrors[keyof StartChatRunErrors];
 
-export type StreamChatRunResponses = {
+export type StartChatRunResponses = {
     /**
-     * Server-sent chat events.
+     * Successful Response
      */
-    200: string;
+    202: ChatRunAdmissionRead;
 };
 
-export type StreamChatRunResponse = StreamChatRunResponses[keyof StreamChatRunResponses];
+export type StartChatRunResponse = StartChatRunResponses[keyof StartChatRunResponses];
+
+export type StopCurrentChatRunData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/chat/threads/{thread_id}/runs/current';
+};
+
+export type StopCurrentChatRunErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type StopCurrentChatRunError = StopCurrentChatRunErrors[keyof StopCurrentChatRunErrors];
+
+export type StopCurrentChatRunResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type StopCurrentChatRunResponse = StopCurrentChatRunResponses[keyof StopCurrentChatRunResponses];
 
 export type UpdateChatThreadWorkspaceStateData = {
     body: ChatThreadWorkspaceStateUpdate;

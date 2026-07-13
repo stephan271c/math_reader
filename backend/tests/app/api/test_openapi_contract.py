@@ -150,15 +150,27 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "/api/v1/chat/threads/{thread_id}/workspace-state",
         ): "updateChatThreadWorkspaceState",
         ("get", "/api/v1/chat/threads/{thread_id}/messages"): "listChatThreadMessages",
-        ("post", "/api/v1/chat/threads/{thread_id}/runs/stream"): "streamChatRun",
+        ("post", "/api/v1/chat/threads/{thread_id}/runs"): "startChatRun",
         (
             "post",
-            "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
-        ): "rerunChatMessageStream",
+            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
+        ): "regenerateChatResponse",
         (
             "post",
-            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
-        ): "editChatMessageStream",
+            "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/fork",
+        ): "forkChatThreadAtMessage",
+        (
+            "post",
+            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit",
+        ): "editChatMessage",
+        (
+            "delete",
+            "/api/v1/chat/threads/{thread_id}/runs/current",
+        ): "stopCurrentChatRun",
+        (
+            "get",
+            "/api/v1/chat/threads/{thread_id}/events",
+        ): "observeChatThreadEvents",
         ("get", "/api/v1/observability/events"): "listObservabilityEvents",
         (
             "get",
@@ -172,7 +184,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 35
+    assert len(actual) == 38
 
 
 def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
@@ -197,38 +209,59 @@ def test_openapi_documents_binary_pdf_response(openapi_schema: dict) -> None:
 
 
 def test_openapi_documents_chat_stream_responses(openapi_schema: dict) -> None:
-    paths = [
-        "/api/v1/chat/threads/{thread_id}/runs/stream",
-        "/api/v1/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun/stream",
-        "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream",
-    ]
+    content = _operation(
+        openapi_schema,
+        "/api/v1/chat/threads/{thread_id}/events",
+        "get",
+    )["responses"]["200"]["content"]
+    assert set(content) == {"text/event-stream"}
+    event_schema = content["text/event-stream"]["schema"]
+    assert event_schema["discriminator"]["propertyName"] == "type"
+    assert {
+        candidate["$ref"].rsplit("/", 1)[-1] for candidate in event_schema["oneOf"]
+    } == {
+        "ChatThreadRunSnapshotEventRead",
+        "ChatThreadMessagesChangedEventRead",
+        "ChatThreadRunCompletedEventRead",
+        "ChatThreadRunFailedEventRead",
+        "ChatThreadRunCancelledEventRead",
+    }
 
-    for path in paths:
-        content = _operation(openapi_schema, path, "post")["responses"]["200"][
-            "content"
-        ]
-        assert set(content) == {"text/event-stream"}
-        assert content["text/event-stream"]["schema"] == {"type": "string"}
+    assistant_parts = openapi_schema["components"]["schemas"]["ChatLiveAssistantRead"][
+        "properties"
+    ]["parts"]["items"]
+    assert len(assistant_parts["anyOf"]) == 5
 
 
 def test_openapi_direct_chat_stream_requests_are_strict_and_operation_specific(
     openapi_schema: dict,
 ) -> None:
-    common_fields = {
-        "selection",
-        "currentPdfName",
-        "currentPdfDocumentId",
-        "currentPdfPage",
+    runtime_fields = {
         "agentModel",
         "agentApiKey",
         "agentProvider",
         "agentBaseUrl",
         "agentReasoningEffort",
     }
+    mutable_context_fields = {
+        "selection",
+        "currentPdfName",
+        "currentPdfDocumentId",
+        "currentPdfPage",
+    }
     expected = {
-        "ChatRunRequest": (common_fields | {"message", "message_id"}, {"message"}),
-        "ChatRerunRequest": (common_fields - {"selection"}, set()),
-        "ChatEditRequest": (common_fields | {"message"}, {"message"}),
+        "ChatRunRequest": (
+            runtime_fields | mutable_context_fields | {"message", "message_id"},
+            {"message"},
+        ),
+        "ChatRegenerateRequest": (
+            runtime_fields | {"expected_assistant_message_id"},
+            set(),
+        ),
+        "ChatEditRequest": (
+            runtime_fields | mutable_context_fields | {"message"},
+            {"message"},
+        ),
     }
 
     for schema_name, (properties, required) in expected.items():
@@ -238,13 +271,12 @@ def test_openapi_direct_chat_stream_requests_are_strict_and_operation_specific(
         assert set(request_schema.get("required", [])) == required
 
     request_schemas_by_path = {
-        "/api/v1/chat/threads/{thread_id}/runs/stream": "ChatRunRequest",
+        "/api/v1/chat/threads/{thread_id}/runs": "ChatRunRequest",
         (
-            "/api/v1/chat/threads/{thread_id}/messages/"
-            "{assistant_message_id}/rerun/stream"
-        ): "ChatRerunRequest",
+            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/regenerate"
+        ): "ChatRegenerateRequest",
         (
-            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit/stream"
+            "/api/v1/chat/threads/{thread_id}/messages/{human_message_id}/edit"
         ): "ChatEditRequest",
     }
     for path, schema_name in request_schemas_by_path.items():
@@ -265,9 +297,22 @@ def test_openapi_removed_chat_lifecycle_schemas_remain_absent(
         "ChatAdmittedTurnStartBase",
         "ChatEditTurnStart",
         "ChatRerunTurnStart",
+        "ChatRerunRequest",
         "ChatTurnPayloadBase",
         "ChatSubmissionRequest",
     }.isdisjoint(schemas)
+
+
+def test_openapi_regeneration_target_has_optional_assistant_guard(
+    openapi_schema: dict,
+) -> None:
+    target = openapi_schema["components"]["schemas"]["ChatRegenerateResponseTargetRead"]
+
+    assert set(target["properties"]) == {
+        "humanMessageId",
+        "expectedAssistantMessageId",
+    }
+    assert target["required"] == ["humanMessageId"]
 
 
 @pytest.mark.parametrize(

@@ -10,11 +10,11 @@ class ThreadNotFoundError(NotFoundError):
     message = "Thread not found."
 
 
-class InvalidChatRerunError(ConflictError):
-    """Raised when an assistant message cannot be used as a rerun checkpoint."""
+class InvalidChatRegenerationError(ConflictError):
+    """Raised when a human turn cannot be regenerated canonically."""
 
-    code = "chat_invalid_rerun_target"
-    message = "Invalid chat rerun target."
+    code = "chat_invalid_regeneration_target"
+    message = "Invalid chat regeneration target."
 
 
 class InvalidChatEditError(ConflictError):
@@ -22,13 +22,6 @@ class InvalidChatEditError(ConflictError):
 
     code = "chat_invalid_edit_target"
     message = "Invalid chat edit target."
-
-
-class InvalidChatRetryError(ConflictError):
-    """Raised when a durable human message is not eligible for Retry."""
-
-    code = "chat_invalid_retry_target"
-    message = "Invalid chat retry target."
 
 
 class InvalidChatForkError(ConflictError):

@@ -23,7 +23,6 @@ from app.chat.runs.service import (
     require_thread,
 )
 from app.chat.runs.hub import RunAdmission, get_thread_run_hub
-from app.chat.runs.retry import resolve_retry_eligibility
 from app.chat.agent.runtime import (
     get_pdf_chat_agent,
     get_pdf_chat_checkpoint_history,
@@ -31,7 +30,7 @@ from app.chat.agent.runtime import (
 from app.chat.schemas import (
     ChatEditRequest,
     ChatMessageRead,
-    ChatRerunRequest,
+    ChatRegenerateRequest,
     ChatRunRequest,
     ChatRunAdmissionRead,
     ChatThreadRunEventRead,
@@ -78,7 +77,7 @@ class _ChatRunAdmissionResponse(JSONResponse):
 
 
 # Streaming endpoints use SSE and acquire per-thread turn locks before the
-# response body starts, so concurrent edits/reruns do not interleave turns.
+# response body starts, so concurrent edits/regenerations do not interleave turns.
 STREAM_RESPONSE: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "Server-sent chat events.",
@@ -303,15 +302,15 @@ async def start_chat_run(
 
 
 @router.post(
-    "/chat/threads/{thread_id}/messages/{assistant_message_id}/rerun",
-    operation_id="rerunChatMessage",
+    "/chat/threads/{thread_id}/messages/{human_message_id}/regenerate",
+    operation_id="regenerateChatResponse",
     response_model=ChatRunAdmissionRead,
     status_code=status.HTTP_202_ACCEPTED,
 )
-async def rerun_chat_message(
+async def regenerate_chat_response(
     thread_id: UUID,
-    assistant_message_id: UUID,
-    payload: ChatRerunRequest,
+    human_message_id: UUID,
+    payload: ChatRegenerateRequest,
     request: Request,
 ) -> Response:
     admission = await _admit_run(
@@ -319,9 +318,9 @@ async def rerun_chat_message(
         thread_id=thread_id,
         prepare=lambda preparation_session, checkpoint_history: ChatRunService(
             preparation_session, checkpoint_history
-        ).prepare_rerun_for_streaming(
+        ).prepare_regeneration(
             thread_id=thread_id,
-            assistant_message_id=assistant_message_id,
+            human_message_id=human_message_id,
             payload=payload,
         ),
     )
@@ -402,7 +401,8 @@ async def observe_chat_thread_events(
 ) -> StreamingResponse:
     async with get_session_factory()() as session:
         await require_thread(ChatRepository(session), thread_id)
-    eligibility_loader = _eligibility_loader(thread_id)
+    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
+    eligibility_loader = _eligibility_loader(thread_id, checkpoint_history)
     subscription = await get_thread_run_hub(request).subscribe(
         thread_id,
         eligibility_loader,
@@ -451,19 +451,18 @@ async def _admit_run(
         thread_id=thread_id,
         prepare=prepare_with_dependencies,
         execute=execute,
-        eligibility_loader=_eligibility_loader(thread_id),
+        eligibility_loader=_eligibility_loader(thread_id, checkpoint_history),
         wait_for_response_ack=True,
     )
 
 
-def _eligibility_loader(thread_id: UUID):
-    async def load() -> UUID | None:
+def _eligibility_loader(thread_id: UUID, checkpoint_history):
+    async def load():
         async with get_session_factory()() as eligibility_session:
-            eligibility = await resolve_retry_eligibility(
-                repository=ChatRepository(eligibility_session),
-                thread_id=thread_id,
-            )
-            return eligibility.human_message_id
+            return await ChatRunService(
+                eligibility_session,
+                checkpoint_history,
+            ).regeneration_target(thread_id=thread_id)
 
     return load
 

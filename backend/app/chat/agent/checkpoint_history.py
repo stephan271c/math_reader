@@ -285,7 +285,7 @@ class PdfChatCheckpointHistory:
         turn_id: UUID,
         assistant_run_id: UUID,
     ) -> CheckpointTuple | None:
-        # Checkpointers list newest first. This matters when a rerun produced
+        # Checkpointers list newest first. This matters when regeneration produced
         # multiple branches with the same persisted app turn id.
         config = pdf_chat_agent_config(str(thread_id))
         async for checkpoint in self.checkpointer.alist(config):

@@ -373,12 +373,12 @@ async def test_canonical_assistant_pointer_rejects_newer_unpersisted_branch() ->
     )
 
     # LangGraph completed a newer branch, but its assistant was never committed
-    # to the transcript. Canonical retry must retain the DB-persisted pointer.
+    # to the transcript. Canonical regeneration retains the DB-persisted pointer.
     await _run_turn(
         checkpointer,
         thread_id=str(thread_id),
         turn_id=str(turn_id),
-        content="Unpersisted rerun",
+        content="Unpersisted regeneration",
         assistant_run_id=str(unpersisted_assistant_id),
     )
 

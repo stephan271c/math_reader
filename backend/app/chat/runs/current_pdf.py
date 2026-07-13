@@ -25,7 +25,7 @@ from app.chat.exceptions import ChatCurrentPageInvalidError
 from app.chat.models import ChatThread
 from app.chat.repository import ChatRepository
 from app.chat.runs.document_loader import ProjectDocumentLoader
-from app.chat.schemas import ChatEditRequest, ChatRerunRequest, ChatRunRequest
+from app.chat.schemas import ChatEditRequest, ChatRunRequest
 
 
 class ChatCurrentPdfStateInvalidError(RuntimeError):
@@ -51,7 +51,7 @@ async def resolve_and_persist_current_pdf_for_payload(
     session: AsyncSession,
     project_id: UUID,
     thread: ChatThread,
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+    payload: ChatRunRequest | ChatEditRequest,
     document_loader: ProjectDocumentLoader,
     fallback: CurrentPdfContext | None = None,
 ) -> CurrentPdfContext:
@@ -127,7 +127,7 @@ async def current_page_from_payload(
     *,
     session: AsyncSession,
     project_id: UUID,
-    payload: ChatRunRequest | ChatRerunRequest | ChatEditRequest,
+    payload: ChatRunRequest | ChatEditRequest,
     document_loader: ProjectDocumentLoader,
 ) -> CurrentPdfPageContext | None:
     if payload.currentPdfPage is None:
