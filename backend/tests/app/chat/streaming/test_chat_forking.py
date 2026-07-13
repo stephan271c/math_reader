@@ -62,11 +62,11 @@ class _RecordingFailingAgent:
 
 
 async def _create_thread(client, project_id: str, *, title: str) -> dict:
-    response = await client.post(
-        f"/api/v1/projects/{project_id}/chat/threads",
+    response = await client.put(
+        f"/api/v1/projects/{project_id}/chat/threads/{uuid4()}",
         json={"title": title},
     )
-    assert response.status_code == 201, response.text
+    assert response.status_code == 200, response.text
     return response.json()
 
 

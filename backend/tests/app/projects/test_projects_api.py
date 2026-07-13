@@ -331,8 +331,8 @@ async def test_delete_project_waits_for_busy_thread_then_deletes(
 ) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Busy"})).json()
     thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "Busy thread"},
         )
     ).json()
@@ -380,8 +380,8 @@ async def test_project_delete_fences_new_threads_and_assistant_forks(
         )
     ).json()
     source = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "Source"},
         )
     ).json()
@@ -414,8 +414,8 @@ async def test_project_delete_fences_new_threads_and_assistant_forks(
     await asyncio.wait_for(deletion_waiting.wait(), timeout=2)
 
     creation = asyncio.create_task(
-        client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "Must not escape"},
         )
     )
@@ -458,8 +458,8 @@ async def test_delete_project_acquires_thread_locks_in_deterministic_order(
     thread_ids: list[UUID] = []
     for title in ("First", "Second", "Third"):
         thread = (
-            await client.post(
-                f"/api/v1/projects/{project['id']}/chat/threads",
+            await client.put(
+                f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
                 json={"title": title},
             )
         ).json()
@@ -505,8 +505,8 @@ async def test_project_delete_cancellation_after_commit_evicts_every_thread(
 
     for title in ("First", "Second"):
         thread = (
-            await client.post(
-                f"/api/v1/projects/{project['id']}/chat/threads",
+            await client.put(
+                f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
                 json={"title": title},
             )
         ).json()

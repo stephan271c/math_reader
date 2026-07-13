@@ -20,7 +20,10 @@ import { queryKeys } from "@/lib/query-keys";
 import type { ChatRunContext } from "@/lib/chat-scope";
 import type { ChatThread, Message } from "@/lib/chat-types";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import {
+  useWorkspaceScope,
+  WorkspaceScopeProvider,
+} from "@/sections/workspace/workspace-scope";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
 import { useChatActions, type ChatActions } from "./use-chat-actions";
 
@@ -79,12 +82,15 @@ function assistant(id: string, text: string): Message {
   };
 }
 
-function threadFixture(): ChatThread {
+function threadFixture(
+  id: string = threadId,
+  projectId: string = "project-1",
+): ChatThread {
   return {
     created_at: now,
-    id: threadId,
+    id,
     preview: "Question",
-    project_id: "project-1",
+    project_id: projectId,
     title: "Question",
     updated_at: now,
     workspaceState: {
@@ -141,7 +147,10 @@ function snapshot(
   };
 }
 
-function createHarness(initialMessages: Message[]) {
+function createHarness(
+  initialMessages: Message[],
+  initialThreadId: string | null = threadId,
+) {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -153,26 +162,37 @@ function createHarness(initialMessages: Message[]) {
     activeProjectId: "project-1",
     apiUrl,
     projectDocuments: [],
-    projects: [{ id: "project-1", name: "Project 1" }],
+    projects: [
+      { id: "project-1", name: "Project 1" },
+      { id: "project-2", name: "Project 2" },
+    ],
     threads: [thread],
   });
-  queryClient.setQueryData(queryKeys.chatThread(apiUrl, threadId), thread);
-  queryClient.setQueryData(
-    queryKeys.threadMessages(apiUrl, threadId),
-    initialMessages,
-  );
+  if (initialThreadId) {
+    queryClient.setQueryData(
+      queryKeys.chatThread(apiUrl, initialThreadId),
+      thread,
+    );
+    queryClient.setQueryData(
+      queryKeys.threadMessages(apiUrl, initialThreadId),
+      initialMessages,
+    );
+  }
   const latest: { current: ChatActions | null } = { current: null };
   const searchParams = new URLSearchParams({
     apiUrl,
     projectId: "project-1",
-    threadId,
   });
+  if (initialThreadId) searchParams.set("threadId", initialThreadId);
+  let replaceParams: ((params: URLSearchParams) => void) | null = null;
+  let currentParams = searchParams;
 
   function Probe() {
+    const scope = useWorkspaceScope();
     const actions = useChatActions({
-      apiUrl,
-      projectId: "project-1",
-      threadId,
+      apiUrl: scope.apiUrl,
+      projectId: scope.activeProjectId,
+      threadId: scope.threadId ?? null,
     });
     useEffect(() => {
       latest.current = actions;
@@ -182,6 +202,8 @@ function createHarness(initialMessages: Message[]) {
 
   function Harness() {
     const [params, setParams] = useState(searchParams);
+    replaceParams = setParams;
+    currentParams = params;
     return createElement(
       OptionalChildrenNuqsTestingAdapter,
       {
@@ -217,6 +239,14 @@ function createHarness(initialMessages: Message[]) {
       return latest.current;
     },
     queryClient,
+    get searchParams() {
+      return currentParams;
+    },
+    replaceRoute(params: URLSearchParams) {
+      const replace = replaceParams;
+      assert.ok(replace);
+      act(() => replace(params));
+    },
     unmount: view.unmount,
   };
 }
@@ -387,10 +417,12 @@ test("ambiguous submit reconciles once by exact human id and never replays", asy
     await waitFor(() => assert.equal(harness.actions.isBusy, false));
     let settlement!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
-      settlement = await harness.actions.submit(
-        human("human-stable", "Question"),
+      settlement = await harness.actions.submit({
         context,
-      );
+        humanMessageId: "human-stable",
+        text: "Question",
+        threadId,
+      });
     });
     assert.equal(settlement.kind, "admitted");
     assert.equal(settlement.error, null);
@@ -452,10 +484,12 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
     await waitFor(() => assert.equal(harness.actions.isBusy, false));
     let settlement!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
-      settlement = await harness.actions.submit(
-        human("human-stable", "Question"),
-        contextWithSelection("document-1"),
-      );
+      settlement = await harness.actions.submit({
+        context: contextWithSelection("document-1"),
+        humanMessageId: "human-stable",
+        text: "Question",
+        threadId,
+      });
     });
     assert.equal(settlement.kind, "admitted");
     assert.equal(settlement.error, null);
@@ -465,6 +499,232 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
       harness.queryClient.getQueryState(anchorKey)?.isInvalidated,
       true,
     );
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+    harness.queryClient.clear();
+  }
+});
+
+test("new-thread create response loss retries one thread identity and keeps canonical messages", async () => {
+  const newThreadId = "thread-new";
+  const live = liveEventStream(snapshot("idle", { threadId: newThreadId }));
+  const originalFetch = globalThis.fetch;
+  const ensurePaths: string[] = [];
+  const humanIds: string[] = [];
+  let messageReads = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/events")) return live.response;
+    if (request.method === "PUT" && url.pathname.includes("/chat/threads/")) {
+      ensurePaths.push(url.pathname);
+      if (ensurePaths.length === 1) throw new TypeError("response lost");
+      return jsonResponse(threadFixture(newThreadId));
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      const body = (await request.clone().json()) as { message_id: string };
+      humanIds.push(body.message_id);
+      return jsonResponse(
+        { humanMessageId: body.message_id, threadId: newThreadId },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/messages")) {
+      messageReads += 1;
+      return jsonResponse([
+        {
+          content: "Already canonical",
+          created_at: now,
+          id: "canonical-human",
+          metadata_json: null,
+          role: "human",
+          thread_id: newThreadId,
+          updated_at: now,
+        },
+      ]);
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/chat/threads")) {
+      return jsonResponse([threadFixture(newThreadId)]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = createHarness([], null);
+  harness.queryClient.setQueryData(
+    queryKeys.threadMessages(apiUrl, newThreadId),
+    [human("canonical-human", "Already canonical")],
+  );
+
+  try {
+    let settlement!: Awaited<ReturnType<ChatActions["submit"]>>;
+    await act(async () => {
+      settlement = await harness.actions.submit({
+        context,
+        humanMessageId: "human-stable",
+        text: "Question",
+        threadId: newThreadId,
+      });
+    });
+
+    assert.equal(settlement.kind, "admitted");
+    assert.deepEqual(ensurePaths, [
+      `/api/v1/projects/project-1/chat/threads/${newThreadId}`,
+      `/api/v1/projects/project-1/chat/threads/${newThreadId}`,
+    ]);
+    assert.deepEqual(humanIds, ["human-stable"]);
+    assert.ok(messageReads >= 1);
+    assert.deepEqual(
+      harness.queryClient
+        .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, newThreadId))
+        ?.map((message) => message.id),
+      ["canonical-human"],
+    );
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+    harness.queryClient.clear();
+  }
+});
+
+test("unresolved new-thread transport failure remains ambiguous without a run", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let ensureCalls = 0;
+  let startCalls = 0;
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.method === "PUT") {
+      ensureCalls += 1;
+      throw new TypeError("offline");
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      startCalls += 1;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = createHarness([], null);
+
+  try {
+    let settlement!: Awaited<ReturnType<ChatActions["submit"]>>;
+    await act(async () => {
+      settlement = await harness.actions.submit({
+        context,
+        humanMessageId: "human-stable",
+        text: "Question",
+        threadId: "thread-stable",
+      });
+    });
+    assert.equal(settlement.kind, "ambiguous");
+    assert.equal(ensureCalls, 2);
+    assert.equal(startCalls, 0);
+    assert.equal(settlement.createdThreadId, null);
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+    harness.queryClient.clear();
+  }
+});
+
+test("mismatched ensure responses never seed caches, navigate, or start a run", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let startCalls = 0;
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.method === "PUT") {
+      return jsonResponse(threadFixture("wrong-thread"));
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      startCalls += 1;
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = createHarness([], null);
+
+  try {
+    let settlement!: Awaited<ReturnType<ChatActions["submit"]>>;
+    await act(async () => {
+      settlement = await harness.actions.submit({
+        context,
+        humanMessageId: "human-stable",
+        text: "Question",
+        threadId: "thread-stable",
+      });
+    });
+    assert.equal(settlement.kind, "ambiguous");
+    assert.equal(startCalls, 0);
+    assert.equal(
+      harness.queryClient.getQueryData(
+        queryKeys.chatThread(apiUrl, "thread-stable"),
+      ),
+      undefined,
+    );
+    assert.equal(harness.searchParams.get("threadId"), null);
+  } finally {
+    harness.unmount();
+    globalThis.fetch = originalFetch;
+    harness.queryClient.clear();
+  }
+});
+
+test("route replacement during thread ensure does not navigate the replacement route", async () => {
+  const newThreadId = "thread-new";
+  const originalFetch = globalThis.fetch;
+  let resolveEnsure!: (response: Response) => void;
+  let markEnsureStarted!: () => void;
+  const ensureResponse = new Promise<Response>((resolve) => {
+    resolveEnsure = resolve;
+  });
+  const ensureStarted = new Promise<void>((resolve) => {
+    markEnsureStarted = resolve;
+  });
+  let startCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.method === "PUT") {
+      markEnsureStarted();
+      return ensureResponse;
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/runs")) {
+      startCalls += 1;
+      return jsonResponse(
+        { humanMessageId: "human-stable", threadId: newThreadId },
+        { status: 202 },
+      );
+    }
+    if (request.method === "GET" && url.pathname.endsWith("/chat/threads")) {
+      return jsonResponse([]);
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const harness = createHarness([], null);
+
+  try {
+    const sourceActions = harness.actions;
+    let submission!: Promise<Awaited<ReturnType<ChatActions["submit"]>>>;
+    act(() => {
+      submission = sourceActions.submit({
+        context,
+        humanMessageId: "human-stable",
+        text: "Question",
+        threadId: newThreadId,
+      });
+    });
+    await ensureStarted;
+    harness.replaceRoute(
+      new URLSearchParams({ apiUrl, projectId: "project-2" }),
+    );
+    await act(async () => {
+      resolveEnsure(jsonResponse(threadFixture(newThreadId)));
+      assert.equal((await submission).kind, "admitted");
+    });
+
+    assert.equal(startCalls, 1);
+    assert.equal(harness.searchParams.get("projectId"), "project-2");
+    assert.equal(harness.searchParams.get("threadId"), null);
   } finally {
     harness.unmount();
     globalThis.fetch = originalFetch;
@@ -499,10 +759,12 @@ test("definitive pre-admission rejection is classified without reconciliation", 
     await waitFor(() => assert.equal(harness.actions.isBusy, false));
     let settlement!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
-      settlement = await harness.actions.submit(
-        human("human-rejected", "Question"),
+      settlement = await harness.actions.submit({
         context,
-      );
+        humanMessageId: "human-rejected",
+        text: "Question",
+        threadId,
+      });
     });
     assert.equal(settlement.kind, "definitive-rejection");
     assert.equal(messageReads, 0);

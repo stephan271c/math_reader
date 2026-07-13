@@ -4309,60 +4309,6 @@ export type ListProjectChatThreadsResponses = {
 
 export type ListProjectChatThreadsResponse = ListProjectChatThreadsResponses[keyof ListProjectChatThreadsResponses];
 
-export type CreateProjectChatThreadData = {
-    body: ChatThreadCreate;
-    path: {
-        /**
-         * Project Id
-         */
-        project_id: string;
-    };
-    query?: never;
-    url: '/api/v1/projects/{project_id}/chat/threads';
-};
-
-export type CreateProjectChatThreadErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type CreateProjectChatThreadError = CreateProjectChatThreadErrors[keyof CreateProjectChatThreadErrors];
-
-export type CreateProjectChatThreadResponses = {
-    /**
-     * Successful Response
-     */
-    201: ChatThreadRead;
-};
-
-export type CreateProjectChatThreadResponse = CreateProjectChatThreadResponses[keyof CreateProjectChatThreadResponses];
-
 export type DeleteProjectChatThreadData = {
     body?: never;
     path: {
@@ -4420,6 +4366,64 @@ export type DeleteProjectChatThreadResponses = {
 };
 
 export type DeleteProjectChatThreadResponse = DeleteProjectChatThreadResponses[keyof DeleteProjectChatThreadResponses];
+
+export type EnsureProjectChatThreadData = {
+    body: ChatThreadCreate;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{project_id}/chat/threads/{thread_id}';
+};
+
+export type EnsureProjectChatThreadErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type EnsureProjectChatThreadError = EnsureProjectChatThreadErrors[keyof EnsureProjectChatThreadErrors];
+
+export type EnsureProjectChatThreadResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChatThreadRead;
+};
+
+export type EnsureProjectChatThreadResponse = EnsureProjectChatThreadResponses[keyof EnsureProjectChatThreadResponses];
 
 export type ListProjectDocumentsData = {
     body?: never;

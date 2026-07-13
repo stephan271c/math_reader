@@ -13,8 +13,6 @@ import { toast } from "sonner";
 
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
-  backendSelectionForChat,
-  buildHumanMessage,
   highlightTargetForPendingSelection,
   pendingSelectionDocumentTitle,
 } from "@/lib/chat-scope";
@@ -29,7 +27,10 @@ import {
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
 import { useChatActions } from "@/sections/chat/run/use-chat-actions";
 import { useChatRunContext } from "@/sections/chat/run/chat-run-context";
-import { useRegisterChatSurfaceReset } from "@/sections/chat/run/chat-surface-context";
+import {
+  useRegisterChatSurfaceReset,
+  useWorkspaceHandoffCaptureRef,
+} from "@/sections/chat/run/chat-surface-context";
 import type { RegenerateResponseTarget } from "@/sections/chat/run/use-thread-live-state";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useSelection } from "@/providers/selection";
@@ -72,6 +73,7 @@ export function ChatPanel() {
   const { clearPendingSelection, pendingSelection } = useSelection();
   const pendingSelectionRef = useLatestRef(pendingSelection);
   const { clearDocumentHighlights } = usePdfViewerHighlights();
+  const captureWorkspaceHandoffRef = useWorkspaceHandoffCaptureRef();
   const chatActions = useChatActions({
     apiUrl,
     projectId,
@@ -152,17 +154,32 @@ export function ChatPanel() {
       }
 
       const capturedSelection = pendingSelection;
+      const sourceScope = routeScopeRef.current;
+      const intentThreadId = sourceScope.threadId ?? uuidv4();
       const humanMessageId = uuidv4();
-      const newHumanMessage = buildHumanMessage(
-        humanMessageId,
-        input,
-        backendSelectionForChat(capturedSelection),
-      );
       const context = buildRunContextForSelection(capturedSelection);
+      const workspaceHandoff =
+        sourceScope.threadId === null
+          ? (captureWorkspaceHandoffRef.current?.() ?? null)
+          : null;
+      const initialWorkspaceState =
+        workspaceHandoff &&
+        workspaceHandoff.scope.apiUrl === sourceScope.apiUrl &&
+        workspaceHandoff.scope.projectId === sourceScope.projectId &&
+        workspaceHandoff.scope.threadId === null &&
+        workspaceHandoff.payload
+          ? workspaceHandoff.payload
+          : undefined;
       const draftCapture = captureAndClearDraft(input);
 
       void (async () => {
-        const settlement = await chatActions.submit(newHumanMessage, context);
+        const settlement = await chatActions.submit({
+          context,
+          humanMessageId,
+          ...(initialWorkspaceState ? { initialWorkspaceState } : {}),
+          text: input,
+          threadId: intentThreadId,
+        });
         const currentScope = routeScopeRef.current;
         const ownsCurrentScope =
           currentScope.apiUrl === settlement.sourceScope.apiUrl &&
@@ -198,6 +215,7 @@ export function ChatPanel() {
     [
       buildRunContextForSelection,
       captureAndClearDraft,
+      captureWorkspaceHandoffRef,
       chatActions,
       clearDocumentHighlights,
       clearPendingSelection,

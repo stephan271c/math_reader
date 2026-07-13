@@ -11,7 +11,6 @@ import {
   PROJECT_BETA_ID,
   samplePdfBase64,
   setupSidebarWorkflowMocks,
-  THREAD_CREATED_ID,
   THREAD_FIRST_ID,
 } from "./fixtures/sidebar-workflow";
 
@@ -378,7 +377,9 @@ test("selected project detail keeps chat active when project plus starts a new t
     .fill("Beta detail question");
   await page.keyboard.press("Enter");
 
-  await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_CREATED_ID}`));
+  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+  const createdThreadId = log.threadCreateBodies[0].threadId;
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
   const chatPanel = page.locator("aside").last();
   await expect(
     chatPanel.getByText("Beta detail question", { exact: true }),
@@ -393,9 +394,9 @@ test("selected project detail keeps chat active when project plus starts a new t
       name: "Delete thread Beta detail question",
     }),
   ).toBeVisible();
-  await expect.poll(() => log.threadCreateBodies.length).toBe(1);
   expect(log.threadCreateBodies[0]).toMatchObject({
     projectId: PROJECT_BETA_ID,
+    threadId: expect.any(String),
     body: {
       title: "Beta detail question",
     },

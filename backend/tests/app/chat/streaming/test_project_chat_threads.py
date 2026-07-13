@@ -19,9 +19,10 @@ from tests.app.chat_streaming_helpers import _create_chat_thread
 
 async def test_chat_threads_are_listed_by_project(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
+    thread_id = uuid4()
     created = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{thread_id}",
             json={"title": "  A   thread  "},
         )
     ).json()
@@ -42,8 +43,8 @@ async def test_create_chat_thread_rejects_unknown_fields(client) -> None:
     ).json()
 
     for unexpected_field in ("firstRun", "unknownField"):
-        response = await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        response = await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "A thread", unexpected_field: {}},
         )
 
@@ -468,12 +469,12 @@ async def test_get_chat_thread_drops_stale_workspace_document_ids_and_repairs_me
 async def test_chat_thread_title_is_required_and_not_blank(client) -> None:
     project = (await client.post("/api/v1/projects", json={"name": "Threads"})).json()
 
-    missing = await client.post(
-        f"/api/v1/projects/{project['id']}/chat/threads",
+    missing = await client.put(
+        f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
         json={},
     )
-    blank = await client.post(
-        f"/api/v1/projects/{project['id']}/chat/threads",
+    blank = await client.put(
+        f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
         json={"title": "   "},
     )
 

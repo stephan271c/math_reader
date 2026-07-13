@@ -97,7 +97,7 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
-function renderPanel() {
+function renderPanel(initialThreadId: string | null = threadId) {
   installNextImageTestDouble();
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -113,13 +113,21 @@ function renderPanel() {
     projects: [{ id: "project-1", name: "Project 1" }],
     threads: [thread],
   });
-  queryClient.setQueryData(queryKeys.chatThread(apiUrl, threadId), thread);
-  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, threadId), []);
+  if (initialThreadId) {
+    queryClient.setQueryData(
+      queryKeys.chatThread(apiUrl, initialThreadId),
+      thread,
+    );
+    queryClient.setQueryData(
+      queryKeys.threadMessages(apiUrl, initialThreadId),
+      [],
+    );
+  }
   const initialParams = new URLSearchParams({
     apiUrl,
     projectId: "project-1",
-    threadId,
   });
+  if (initialThreadId) initialParams.set("threadId", initialThreadId);
 
   function Harness() {
     const [params, setParams] = useState(initialParams);
@@ -264,6 +272,69 @@ test("definitive rejection restores only the unchanged captured draft", async (t
       await startResponse.promise;
     });
     await waitFor(() => assert.equal(composer.value, "  Restore me  "));
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("definitive thread-create rejection restores the captured new-chat draft", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let ensureCalls = 0;
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "PUT") {
+      ensureCalls += 1;
+      return jsonResponse(
+        { detail: "invalid workspace" },
+        { status: 422, statusText: "Unprocessable Content" },
+      );
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const { queryClient, view } = renderPanel(null);
+  const user = userEvent.setup();
+
+  try {
+    const composer = view.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    await user.type(composer, "Restore new chat");
+    await user.click(view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(composer.value, "Restore new chat"));
+    assert.equal(ensureCalls, 1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("unresolved thread-create transport failure leaves the captured draft cleared", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let ensureCalls = 0;
+  t.mock.method(console, "error", () => undefined);
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.method === "PUT") {
+      ensureCalls += 1;
+      throw new TypeError("offline");
+    }
+    return new Response("Unexpected request", { status: 500 });
+  };
+  const { queryClient, view } = renderPanel(null);
+  const user = userEvent.setup();
+
+  try {
+    const composer = view.getByPlaceholderText(
+      "Ask about the open PDFs...",
+    ) as HTMLTextAreaElement;
+    await user.type(composer, "Do not restore");
+    await user.click(view.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(ensureCalls, 2));
+    assert.equal(composer.value, "");
   } finally {
     view.unmount();
     queryClient.clear();

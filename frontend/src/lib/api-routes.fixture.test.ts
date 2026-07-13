@@ -53,13 +53,9 @@ test("fixture matcher extracts route-specific camelCase path params", () => {
   });
 });
 
-test("fixture matcher keeps method ownership explicit for shared paths", () => {
-  assert.equal(
-    apiRoutes.listProjectChatThreads.url,
-    apiRoutes.createProjectChatThread.url,
-  );
+test("fixture matcher keeps thread list and ensure routes explicit", () => {
   assert.equal(apiRoutes.listProjectChatThreads.method, "GET");
-  assert.equal(apiRoutes.createProjectChatThread.method, "POST");
+  assert.equal(apiRoutes.ensureProjectChatThread.method, "PUT");
 
   const path = buildApiPath(apiRoutes.listProjectChatThreads, {
     project_id: "project-1",
@@ -70,11 +66,18 @@ test("fixture matcher keeps method ownership explicit for shared paths", () => {
     { projectId: "project-1" },
   );
   assert.equal(
-    matchApiRoute(mockContext("GET", path), apiRoutes.createProjectChatThread),
+    matchApiRoute(mockContext("GET", path), apiRoutes.ensureProjectChatThread),
     null,
   );
+  const ensurePath = buildApiPath(apiRoutes.ensureProjectChatThread, {
+    project_id: "project-1",
+    thread_id: "thread-1",
+  });
   assert.deepEqual(
-    matchApiRoute(mockContext("POST", path), apiRoutes.createProjectChatThread),
-    { projectId: "project-1" },
+    matchApiRoute(
+      mockContext("PUT", ensurePath),
+      apiRoutes.ensureProjectChatThread,
+    ),
+    { projectId: "project-1", threadId: "thread-1" },
   );
 });

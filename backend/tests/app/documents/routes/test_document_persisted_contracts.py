@@ -51,11 +51,11 @@ async def _uploaded_document_and_thread(client, pdf_bytes: bytes):
     )
     assert upload.status_code == 201
     document = upload.json()
-    thread_response = await client.post(
-        f"/api/v1/projects/{project['id']}/chat/threads",
+    thread_response = await client.put(
+        f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
         json={"title": "First project chat"},
     )
-    assert thread_response.status_code == 201
+    assert thread_response.status_code == 200
     return document, thread_response.json()
 
 

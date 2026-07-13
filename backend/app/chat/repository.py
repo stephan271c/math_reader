@@ -26,6 +26,7 @@ from app.chat.models import (
     ChatThread,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.exceptions import ThreadNotFoundError
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.types import CurrentPdfPageContext, PdfChatContextBaseline
 from app.chat.context.generated_types import GeneratedContextMessageDraft
@@ -47,13 +48,16 @@ from app.chat.thread_workspace_state import (
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
     ThreadWorkspaceStateResult,
+    empty_thread_workspace_state,
     preserved_current_pdf_state_for_workspace,
     thread_metadata_dict,
     workspace_state_from_input,
     workspace_state_from_metadata,
     workspace_state_to_metadata,
 )
+from app.db.upsert import dialect_upsert_insert
 from app.documents.models import Document, DocumentChatAnchor
+from app.projects.exceptions import ProjectNotFoundError
 from app.projects.models import ProjectDocument
 from app.projects.repository import ProjectsRepository
 
@@ -131,6 +135,79 @@ class ChatRepository:
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
+
+    async def create_or_get_thread(
+        self,
+        *,
+        thread_id: UUID,
+        project_id: UUID,
+        title: str,
+        open_document_ids: Sequence[UUID] | None = None,
+        active_document_id: UUID | None = None,
+        page_by_document_id: Mapping[UUID, int] | None = None,
+    ) -> ChatThreadWorkspaceRead:
+        """Create one caller-addressed thread or return its canonical replay."""
+
+        existing = await self.get_thread_basic(thread_id)
+        if existing is not None:
+            return await self._project_thread_workspace_read(existing, project_id)
+
+        project = await ProjectsRepository(self.session).get(project_id)
+        if project is None:
+            raise ProjectNotFoundError()
+
+        workspace_state = empty_thread_workspace_state()
+        metadata_json: dict[str, Any] | None = None
+        if open_document_ids is not None:
+            valid_document_ids = set(
+                await ProjectsRepository(self.session).list_project_document_ids(
+                    project_id
+                )
+            )
+            workspace_state = workspace_state_from_input(
+                open_document_ids=open_document_ids,
+                active_document_id=active_document_id,
+                page_by_document_id=page_by_document_id or {},
+                valid_document_ids=valid_document_ids,
+            )
+            metadata_json = {
+                THREAD_WORKSPACE_STATE_METADATA_KEY: workspace_state_to_metadata(
+                    workspace_state
+                )
+            }
+            current_pdf_state = await self._current_pdf_state_for_workspace_state(
+                project_id=project_id,
+                metadata=metadata_json,
+                workspace_state=workspace_state,
+            )
+            if current_pdf_state is not None:
+                metadata_json[CURRENT_PDF_STATE_METADATA_KEY] = current_pdf_state
+
+        statement = (
+            dialect_upsert_insert(self.session, ChatThread)
+            .values(
+                id=thread_id,
+                project_id=project_id,
+                title=_normalize_thread_title(title),
+                metadata_json=metadata_json,
+            )
+            .on_conflict_do_nothing(index_elements=[ChatThread.id])
+        )
+        await self.session.execute(statement)
+
+        canonical = await self.get_thread_basic(thread_id)
+        if canonical is None:
+            raise RuntimeError("Caller-addressed chat thread insert returned no row.")
+        return await self._project_thread_workspace_read(canonical, project_id)
+
+    async def _project_thread_workspace_read(
+        self,
+        thread: ChatThread,
+        project_id: UUID,
+    ) -> ChatThreadWorkspaceRead:
+        if UUID(str(thread.project_id)) != project_id:
+            raise ThreadNotFoundError()
+        return await self.thread_workspace_read(thread)
 
     async def fork_thread_at_message(
         self,

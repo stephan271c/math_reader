@@ -4,11 +4,7 @@ import {
   fulfillNoContent,
   type MockApiHandler,
 } from "../api-core";
-import {
-  THREAD_CREATED_ID,
-  threadFixture,
-  type SidebarWorkflowState,
-} from "./state";
+import { threadFixture, type SidebarWorkflowState } from "./state";
 import { apiRoutes, matchApiRoute } from "../api-routes";
 import type {
   ChatThreadWorkspaceStateRead,
@@ -48,7 +44,7 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
 
       const createThreadMatch = matchApiRoute(
         context,
-        apiRoutes.createProjectChatThread,
+        apiRoutes.ensureProjectChatThread,
       );
       if (createThreadMatch) {
         const projectId = createThreadMatch.projectId;
@@ -65,9 +61,20 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           title: string;
           workspaceState?: ChatThreadWorkspaceStateUpdate;
         };
-        state.log.threadCreateBodies.push({ body, projectId });
+        state.log.threadCreateBodies.push({
+          body,
+          projectId,
+          threadId: createThreadMatch.threadId,
+        });
+        const existing = projectThreads.find(
+          (thread) => thread.id === createThreadMatch.threadId,
+        );
+        if (existing) {
+          await fulfillJson(route, existing);
+          return true;
+        }
         const baseThread = threadFixture(
-          THREAD_CREATED_ID,
+          createThreadMatch.threadId,
           body.title,
           body.title,
           projectId,
@@ -83,7 +90,7 @@ export function threadHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           : baseThread;
         projectThreads.unshift(thread);
         state.messagesByThread[thread.id] = [];
-        await fulfillJson(route, thread, 201);
+        await fulfillJson(route, thread);
         return true;
       }
 

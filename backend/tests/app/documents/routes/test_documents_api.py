@@ -614,14 +614,14 @@ async def test_document_chat_anchor_create_list_delete_validates_scope(
     )
     document = upload.json()
     thread = (
-        await client.post(
-            f"/api/v1/projects/{first_project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{first_project['id']}/chat/threads/{uuid4()}",
             json={"title": "First project chat"},
         )
     ).json()
     other_thread = (
-        await client.post(
-            f"/api/v1/projects/{second_project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{second_project['id']}/chat/threads/{uuid4()}",
             json={"title": "Second project chat"},
         )
     ).json()
@@ -721,8 +721,8 @@ async def test_document_chat_anchor_create_rejects_malformed_pages_before_persis
     )
     document = upload.json()
     thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "First project chat"},
         )
     ).json()
@@ -759,8 +759,8 @@ async def test_document_chat_anchor_create_accepts_null_sentence_indices(
     )
     document = upload.json()
     thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "First project chat"},
         )
     ).json()
@@ -797,8 +797,8 @@ async def test_document_chat_anchor_list_serializes_legacy_empty_pages_and_rects
     )
     document = upload.json()
     thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "First project chat"},
         )
     ).json()
@@ -849,8 +849,8 @@ async def test_document_chat_anchor_delete_requires_matching_document(
     )
     second_document = second_upload.json()
     thread = (
-        await client.post(
-            f"/api/v1/projects/{project['id']}/chat/threads",
+        await client.put(
+            f"/api/v1/projects/{project['id']}/chat/threads/{uuid4()}",
             json={"title": "Document chat"},
         )
     ).json()

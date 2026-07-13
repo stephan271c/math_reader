@@ -54,7 +54,6 @@ from app.db.session import get_session_factory
 from app.observability.app_state import require_observability_service
 from app.chat.thread_workspace_state import (
     ThreadWorkspaceState,
-    empty_thread_workspace_state,
 )
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
@@ -137,14 +136,14 @@ async def list_project_chat_threads(
     return serialized_threads
 
 
-@router.post(
-    "/projects/{project_id}/chat/threads",
+@router.put(
+    "/projects/{project_id}/chat/threads/{thread_id}",
     response_model=ChatThreadRead,
-    status_code=status.HTTP_201_CREATED,
-    operation_id="createProjectChatThread",
+    operation_id="ensureProjectChatThread",
 )
-async def create_project_chat_thread(
+async def ensure_project_chat_thread(
     project_id: UUID,
+    thread_id: UUID,
     payload: ChatThreadCreate,
     request: Request,
     session: AsyncSession = Depends(get_session),
@@ -153,25 +152,33 @@ async def create_project_chat_thread(
         request
     ).acquire_project_membership_lease(project_id)
     try:
-        await _require_project(session, project_id)
         repository = ChatRepository(session)
-        thread = await repository.create_thread(
+        workspace_state = payload.workspace_state
+        thread_read = await repository.create_or_get_thread(
+            thread_id=thread_id,
             project_id=project_id,
             title=payload.title,
+            open_document_ids=(
+                workspace_state.open_document_ids
+                if workspace_state is not None
+                else None
+            ),
+            active_document_id=(
+                workspace_state.active_document_id
+                if workspace_state is not None
+                else None
+            ),
+            page_by_document_id=(
+                workspace_state.page_by_document_id
+                if workspace_state is not None
+                else None
+            ),
         )
-        workspace_state = empty_thread_workspace_state()
-        if payload.workspace_state is not None:
-            workspace_state = await repository.update_thread_workspace_state(
-                thread,
-                open_document_ids=payload.workspace_state.open_document_ids,
-                active_document_id=payload.workspace_state.active_document_id,
-                page_by_document_id=payload.workspace_state.page_by_document_id,
-            )
 
         serialized_thread = _serialize_thread(
-            thread,
-            preview=thread.title,
-            workspace_state=workspace_state,
+            thread_read.thread,
+            preview=thread_read.thread.title,
+            workspace_state=thread_read.workspace_state,
         )
         await session.commit()
         return serialized_thread

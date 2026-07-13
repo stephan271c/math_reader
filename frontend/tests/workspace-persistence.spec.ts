@@ -22,7 +22,6 @@ import {
   selectThreadViaProject,
   seedWorkspaceState,
   setupWorkspacePersistenceMocks,
-  THREAD_ALPHA_CREATED_ID,
   THREAD_ALPHA_SAVED_ID,
   type WorkspacePersistenceRequestLog,
   writeWorkspaceState,
@@ -499,12 +498,12 @@ test("new-thread submit creates an empty thread with the open PDF workspace", as
     .fill("Persist this workspace");
   await page.keyboard.press("Enter");
 
-  await expect(page).toHaveURL(
-    new RegExp(`threadId=${THREAD_ALPHA_CREATED_ID}`),
-  );
   await expect.poll(() => log.threadCreateBodies.length).toBe(1);
+  const createdThreadId = log.threadCreateBodies[0].threadId;
+  await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
   expect(log.threadCreateBodies[0]).toMatchObject({
     projectId: PROJECT_ALPHA_ID,
+    threadId: expect.any(String),
     body: {
       title: "Persist this workspace",
       workspaceState: {

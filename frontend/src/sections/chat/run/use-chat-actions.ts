@@ -6,8 +6,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useThreadMessages } from "@/hooks/use-server-state";
 import {
-  createProjectChatThreadForApi,
   editChatMessageForApi,
+  ensureProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
   listChatThreadMessagesForApi,
   regenerateChatResponseForApi,
@@ -16,22 +16,15 @@ import {
   type ChatEditSelectionMutation,
 } from "@/lib/chat-api";
 import type { AgentSettingsInput, ChatRunContext } from "@/lib/chat-scope";
-import type { ChatThread, Message } from "@/lib/chat-types";
+import type { Message } from "@/lib/chat-types";
 import { logApiError } from "@/lib/frontend-logger";
 import { queryKeys } from "@/lib/query-keys";
 import {
   invalidateProjectThreads,
   upsertProjectThread,
 } from "@/lib/thread-list-cache";
-import type {
-  NewThreadWorkspaceHandoff,
-  ThreadWorkspacePayload,
-} from "@/lib/thread-workspace-state";
-import {
-  chatMessageTail,
-  contentToString,
-} from "@/sections/chat/messages/chat-message-transforms";
-import { useWorkspaceHandoffCaptureRef } from "@/sections/chat/run/chat-surface-context";
+import type { ThreadWorkspacePayload } from "@/lib/thread-workspace-state";
+import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
 import {
   useThreadLiveState,
   type RegenerateResponseTarget,
@@ -55,6 +48,14 @@ export type SubmitSettlement = Readonly<{
   error: Error | null;
   kind: "admitted" | "ambiguous" | "definitive-rejection";
   sourceScope: ChatRouteScope;
+}>;
+
+export type ChatSubmissionIntent = Readonly<{
+  context: ChatRunContext;
+  humanMessageId: string;
+  initialWorkspaceState?: ThreadWorkspacePayload;
+  text: string;
+  threadId: string;
 }>;
 
 export type ChatActions = Readonly<{
@@ -81,10 +82,7 @@ export type ChatActions = Readonly<{
   ) => Promise<boolean>;
   regeneration: ThreadRegenerationState;
   stop: () => Promise<boolean>;
-  submit: (
-    humanMessage: Message,
-    context: ChatRunContext,
-  ) => Promise<SubmitSettlement>;
+  submit: (intent: ChatSubmissionIntent) => Promise<SubmitSettlement>;
 }>;
 
 export type UseChatActionsOptions = {
@@ -134,28 +132,12 @@ function isDefinitivePreAdmissionRejection(error: unknown): boolean {
   );
 }
 
-function requireSubmittedHuman(message: Message): string {
-  if (message.role !== "user") {
-    throw new Error("Cannot submit chat run: user message is required.");
-  }
-  const text = contentToString(message).trim();
-  if (!text || !message.id) {
+function requireSubmissionIntent(intent: ChatSubmissionIntent): string {
+  const text = intent.text.trim();
+  if (!text || !intent.humanMessageId || !intent.threadId) {
     throw new Error("Cannot submit an empty chat message.");
   }
   return text;
-}
-
-function workspaceStateForScope(
-  scope: ChatRouteScope & { threadId: null },
-  handoff: NewThreadWorkspaceHandoff | null,
-): ThreadWorkspacePayload | undefined {
-  return handoff &&
-    handoff.scope.apiUrl === scope.apiUrl &&
-    handoff.scope.projectId === scope.projectId &&
-    handoff.scope.threadId === null &&
-    handoff.payload
-    ? handoff.payload
-    : undefined;
 }
 
 export function useChatActions({
@@ -165,7 +147,6 @@ export function useChatActions({
 }: UseChatActionsOptions): ChatActions {
   const queryClient = useQueryClient();
   const navigation = useWorkspaceNavigation();
-  const captureWorkspaceHandoffRef = useWorkspaceHandoffCaptureRef();
   const routeScope: ChatRouteScope = { apiUrl, projectId, threadId };
   const routeScopeRef = useLatestRef(routeScope);
   const pendingCommandRef = useRef(false);
@@ -285,12 +266,18 @@ export function useChatActions({
   );
 
   const submit = useCallback<ChatActions["submit"]>(
-    async (humanMessage, context) => {
+    async (intent) => {
       const sourceScope = { ...routeScopeRef.current };
       let createdThreadId: string | null = null;
       let text: string;
       try {
-        text = requireSubmittedHuman(humanMessage);
+        text = requireSubmissionIntent(intent);
+        if (
+          sourceScope.threadId !== null &&
+          sourceScope.threadId !== intent.threadId
+        ) {
+          throw new Error("Chat submission intent does not match its route.");
+        }
       } catch (error) {
         return {
           createdThreadId,
@@ -316,21 +303,39 @@ export function useChatActions({
             threadId: sourceScope.threadId,
           };
         } else {
-          const noThreadScope = { ...sourceScope, threadId: null } as const;
-          let createdThread: ChatThread;
           try {
-            const workspaceState = workspaceStateForScope(
-              noThreadScope,
-              captureWorkspaceHandoffRef.current?.() ?? null,
-            );
-            createdThread = await createProjectChatThreadForApi(
+            const createdThread = await ensureProjectChatThreadForApi(
               sourceScope.apiUrl,
               sourceScope.projectId,
+              intent.threadId,
               {
                 title: text,
-                ...(workspaceState ? { workspaceState } : {}),
+                ...(intent.initialWorkspaceState
+                  ? { workspaceState: intent.initialWorkspaceState }
+                  : {}),
               },
             );
+            createdThreadId = createdThread.id;
+            queryClient.setQueryData(
+              queryKeys.chatThread(sourceScope.apiUrl, createdThread.id),
+              createdThread,
+            );
+            upsertProjectThread(queryClient, sourceScope, createdThread);
+            void queryClient.invalidateQueries({
+              exact: true,
+              queryKey: queryKeys.threadMessages(
+                sourceScope.apiUrl,
+                createdThread.id,
+              ),
+              refetchType: "all",
+            });
+            refreshProjectThreads(sourceScope);
+            if (sameScope(routeScopeRef.current, sourceScope)) {
+              void navigation.selectCreatedChatThread(
+                sourceScope.projectId,
+                createdThread.id,
+              );
+            }
           } catch (error) {
             const rejection =
               error instanceof Error ? error : new Error(String(error));
@@ -338,30 +343,15 @@ export function useChatActions({
             return {
               createdThreadId,
               error: rejection,
-              kind: "definitive-rejection",
+              kind: isDefinitivePreAdmissionRejection(rejection)
+                ? "definitive-rejection"
+                : "ambiguous",
               sourceScope,
             };
           }
-          createdThreadId = createdThread.id;
-          queryClient.setQueryData(
-            queryKeys.chatThread(sourceScope.apiUrl, createdThread.id),
-            createdThread,
-          );
-          upsertProjectThread(queryClient, sourceScope, createdThread);
-          queryClient.setQueryData(
-            queryKeys.threadMessages(sourceScope.apiUrl, createdThread.id),
-            [],
-          );
-          refreshProjectThreads(sourceScope);
-          if (sameScope(routeScopeRef.current, sourceScope)) {
-            void navigation.selectCreatedChatThread(
-              sourceScope.projectId,
-              createdThread.id,
-            );
-          }
           commandScope = {
             ...sourceScope,
-            threadId: createdThread.id,
+            threadId: intent.threadId,
           };
         }
 
@@ -370,8 +360,8 @@ export function useChatActions({
             commandScope.apiUrl,
             commandScope.threadId,
             text,
-            context,
-            humanMessage.id,
+            intent.context,
+            intent.humanMessageId,
           );
           void queryClient.invalidateQueries({
             exact: true,
@@ -401,7 +391,7 @@ export function useChatActions({
           }
           const admitted = await reconcileAmbiguousSubmit(
             commandScope,
-            humanMessage.id,
+            intent.humanMessageId,
           );
           if (admitted) {
             refreshProjectThreads(commandScope);
@@ -426,7 +416,6 @@ export function useChatActions({
     },
     [
       beginCommand,
-      captureWorkspaceHandoffRef,
       finishCommand,
       navigation,
       publishCommandError,

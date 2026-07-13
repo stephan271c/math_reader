@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { captureFetchRequest, jsonResponse, withMockFetch } from "./test-fetch";
 import {
   editChatMessageForApi,
+  ensureProjectChatThreadForApi,
   listChatThreadMessagesForApi,
   regenerateChatResponseForApi,
   startChatRunForApi,
@@ -12,6 +13,24 @@ import {
 import type { ChatRunContext } from "./chat-scope";
 
 const apiUrl = "http://api.test";
+const now = "2026-07-13T12:00:00.000Z";
+
+function threadResponse(threadId = "thread-1", projectId = "project-1") {
+  return {
+    created_at: now,
+    id: threadId,
+    preview: "Question",
+    project_id: projectId,
+    title: "Question",
+    updated_at: now,
+    workspaceState: {
+      activeDocumentId: null,
+      openDocumentIds: [],
+      pageByDocumentId: {},
+      schemaVersion: 1,
+    },
+  };
+}
 
 const context: ChatRunContext = {
   agentApiKey: "secret",
@@ -74,6 +93,90 @@ test("chat command adapters send one generated command with stable human identit
     message_id: "human-1",
     selection: context.selection,
   });
+});
+
+test("ensure thread retries malformed success with the exact caller identity", async () => {
+  const requests: Awaited<ReturnType<typeof captureFetchRequest>>[] = [];
+
+  const thread = await withMockFetch(
+    async (input, init) => {
+      requests.push(await captureFetchRequest(input, init));
+      return requests.length === 1
+        ? jsonResponse({})
+        : jsonResponse(threadResponse());
+    },
+    () =>
+      ensureProjectChatThreadForApi(
+        apiUrl,
+        "project-1",
+        "thread-1",
+        "Question",
+      ),
+  );
+
+  assert.equal(thread.id, "thread-1");
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.method, "PUT");
+    assert.equal(
+      request.url,
+      `${apiUrl}/api/v1/projects/project-1/chat/threads/thread-1`,
+    );
+    assert.deepEqual(request.jsonBody, { title: "Question" });
+  }
+});
+
+test("ensure thread rejects repeated mismatched success identities", async () => {
+  let calls = 0;
+
+  await assert.rejects(
+    withMockFetch(
+      async () => {
+        calls += 1;
+        return jsonResponse(threadResponse("wrong-thread"));
+      },
+      () =>
+        ensureProjectChatThreadForApi(
+          apiUrl,
+          "project-1",
+          "thread-1",
+          "Question",
+        ),
+    ),
+    /mismatched identity/,
+  );
+  assert.equal(calls, 2);
+});
+
+test("ensure thread does not retry a definitive request rejection", async () => {
+  let calls = 0;
+
+  await assert.rejects(
+    withMockFetch(
+      async () => {
+        calls += 1;
+        return jsonResponse(
+          {
+            error: {
+              code: "chat_workspace_state_invalid",
+              message: "Invalid workspace.",
+              request_id: "request-1",
+            },
+          },
+          { status: 422 },
+        );
+      },
+      () =>
+        ensureProjectChatThreadForApi(
+          apiUrl,
+          "project-1",
+          "thread-1",
+          "Question",
+        ),
+    ),
+    /Invalid workspace/,
+  );
+  assert.equal(calls, 1);
 });
 
 test("edit selection mutation distinguishes preserve, replace, and clear", async () => {
@@ -184,7 +287,6 @@ test("stop uses the generated current-run command", async () => {
 });
 
 test("canonical message reads convert only persisted backend messages", async () => {
-  const now = "2026-07-13T12:00:00.000Z";
   const messages = await withMockFetch(
     async () =>
       jsonResponse([

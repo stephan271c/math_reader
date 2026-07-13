@@ -34,7 +34,6 @@ export const DOC_ALPHA_SECOND_ID = "22222222-2222-4222-8222-222222222222";
 export const DOC_BETA_ONLY_ID = "22222222-2222-4222-8222-222222222223";
 export const DOC_MISSING_ID = "22222222-2222-4222-8222-222222222299";
 export const LOCAL_ONLY_DOCUMENT_ID = "local-temp-id";
-export const THREAD_ALPHA_CREATED_ID = "33333333-3333-4333-8333-333333333333";
 export const THREAD_ALPHA_EMPTY_ID = "33333333-3333-4333-8333-333333333332";
 export const THREAD_ALPHA_SAVED_ID = "33333333-3333-4333-8333-333333333331";
 export const THREAD_ALPHA_STALE_ID = "33333333-3333-4333-8333-333333333334";
@@ -45,6 +44,7 @@ export type WorkspacePersistenceRequestLog = {
   threadCreateBodies: Array<{
     body: unknown;
     projectId: string;
+    threadId: string;
   }>;
   threadListRequests: Array<{
     limit: number;
@@ -334,7 +334,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       const { request, route } = context;
       const createThreadMatch = matchApiRoute(
         context,
-        apiRoutes.createProjectChatThread,
+        apiRoutes.ensureProjectChatThread,
       );
       if (!createThreadMatch) {
         return false;
@@ -355,10 +355,18 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       state.log.threadCreateBodies.push({
         body,
         projectId: createThreadMatch.projectId,
+        threadId: createThreadMatch.threadId,
       });
+      const existing = projectThreads.find(
+        (thread) => thread.id === createThreadMatch.threadId,
+      );
+      if (existing) {
+        await fulfillJson(route, existing);
+        return true;
+      }
       const title = body.title ?? "New chat";
       const baseThread = threadFixture(
-        THREAD_ALPHA_CREATED_ID,
+        createThreadMatch.threadId,
         title,
         title,
         createThreadMatch.projectId,
@@ -375,7 +383,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         : baseThread;
       projectThreads.unshift(thread);
       state.messagesByThread[thread.id] = [];
-      await fulfillJson(route, thread, 201);
+      await fulfillJson(route, thread);
       return true;
     },
     async (context) => {

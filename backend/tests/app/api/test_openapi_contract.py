@@ -136,9 +136,9 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ): "getDocumentStatementDetail",
         ("get", "/api/v1/projects/{project_id}/chat/threads"): "listProjectChatThreads",
         (
-            "post",
-            "/api/v1/projects/{project_id}/chat/threads",
-        ): "createProjectChatThread",
+            "put",
+            "/api/v1/projects/{project_id}/chat/threads/{thread_id}",
+        ): "ensureProjectChatThread",
         (
             "delete",
             "/api/v1/projects/{project_id}/chat/threads/{thread_id}",

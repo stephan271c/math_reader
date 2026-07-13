@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -99,11 +99,12 @@ async def _create_chat_thread(
     *,
     title: str = "Test chat",
 ) -> dict[str, Any]:
-    response = await client.post(
-        f"/api/v1/projects/{project_id}/chat/threads",
+    thread_id = uuid4()
+    response = await client.put(
+        f"/api/v1/projects/{project_id}/chat/threads/{thread_id}",
         json={"title": title},
     )
-    assert response.status_code == 201
+    assert response.status_code == 200
     return response.json()
 
 
