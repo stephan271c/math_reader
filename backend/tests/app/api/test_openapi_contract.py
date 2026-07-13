@@ -252,7 +252,7 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
     expected = {
         "ChatRunRequest": (
             runtime_fields | mutable_context_fields | {"message", "message_id"},
-            {"message"},
+            {"message", "message_id"},
         ),
         "ChatRegenerateRequest": (
             runtime_fields | {"expected_assistant_message_id"},

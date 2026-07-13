@@ -218,6 +218,11 @@ export function useThreadLiveState({
                 connectionKey: key,
                 live: projectStatus(event),
               });
+              void queryClient.invalidateQueries({
+                exact: true,
+                queryKey: queryKeys.threadMessages(apiUrl, threadId),
+                refetchType: "all",
+              });
               continue;
             }
             if (event.type === "thread.run.started") {

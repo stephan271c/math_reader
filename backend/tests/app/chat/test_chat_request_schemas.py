@@ -83,7 +83,10 @@ def test_direct_chat_request_models_accept_only_their_documented_fields(
 @pytest.mark.parametrize(
     ("model_cls", "valid_payload"),
     [
-        (ChatRunRequest, {"message": "new question"}),
+        (
+            ChatRunRequest,
+            {"message": "new question", "message_id": str(uuid4())},
+        ),
         (ChatRegenerateRequest, {}),
         (ChatEditRequest, {"message": "edited question"}),
     ],
@@ -144,6 +147,20 @@ def test_chat_run_request_accepts_client_generated_message_id() -> None:
     request = ChatRunRequest(message="new question", message_id=message_id)
 
     assert request.message_id == message_id
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": "new question"},
+        {"message": "new question", "message_id": "not-a-uuid"},
+    ],
+)
+def test_chat_run_request_requires_valid_client_generated_message_id(
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        ChatRunRequest.model_validate(payload)
 
 
 def test_chat_thread_create_rejects_initial_message() -> None:

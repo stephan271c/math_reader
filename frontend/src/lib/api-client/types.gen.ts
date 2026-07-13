@@ -412,7 +412,7 @@ export type ChatRunRequest = {
     /**
      * Message Id
      */
-    message_id?: string | null;
+    message_id: string;
     selection?: ActiveSelectionRequest | null;
 };
 

@@ -222,22 +222,47 @@ def _install_completed_checkpoint_history(app) -> None:
     app.state.pdf_chat_checkpoint_history = _CompletedCheckpointHistory()
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": "Missing identity"},
+        {"message": "Invalid identity", "message_id": "not-a-uuid"},
+    ],
+)
+async def test_start_command_requires_valid_human_message_identity(
+    client,
+    payload: dict[str, str],
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Submit identity"})
+    ).json()
+    thread = await _create_chat_thread(client, project["id"])
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/runs",
+        json=payload,
+    )
+
+    assert response.status_code == 422
+
+
 async def test_start_command_returns_accepted_and_persists_in_background(
     client, app
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     project = (await client.post("/api/v1/projects", json={"name": "Commands"})).json()
     thread = await _create_chat_thread(client, project["id"])
+    human_message_id = uuid4()
 
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Detached"},
+        json={"message": "Detached", "message_id": str(human_message_id)},
     )
 
     assert response.status_code == 202
     assert response.json() == {
         "threadId": thread["id"],
-        "humanMessageId": response.json()["humanMessageId"],
+        "humanMessageId": str(human_message_id),
     }
     for _ in range(100):
         messages = (
@@ -273,7 +298,7 @@ async def test_committed_human_id_replay_returns_canonical_without_model_call(
 
     later = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Later mutable state"},
+        json={"message": "Later mutable state", "message_id": str(uuid4())},
     )
     assert later.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -344,6 +369,7 @@ async def test_workspace_mutation_after_admission_cannot_change_agent_snapshot(
         f"/api/v1/chat/threads/{thread['id']}/runs",
         json={
             "message": "Use the admitted document",
+            "message_id": str(uuid4()),
             "currentPdfName": "before.pdf",
             "currentPdfDocumentId": before_document_id,
         },
@@ -388,7 +414,7 @@ async def test_pre_admission_context_failure_rolls_back_without_run_failure(
     with pytest.raises(RuntimeError, match="context preparation failed"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": "Must roll back"},
+            json={"message": "Must roll back", "message_id": str(uuid4())},
         )
 
     assert await _messages(client, thread["id"]) == []
@@ -449,7 +475,7 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
     assert (
         await client.post(
             f"/api/v1/chat/threads/{empty_thread['id']}/runs",
-            json={"message": "Empty"},
+            json={"message": "Empty", "message_id": str(uuid4())},
         )
     ).status_code == 202
     await _wait_for_run(app, empty_thread["id"])
@@ -472,6 +498,7 @@ async def test_retained_run_persists_empty_citation_reasoning_and_tool_effects(
             f"/api/v1/chat/threads/{rich_thread['id']}/runs",
             json={
                 "message": "Rich",
+                "message_id": str(uuid4()),
                 "currentPdfDocumentId": "doc-active",
             },
         )
@@ -510,7 +537,7 @@ async def test_failed_command_regenerates_human_without_duplication(
 
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Try once"},
+        json={"message": "Try once", "message_id": str(uuid4())},
     )
     assert admitted.status_code == 202
     await _wait_for_run(app, thread["id"])
@@ -554,7 +581,7 @@ async def test_regeneration_after_initial_persistence_failure_uses_clean_root(
     monkeypatch.setattr(ChatRepository, "create_message", fail_one_assistant)
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Try once"},
+        json={"message": "Try once", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     failed = await _messages(client, thread["id"])
@@ -585,7 +612,7 @@ async def test_regenerate_unanswered_later_turn_uses_preceding_checkpoint(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "First"},
+        json={"message": "First", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
 
@@ -594,7 +621,7 @@ async def test_regenerate_unanswered_later_turn_uses_preceding_checkpoint(
     app.state.pdf_chat_agent = _FailingAgent()
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Second"},
+        json={"message": "Second", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     failed = await _messages(client, thread["id"])
@@ -626,7 +653,7 @@ async def test_failed_edit_and_regeneration_preserve_canonical_tail(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original"},
+        json={"message": "Original", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -659,7 +686,7 @@ async def test_failed_regeneration_checkpoint_is_not_base_for_next_submit(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original"},
+        json={"message": "Original", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -684,7 +711,7 @@ async def test_failed_regeneration_checkpoint_is_not_base_for_next_submit(
 
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Next"},
+        json={"message": "Next", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     messages = await _messages(client, thread["id"])
@@ -714,7 +741,7 @@ async def test_cancelled_regeneration_keeps_canonical_predecessor(client, app) -
     for prompt in ("First", "Second"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": prompt},
+            json={"message": prompt, "message_id": str(uuid4())},
         )
         await _wait_for_run(app, thread["id"])
     canonical = await _messages(client, thread["id"])
@@ -756,7 +783,7 @@ async def test_repeated_regeneration_uses_current_committed_replacement_branch(
     for prompt in ("First", "Second"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": prompt},
+            json={"message": prompt, "message_id": str(uuid4())},
         )
         await _wait_for_run(app, thread["id"])
 
@@ -786,7 +813,7 @@ async def test_edit_rewinds_to_exact_canonical_predecessor(client, app) -> None:
     for prompt in ("First", "Second"):
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": prompt},
+            json={"message": prompt, "message_id": str(uuid4())},
         )
         await _wait_for_run(app, thread["id"])
     before = await _messages(client, thread["id"])
@@ -814,7 +841,7 @@ async def test_first_turn_replacement_uses_clean_root(client, app, operation) ->
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original"},
+        json={"message": "Original", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -849,7 +876,7 @@ async def test_successful_edit_and_regeneration_replace_atomically(client, app) 
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original"},
+        json={"message": "Original", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     messages = await _messages(client, thread["id"])
@@ -888,7 +915,7 @@ async def test_edit_persistence_failure_rolls_back_replacement_and_assistant(
     thread = await _create_chat_thread(client, project["id"])
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Original"},
+        json={"message": "Original", "message_id": str(uuid4())},
     )
     await _wait_for_run(app, thread["id"])
     original = await _messages(client, thread["id"])
@@ -921,13 +948,13 @@ async def test_same_thread_conflicts_while_different_thread_runs(client, app) ->
 
     first = await client.post(
         f"/api/v1/chat/threads/{blocked_thread['id']}/runs",
-        json={"message": "Blocked"},
+        json={"message": "Blocked", "message_id": str(uuid4())},
     )
     assert first.status_code == 202
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
     conflict = await client.post(
         f"/api/v1/chat/threads/{blocked_thread['id']}/runs",
-        json={"message": "Duplicate"},
+        json={"message": "Duplicate", "message_id": str(uuid4())},
     )
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "chat_turn_conflict"
@@ -935,7 +962,7 @@ async def test_same_thread_conflicts_while_different_thread_runs(client, app) ->
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     independent = await client.post(
         f"/api/v1/chat/threads/{other_thread['id']}/runs",
-        json={"message": "Independent"},
+        json={"message": "Independent", "message_id": str(uuid4())},
     )
     assert independent.status_code == 202
     await _wait_for_run(app, other_thread["id"])
@@ -958,7 +985,7 @@ async def test_command_response_and_subscribers_can_end_before_persistence(
 
     accepted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Persist later"},
+        json={"message": "Persist later", "message_id": str(uuid4())},
     )
     assert accepted.status_code == 202
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
@@ -985,7 +1012,7 @@ async def test_stop_cancels_exact_active_run_and_idle_stop_is_harmless(
     app.state.pdf_chat_agent = blocking
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Cancel me"},
+        json={"message": "Cancel me", "message_id": str(uuid4())},
     )
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
 
@@ -1016,7 +1043,7 @@ async def test_thread_deletion_rejects_active_run_then_stop_and_idle_allow_retry
     app.state.pdf_chat_agent = blocking
     await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Finish before delete"},
+        json={"message": "Finish before delete", "message_id": str(uuid4())},
     )
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
 
@@ -1042,7 +1069,7 @@ async def test_thread_deletion_rejects_active_run_then_stop_and_idle_allow_retry
     assert (
         await client.post(
             f"/api/v1/chat/threads/{thread['id']}/runs",
-            json={"message": "Do not recreate"},
+            json={"message": "Do not recreate", "message_id": str(uuid4())},
         )
     ).status_code == 404
 
@@ -1120,7 +1147,11 @@ async def test_command_request_validation_remains_strict(client, app) -> None:
     thread = await _create_chat_thread(client, project["id"])
     response = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "No extras", "thread_id": thread["id"]},
+        json={
+            "message": "No extras",
+            "message_id": str(uuid4()),
+            "thread_id": thread["id"],
+        },
     )
     assert response.status_code == 422
 
@@ -1135,7 +1166,7 @@ async def test_edit_and_regeneration_reject_wrong_state_and_non_latest_targets(
         assert (
             await client.post(
                 f"/api/v1/chat/threads/{thread['id']}/runs",
-                json={"message": prompt},
+                json={"message": prompt, "message_id": str(uuid4())},
             )
         ).status_code == 202
         await _wait_for_run(app, thread["id"])
@@ -1180,7 +1211,7 @@ async def test_events_endpoint_emits_real_retained_run_lifecycle(client, app) ->
     first = _sse_record(await anext(event_body))
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Watch me"},
+        json={"message": "Watch me", "message_id": str(uuid4())},
     )
     assert admitted.status_code == 202
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
@@ -1215,7 +1246,7 @@ async def test_events_reconnect_after_failure_observes_regeneration(
     app.state.pdf_chat_agent = _FailingAgent()
     admitted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Fail then regenerate"},
+        json={"message": "Fail then regenerate", "message_id": str(uuid4())},
     )
     assert admitted.status_code == 202
     await _wait_for_run(app, thread["id"])

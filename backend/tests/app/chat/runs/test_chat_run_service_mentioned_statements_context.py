@@ -11,7 +11,10 @@ from app.chat.schemas import ChatRunRequest
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_run_request,
+    checkpoint_history_dependency,
+)
 
 
 async def test_prepare_new_run_injects_mentioned_statement_context(
@@ -113,7 +116,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Start on the first document.",
                 currentPdfName="OCR document",
                 currentPdfDocumentId=str(first_document_id),
@@ -150,7 +153,7 @@ async def test_prepare_new_run_injects_mentions_for_document_added_after_baselin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Can you locate Lemma 4.5?",
                 currentPdfName="Post-baseline document",
                 currentPdfDocumentId=str(second_document_id),

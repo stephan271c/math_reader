@@ -281,7 +281,17 @@ test("204 Stop ends request pending while backend running status remains authori
       );
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
-      return jsonResponse([]);
+      return jsonResponse([
+        {
+          content: "Question",
+          created_at: now,
+          id: "human-1",
+          metadata_json: null,
+          role: "human",
+          thread_id: threadId,
+          updated_at: now,
+        },
+      ]);
     }
     return new Response("Unexpected request", { status: 500 });
   };
@@ -441,34 +451,45 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
   const originalFetch = globalThis.fetch;
   let startCalls = 0;
   let messageReads = 0;
+  const submittedMessageIds: string[] = [];
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.endsWith("/events")) return live.response;
     if (request.method === "POST" && url.pathname.endsWith("/runs")) {
       startCalls += 1;
+      const body = (await request.clone().json()) as { message_id: string };
+      submittedMessageIds.push(body.message_id);
       throw new TypeError("connection lost");
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       messageReads += 1;
-      return jsonResponse([
-        {
-          content: "Question",
-          created_at: now,
-          id: "human-stable",
-          metadata_json: null,
-          role: "human",
-          thread_id: threadId,
-          updated_at: now,
-        },
-      ]);
+      return jsonResponse(
+        startCalls === 0
+          ? []
+          : [
+              {
+                content: "Question",
+                created_at: now,
+                id: "human-stable",
+                metadata_json: null,
+                role: "human",
+                thread_id: threadId,
+                updated_at: now,
+              },
+            ],
+      );
     }
     return new Response("Unexpected request", { status: 500 });
   };
   const harness = createHarness([]);
 
   try {
-    await waitFor(() => assert.equal(harness.actions.isBusy, false));
+    await waitFor(() => {
+      assert.equal(harness.actions.isBusy, false);
+      assert.equal(messageReads, 1);
+    });
+    messageReads = 0;
     let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
       outcome = await harness.actions.submit({
@@ -482,6 +503,7 @@ test("ambiguous submit reconciles once by exact human id and never resubmits", a
     assert.equal(outcome.error, null);
     assert.equal(startCalls, 1);
     assert.equal(messageReads, 1);
+    assert.deepEqual(submittedMessageIds, ["human-stable"]);
     assert.deepEqual(
       harness.queryClient
         .getQueryData<Message[]>(queryKeys.threadMessages(apiUrl, threadId))
@@ -514,19 +536,23 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
     }
     if (request.method === "GET" && url.pathname.endsWith("/messages")) {
       messageReads += 1;
-      return jsonResponse([
-        {
-          content: "Question",
-          created_at: now,
-          id: "human-stable",
-          metadata_json: {
-            selection: contextWithSelection("document-1").selection,
-          },
-          role: "human",
-          thread_id: threadId,
-          updated_at: now,
-        },
-      ]);
+      return jsonResponse(
+        startCalls === 0
+          ? []
+          : [
+              {
+                content: "Question",
+                created_at: now,
+                id: "human-stable",
+                metadata_json: {
+                  selection: contextWithSelection("document-1").selection,
+                },
+                role: "human",
+                thread_id: threadId,
+                updated_at: now,
+              },
+            ],
+      );
     }
     return new Response("Unexpected request", { status: 500 });
   };
@@ -535,7 +561,11 @@ test("500 submit with the exact canonical human reconciles once and refreshes se
   t.mock.method(console, "error", () => undefined);
 
   try {
-    await waitFor(() => assert.equal(harness.actions.isBusy, false));
+    await waitFor(() => {
+      assert.equal(harness.actions.isBusy, false);
+      assert.equal(messageReads, 1);
+    });
+    messageReads = 0;
     let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
       outcome = await harness.actions.submit({
@@ -849,7 +879,11 @@ test("definitive pre-admission rejection is classified without reconciliation", 
   t.mock.method(console, "error", () => undefined);
 
   try {
-    await waitFor(() => assert.equal(harness.actions.isBusy, false));
+    await waitFor(() => {
+      assert.equal(harness.actions.isBusy, false);
+      assert.equal(messageReads, 1);
+    });
+    messageReads = 0;
     let outcome!: Awaited<ReturnType<ChatActions["submit"]>>;
     await act(async () => {
       outcome = await harness.actions.submit({

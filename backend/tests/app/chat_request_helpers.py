@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from uuid import UUID
+from typing import Any
+from uuid import UUID, uuid4
 
 from app.chat.agent.checkpoint_history import CanonicalCheckpointRef
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
+from app.chat.schemas import ChatRunRequest
 
 
 class NoopChatCheckpointHistory:
@@ -38,3 +40,17 @@ def checkpoint_history_dependency(
     if checkpoint_history is not None:
         return checkpoint_history
     return NoopChatCheckpointHistory()
+
+
+def chat_run_request(
+    *,
+    message: str,
+    **kwargs: Any,
+) -> ChatRunRequest:
+    """Build a submit payload with a caller-owned identity for service tests."""
+
+    return ChatRunRequest(
+        message=message,
+        message_id=uuid4(),
+        **kwargs,
+    )

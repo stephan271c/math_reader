@@ -75,7 +75,7 @@ async def _run(client, thread_id: str, message: str) -> None:
     for _ in range(100):
         response = await client.post(
             f"/api/v1/chat/threads/{thread_id}/runs",
-            json={"message": message},
+            json={"message": message, "message_id": str(uuid4())},
         )
         if response.status_code != 409:
             break
@@ -322,7 +322,7 @@ async def test_fork_failed_next_turn_can_regenerate_unanswered_human(
     app.state.pdf_chat_agent = failing
     failed_admission = await client.post(
         f"/api/v1/chat/threads/{forked['id']}/runs",
-        json={"message": "Retry me"},
+        json={"message": "Retry me", "message_id": str(uuid4())},
     )
     assert failed_admission.status_code == 202
     await _wait_for_run(app, forked["id"])
@@ -422,7 +422,7 @@ async def test_fork_rejects_live_failed_and_unknown_assistant_ids(client, app) -
     app.state.pdf_chat_agent = blocking
     admitted = await client.post(
         f"/api/v1/chat/threads/{live_thread['id']}/runs",
-        json={"message": "Still running"},
+        json={"message": "Still running", "message_id": str(uuid4())},
     )
     assert admitted.status_code == 202
     await asyncio.wait_for(blocking.started.wait(), timeout=1)
@@ -444,7 +444,7 @@ async def test_fork_rejects_live_failed_and_unknown_assistant_ids(client, app) -
     app.state.pdf_chat_agent = failing
     failed_admission = await client.post(
         f"/api/v1/chat/threads/{failed_thread['id']}/runs",
-        json={"message": "Fails"},
+        json={"message": "Fails", "message_id": str(uuid4())},
     )
     assert failed_admission.status_code == 202
     await _wait_for_run(app, failed_thread["id"])
@@ -497,7 +497,7 @@ async def test_fork_rejects_active_source_then_stop_and_idle_allow_retry(
     app.state.pdf_chat_agent = blocking
     admitted = await client.post(
         f"/api/v1/chat/threads/{source['id']}/runs",
-        json={"message": "Active follow-up"},
+        json={"message": "Active follow-up", "message_id": str(uuid4())},
     )
     assert admitted.status_code == 202
     await blocking.started.wait()

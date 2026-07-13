@@ -13,9 +13,11 @@ from app.chat.runs.current_pdf import (
     ChatCurrentPdfStateInvalidError,
 )
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_run_request,
+    checkpoint_history_dependency,
+)
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 
 
@@ -42,7 +44,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="First",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -64,7 +66,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Still here",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -86,7 +88,7 @@ async def test_prepare_new_run_adds_sparse_reading_position_on_page_change(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Now explain this",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -133,7 +135,7 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="First",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -155,7 +157,7 @@ async def test_prepare_new_run_reuses_persisted_current_pdf_state_when_omitted(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(message="Still on the same PDF"),
+            payload=chat_run_request(message="Still on the same PDF"),
         )
         await session.commit()
 
@@ -210,7 +212,7 @@ async def test_prepare_new_run_preserves_unrelated_metadata_when_persisting_curr
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Open this PDF",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -259,7 +261,7 @@ async def test_prepare_new_run_rejects_malformed_persisted_current_pdf_state_wit
                 checkpoint_history_dependency(),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=ChatRunRequest(message="Still here"),
+                payload=chat_run_request(message="Still here"),
             )
 
     async with session_factory() as session:
@@ -285,7 +287,7 @@ async def test_prepare_new_run_document_only_delta_updates_state_and_context(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="First",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -302,7 +304,7 @@ async def test_prepare_new_run_document_only_delta_updates_state_and_context(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Now this document",
                 currentPdfName="Second.pdf",
                 currentPdfDocumentId=str(second_document_id),
@@ -353,7 +355,7 @@ async def test_prepare_new_run_rejects_explicit_current_pdf_document_page_mismat
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="First",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -384,7 +386,7 @@ async def test_prepare_new_run_rejects_explicit_current_pdf_document_page_mismat
                 ),
             ).prepare_new_run_for_streaming(
                 thread_id=thread_id,
-                payload=ChatRunRequest(
+                payload=chat_run_request(
                     message="Contradictory context",
                     currentPdfName="Second.pdf",
                     currentPdfDocumentId=str(document_id),
@@ -416,7 +418,7 @@ async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="First",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -438,7 +440,7 @@ async def test_prepare_new_run_explicit_null_clears_current_pdf_state(
             checkpoint_history_dependency(checkpoint_history=_FakeCheckpointHistory()),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="No PDF",
                 currentPdfName=None,
                 currentPdfDocumentId=None,

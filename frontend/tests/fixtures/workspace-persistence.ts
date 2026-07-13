@@ -3,6 +3,7 @@ import { expect, type Page, type Route } from "@playwright/test";
 import type { DocumentRead, ProjectRead } from "../../src/lib/backend-api";
 import type {
   ChatMessageRead,
+  ChatRunRequest,
   ChatThreadRead,
   ChatThreadWorkspaceStateRead,
   ChatThreadWorkspaceStateUpdate,
@@ -511,18 +512,15 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         return true;
       }
-      const body = request.postDataJSON() as {
-        message?: string;
-        message_id?: string;
-      };
+      const body = request.postDataJSON() as ChatRunRequest;
       state.log.startBodies.push(body);
-      const submittedMessage = body.message ?? "";
+      const submittedMessage = body.message;
       const responseText = `Persisted answer for ${submittedMessage}`;
       state.messagesByThread[startMatch.threadId] = [
         {
           content: submittedMessage,
           created_at: now,
-          id: body.message_id ?? "workspace-human-message",
+          id: body.message_id,
           metadata_json: null,
           role: "human",
           thread_id: startMatch.threadId,
@@ -541,7 +539,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       await fulfillJson(
         route,
         {
-          humanMessageId: body.message_id ?? "workspace-human-message",
+          humanMessageId: body.message_id,
           threadId: startMatch.threadId,
         },
         202,

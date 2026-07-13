@@ -11,7 +11,7 @@ from app.chat.enums import ChatMessageRole
 from app.chat.context.page_context import resolve_current_page_context
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import ChatRunService
-from app.chat.schemas import ChatRunRequest, CurrentPdfPageInput
+from app.chat.schemas import CurrentPdfPageInput
 from app.documents.alignment.service import AlignmentIndexService
 from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
@@ -23,7 +23,10 @@ from doc_processing.selection.alignment import (
     ALIGNMENT_VERSION,
 )
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_run_request,
+    checkpoint_history_dependency,
+)
 from tests.app.chat_run_service_helpers import (
     _page_alignment_json,
 )
@@ -41,7 +44,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Explain this page",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -102,7 +105,7 @@ async def test_prepare_new_run_reuses_project_documents_for_page_and_baseline(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Explain this page",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -227,7 +230,7 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Explain this page",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -343,7 +346,7 @@ async def test_prepare_new_run_uses_alignment_page_summary_without_alignment_bui
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Explain this page",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),
@@ -425,7 +428,7 @@ async def test_prepare_new_run_ignores_stale_alignment_page_summary(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Explain this page",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),

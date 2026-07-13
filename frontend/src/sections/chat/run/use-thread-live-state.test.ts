@@ -172,6 +172,162 @@ test("observed-start chunks render ephemerally and canonical change clears them"
   }
 });
 
+for (const reconnectActivity of ["idle", "running"] as const) {
+  test(`reconnecting with ${reconnectActivity} status refreshes missed canonical messages`, async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const messagesKey = queryKeys.threadMessages("http://api.test", "thread-1");
+    const staleCanonical: Message[] = [
+      { id: "human-1", role: "user", metadata: {}, parts: [] },
+    ];
+    const recoveredCanonical: Message[] = [
+      ...staleCanonical,
+      {
+        id: "assistant-canonical",
+        role: "assistant",
+        metadata: {},
+        parts: [{ type: "text", text: "complete" }],
+      },
+    ];
+    let canonical = staleCanonical;
+    let canonicalReads = 0;
+    queryClient.setQueryDefaults(messagesKey, {
+      queryFn: async () => {
+        canonicalReads += 1;
+        return canonical;
+      },
+    });
+    queryClient.setQueryData(messagesKey, staleCanonical);
+
+    const streams = [controlledSse(), controlledSse()];
+    let connectionCount = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      const stream = streams[connectionCount];
+      assert.ok(stream, "unexpected extra event connection");
+      connectionCount += 1;
+      return stream.response;
+    };
+    const originalSetTimeout = window.setTimeout;
+    const reconnectControl: { release: (() => void) | null } = {
+      release: null,
+    };
+    window.setTimeout = ((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (timeout === 500 && typeof handler === "function") {
+        reconnectControl.release = () => handler(...args);
+        return 991;
+      }
+      return originalSetTimeout(handler, timeout, ...args);
+    }) as typeof window.setTimeout;
+    const projections: ThreadLiveProjection[] = [];
+
+    try {
+      const view = renderLiveState(queryClient, (projection) => {
+        projections.push(projection);
+      });
+      act(() => {
+        streams[0].emit({
+          type: "thread.run.status",
+          threadId: "thread-1",
+          activity: "idle",
+          activeRunId: null,
+          regeneration: { availability: "ineligible" },
+        });
+        streams[0].emit({
+          type: "thread.run.started",
+          threadId: "thread-1",
+          runId: "run-disconnected",
+          assistantId: "assistant-live",
+        });
+        streams[0].emit({
+          type: "thread.run.chunk",
+          threadId: "thread-1",
+          runId: "run-disconnected",
+          chunk: { type: "text-start", id: "text-live" },
+        });
+        streams[0].emit({
+          type: "thread.run.chunk",
+          threadId: "thread-1",
+          runId: "run-disconnected",
+          chunk: { type: "text-delta", id: "text-live", delta: "partial" },
+        });
+      });
+      await waitFor(() => {
+        assert.equal(canonicalReads, 1);
+        const part = projections.at(-1)?.live?.assistant?.parts[0];
+        assert.equal(part?.type === "text" ? part.text : null, "partial");
+      });
+      assert.deepEqual(queryClient.getQueryData(messagesKey), staleCanonical);
+
+      act(() => streams[0].close());
+      await waitFor(() => {
+        assert.equal(
+          projections.at(-1)?.connectionError?.message,
+          "Chat live updates disconnected.",
+        );
+        assert.ok(reconnectControl.release);
+      });
+      canonical = recoveredCanonical;
+      assert.deepEqual(queryClient.getQueryData(messagesKey), staleCanonical);
+
+      const reconnect = reconnectControl.release;
+      assert.ok(reconnect);
+      act(() => reconnect());
+      await waitFor(() => assert.equal(connectionCount, 2));
+      assert.deepEqual(queryClient.getQueryData(messagesKey), staleCanonical);
+
+      act(() => {
+        streams[1].emit({
+          type: "thread.run.status",
+          threadId: "thread-1",
+          activity: reconnectActivity,
+          activeRunId:
+            reconnectActivity === "running" ? "run-reconnected" : null,
+          regeneration: {
+            availability:
+              reconnectActivity === "running" ? "unavailable" : "eligible",
+            ...(reconnectActivity === "idle"
+              ? {
+                  target: {
+                    humanMessageId: "human-1",
+                    expectedAssistantMessageId: "assistant-canonical",
+                  },
+                }
+              : {}),
+          },
+        });
+      });
+      await waitFor(() => {
+        assert.equal(canonicalReads, 2);
+        assert.deepEqual(
+          queryClient.getQueryData(messagesKey),
+          recoveredCanonical,
+        );
+        assert.equal(projections.at(-1)?.live?.activity, reconnectActivity);
+        assert.equal(projections.at(-1)?.live?.assistant, null);
+      });
+      assert.equal(
+        recoveredCanonical.some((message) =>
+          message.parts.some(
+            (part) => part.type === "text" && part.text === "partial",
+          ),
+        ),
+        false,
+      );
+      view.unmount();
+    } finally {
+      window.setTimeout = originalSetTimeout;
+      globalThis.fetch = originalFetch;
+      queryClient.clear();
+    }
+  });
+}
+
 for (const terminal of ["failed", "cancelled"] as const) {
   test(`${terminal} observed run discards ephemeral output`, async () => {
     const queryClient = new QueryClient();

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
@@ -129,7 +129,10 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
 
     admission = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Track detached usage"},
+        json={
+            "message": "Track detached usage",
+            "message_id": str(uuid4()),
+        },
         headers={"X-Request-ID": "req_chat_usage"},
     )
 

@@ -369,7 +369,7 @@ async def test_project_delete_rejects_any_active_child_then_stop_allows_retry(
     app.state.pdf_chat_agent = blocking
     accepted = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/runs",
-        json={"message": "Remain active"},
+        json={"message": "Remain active", "message_id": str(uuid4())},
     )
     assert accepted.status_code == 202
     await blocking.started.wait()

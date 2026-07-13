@@ -34,7 +34,10 @@ from app.chat.schemas import ChatRunRequest
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from tests.app.factories import AppTestFactory
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_run_request,
+    checkpoint_history_dependency,
+)
 from tests.app.chat_run_service_helpers import (
     _FakeCheckpointHistory,
     _fail_list_messages,
@@ -95,7 +98,7 @@ async def test_runtime_api_key_is_process_local_not_conversation_data(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(message="Question", agentApiKey=secret),
+            payload=chat_run_request(message="Question", agentApiKey=secret),
         )
         await session.commit()
 
@@ -199,7 +202,7 @@ def test_chat_run_request_rejects_invalid_active_selection(
     selection = _valid_chat_selection() | selection_patch
 
     with pytest.raises(ValidationError):
-        ChatRunRequest(message="question", selection=selection)
+        chat_run_request(message="question", selection=selection)
 
 
 @pytest.mark.parametrize(
@@ -307,7 +310,7 @@ def test_chat_run_request_rejects_invalid_selection_expansion(
     }
 
     with pytest.raises(ValidationError):
-        ChatRunRequest(message="question", selection=selection)
+        chat_run_request(message="question", selection=selection)
 
 
 def test_chat_run_request_preserves_resolved_selection_fields() -> None:
@@ -323,7 +326,7 @@ def test_chat_run_request_preserves_resolved_selection_fields() -> None:
         },
     }
 
-    request = ChatRunRequest(message="question", selection=selection)
+    request = chat_run_request(message="question", selection=selection)
 
     assert request.selection is not None
     assert request.selection.to_selection_input()["source_offsets"] == {
@@ -441,7 +444,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(message="follow-up"),
+            payload=chat_run_request(message="follow-up"),
         )
 
     assert prepared.canonical_base.kind == CanonicalRunBaseKind.CHECKPOINT
@@ -555,7 +558,7 @@ async def test_prepare_new_run_for_streaming_leaves_session_open(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(message="Keep session usable"),
+            payload=chat_run_request(message="Keep session usable"),
         )
         assert await session.scalar(text("select 1")) == 1
 
@@ -752,7 +755,7 @@ async def test_prepare_new_run_does_not_load_full_message_list(
             session, checkpoint_history_dependency()
         ).prepare_new_run_for_streaming(
             thread_id=thread_id,
-            payload=ChatRunRequest(
+            payload=chat_run_request(
                 message="Explain without full load",
                 currentPdfName="paper.pdf",
                 currentPdfDocumentId=str(document_id),

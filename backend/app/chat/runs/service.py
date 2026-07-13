@@ -373,7 +373,7 @@ class ChatRunService:
                 "Cannot start a new turn because canonical checkpoint ancestry is unavailable."
             ),
         )
-        human_message_id = payload.message_id or uuid4()
+        human_message_id = payload.message_id
         turn_id = uuid4()
         request_selection = (
             None

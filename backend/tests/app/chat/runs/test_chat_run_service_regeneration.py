@@ -19,7 +19,10 @@ from app.chat.runs.replacement import (
 )
 from app.chat.runs.service import CanonicalRunBaseKind, ChatRunService, PreparedChatRun
 from app.chat.schemas import ChatRegenerateRequest, ChatRunRequest
-from tests.app.chat_request_helpers import checkpoint_history_dependency
+from tests.app.chat_request_helpers import (
+    chat_run_request,
+    checkpoint_history_dependency,
+)
 from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
 from tests.app.factories import AppTestFactory
 
@@ -76,7 +79,7 @@ async def test_prepare_answered_regeneration_targets_human_and_checkpoint_before
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=checkpoint_history,
-        payload=ChatRunRequest(message="Explain the theorem"),
+        payload=chat_run_request(message="Explain the theorem"),
         answer=True,
     )
     assert admitted.assistant_id is not None
@@ -123,7 +126,7 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=checkpoint_history,
-        payload=ChatRunRequest(message="Try once"),
+        payload=chat_run_request(message="Try once"),
         answer=False,
     )
 
@@ -167,7 +170,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_changes(
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=checkpoint_history,
-        payload=ChatRunRequest(
+        payload=chat_run_request(
             message="Explain this page",
             currentPdfName="original.pdf",
             currentPdfDocumentId=str(original_document_id),
@@ -224,14 +227,14 @@ async def test_regeneration_rejects_stale_nonlatest_and_state_mismatched_targets
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=checkpoint_history,
-        payload=ChatRunRequest(message="First"),
+        payload=chat_run_request(message="First"),
         answer=True,
     )
     second = await _admit_turn(
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=checkpoint_history,
-        payload=ChatRunRequest(message="Second"),
+        payload=chat_run_request(message="Second"),
         answer=True,
     )
     assert first.assistant_id is not None
@@ -274,14 +277,14 @@ async def test_noninitial_regeneration_rejects_missing_canonical_predecessor(
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=setup_history,
-        payload=ChatRunRequest(message="First"),
+        payload=chat_run_request(message="First"),
         answer=True,
     )
     second = await _admit_turn(
         session_factory=session_factory,
         thread_id=thread_id,
         checkpoint_history=setup_history,
-        payload=ChatRunRequest(message="Second"),
+        payload=chat_run_request(message="Second"),
         answer=True,
     )
     assert second.assistant_id is not None
@@ -311,7 +314,7 @@ async def test_regeneration_target_projects_answered_and_unanswered_state(
         session_factory=session_factory,
         thread_id=answered_thread_id,
         checkpoint_history=history,
-        payload=ChatRunRequest(message="Answered"),
+        payload=chat_run_request(message="Answered"),
         answer=True,
     )
     assert answered.assistant_id is not None
@@ -320,7 +323,7 @@ async def test_regeneration_target_projects_answered_and_unanswered_state(
         session_factory=session_factory,
         thread_id=unanswered_thread_id,
         checkpoint_history=history,
-        payload=ChatRunRequest(message="Unanswered"),
+        payload=chat_run_request(message="Unanswered"),
         answer=False,
     )
 

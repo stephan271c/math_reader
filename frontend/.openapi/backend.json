@@ -804,16 +804,9 @@
             "type": "string"
           },
           "message_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message Id"
+            "format": "uuid",
+            "title": "Message Id",
+            "type": "string"
           },
           "selection": {
             "anyOf": [
@@ -827,7 +820,8 @@
           }
         },
         "required": [
-          "message"
+          "message",
+          "message_id"
         ],
         "title": "ChatRunRequest",
         "type": "object"

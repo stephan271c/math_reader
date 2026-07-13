@@ -239,7 +239,7 @@ class _SelectionChatRuntimeContextRequest(_ChatRuntimeContextRequest):
 
 class ChatRunRequest(_SelectionChatRuntimeContextRequest):
     message: str
-    message_id: UUID | None = None
+    message_id: UUID
 
 
 class ChatRegenerateRequest(_AgentRuntimeOverrideRequest):

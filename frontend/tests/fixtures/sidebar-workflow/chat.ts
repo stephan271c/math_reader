@@ -1,6 +1,9 @@
 import type { Route } from "@playwright/test";
 
-import type { ChatMessageRead } from "../../../src/lib/api-client/types.gen";
+import type {
+  ChatMessageRead,
+  ChatRunRequest,
+} from "../../../src/lib/api-client/types.gen";
 import {
   corsHeaders,
   errorResponse,
@@ -192,13 +195,10 @@ export function chatHandlers(state: SidebarWorkflowState): MockApiHandler[] {
           );
           return true;
         }
-        const body = request.postDataJSON() as {
-          message?: string;
-          message_id?: string;
-        };
+        const body = request.postDataJSON() as ChatRunRequest;
         state.log.startBodies.push(body);
-        const message = body.message ?? "";
-        const humanMessageId = body.message_id ?? MESSAGE_HUMAN_ID;
+        const message = body.message;
+        const humanMessageId = body.message_id;
         state.stoppedThreadIds.delete(startMatch.threadId);
         state.runningThreadIds.add(startMatch.threadId);
         state.messagesByThread[startMatch.threadId] = [

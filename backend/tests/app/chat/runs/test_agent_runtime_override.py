@@ -4,12 +4,13 @@ import pytest
 
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.schemas import ChatEditRequest, ChatRegenerateRequest, ChatRunRequest
+from tests.app.chat_request_helpers import chat_run_request
 
 
 @pytest.mark.parametrize(
     "payload",
     [
-        ChatRunRequest(message="Explain this"),
+        chat_run_request(message="Explain this"),
         ChatRegenerateRequest(),
         ChatEditRequest(message="Revise this"),
     ],
@@ -30,7 +31,7 @@ def test_agent_runtime_override_absent_fields_produce_context_none_values(
 
 def test_agent_runtime_override_converts_supplied_fields_to_context_keys() -> None:
     override = AgentRuntimeOverride.from_payload(
-        ChatRunRequest(
+        chat_run_request(
             message="Explain this",
             agentModel="gpt-5-mini",
             agentApiKey="secret-key",
@@ -51,7 +52,7 @@ def test_agent_runtime_override_converts_supplied_fields_to_context_keys() -> No
 
 def test_agent_runtime_override_normalizes_blank_optional_strings() -> None:
     override = AgentRuntimeOverride.from_payload(
-        ChatRunRequest(
+        chat_run_request(
             message="Explain this",
             agentModel="",
             agentApiKey="   ",
@@ -72,7 +73,7 @@ def test_agent_runtime_override_normalizes_blank_optional_strings() -> None:
 
 def test_agent_runtime_override_repr_excludes_api_key() -> None:
     override = AgentRuntimeOverride.from_payload(
-        ChatRunRequest(message="Explain this", agentApiKey="secret-key")
+        chat_run_request(message="Explain this", agentApiKey="secret-key")
     )
 
     assert "secret-key" not in repr(override)

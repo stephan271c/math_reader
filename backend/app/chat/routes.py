@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -319,12 +319,10 @@ async def start_chat_run(
     payload: ChatRunRequest,
     request: Request,
 ) -> ChatRunAdmissionRead:
-    human_message_id = payload.message_id or uuid4()
-    payload = payload.model_copy(update={"message_id": human_message_id})
     admission = await _admit_run(
         request=request,
         thread_id=thread_id,
-        command=SubmitRunCommand(human_message_id=human_message_id),
+        command=SubmitRunCommand(human_message_id=payload.message_id),
         prepare=lambda preparation_session, checkpoint_history: ChatRunService(
             preparation_session, checkpoint_history
         ).prepare_new_run_for_streaming(thread_id=thread_id, payload=payload),
