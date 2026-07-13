@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
+    Checkpoint,
     CheckpointMetadata,
     CheckpointTuple,
     PendingWrite,
@@ -220,8 +221,9 @@ class PdfChatCheckpointHistory:
         *,
         source_thread_id: UUID,
         target_thread_id: UUID,
-        canonical_assistant: ChatMessage,
-    ) -> str | None:
+        canonical_ref: CanonicalCheckpointRef,
+        message_id_map: Mapping[UUID, UUID],
+    ) -> CanonicalCheckpointRef:
         """Copy the target assistant checkpoint and its ancestry to a new thread.
 
         Checkpoint ids are scoped to LangGraph's thread id. Copying the exact
@@ -229,18 +231,27 @@ class PdfChatCheckpointHistory:
         the selected assistant state the new thread's current pointer.
         """
 
-        ref = await self.resolve_canonical_head(
-            thread_id=source_thread_id,
-            assistant_message=canonical_assistant,
-        )
+        canonical_ref.validate()
+        target_producer_id = message_id_map.get(canonical_ref.producer_assistant_run_id)
+        if target_producer_id is None:
+            raise CanonicalCheckpointError(
+                "Canonical checkpoint producer is absent from the fork prefix."
+            )
         target = await self.checkpointer.aget_tuple(
             pdf_chat_agent_config(
                 str(source_thread_id),
-                checkpoint_id=ref.checkpoint_id,
+                checkpoint_id=canonical_ref.checkpoint_id,
             )
         )
         if target is None:
-            return None
+            raise CanonicalCheckpointError(
+                f"Canonical checkpoint {canonical_ref.checkpoint_id} disappeared."
+            )
+        self._validate_checkpoint_tuple(
+            thread_id=source_thread_id,
+            ref=canonical_ref,
+            checkpoint=target,
+        )
 
         ancestry = await self._checkpoint_ancestry(
             thread_id=source_thread_id,
@@ -250,28 +261,58 @@ class PdfChatCheckpointHistory:
         for checkpoint_tuple in ancestry:
             checkpoint_id = _checkpoint_id(checkpoint_tuple)
             if checkpoint_id is None:
-                raise KeyError("checkpoint_id")
+                raise CanonicalCheckpointError("Checkpoint ancestry id is missing.")
+            checkpoint_ref = _canonical_ref_from_checkpoint(checkpoint_tuple)
+            mapped_producer_id = message_id_map.get(
+                checkpoint_ref.producer_assistant_run_id
+            )
+            if mapped_producer_id is None:
+                raise CanonicalCheckpointError(
+                    "Checkpoint ancestry producer is absent from the fork prefix."
+                )
             metadata_values = deepcopy(dict(checkpoint_tuple.metadata or {}))
             metadata_values[CHAT_THREAD_ID_METADATA_KEY] = str(target_thread_id)
+            metadata_values[CHAT_ASSISTANT_RUN_ID_METADATA_KEY] = str(
+                mapped_producer_id
+            )
             metadata = cast(CheckpointMetadata, metadata_values)
             config = _checkpoint_put_config(
                 thread_id=target_thread_id,
                 parent_checkpoint_id=parent_checkpoint_id,
             )
+            copied_checkpoint = cast(
+                Checkpoint,
+                _copy_with_remapped_message_ids(
+                    checkpoint_tuple.checkpoint,
+                    message_id_map=message_id_map,
+                ),
+            )
             stored_config = await self.checkpointer.aput(
                 config,
-                deepcopy(checkpoint_tuple.checkpoint),
+                copied_checkpoint,
                 metadata,
-                dict(checkpoint_tuple.checkpoint.get("channel_versions", {})),
+                dict(copied_checkpoint.get("channel_versions", {})),
             )
+            stored_configurable = stored_config.get("configurable")
+            if not isinstance(stored_configurable, Mapping) or (
+                stored_configurable.get("checkpoint_id") != checkpoint_id
+            ):
+                raise CanonicalCheckpointError(
+                    "Copied checkpoint identity changed during storage."
+                )
             await _copy_pending_writes(
                 checkpointer=self.checkpointer,
                 stored_config=stored_config,
                 pending_writes=checkpoint_tuple.pending_writes,
+                message_id_map=message_id_map,
             )
             parent_checkpoint_id = checkpoint_id
 
-        return _checkpoint_id(target)
+        return CanonicalCheckpointRef(
+            checkpoint_id=canonical_ref.checkpoint_id,
+            turn_id=canonical_ref.turn_id,
+            producer_assistant_run_id=target_producer_id,
+        )
 
     async def delete_thread(self, thread_id: UUID) -> None:
         """Delete the namespaced LangGraph checkpoint history for an app thread."""
@@ -496,12 +537,59 @@ async def _copy_pending_writes(
     checkpointer: BaseCheckpointSaver,
     stored_config: RunnableConfig,
     pending_writes: Sequence[PendingWrite] | None,
+    message_id_map: Mapping[UUID, UUID],
 ) -> None:
     writes_by_task: dict[str, list[tuple[str, Any]]] = {}
     for task_id, channel, value in pending_writes or ():
-        writes_by_task.setdefault(task_id, []).append((channel, deepcopy(value)))
+        writes_by_task.setdefault(task_id, []).append(
+            (
+                channel,
+                _copy_with_remapped_message_ids(
+                    value,
+                    message_id_map=message_id_map,
+                ),
+            )
+        )
     for task_id, writes in writes_by_task.items():
         await checkpointer.aput_writes(stored_config, writes, task_id)
+
+
+def _copy_with_remapped_message_ids(
+    value: Any,
+    *,
+    message_id_map: Mapping[UUID, UUID],
+) -> Any:
+    """Deep-copy checkpoint data and rebind known app-message identities."""
+
+    copied = deepcopy(value)
+    _remap_base_message_ids(copied, message_id_map=message_id_map)
+    return copied
+
+
+def _remap_base_message_ids(
+    value: object,
+    *,
+    message_id_map: Mapping[UUID, UUID],
+) -> None:
+    if isinstance(value, BaseMessage):
+        raw_message_id = value.id
+        if raw_message_id is None:
+            return
+        try:
+            source_message_id = UUID(str(raw_message_id))
+        except ValueError:
+            return
+        target_message_id = message_id_map.get(source_message_id)
+        if target_message_id is not None:
+            value.id = str(target_message_id)
+        return
+    if isinstance(value, Mapping):
+        for child in value.values():
+            _remap_base_message_ids(child, message_id_map=message_id_map)
+        return
+    if isinstance(value, (list, tuple)):
+        for child in value:
+            _remap_base_message_ids(child, message_id_map=message_id_map)
 
 
 def _canonical_ref_from_assistant(
@@ -548,6 +636,10 @@ def _canonical_ref_from_assistant(
     if row_turn_id is None or UUID(str(row_turn_id)) != turn_id:
         raise CanonicalCheckpointError(
             "Canonical checkpoint reference does not match its assistant turn."
+        )
+    if UUID(str(assistant_message.id)) != producer_id:
+        raise CanonicalCheckpointError(
+            "Canonical checkpoint producer does not match its assistant."
         )
     return CanonicalCheckpointRef(
         checkpoint_id=checkpoint_id,

@@ -18,7 +18,7 @@ from app.chat.exceptions import (
     ThreadNotFoundError,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatThread
+from app.chat.models import ChatMessage, ChatThread
 from app.chat.repository import ChatRepository, ChatThreadWorkspaceRead
 
 
@@ -30,12 +30,92 @@ class ChatForkService:
         self.request = request
         self.repository = ChatRepository(session)
 
+    async def require_persisted_assistant_target(
+        self,
+        *,
+        source_thread_id: UUID,
+        assistant_message_id: UUID,
+    ) -> None:
+        """Reject ids that are not already persisted assistant responses."""
+
+        await self._load_assistant_target(
+            source_thread_id=source_thread_id,
+            assistant_message_id=assistant_message_id,
+        )
+
     async def fork_at_assistant_message(
         self,
         *,
         source_thread_id: UUID,
         assistant_message_id: UUID,
     ) -> ChatThreadWorkspaceRead:
+        source_thread, assistant_message = await self._load_assistant_target(
+            source_thread_id=source_thread_id,
+            assistant_message_id=assistant_message_id,
+        )
+        if assistant_message.turn_id is None:
+            raise ChatTurnReplayUnavailableError()
+
+        forked_thread: ChatThread | None = None
+        checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
+        try:
+            source_ref = await checkpoint_history.resolve_canonical_head(
+                thread_id=source_thread_id,
+                assistant_message=assistant_message,
+            )
+        except CanonicalCheckpointError as exc:
+            raise ChatCheckpointUnavailableError(
+                "Cannot fork this response because its checkpoint history is unavailable."
+            ) from exc
+        try:
+            clone = await self.repository.fork_thread_at_message(
+                source_thread=source_thread,
+                assistant_message=assistant_message,
+            )
+            forked_thread = clone.thread
+            forked_thread_id = UUID(str(forked_thread.id))
+            try:
+                copied_head = await checkpoint_history.fork_thread_at_assistant_turn(
+                    source_thread_id=source_thread_id,
+                    target_thread_id=forked_thread_id,
+                    canonical_ref=source_ref,
+                    message_id_map=clone.message_id_map,
+                )
+                cloned_target_id = clone.message_id_map[UUID(str(assistant_message.id))]
+                resolved_target_head = None
+                for cloned_assistant in clone.canonical_assistants:
+                    resolved = await checkpoint_history.resolve_canonical_head(
+                        thread_id=forked_thread_id,
+                        assistant_message=cloned_assistant,
+                    )
+                    if UUID(str(cloned_assistant.id)) == cloned_target_id:
+                        resolved_target_head = resolved
+                if resolved_target_head != copied_head:
+                    raise CanonicalCheckpointError(
+                        "The fork canonical head does not match its target assistant."
+                    )
+            except CanonicalCheckpointError as exc:
+                raise ChatCheckpointUnavailableError(
+                    "Cannot fork this response because its checkpoint history is unavailable."
+                ) from exc
+            read = await self.repository.thread_workspace_read(forked_thread)
+            await self.session.commit()
+            return read
+        except BaseException:
+            await self.session.rollback()
+            if forked_thread is not None:
+                with suppress(Exception):
+                    await asyncio.shield(
+                        checkpoint_history.delete_thread(UUID(str(forked_thread.id)))
+                    )
+            raise
+
+    async def _load_assistant_target(
+        self,
+        *,
+        source_thread_id: UUID,
+        assistant_message_id: UUID,
+    ) -> tuple[ChatThread, ChatMessage]:
         source_thread = await self.repository.get_thread_basic(source_thread_id)
         if source_thread is None:
             raise ThreadNotFoundError()
@@ -48,42 +128,7 @@ class ChatForkService:
             raise InvalidChatForkError(
                 "The fork target is not an assistant response in this thread."
             )
-        if assistant_message.turn_id is None:
-            raise ChatTurnReplayUnavailableError()
-
-        forked_thread: ChatThread | None = None
-        checkpoint_history = await get_pdf_chat_checkpoint_history(self.request)
-        try:
-            forked_thread = await self.repository.fork_thread_at_message(
-                source_thread=source_thread,
-                assistant_message=assistant_message,
-            )
-            forked_thread_id = UUID(str(forked_thread.id))
-            try:
-                checkpoint_id = await checkpoint_history.fork_thread_at_assistant_turn(
-                    source_thread_id=source_thread_id,
-                    target_thread_id=forked_thread_id,
-                    canonical_assistant=assistant_message,
-                )
-            except CanonicalCheckpointError as exc:
-                raise ChatCheckpointUnavailableError(
-                    "Cannot fork this response because its checkpoint history is unavailable."
-                ) from exc
-            if checkpoint_id is None:
-                raise ChatCheckpointUnavailableError(
-                    "Cannot fork this response because its checkpoint history is unavailable."
-                )
-            read = await self.repository.thread_workspace_read(forked_thread)
-            await self.session.commit()
-            return read
-        except BaseException:
-            await self.session.rollback()
-            if forked_thread is not None:
-                with suppress(Exception):
-                    await asyncio.shield(
-                        checkpoint_history.delete_thread(UUID(str(forked_thread.id)))
-                    )
-            raise
+        return source_thread, assistant_message
 
 
 __all__ = ["ChatForkService"]

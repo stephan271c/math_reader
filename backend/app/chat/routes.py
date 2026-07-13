@@ -339,9 +339,17 @@ async def fork_chat_thread_at_message(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> ChatThreadRead:
+    fork_service = ChatForkService(session, request)
+    await fork_service.require_persisted_assistant_target(
+        source_thread_id=thread_id,
+        assistant_message_id=assistant_message_id,
+    )
+    # Release the preflight read transaction before waiting behind an unrelated
+    # source-thread run. The target is loaded and fully revalidated under lease.
+    await session.rollback()
     turn_lock = await get_thread_run_hub(request).acquire_mutation_lease(thread_id)
     try:
-        forked = await ChatForkService(session, request).fork_at_assistant_message(
+        forked = await fork_service.fork_at_assistant_message(
             source_thread_id=thread_id,
             assistant_message_id=assistant_message_id,
         )

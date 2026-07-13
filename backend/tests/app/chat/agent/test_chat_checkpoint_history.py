@@ -351,6 +351,38 @@ async def test_canonical_head_rejects_non_assistant_owner() -> None:
         )
 
 
+async def test_canonical_head_rejects_producer_owned_by_another_assistant() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    thread_id = uuid4()
+    turn_id = uuid4()
+    producer_id = uuid4()
+    await _run_turn(
+        checkpointer,
+        thread_id=str(thread_id),
+        turn_id=str(turn_id),
+        content="Canonical answer",
+        assistant_run_id=str(producer_id),
+    )
+    ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=turn_id,
+        assistant_run_id=producer_id,
+    )
+
+    with pytest.raises(CanonicalCheckpointError, match="does not match its assistant"):
+        await history.resolve_canonical_head(
+            thread_id=thread_id,
+            assistant_message=_assistant_row(
+                thread_id=thread_id,
+                turn_id=turn_id,
+                assistant_id=uuid4(),
+                checkpoint_id=ref.checkpoint_id,
+                producer_id=producer_id,
+            ),
+        )
+
+
 async def test_canonical_assistant_pointer_rejects_newer_unpersisted_branch() -> None:
     checkpointer = create_memory_checkpointer()
     history = PdfChatCheckpointHistory(checkpointer=checkpointer)
@@ -1144,21 +1176,34 @@ async def test_fork_thread_copies_checkpoint_ancestry_and_continues_independentl
     target_thread_id = uuid4()
     first_turn_id = uuid4()
     second_turn_id = uuid4()
+    first_human_id = uuid4()
+    second_human_id = uuid4()
     first_assistant_id = uuid4()
     second_assistant_id = uuid4()
+    target_first_human_id = uuid4()
+    target_second_human_id = uuid4()
+    target_first_assistant_id = uuid4()
+    target_second_assistant_id = uuid4()
 
     await _run_turn(
         checkpointer,
         thread_id=str(source_thread_id),
         turn_id=str(first_turn_id),
         content="First question",
+        message_id=str(first_human_id),
         assistant_run_id=str(first_assistant_id),
+    )
+    first_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=source_thread_id,
+        turn_id=first_turn_id,
+        assistant_run_id=first_assistant_id,
     )
     await _run_turn(
         checkpointer,
         thread_id=str(source_thread_id),
         turn_id=str(second_turn_id),
         content="Second question",
+        message_id=str(second_human_id),
         assistant_run_id=str(second_assistant_id),
     )
     second_ref = await history.canonical_ref_for_completed_assistant(
@@ -1166,24 +1211,37 @@ async def test_fork_thread_copies_checkpoint_ancestry_and_continues_independentl
         turn_id=second_turn_id,
         assistant_run_id=second_assistant_id,
     )
-    second_assistant = _assistant_row(
-        thread_id=source_thread_id,
-        turn_id=second_turn_id,
-        assistant_id=second_assistant_id,
-        checkpoint_id=second_ref.checkpoint_id,
+    await checkpointer.aput_writes(
+        pdf_chat_agent_config(
+            str(source_thread_id),
+            checkpoint_id=first_ref.checkpoint_id,
+        ),
+        [("messages", HumanMessage(content="pending", id=str(first_human_id)))],
+        "pending-task",
     )
+    message_id_map = {
+        first_human_id: target_first_human_id,
+        second_human_id: target_second_human_id,
+        first_assistant_id: target_first_assistant_id,
+        second_assistant_id: target_second_assistant_id,
+    }
 
-    checkpoint_id = await history.fork_thread_at_assistant_turn(
+    copied_ref = await history.fork_thread_at_assistant_turn(
         source_thread_id=source_thread_id,
         target_thread_id=target_thread_id,
-        canonical_assistant=second_assistant,
+        canonical_ref=second_ref,
+        message_id_map=message_id_map,
     )
 
-    assert checkpoint_id is not None
+    assert copied_ref == CanonicalCheckpointRef(
+        checkpoint_id=second_ref.checkpoint_id,
+        turn_id=second_turn_id,
+        producer_assistant_run_id=target_second_assistant_id,
+    )
     messages = await _checkpoint_messages(
         checkpointer,
         thread_id=str(target_thread_id),
-        checkpoint_id=checkpoint_id,
+        checkpoint_id=copied_ref.checkpoint_id,
     )
     assert [message.content for message in messages] == [
         "First question",
@@ -1192,6 +1250,37 @@ async def test_fork_thread_copies_checkpoint_ancestry_and_continues_independentl
         "Echo: Second question",
     ]
     assert isinstance(messages[-1], AIMessage)
+    assert [
+        message.id for message in messages if isinstance(message, HumanMessage)
+    ] == [
+        str(target_first_human_id),
+        str(target_second_human_id),
+    ]
+
+    fork_first = await checkpointer.aget_tuple(
+        pdf_chat_agent_config(
+            str(target_thread_id), checkpoint_id=first_ref.checkpoint_id
+        )
+    )
+    assert fork_first is not None
+    assert fork_first.pending_writes is not None
+    pending_message = fork_first.pending_writes[0][2]
+    assert isinstance(pending_message, HumanMessage)
+    assert pending_message.id == str(target_first_human_id)
+
+    assert await history.resolve_canonical_head(
+        thread_id=target_thread_id,
+        assistant_message=_assistant_row(
+            thread_id=target_thread_id,
+            turn_id=first_turn_id,
+            assistant_id=target_first_assistant_id,
+            checkpoint_id=first_ref.checkpoint_id,
+        ),
+    ) == CanonicalCheckpointRef(
+        checkpoint_id=first_ref.checkpoint_id,
+        turn_id=first_turn_id,
+        producer_assistant_run_id=target_first_assistant_id,
+    )
 
     before_second = await history.checkpoint_before_turn(
         thread_id=target_thread_id,
@@ -1199,9 +1288,8 @@ async def test_fork_thread_copies_checkpoint_ancestry_and_continues_independentl
         canonical_assistant=_assistant_row(
             thread_id=target_thread_id,
             turn_id=second_turn_id,
-            assistant_id=uuid4(),
-            checkpoint_id=checkpoint_id,
-            producer_id=second_assistant_id,
+            assistant_id=target_second_assistant_id,
+            checkpoint_id=copied_ref.checkpoint_id,
         ),
     )
     assert before_second is not None
