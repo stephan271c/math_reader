@@ -104,6 +104,50 @@ export type ActiveSelectionRequest = {
 };
 
 /**
+ * AppLineRegionPayload
+ *
+ * JSON-compatible line region payload resolved by geometry or line identity.
+ */
+export type AppLineRegionPayload = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: Array<number> | null;
+    /**
+     * Block Index
+     */
+    block_index?: number;
+    /**
+     * Global Line Index
+     */
+    global_line_index?: number;
+    /**
+     * Line Index
+     */
+    line_index?: number;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
+ * AppPdfRegionPayload
+ *
+ * JSON-compatible PDF-space region payload for one page.
+ */
+export type AppPdfRegionPayload = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: Array<number>;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
  * Body_saveAnnotatedDocumentPdf
  */
 export type BodySaveAnnotatedDocumentPdf = {
@@ -189,140 +233,6 @@ export type ChatEditRequest = {
      */
     message: string;
     selection?: ActiveSelectionRequest | null;
-};
-
-/**
- * ChatLiveAssistantRead
- *
- * Complete replace-in-place projection of the process-local assistant.
- */
-export type ChatLiveAssistantRead = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Metadata
-     */
-    metadata?: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Parts
-     */
-    parts?: Array<ChatLiveTextPartRead | ChatLiveReasoningPartRead | ChatLiveStepStartPartRead | ChatLiveToolPartRead | ChatLiveDataPartRead>;
-};
-
-/**
- * ChatLiveDataPartRead
- */
-export type ChatLiveDataPartRead = {
-    /**
-     * Data
-     */
-    data: unknown;
-    /**
-     * Id
-     */
-    id?: string | null;
-    /**
-     * Transient
-     */
-    transient?: boolean | null;
-    /**
-     * Type
-     */
-    type: string;
-};
-
-/**
- * ChatLiveReasoningPartRead
- */
-export type ChatLiveReasoningPartRead = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * State
-     */
-    state: 'streaming' | 'done';
-    /**
-     * Text
-     */
-    text: string;
-    /**
-     * Type
-     */
-    type: 'reasoning';
-};
-
-/**
- * ChatLiveStepStartPartRead
- */
-export type ChatLiveStepStartPartRead = {
-    /**
-     * Type
-     */
-    type: 'step-start';
-};
-
-/**
- * ChatLiveTextPartRead
- */
-export type ChatLiveTextPartRead = {
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * State
-     */
-    state: 'streaming' | 'done';
-    /**
-     * Text
-     */
-    text: string;
-    /**
-     * Type
-     */
-    type: 'text';
-};
-
-/**
- * ChatLiveToolPartRead
- */
-export type ChatLiveToolPartRead = {
-    /**
-     * Errortext
-     */
-    errorText?: string | null;
-    /**
-     * Input
-     */
-    input: {
-        [key: string]: unknown;
-    };
-    /**
-     * Output
-     */
-    output?: unknown | null;
-    /**
-     * State
-     */
-    state: 'input-available' | 'output-available' | 'output-error';
-    /**
-     * Title
-     */
-    title?: string | null;
-    /**
-     * Toolcallid
-     */
-    toolCallId: string;
-    /**
-     * Type
-     */
-    type: string;
 };
 
 /**
@@ -523,7 +433,14 @@ export type ChatThreadCreate = {
  * ChatThreadMessagesChangedEventRead
  */
 export type ChatThreadMessagesChangedEventRead = {
-    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Runid
+     */
+    runId?: string | null;
+    /**
+     * Threadid
+     */
+    threadId: string;
     /**
      * Type
      */
@@ -565,7 +482,14 @@ export type ChatThreadRead = {
  * ChatThreadRunCancelledEventRead
  */
 export type ChatThreadRunCancelledEventRead = {
-    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Runid
+     */
+    runId: string;
+    /**
+     * Threadid
+     */
+    threadId: string;
     /**
      * Type
      */
@@ -573,10 +497,77 @@ export type ChatThreadRunCancelledEventRead = {
 };
 
 /**
+ * ChatThreadRunChunkEventRead
+ */
+export type ChatThreadRunChunkEventRead = {
+    /**
+     * Chunk
+     */
+    chunk: ({
+        type: 'start';
+    } & StartChunk) | ({
+        type: 'text-start';
+    } & TextStartChunk) | ({
+        type: 'text-delta';
+    } & TextDeltaChunk) | ({
+        type: 'text-end';
+    } & TextEndChunk) | ({
+        type: 'reasoning-start';
+    } & ReasoningStartChunk) | ({
+        type: 'reasoning-delta';
+    } & ReasoningDeltaChunk) | ({
+        type: 'reasoning-end';
+    } & ReasoningEndChunk) | ({
+        type: 'start-step';
+    } & StartStepChunk) | ({
+        type: 'finish-step';
+    } & FinishStepChunk) | ({
+        type: 'tool-input-available';
+    } & ToolInputAvailableChunk) | ({
+        type: 'tool-output-available';
+    } & ToolOutputAvailableChunk) | ({
+        type: 'tool-output-error';
+    } & ToolOutputErrorChunk) | ({
+        type: 'message-metadata';
+    } & MessageMetadataChunk) | ({
+        type: 'error';
+    } & ErrorChunk) | ({
+        type: 'finish';
+    } & FinishChunk) | ({
+        type: 'data-statement-search-source';
+    } & DataStatementSearchSourceChunk) | ({
+        type: 'data-rag-sources';
+    } & DataRagSourcesChunk);
+    /**
+     * Runid
+     */
+    runId: string;
+    /**
+     * Threadid
+     */
+    threadId: string;
+    /**
+     * Type
+     */
+    type?: 'thread.run.chunk';
+};
+
+/**
  * ChatThreadRunFailedEventRead
  */
 export type ChatThreadRunFailedEventRead = {
-    snapshot: ChatThreadRunSnapshotRead;
+    /**
+     * Error
+     */
+    error: string;
+    /**
+     * Runid
+     */
+    runId: string;
+    /**
+     * Threadid
+     */
+    threadId: string;
     /**
      * Type
      */
@@ -584,23 +575,9 @@ export type ChatThreadRunFailedEventRead = {
 };
 
 /**
- * ChatThreadRunSnapshotEventRead
+ * ChatThreadRunIdleEventRead
  */
-export type ChatThreadRunSnapshotEventRead = {
-    snapshot: ChatThreadRunSnapshotRead;
-    /**
-     * Type
-     */
-    type?: 'thread.run.snapshot';
-};
-
-/**
- * ChatThreadRunSnapshotRead
- *
- * Current backend-owned lifecycle state for one chat thread.
- */
-export type ChatThreadRunSnapshotRead = {
-    assistant?: ChatLiveAssistantRead | null;
+export type ChatThreadRunIdleEventRead = {
     /**
      * Error
      */
@@ -616,13 +593,75 @@ export type ChatThreadRunSnapshotRead = {
         availability: 'unavailable';
     } & ChatRegenerationUnavailableRead);
     /**
-     * Status
+     * Runid
      */
-    status: 'idle' | 'running' | 'failed' | 'cancelled';
+    runId?: string | null;
     /**
      * Threadid
      */
     threadId: string;
+    /**
+     * Type
+     */
+    type?: 'thread.run.idle';
+};
+
+/**
+ * ChatThreadRunStartedEventRead
+ */
+export type ChatThreadRunStartedEventRead = {
+    /**
+     * Assistantid
+     */
+    assistantId: string;
+    /**
+     * Runid
+     */
+    runId: string;
+    /**
+     * Threadid
+     */
+    threadId: string;
+    /**
+     * Type
+     */
+    type?: 'thread.run.started';
+};
+
+/**
+ * ChatThreadRunStatusEventRead
+ */
+export type ChatThreadRunStatusEventRead = {
+    /**
+     * Activerunid
+     */
+    activeRunId?: string | null;
+    /**
+     * Activity
+     */
+    activity: 'idle' | 'running';
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Regeneration
+     */
+    regeneration: ({
+        availability: 'eligible';
+    } & ChatRegenerationEligibleRead) | ({
+        availability: 'ineligible';
+    } & ChatRegenerationIneligibleRead) | ({
+        availability: 'unavailable';
+    } & ChatRegenerationUnavailableRead);
+    /**
+     * Threadid
+     */
+    threadId: string;
+    /**
+     * Type
+     */
+    type?: 'thread.run.status';
 };
 
 /**
@@ -680,6 +719,16 @@ export type ChatThreadWorkspaceStateUpdate = {
 };
 
 /**
+ * CitationContextMetadata
+ */
+export type CitationContextMetadata = {
+    /**
+     * Current Pdf Document Id
+     */
+    current_pdf_document_id: string | null;
+};
+
+/**
  * CurrentPdfPageInput
  *
  * Client-reported reading position using zero-based index and one-based label.
@@ -697,6 +746,44 @@ export type CurrentPdfPageInput = {
      * Page Number
      */
     page_number: number;
+};
+
+/**
+ * DataRagSourcesChunk
+ */
+export type DataRagSourcesChunk = {
+    data: RagSourcesData;
+    /**
+     * Id
+     */
+    id?: string | null;
+    /**
+     * Transient
+     */
+    transient?: boolean | null;
+    /**
+     * Type
+     */
+    type?: 'data-rag-sources';
+};
+
+/**
+ * DataStatementSearchSourceChunk
+ */
+export type DataStatementSearchSourceChunk = {
+    data: StatementSearchSourceData;
+    /**
+     * Id
+     */
+    id?: string | null;
+    /**
+     * Transient
+     */
+    transient?: boolean | null;
+    /**
+     * Type
+     */
+    type?: 'data-statement-search-source';
 };
 
 /**
@@ -1057,6 +1144,20 @@ export type ErrorBody = {
 };
 
 /**
+ * ErrorChunk
+ */
+export type ErrorChunk = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    /**
+     * Type
+     */
+    type?: 'error';
+};
+
+/**
  * ErrorResponse
  *
  * Top-level API error envelope returned by exception handlers.
@@ -1093,6 +1194,31 @@ export type ExtractionPipelineConfig = {
      * Reasoning Effort
      */
     reasoning_effort?: string | null;
+};
+
+/**
+ * FinishChunk
+ */
+export type FinishChunk = {
+    /**
+     * Finishreason
+     */
+    finishReason?: 'stop' | 'error' | null;
+    messageMetadata?: StreamMessageMetadata | null;
+    /**
+     * Type
+     */
+    type?: 'finish';
+};
+
+/**
+ * FinishStepChunk
+ */
+export type FinishStepChunk = {
+    /**
+     * Type
+     */
+    type?: 'finish-step';
 };
 
 /**
@@ -1152,6 +1278,17 @@ export type MatchedBlocksByPagePayload = {
      * Page Index
      */
     page_index: number;
+};
+
+/**
+ * MessageMetadataChunk
+ */
+export type MessageMetadataChunk = {
+    messageMetadata: StreamMessageMetadata;
+    /**
+     * Type
+     */
+    type?: 'message-metadata';
 };
 
 /**
@@ -1442,6 +1579,130 @@ export type ProjectUpdate = {
      * Name
      */
     name?: string | null;
+};
+
+/**
+ * RagCitationSource
+ *
+ * RAG citation source payload streamed from tool artifacts to the UI.
+ */
+export type RagCitationSource = {
+    /**
+     * Chunkid
+     */
+    chunkId: string;
+    /**
+     * Citationid
+     */
+    citationId: string;
+    /**
+     * Documentid
+     */
+    documentId: string;
+    /**
+     * Documentref
+     */
+    documentRef: string;
+    /**
+     * Documenttitle
+     */
+    documentTitle: string;
+    /**
+     * Line Regions
+     */
+    line_regions: Array<AppLineRegionPayload>;
+    /**
+     * Markdownendline
+     */
+    markdownEndLine: number | null;
+    /**
+     * Markdownstartline
+     */
+    markdownStartLine: number | null;
+    /**
+     * Pageindices
+     */
+    pageIndices: Array<number>;
+    /**
+     * Pdf Regions
+     */
+    pdf_regions: Array<AppPdfRegionPayload>;
+    /**
+     * Snippet
+     */
+    snippet?: string | null;
+    /**
+     * Sourceid
+     */
+    sourceId: string;
+    /**
+     * Sourceref
+     */
+    sourceRef: string;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * RagSourcesData
+ */
+export type RagSourcesData = {
+    /**
+     * Sources
+     */
+    sources: Array<RagCitationSource>;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+};
+
+/**
+ * ReasoningDeltaChunk
+ */
+export type ReasoningDeltaChunk = {
+    /**
+     * Delta
+     */
+    delta: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type?: 'reasoning-delta';
+};
+
+/**
+ * ReasoningEndChunk
+ */
+export type ReasoningEndChunk = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type?: 'reasoning-end';
+};
+
+/**
+ * ReasoningStartChunk
+ */
+export type ReasoningStartChunk = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type?: 'reasoning-start';
 };
 
 /**
@@ -1847,6 +2108,100 @@ export type SelectionStatementInput = {
 };
 
 /**
+ * StartChunk
+ */
+export type StartChunk = {
+    /**
+     * Messageid
+     */
+    messageId?: string | null;
+    messageMetadata?: StreamMessageMetadata | null;
+    /**
+     * Type
+     */
+    type?: 'start';
+};
+
+/**
+ * StartStepChunk
+ */
+export type StartStepChunk = {
+    /**
+     * Type
+     */
+    type?: 'start-step';
+};
+
+/**
+ * StatementSearchSourceData
+ */
+export type StatementSearchSourceData = {
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Document Title
+     */
+    document_title: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Statement Index
+     */
+    statement_index: number;
+    /**
+     * Targets
+     */
+    targets: Array<StatementSearchSourceTarget>;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+};
+
+/**
+ * StatementSearchSourceTarget
+ *
+ * Statement-search target geometry emitted as source data for one hit.
+ */
+export type StatementSearchSourceTarget = {
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Line Regions
+     */
+    line_regions: Array<AppLineRegionPayload>;
+    /**
+     * Page Indices
+     */
+    page_indices: Array<number>;
+    /**
+     * Pdf Regions
+     */
+    pdf_regions: Array<AppPdfRegionPayload>;
+};
+
+/**
+ * StreamMessageMetadata
+ */
+export type StreamMessageMetadata = {
+    /**
+     * Backend Message Id
+     */
+    backend_message_id: string;
+    citation_context?: CitationContextMetadata;
+};
+
+/**
  * StrictSelectionRect
  *
  * Client selection rectangle with finite, positive-area PDF coordinates.
@@ -1868,6 +2223,116 @@ export type StrictSelectionRect = {
      * Y1
      */
     y1: number;
+};
+
+/**
+ * TextDeltaChunk
+ */
+export type TextDeltaChunk = {
+    /**
+     * Delta
+     */
+    delta: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type?: 'text-delta';
+};
+
+/**
+ * TextEndChunk
+ */
+export type TextEndChunk = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type?: 'text-end';
+};
+
+/**
+ * TextStartChunk
+ */
+export type TextStartChunk = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type?: 'text-start';
+};
+
+/**
+ * ToolInputAvailableChunk
+ */
+export type ToolInputAvailableChunk = {
+    /**
+     * Input
+     */
+    input: {
+        [key: string]: unknown;
+    };
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Toolname
+     */
+    toolName: string;
+    /**
+     * Type
+     */
+    type?: 'tool-input-available';
+};
+
+/**
+ * ToolOutputAvailableChunk
+ */
+export type ToolOutputAvailableChunk = {
+    /**
+     * Output
+     */
+    output: unknown;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type?: 'tool-output-available';
+};
+
+/**
+ * ToolOutputErrorChunk
+ */
+export type ToolOutputErrorChunk = {
+    /**
+     * Errortext
+     */
+    errorText: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId: string;
+    /**
+     * Type
+     */
+    type?: 'tool-output-error';
 };
 
 /**
@@ -2587,14 +3052,20 @@ export type ObserveChatThreadEventsResponses = {
      * Server-sent chat events.
      */
     200: ({
-        type: 'thread.run.snapshot';
-    } & ChatThreadRunSnapshotEventRead) | ({
+        type: 'thread.run.status';
+    } & ChatThreadRunStatusEventRead) | ({
+        type: 'thread.run.started';
+    } & ChatThreadRunStartedEventRead) | ({
+        type: 'thread.run.chunk';
+    } & ChatThreadRunChunkEventRead) | ({
         type: 'thread.messages.changed';
     } & ChatThreadMessagesChangedEventRead) | ({
         type: 'thread.run.failed';
     } & ChatThreadRunFailedEventRead) | ({
         type: 'thread.run.cancelled';
-    } & ChatThreadRunCancelledEventRead);
+    } & ChatThreadRunCancelledEventRead) | ({
+        type: 'thread.run.idle';
+    } & ChatThreadRunIdleEventRead);
 };
 
 export type ObserveChatThreadEventsResponse = ObserveChatThreadEventsResponses[keyof ObserveChatThreadEventsResponses];
