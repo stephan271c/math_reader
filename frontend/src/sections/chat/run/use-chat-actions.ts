@@ -25,7 +25,6 @@ import {
   upsertProjectThread,
 } from "@/lib/thread-list-cache";
 import type { ThreadWorkspacePayload } from "@/lib/thread-workspace-state";
-import { chatMessageTail } from "@/sections/chat/messages/chat-message-transforms";
 import {
   useThreadLiveState,
   type RegenerateResponseTarget,
@@ -495,20 +494,13 @@ export function useChatActions({
   const regenerate = useCallback<ChatActions["regenerate"]>(
     async (target, settings) => {
       const scope = { ...routeScopeRef.current };
-      const tail = chatMessageTail(canonicalMessages);
-      const targetMatchesCanonical =
-        tail.human?.id === target.humanMessageId &&
-        (target.expectedAssistantMessageId === null
-          ? !tail.assistant
-          : tail.assistant?.id === target.expectedAssistantMessageId);
       if (
         !scope.threadId ||
         isBusy ||
         regeneration.availability !== "eligible" ||
         regeneration.target.humanMessageId !== target.humanMessageId ||
         regeneration.target.expectedAssistantMessageId !==
-          target.expectedAssistantMessageId ||
-        !targetMatchesCanonical
+          target.expectedAssistantMessageId
       ) {
         return false;
       }
@@ -534,7 +526,6 @@ export function useChatActions({
     },
     [
       beginCommand,
-      canonicalMessages,
       finishCommand,
       isBusy,
       publishCommandError,

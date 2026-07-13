@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, within } from "@testing-library/react";
 
 import type { Message } from "@/lib/chat-types";
 import {
@@ -121,30 +121,161 @@ test("renders an explicit background indicator without a live suffix", () => {
   assert.equal(view.queryByText("Streaming"), null);
 });
 
-test("offers regenerate only for the exact backend-eligible canonical tail", () => {
+test("offers regenerate only on the exact backend-approved assistant", () => {
   const target = {
-    humanMessageId: "human-2",
-    expectedAssistantMessageId: "ai-2",
+    humanMessageId: "human-1",
+    expectedAssistantMessageId: "ai-1",
   };
-  let regenerated = 0;
+  let receivedTarget: unknown = null;
   const view = renderList({
     canonicalMessages: [
-      human("human-1", "Earlier"),
-      assistant("ai-1", "Earlier answer"),
-      human("human-2", "Latest"),
-      assistant("ai-2", "Latest answer"),
+      human("human-1", "Target question"),
+      assistant("ai-1", "Target answer"),
+      human("human-2", "Later question"),
+      assistant("ai-2", "Later answer"),
     ],
     regeneration: { availability: "eligible", target },
     onRegenerate: (received) => {
-      assert.deepEqual(received, target);
-      regenerated += 1;
+      receivedTarget = received;
     },
   });
 
   const buttons = view.getAllByRole("button", { name: "Regenerate response" });
   assert.equal(buttons.length, 1);
+  const targetMessage = view.getByText("Target answer").closest(".group");
+  const targetHuman = view.getByText("Target question").closest(".group");
+  const laterHuman = view.getByText("Later question").closest(".group");
+  const laterAssistant = view.getByText("Later answer").closest(".group");
+  assert.ok(targetMessage instanceof HTMLElement);
+  assert.ok(targetHuman instanceof HTMLElement);
+  assert.ok(laterHuman instanceof HTMLElement);
+  assert.ok(laterAssistant instanceof HTMLElement);
+  assert.equal(
+    within(targetMessage).getByRole("button", {
+      name: "Regenerate response",
+    }),
+    buttons[0],
+  );
+  assert.equal(
+    within(targetHuman).queryByRole("button", {
+      name: "Regenerate response",
+    }),
+    null,
+  );
+  assert.equal(
+    within(laterHuman).queryByRole("button", {
+      name: "Regenerate response",
+    }),
+    null,
+  );
+  assert.equal(
+    within(laterAssistant).queryByRole("button", {
+      name: "Regenerate response",
+    }),
+    null,
+  );
   fireEvent.click(buttons[0]);
-  assert.equal(regenerated, 1);
+  assert.equal(receivedTarget, target);
+});
+
+test("offers regenerate only on the exact backend-approved unanswered human", () => {
+  const target = {
+    humanMessageId: "human-2",
+    expectedAssistantMessageId: null,
+  };
+  const view = renderList({
+    canonicalMessages: [
+      human("human-1", "Earlier question"),
+      assistant("ai-1", "Earlier answer"),
+      human("human-2", "Unanswered question"),
+    ],
+    regeneration: { availability: "eligible", target },
+  });
+
+  const buttons = view.getAllByRole("button", { name: "Regenerate response" });
+  assert.equal(buttons.length, 1);
+  const targetHuman = view.getByText("Unanswered question").closest(".group");
+  const otherHuman = view.getByText("Earlier question").closest(".group");
+  const otherAssistant = view.getByText("Earlier answer").closest(".group");
+  assert.ok(targetHuman instanceof HTMLElement);
+  assert.ok(otherHuman instanceof HTMLElement);
+  assert.ok(otherAssistant instanceof HTMLElement);
+  assert.equal(
+    within(targetHuman).getByRole("button", {
+      name: "Regenerate response",
+    }),
+    buttons[0],
+  );
+  assert.equal(
+    within(otherHuman).queryByRole("button", {
+      name: "Regenerate response",
+    }),
+    null,
+  );
+  assert.equal(
+    within(otherAssistant).queryByRole("button", {
+      name: "Regenerate response",
+    }),
+    null,
+  );
+});
+
+test("renders no regenerate action when the exact canonical anchor is absent", () => {
+  const answeredView = renderList({
+    canonicalMessages: [
+      human("human-1", "Question"),
+      assistant("ai-other", "Different answer"),
+    ],
+    regeneration: {
+      availability: "eligible",
+      target: {
+        humanMessageId: "human-1",
+        expectedAssistantMessageId: "ai-missing",
+      },
+    },
+  });
+  assert.equal(
+    answeredView.queryByRole("button", { name: "Regenerate response" }),
+    null,
+  );
+  answeredView.unmount();
+
+  const unansweredView = renderList({
+    canonicalMessages: [human("human-other", "Different question")],
+    regeneration: {
+      availability: "eligible",
+      target: {
+        humanMessageId: "human-missing",
+        expectedAssistantMessageId: null,
+      },
+    },
+  });
+  assert.equal(
+    unansweredView.queryByRole("button", { name: "Regenerate response" }),
+    null,
+  );
+});
+
+test("keeps the busy presentation gate for an exact backend target", () => {
+  const view = renderList({
+    canonicalMessages: [
+      human("human-1", "Question"),
+      assistant("ai-1", "Answer"),
+    ],
+    isBusy: true,
+    regeneration: {
+      availability: "eligible",
+      target: {
+        humanMessageId: "human-1",
+        expectedAssistantMessageId: "ai-1",
+      },
+    },
+  });
+
+  assert.equal(
+    view.queryByRole("button", { name: "Regenerate response" }),
+    null,
+  );
 });
 
 test("keeps fork on canonical assistants and never exposes actions on live overlay", () => {
@@ -156,6 +287,13 @@ test("keeps fork on canonical assistants and never exposes actions on live overl
     ],
     isRunning: true,
     liveAssistant: assistant("ai-live", "Streaming"),
+    regeneration: {
+      availability: "eligible",
+      target: {
+        humanMessageId: "human-1",
+        expectedAssistantMessageId: "ai-live",
+      },
+    },
     onFork: (messageId) => forked.push(messageId),
   });
 
@@ -165,4 +303,8 @@ test("keeps fork on canonical assistants and never exposes actions on live overl
   assert.equal(forkButtons.length, 1);
   fireEvent.click(forkButtons[0]);
   assert.deepEqual(forked, ["ai-1"]);
+  assert.equal(
+    view.queryByRole("button", { name: "Regenerate response" }),
+    null,
+  );
 });

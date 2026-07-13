@@ -88,14 +88,6 @@ export function MessageList(props: MessageListProps) {
     props.regeneration.availability === "eligible"
       ? props.regeneration.target
       : null;
-  const targetMatchesTail = Boolean(
-    eligibleTarget &&
-    tail.human?.id === eligibleTarget.humanMessageId &&
-    (eligibleTarget.expectedAssistantMessageId === null
-      ? !tail.assistant
-      : tail.assistant?.id === eligibleTarget.expectedAssistantMessageId),
-  );
-  const visibleTarget = targetMatchesTail ? eligibleTarget : null;
   const liveAssistant =
     props.isRunning &&
     props.liveAssistant?.role === "assistant" &&
@@ -122,8 +114,8 @@ export function MessageList(props: MessageListProps) {
                   const canEdit = !props.isBusy && messageId === tail.human?.id;
                   const canRegenerate =
                     !props.isBusy &&
-                    visibleTarget?.expectedAssistantMessageId === null &&
-                    visibleTarget.humanMessageId === messageId;
+                    eligibleTarget?.expectedAssistantMessageId === null &&
+                    eligibleTarget.humanMessageId === messageId;
                   return (
                     <HumanMessage
                       key={messageId}
@@ -135,8 +127,8 @@ export function MessageList(props: MessageListProps) {
                       projectDocuments={props.projectDocuments}
                       onSubmitEdit={canEdit ? props.onSubmitEdit : undefined}
                       onRegenerate={
-                        canRegenerate && visibleTarget
-                          ? () => props.onRegenerate(visibleTarget)
+                        canRegenerate && eligibleTarget
+                          ? () => props.onRegenerate(eligibleTarget)
                           : undefined
                       }
                     />
@@ -147,7 +139,7 @@ export function MessageList(props: MessageListProps) {
                   const messageId = requireRenderableMessageId(message);
                   const canRegenerate =
                     !props.isBusy &&
-                    visibleTarget?.expectedAssistantMessageId === messageId;
+                    eligibleTarget?.expectedAssistantMessageId === messageId;
                   return (
                     <AssistantMessage
                       key={messageId}
@@ -159,8 +151,8 @@ export function MessageList(props: MessageListProps) {
                         props.isBusy ? undefined : () => props.onFork(messageId)
                       }
                       handleRegenerate={
-                        canRegenerate && visibleTarget
-                          ? () => props.onRegenerate(visibleTarget)
+                        canRegenerate && eligibleTarget
+                          ? () => props.onRegenerate(eligibleTarget)
                           : undefined
                       }
                       hideToolCalls={props.hideToolCalls}
